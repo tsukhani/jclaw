@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { FocusScope } from 'reka-ui'
 
 const { _state: state, _resolve } = useConfirm()
 
@@ -15,6 +16,7 @@ const requireValue = ref('')
 // form-control-has-label rules pass and assistive tech announces the
 // "Type 'delete' to confirm" prompt as part of the input.
 const requireInputId = useId()
+const titleId = useId()
 
 const requireSatisfied = computed(() => {
   if (!state.requireText) return true
@@ -82,71 +84,83 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
         role="dialog"
         aria-modal="true"
+        :aria-labelledby="titleId"
         @click.self="onCancel"
       >
-        <div class="w-full max-w-md mx-4 bg-surface-elevated border border-border shadow-2xl">
-          <div class="px-5 py-4 border-b border-border">
-            <h2
-              v-if="state.title"
-              class="text-sm font-semibold text-fg-strong"
-            >
-              {{ state.title }}
-            </h2>
-            <h2
-              v-else
-              class="text-sm font-semibold text-fg-strong"
-            >
-              Confirm
-            </h2>
-          </div>
-
-          <div class="px-5 py-4">
-            <p class="text-xs text-fg-primary leading-relaxed whitespace-pre-line">
-              {{ state.message }}
-            </p>
-            <label
-              v-if="state.requireText"
-              :for="requireInputId"
-              class="block mt-3"
-            >
-              <span class="block text-[11px] text-fg-muted mb-1">
-                Type <code class="font-mono text-fg-strong">{{ state.requireText }}</code> to confirm
-              </span>
-              <input
-                :id="requireInputId"
-                ref="requireInput"
-                v-model="requireValue"
-                type="text"
-                autocomplete="off"
-                class="w-full px-2 py-1.5 text-xs font-mono bg-surface border border-border focus:border-ring focus:outline-none text-fg-primary"
+        <!-- Keeps Tab inside the dialog. Its own auto-focus is off: the watcher above picks the field or the button to focus and restores focus on close. -->
+        <FocusScope
+          trapped
+          loop
+          as-child
+          @mount-auto-focus.prevent
+          @unmount-auto-focus.prevent
+        >
+          <div class="w-full max-w-md mx-4 bg-surface-elevated border border-border shadow-2xl">
+            <div class="px-5 py-4 border-b border-border">
+              <h2
+                v-if="state.title"
+                :id="titleId"
+                class="text-sm font-semibold text-fg-strong"
               >
-            </label>
-          </div>
+                {{ state.title }}
+              </h2>
+              <h2
+                v-else
+                :id="titleId"
+                class="text-sm font-semibold text-fg-strong"
+              >
+                Confirm
+              </h2>
+            </div>
 
-          <div class="px-5 py-3 border-t border-border flex items-center justify-end gap-2">
-            <button
-              type="button"
-              class="px-3 py-1.5 text-xs text-fg-muted hover:text-fg-strong transition-colors"
-              @click="onCancel"
-            >
-              {{ state.cancelText }}
-            </button>
-            <button
-              ref="confirmBtn"
-              type="button"
-              :disabled="!requireSatisfied"
-              :class="[
-                'px-3 py-1.5 text-xs border transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
-                state.variant === 'danger'
-                  ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 hover:text-red-800 dark:hover:text-red-200'
-                  : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 hover:text-emerald-800 dark:hover:text-emerald-200',
-              ]"
-              @click="onConfirm"
-            >
-              {{ state.confirmText }}
-            </button>
+            <div class="px-5 py-4">
+              <p class="text-xs text-fg-primary leading-relaxed whitespace-pre-line">
+                {{ state.message }}
+              </p>
+              <label
+                v-if="state.requireText"
+                :for="requireInputId"
+                class="block mt-3"
+              >
+                <span class="block text-[11px] text-fg-muted mb-1">
+                  Type <code class="font-mono text-fg-strong">{{ state.requireText }}</code> to confirm
+                </span>
+                <input
+                  :id="requireInputId"
+                  ref="requireInput"
+                  v-model="requireValue"
+                  type="text"
+                  autocomplete="off"
+                  class="w-full px-2 py-1.5 text-xs font-mono bg-surface border border-border focus:border-ring focus:outline-none text-fg-primary"
+                >
+              </label>
+            </div>
+
+            <div class="px-5 py-3 border-t border-border flex items-center justify-end gap-2">
+              <button
+                type="button"
+                class="px-3 py-1.5 text-xs text-fg-muted hover:text-fg-strong transition-colors"
+                @click="onCancel"
+              >
+                {{ state.cancelText }}
+              </button>
+              <button
+                ref="confirmBtn"
+                type="button"
+                :disabled="!requireSatisfied"
+                :class="[
+                  'px-3 py-1.5 text-xs border transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
+                  state.variant === 'danger'
+                    ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 hover:text-red-800 dark:hover:text-red-200'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 hover:text-emerald-800 dark:hover:text-emerald-200',
+                ]"
+                @click="onConfirm"
+              >
+                {{ state.confirmText }}
+              </button>
+            </div>
           </div>
-        </div>
+        </FocusScope>
       </div>
     </Transition>
   </Teleport>

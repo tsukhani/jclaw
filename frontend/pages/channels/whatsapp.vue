@@ -8,6 +8,7 @@ import {
 // Privacy: the QR is rendered locally with the qrcode lib. The raw pairing
 // string is NEVER sent to any third-party/external QR service or URL.
 import QRCode from 'qrcode'
+import { FocusScope } from 'reka-ui'
 import type { Agent, WhatsAppBindingSummary, WhatsAppSubscriptionState, WhatsAppUsageState } from '~/types/api'
 
 const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
@@ -1017,53 +1018,60 @@ onBeforeUnmount(stopPoll)
       aria-modal="true"
       aria-label="Pair WhatsApp-Web number"
     >
-      <div class="w-full max-w-sm bg-surface-elevated border border-border p-6">
-        <h2 class="text-sm font-medium text-fg-strong mb-1">
-          Pair {{ pairing.agentName ?? 'binding' }}
-        </h2>
-        <p class="text-xs text-fg-muted mb-4">
-          On the phone you want to link, open WhatsApp → Settings → Linked Devices →
-          Link a Device, then scan this code. It refreshes every few seconds until
-          you scan it.
-        </p>
+      <!-- aria-modal does not stop Tab: the scope moves focus in, keeps it in, and gives it back to Pair on close. -->
+      <FocusScope
+        trapped
+        loop
+        as-child
+      >
+        <div class="w-full max-w-sm bg-surface-elevated border border-border p-6">
+          <h2 class="text-sm font-medium text-fg-strong mb-1">
+            Pair {{ pairing.agentName ?? 'binding' }}
+          </h2>
+          <p class="text-xs text-fg-muted mb-4">
+            On the phone you want to link, open WhatsApp → Settings → Linked Devices →
+            Link a Device, then scan this code. It refreshes every few seconds until
+            you scan it.
+          </p>
 
-        <div class="flex flex-col items-center gap-3 min-h-[16rem] justify-center">
-          <p
-            v-if="pairConnected"
-            class="text-sm text-emerald-700 dark:text-emerald-400 font-medium"
-          >
-            Connected ✓
-          </p>
-          <p
-            v-else-if="pairError"
-            class="text-xs text-red-700 dark:text-red-400 text-center"
-          >
-            {{ pairError }}
-          </p>
-          <img
-            v-else-if="pairImageUrl"
-            :src="pairImageUrl"
-            alt="WhatsApp-Web pairing QR code"
-            class="w-56 h-56 bg-white p-2"
-          >
-          <p
-            v-else
-            class="text-xs text-fg-muted"
-          >
-            Waiting for a pairing code…
-          </p>
-        </div>
+          <div class="flex flex-col items-center gap-3 min-h-[16rem] justify-center">
+            <p
+              v-if="pairConnected"
+              class="text-sm text-emerald-700 dark:text-emerald-400 font-medium"
+            >
+              Connected ✓
+            </p>
+            <p
+              v-else-if="pairError"
+              class="text-xs text-red-700 dark:text-red-400 text-center"
+            >
+              {{ pairError }}
+            </p>
+            <img
+              v-else-if="pairImageUrl"
+              :src="pairImageUrl"
+              alt="WhatsApp-Web pairing QR code"
+              class="w-56 h-56 bg-white p-2"
+            >
+            <p
+              v-else
+              class="text-xs text-fg-muted"
+            >
+              Waiting for a pairing code…
+            </p>
+          </div>
 
-        <div class="flex justify-end mt-4">
-          <button
-            type="button"
-            class="px-4 py-1.5 text-sm text-fg-muted hover:text-fg-strong transition-colors"
-            @click="closePairing"
-          >
-            {{ pairConnected ? 'Close' : 'Cancel' }}
-          </button>
+          <div class="flex justify-end mt-4">
+            <button
+              type="button"
+              class="px-4 py-1.5 text-sm text-fg-muted hover:text-fg-strong transition-colors"
+              @click="closePairing"
+            >
+              {{ pairConnected ? 'Close' : 'Cancel' }}
+            </button>
+          </div>
         </div>
-      </div>
+      </FocusScope>
     </div>
   </div>
 </template>

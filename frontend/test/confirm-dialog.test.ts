@@ -191,3 +191,41 @@ describe('ConfirmDialog — requireText gate', () => {
     expect(result).toBe(false)
   })
 })
+
+describe('ConfirmDialog — named, and Tab stays inside it', () => {
+  const tabbable = () => [...getDialog()!.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')]
+  const press = (el: HTMLElement, shiftKey = false) =>
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+
+  it('is named by the title it shows, the default one included', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const { confirm } = useConfirm()
+    void confirm({ title: 'Delete prompt', message: 'This cannot be undone.' })
+    await flushPromises()
+    const name = () => document.getElementById(getDialog()!.getAttribute('aria-labelledby') ?? '')?.textContent?.trim() ?? ''
+    expect(name()).toBe('Delete prompt')
+
+    useConfirm()._resolve(false)
+    await flushPromises()
+    void confirm({ message: 'are you sure?' })
+    await flushPromises()
+    expect(name()).toBe('Confirm')
+  })
+
+  it('wraps Tab from its last control to its first and back, and still opens on the confirm button', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const { confirm } = useConfirm()
+    void confirm({ message: 'proceed?', confirmText: 'Yes' })
+    await flushPromises()
+    expect(document.activeElement).toBe(findButton('Yes'))
+
+    const [first, last] = [tabbable()[0]!, tabbable().at(-1)!]
+    last.focus()
+    press(last)
+    await flushPromises()
+    expect(document.activeElement).toBe(first)
+    press(first, true)
+    await flushPromises()
+    expect(document.activeElement).toBe(last)
+  })
+})
