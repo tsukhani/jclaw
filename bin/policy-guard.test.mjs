@@ -27,7 +27,7 @@ const ctx = (state = RELEASE, pid = "4242", argv = ARGV) => ({
 });
 const refused = (rule) => ({ rule, reason: REASONS[rule] });
 
-// The renovate cleanup exactly as .claude/commands/deploy.md step 17 and renovate.md step 12 run it.
+// The renovate cleanup as .claude/commands/renovate.md step 12 runs it; deploy.md step 7 uses <REL>.
 const RENOVATE_CLEANUP = `/usr/bin/git fetch -q origin --prune
 /usr/bin/git branch -r --list 'origin/renovate/*' | sed 's|^ *origin/||' |
   while read -r b; do /usr/bin/git merge-base --is-ancestor "origin/$b" HEAD && echo "$b"; done |

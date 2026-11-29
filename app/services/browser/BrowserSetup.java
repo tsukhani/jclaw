@@ -188,7 +188,7 @@ public final class BrowserSetup {
 
     // ── Is Chromium already installed? ────────────────────────────────────────
     // `install chromium` fetches these three; each finished one gets an INSTALLATION_COMPLETE marker
-    // in <browsers>/<name>-<revision>/, with the revision this Playwright expects in its browsers.json.
+    // in <browsers>/<name, - as _>-<revision>/, with the revision in this Playwright's browsers.json.
     private static final String PLAYWRIGHT_CACHE_DIR = "ms-playwright";
     private static final List<String> CHROMIUM_SET =List.of("chromium", "chromium-headless-shell", "ffmpeg");
 

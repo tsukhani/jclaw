@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 
 /**
  * Runs jclaw.sh's {@code check_node} against a stub {@code node} that prints a given {@code node -v}, under
- * the script's own {@code set -euo pipefail}. The range it accepts is the pinned Nuxt 4.6's {@code engines}
+ * the script's own {@code set -euo pipefail}. The range it accepts is the pinned Nuxt 4.7's {@code engines}
  * ({@code ^22.22.3 || ^24.15.0 || >=26.0.0}) above this project's Node 24 floor.
  */
 class CheckNodeScriptTest extends UnitTest {

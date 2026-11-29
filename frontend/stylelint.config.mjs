@@ -32,7 +32,7 @@ export default {
     'color-function-notation': null,
     // Nuxt/Vite dev CSS often uses numeric precision > 4 for calc() outputs.
     'number-max-precision': null,
-    // Allow CSS vars inside hsl() (`hsl(var(--primary))`) — used heavily by shadcn-vue.
+    // Allow Tailwind's theme() function.
     'function-no-unknown': [true, { ignoreFunctions: ['theme'] }],
     // Component-scoped classes in Vue SFCs don't need to follow the kebab-case
     // selector-pattern rule — Vue's scoped style compiler handles uniqueness.

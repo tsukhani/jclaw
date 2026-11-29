@@ -132,7 +132,8 @@ public class ApiMcpServersController extends Controller {
     @Operation(summary = "Add an MCP server (STDIO or HTTP)")
     @AgentAccess(value = OPEN,
             reason = "the operator and main only (JF-285): a custom agent never adds a server to itself; "
-                    + "DangerousActionGate bounds the verb; offerViewToolsEverywhere is operator-only")
+                    + "DangerousActionGate bounds the verb; offerViewToolsEverywhere, runUnfenced and fenceReadable "
+                    + "are operator-only")
     public static void create() {
         RequestPrincipal.requireOperatorOrMain(CHANGE_SERVERS);
         var body = JsonBodyReader.readJsonBody();
@@ -185,7 +186,9 @@ public class ApiMcpServersController extends Controller {
             + "only the keys sent (a null value removes one), a url on another scheme, host or port drops the "
             + "saved headers unless they are sent again, and it reconnects automatically")
     @AgentAccess(value = OPEN,
-            reason = "the operator and main only, as create (JF-285); offerViewToolsEverywhere is operator-only")
+            reason = "the operator and main only, as create (JF-285); offerViewToolsEverywhere, runUnfenced and "
+                    + "fenceReadable are operator-only, and only the operator changes how a server with a loosened "
+                    + "fence starts")
     public static void update(Long id) {
         RequestPrincipal.requireOperatorOrMain(CHANGE_SERVERS);
         var row = requireServer(id);

@@ -23,7 +23,7 @@ export const nextBlockers = async (
 };
 
 // Breadth first from the candidates in rank order. A candidate or a key `known` names (one the board holds) is never
-// fetched, each other key is fetched once, so a cycle ends, and a Done story is left out with its own blockers. A fetch
+// fetched, each other key is fetched once, so a cycle ends, and a done story is left out with its own blockers. A fetch
 // that throws rejects the walk, for the caller to keep its previous list; one that returns undefined has no source.
 export const outsideBlockers = async (
   candidates: { key: string; blockedBy: { key: string; done: boolean }[] }[],

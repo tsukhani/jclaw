@@ -59,8 +59,8 @@ public class Task extends TimestampedModel {
      * (older than {@link services.LostTaskDetector#STALE_THRESHOLD}) is
      * reconciled to LOST for operator visibility. db-scheduler's own
      * dead-execution detection (at the longer heartbeat-misses threshold)
-     * subsequently re-fires the row, transitioning LOST → RUNNING →
-     * COMPLETED/FAILED. LOST is therefore visibility-only, not terminal —
+     * then ends the cut-off fire, a one-shot LOST → FAILED and a recurring
+     * task LOST → ACTIVE. LOST is visibility-only, not terminal —
      * Design A in the ticket. Enum ordering keeps status-pill rendering
      * on a natural progression (idle → ongoing → mid-fire → trouble →
      * terminal).

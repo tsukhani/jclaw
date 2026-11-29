@@ -20,7 +20,7 @@ mockNuxtImport('useRoute', () => () => ({
  *   - The Kill button only appears for RUNNING rows.
  *   - Clicking Kill POSTs to /api/subagent-runs/{id}/kill.
  *
- * The admin sidebar link is exercised in pages.test.ts; this file pins
+ * The admin sidebar link has no test of its own; this file pins
  * the page-local behavior.
  */
 

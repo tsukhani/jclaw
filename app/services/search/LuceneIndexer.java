@@ -587,9 +587,9 @@ public final class LuceneIndexer {
     /**
      * Largest KNN vector dimension this index will accept (JCLAW-935).
      *
-     * <p>Read from the codec rather than hardcoded, so a later codec override or a
+     * <p>Read from Lucene rather than hardcoded, so a
      * Lucene upgrade that raises the cap is picked up without editing a constant.
-     * lucene-core 10.5.2 defaults to 1024, which is below several common embedding
+     * lucene-core 10.6.0 defaults to 1024, which is below several common embedding
      * models — text-embedding-3-small is 1536 — so this is a limit operators hit
      * with an ordinary choice, not an exotic one.
      *

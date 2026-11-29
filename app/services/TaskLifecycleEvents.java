@@ -79,9 +79,9 @@ public final class TaskLifecycleEvents {
      * JCLAW-258: emitted when {@link services.LostTaskDetector} flips a
      * RUNNING Task to LOST after observing a stale db-scheduler heartbeat.
      * Visibility-only: db-scheduler's own dead-execution detection
-     * recovers the row at a longer threshold, so a TASK_LOST entry is
-     * typically followed by a fresh TASK_STARTED / TASK_COMPLETED pair
-     * once the re-fire lands.
+     * settles the row at a longer threshold, so a TASK_LOST entry is
+     * typically followed by a TASK_FAILED once the cut-off fire is
+     * closed, not run again.
      */
     public static final String LOST = "TASK_LOST";
     /** Emitted after a successful TaskRun completion whose {@link Task#delivery}

@@ -143,8 +143,8 @@ public final class TaskExecutionHandler {
             // heartbeat stalled while it is still running on this JVM. Without this
             // gate every revive opens a fresh concurrent fire, piling up zombie
             // agent loops. Claim the Task id atomically; if a live fire already
-            // holds it here, skip the body but still re-arm the schedule. A row a
-            // stopped JVM left is not revived at all (JF-355).
+            // holds it here, skip the body but still re-arm the schedule. A fire a
+            // stopped JVM cut off is never revived (JF-355).
             if (!TaskRunRegistry.tryClaimTask(jclawTaskId)) {
                 EventLogger.warn("task",
                         jclawTask.agent != null ? jclawTask.agent.name : null, null,

@@ -32,8 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Each {@code append...} runs in its own short {@link Tx} so the
  * transcript is durable incrementally — a crash mid-fire leaves the
  * already-written turns in the DB rather than the whole fire as an
- * all-or-nothing transaction. db-scheduler's heartbeat-based recovery
- * will re-fire the task; the abandoned TaskRun keeps the partial
+ * all-or-nothing transaction. The cut-off fire is never run
+ * again; the abandoned TaskRun keeps the partial
  * transcript as an audit record.
  *
  * <p>Attachments on user messages are accepted at the interface level

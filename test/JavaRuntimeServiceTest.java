@@ -62,7 +62,7 @@ import java.util.stream.Stream;
 /**
  * The Java runtime panel's service: which runtime this is, what the catalog offers, which requests it
  * refuses, and what a download leaves on disk. Every case builds its own {@link Environment} and
- * {@link Download}, so nothing here touches the shared state the controller test drives.
+ * {@link Download}, so of the shared state only the catalog cache is touched.
  */
 class JavaRuntimeServiceTest extends UnitTest {
 

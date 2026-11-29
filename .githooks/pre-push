@@ -3,7 +3,7 @@
 # The backend runs only the test classes the pushed change reaches
 # (bin/select-tests.mjs), the frontend checks only when a frontend input
 # changed, and the bin/ scripts' node tests only when a bin/ file changed;
-# Jenkins runs the whole Java suite on every push. A release commit a green
+# Jenkins runs the whole Java suite on every push no candidate tested. A release commit a green
 # /release-check candidate tested runs only the fast checks and the bin/ tests.
 # Skips the run when the current HEAD has already been tested (so the two-remote deploy flow, origin
 # then github, pays once). Cache lives inside $GIT_DIR so it stays local to this
@@ -19,7 +19,7 @@ set -euo pipefail
 refs=$(cat)
 remote=${1:-}
 
-# AGENTS.md's Policy block: only /deploy's and /renovate's pushes leave this clone (bin/README.md). It runs ahead of
+# AGENTS.md's Policy block: only the pushes it names leave this clone (bin/README.md). It runs ahead of
 # JCLAW_SKIP_TESTS, which skips the tests and never the guard; a missing node refuses the push.
 if ! printf '%s\n' "$refs" | node "$(git rev-parse --show-toplevel)/bin/policy-guard.mjs" pre-push "$remote"; then
     exit 1

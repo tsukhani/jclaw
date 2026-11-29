@@ -60,9 +60,9 @@ public final class LostTaskDetector {
 
     /**
      * How stale a heartbeat must be before the corresponding Task is
-     * flipped to LOST. 60 s is half of db-scheduler's re-fire window
+     * flipped to LOST. 60 s is half of the dead-execution window
      * (30 s heartbeat × 4 misses = 120 s), so the visibility transition
-     * consistently lands roughly 60 s before the auto-recovery fires.
+     * consistently lands roughly 60 s before the row counts as dead.
      */
     public static final Duration STALE_THRESHOLD = Duration.ofSeconds(60);
 

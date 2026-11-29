@@ -76,8 +76,8 @@ pipeline {
             artifactNumToKeepStr: '5'
         ))
         // Ceiling, not a target: the longest legitimate run is a candidate,
-        // the whole suite and then an image whose arm64 stage compiles the
-        // whole bundle under QEMU emulation. Without this a hung `play
+        // the whole suite and then an image whose arm64 runtime stage runs
+        // apt under QEMU emulation. Without this a hung `play
         // autotest` or a wedged BuildKit step pins an executor indefinitely.
         timeout(time: 120, unit: 'MINUTES')
         // This agent has no per-build test-port isolation: PLAY_TEST_PORT is
@@ -240,8 +240,8 @@ pipeline {
                         currentBuild.displayName = label
                     }
                     // A RELEASE build of a commit that already passed the whole
-                    // suite skips Test and Sonar: Package needs only Build's
-                    // output, and the rerun let a flaky test fail the release
+                    // suite skips Test and Sonar: it publishes its candidate's
+                    // files, and the rerun let a flaky test fail the release
                     // of a commit whose own build had passed (build 1372). The
                     // record is the description post { success } writes.
                     def tested = "tested ${env.BUILD_COMMIT}".toString()
@@ -383,7 +383,7 @@ pipeline {
                         // matches what Sonar's binaries path sees.
                         //
                         // That works because playPrecompile runs with
-                        // playId="test" (Play1Plugin.kt:200) — so precompiled/
+                        // playId="test" (Play1Plugin.kt:220) — so precompiled/
                         // and the tmp/classes the test JVM actually loaded are
                         // both Play test-mode-enhanced and carry matching
                         // class IDs. JaCoCo matches execution data to classes
@@ -519,18 +519,15 @@ pipeline {
                 // bearing, not style: playDist and playBundle each declare
                 // `outputs.upToDateWhen { false }` and depend on playPrecompile,
                 // which in turn depends on a Delete task that wipes tmp/ +
-                // precompiled/ first (Play1Plugin.kt:191-211). There is no
+                // precompiled/ first (Play1Plugin.kt:211-231). There is no
                 // incremental reuse to lean on — the previous shape
                 // (`./jclaw.sh dist` then `./gradlew playBundle`, two separate
                 // processes) therefore ran a full clean precompile TWICE.
                 // Gradle executes each task at most once per invocation, so
                 // naming both tasks in one command collapses that to one.
                 //
-                // The SPA is still generated twice: the plugin calls
-                // buildFrontendAndCopySpa from inside each task's ACTION rather
-                // than as a shared task, so the task-once rule doesn't reach it.
-                // Deduplicating that is an upstream /opt/play1 change (hoist it
-                // into its own task with declared inputs/outputs).
+                // The SPA is generated once too: both depend on the shared
+                // playFrontendSpa task (PF-169).
                 //
                 // -Dorg.gradle.daemon=false for exactly the reason ./jclaw.sh
                 // dist used it (see do_dist): both tasks probe `pnpm --version`
@@ -616,6 +613,26 @@ pipeline {
                         script {
                             qemuPrelude()
                             candidateRegistry()
+                            // buildx --push produces both linux/amd64 and
+                            // linux/arm64 manifests under a single tag, so
+                            // Apple Silicon users can `docker compose up -d`
+                            // the native variant without Rosetta translation.
+                            // Single-arch `docker build` was the prior shape;
+                            // kept in git history for reference if buildx ever
+                            // becomes unavailable on this agent.
+                            //
+                            // --provenance=false disables BuildKit's default
+                            // SLSA provenance attestation. Without this flag,
+                            // the published image index carries an extra
+                            // `unknown/unknown` manifest per platform (the
+                            // attestation blob), which GHCR's package UI then
+                            // renders as a third "platform" in the docker-pull
+                            // dropdown — confusing to anyone copy-pasting the
+                            // wrong command. We don't currently consume the
+                            // attestation anywhere, so dropping it keeps the
+                            // manifest index clean. Flip back to `=true` if
+                            // supply-chain requirements emerge.
+                            //
                             // Backstop for the Dockerfile's per-fetch retries; re-pushing the same tag is idempotent.
                             // The runtime stage is rebuilt from a fresh pull every time: a reused apt layer shipped v1.0.24
                             // with a Zulu older than the Java4Shell fix (JF-533). The bundle stage stays cached.
@@ -744,8 +761,8 @@ pipeline {
                     // Releases' stage (keep last 5) prunes them together — the
                     // bundle gets the same release retention as the dist.
                     //
-                    // Release notes come from the release commit body: /deploy
-                    // writes a human-authored summary paragraph into every
+                    // Release notes come from the release commit body: /release-check
+                    // writes a human-authored summary into every
                     // "Release vX.Y.Z" commit, so we surface that on the
                     // release page, without its Co-Authored-By and Claude-Session
                     // trailers. --generate-notes is only the fallback —
@@ -797,26 +814,6 @@ pipeline {
                                 \$NOTES_ARG
                         """
 
-                        // Multi-arch Docker image to GitHub Container Registry.
-                        // buildx --push produces both linux/amd64 and
-                        // linux/arm64 manifests under a single tag, so
-                        // Apple Silicon users can `docker compose up -d`
-                        // the native variant without Rosetta translation.
-                        // Single-arch `docker build` was the prior shape;
-                        // kept in git history for reference if buildx ever
-                        // becomes unavailable on this agent.
-                        //
-                        // --provenance=false disables BuildKit's default
-                        // SLSA provenance attestation. Without this flag,
-                        // the published image index carries an extra
-                        // `unknown/unknown` manifest per platform (the
-                        // attestation blob), which GHCR's package UI then
-                        // renders as a third "platform" in the docker-pull
-                        // dropdown — confusing to anyone copy-pasting the
-                        // wrong command. We don't currently consume the
-                        // attestation anywhere, so dropping it keeps the
-                        // manifest index clean. Flip back to `=true` if
-                        // supply-chain requirements emerge.
                         // The candidate's image, copied by digest: a copy of one index under new tags keeps its
                         // digest, and the check below holds the published tag to it.
                         sh '''
@@ -862,7 +859,7 @@ pipeline {
                 // a step. The Release stage already sits inside a script{}.
                 script {
                     withCredentials([string(credentialsId: 'github-token', variable: 'GH_TOKEN')]) {
-                        // Same multi-arch buildx pattern as the Release stage:
+                        // Same multi-arch buildx pattern as Candidate Image:
                         // amd64 covers Intel/AMD Linux + Windows hosts; arm64
                         // covers Apple Silicon + Linux ARM. Shares the
                         // jclaw-builder buildx instance and the QEMU binfmt
@@ -967,10 +964,10 @@ pipeline {
                             for i in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:5000/v2/ && break; sleep 1; done
                         '''
 
-                        // Prune BuildKit cache older than 30 days. The Release
-                        // stage uses `docker buildx` with the docker-container
+                        // Prune BuildKit cache older than 30 days. The image
+                        // builds use `docker buildx` with the docker-container
                         // driver, which stores per-platform layer cache inside
-                        // the `jclaw-builder` container's volume. That cache is
+                        // each builder container's volume. That cache is
                         // invisible to `docker system prune` unless we scope to
                         // the named builder. Without this, the Threadripper
                         // agent's BuildKit cache grows unbounded (up to

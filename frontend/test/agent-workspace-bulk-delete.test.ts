@@ -95,7 +95,7 @@ function statusText(component: VueWrapper) {
   return component.find('[data-testid="workspace-delete-status"]').text()
 }
 
-/** Each log line as [state, the label the operator reads]. */
+/** Each log line as [path, state, the label it shows]. */
 function logLines(component: VueWrapper) {
   return component.findAll('[data-testid^="ws-log-"]').map(li => [
     li.attributes('data-testid')!.replace('ws-log-', ''),

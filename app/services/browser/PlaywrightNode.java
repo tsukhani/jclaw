@@ -19,7 +19,7 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Where the Playwright driver's Node.js comes from. The release bundle drops Playwright's
- * driver-bundle jar (Node.js for all five platforms, ~194 MB), so a bundle install fetches the one
+ * driver-bundle jar (Node.js for all five platforms, ~218 MB), so a bundle install fetches the one
  * official build its host needs on first browser use. Playwright's bundled node is byte-identical
  * to the official release, so {@link #VERSION} must track driver-bundle's; PlaywrightNodeTest fails
  * when a Playwright bump changes it.

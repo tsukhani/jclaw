@@ -592,7 +592,7 @@ const wait = (stories: Snapshot[], reason: string) => {
 // Starts as many stories as there are free slots, returning their runs.
 const round = async (candidates: Snapshot[]): Promise<Promise<void>[]> => {
   const free = LIMIT - running.size;
-  // A story runs only once every blocker is done, Done or landed on main (JF-505): its branch then comes off a main that
+  // A story runs only once every blocker is Done or in Review on main (JF-505): its branch then comes off a main that
   // already holds the blocker's code in whatever form it landed, so no branch reaches the reviewer carrying another story's commits.
   const unblocked: Snapshot[] = [];
   const { ready, held } = overloads.split(candidates.filter((c) => !running.has(c.key)), new Date());
@@ -676,7 +676,7 @@ const round = async (candidates: Snapshot[]): Promise<Promise<void>[]> => {
 };
 
 // What the board holds that no transition here reports: a waiting story that left intake is no longer the factory's,
-// and a story in review that is Done was merged by hand.
+// and a story in review that is done was merged by hand.
 const reconcile = async (candidates: Snapshot[], unread: Set<Tracker>) => {
   for (const s of candidates) board.describe(s.key, about(s));
   // A run that threw before it reported (a failed claim write-back, say) leaves its story shown running.
@@ -808,7 +808,7 @@ while (true) {
     } else {
       note("gateway", "[factory] gateway up");
       try {
-        // Landing first: a story it merges is Done, which can unblock a candidate in the same round.
+        // Landing first: a story it merges can unblock a candidate in the same round.
         const landings = ONE_ROUND ? [] : await landAll();
         const unread = new Set<Tracker>();
         if (!PINNED) await requeueUnblocked();

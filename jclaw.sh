@@ -153,7 +153,7 @@ Commands:
             after every fresh clone. Idempotent — safe to re-run.
   init-worktree
             Slim per-worktree bootstrap: ensures certs/.env carries a fresh
-            application secret (if missing) and a deterministic PLAY_TEST_PORT
+            application secret (if missing) and a free, path-derived PLAY_TEST_PORT
             so parallel \`play autotest\` runs across git worktrees don't
             /@kill each other. Invoked automatically by .githooks/post-checkout
             on \`git worktree add\`; run by hand to back-fill pre-hook worktrees.
@@ -623,7 +623,7 @@ Usage: ${INVOKE} init-worktree
 
 Slim per-worktree bootstrap (developer flow). Ensures certs/.env exists
 with a fresh application secret (only if missing — never rotates) and
-appends a deterministic PLAY_TEST_PORT so parallel \`play autotest\`
+appends a free, path-derived PLAY_TEST_PORT so parallel \`play autotest\`
 runs across git worktrees don't /@kill each other on a shared port.
 
 Invoked automatically by .githooks/post-checkout when \`git worktree add\`
@@ -889,7 +889,7 @@ replaced.
 Kept across the upgrade:
   data/ (database, attachments, search index), workspace/, logs/,
   certs/ (application secret and TLS pair), public/apps/, sidecar
-  virtualenvs, and any other file this release does not ship. A
+  virtualenvs, and any file you added or changed that it does not ship. A
   conf/application.conf you have edited is kept too, with the release's
   copy left beside it as conf/application.conf.new-<version>.
 
@@ -1264,7 +1264,7 @@ EOF
 usage_diagnostics() {
     if is_developer_clone; then
         cat <<EOF
-Usage: ${INVOKE} diagnostics [--tests] [--out <file>]
+Usage: ${INVOKE} diagnostics [--tests [--select <base>]] [--out <file>]
 
 Report every compile error, test failure and ArchUnit violation as one JSON
 array (JCLAW-1157). Same facts \`${INVOKE} test\` prints for a human, in the
@@ -1285,7 +1285,9 @@ bin/README.md is the schema contract.
 
 Options:
   --tests            Also run \`play autotest\` and report its failures
-                     (~10 minutes; without it only the compile is checked)
+                     (~20 minutes; without it only the compile is checked)
+  --select <base>    With --tests, run only the classes bin/select-tests.mjs
+                     picks for <base>...HEAD
   --out <file>       Write the JSON there; stdout stays empty
 
 Exit codes: 0 nothing to report, 1 diagnostics reported, 2 the harness itself
@@ -2741,7 +2743,7 @@ check_java_modules() {
 # SPA build (npx nuxi generate). pnpm no longer needs it — pnpm 12 is a native
 # binary — but Nuxt and vitest still run on Node.
 #
-# The accepted range mirrors Nuxt's `engines` (4.6.4: ^22.22.3 || ^24.15.0 ||
+# The accepted range mirrors Nuxt's `engines` (4.7.0: ^22.22.3 || ^24.15.0 ||
 # >=26.0.0) intersected with AGENTS.md's 24+ floor — re-check it on a Nuxt
 # bump. Node 25 is absent because Nuxt omits it.
 check_node() {
@@ -3582,7 +3584,7 @@ jre_install_staged() {
     fi
 }
 
-# The runtime Settings > Maintenance > Java runtime downloaded into <home>/jre.staged/ replaces <home>/jre/,
+# The runtime Settings or the daily patch check staged in <home>/jre.staged/ replaces <home>/jre/,
 # here because no JVM of this install runs yet. A staged runtime that fails is dropped and the start carries
 # on with the current one; either way the outcome goes to data/java-runtime.status.
 apply_staged_jre() {
@@ -6430,7 +6432,7 @@ IZGsQ3joF/NEpzn/jTMzI+UT4r/btJ+LTsXpI+pHG+7Rl2VV2mI4dadqSg==
 -----END PUBLIC KEY-----'
 
 # Build outputs that must come from the new release verbatim. Everything else
-# in the old tree that the release doesn't ship is carried over (see
+# the operator owns that the release doesn't ship is carried over (see
 # merge_absent) — an inverted allowlist, so a runtime directory added in a
 # later version is preserved without anyone remembering to list it here.
 # These are the inverse case: merging them would leave a deleted class on

@@ -709,7 +709,7 @@ class TaskExecutionHandlerTest extends UnitTest {
 
     @Test
     void deadExecutionRecoveryReregistersOrphanPending() {
-        // Simulate the "JVM crashed mid-fire, scheduled_tasks row gone,
+        // Simulate the "JVM crashed pre-fire, scheduled_tasks row gone,
         // Task row left PENDING" scenario. BootConsistencyCheck.sweep
         // should pick this up and register a fresh row.
         var agent = createAgent("dead-recovery-agent");

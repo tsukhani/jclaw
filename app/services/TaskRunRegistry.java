@@ -48,8 +48,8 @@ public final class TaskRunRegistry {
      * this is keyed by {@code taskId} so a revived duplicate fire of the same
      * Task can be detected and dropped by {@link #tryClaimTask} before it opens
      * a second RUNNING TaskRun. Process-local by design: a {@code RUNNING} row
-     * orphaned by a crashed prior JVM is absent here, so it is correctly re-fired
-     * on recovery — only a fire still live in <em>this</em> process is blocked.
+     * orphaned by a crashed prior JVM is absent here, so TaskDeadExecutionHandler
+     * closes it — only a fire still live in <em>this</em> process is blocked.
      */
     private static final Set<Long> ACTIVE_TASKS = ConcurrentHashMap.newKeySet();
 

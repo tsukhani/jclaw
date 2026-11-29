@@ -3,7 +3,7 @@
  * JCLAW-1247: an agent's workspace as an expandable tree with sizes and a total.
  *
  * A window onto the on-disk workspace, not a viewer: nothing here renders file content,
- * and the Standing Orders editor beside it stays the only write path. A sub-agent shows
+ * and the only change it makes is a delete. A sub-agent shows
  * its root agent's shared workspace, because that is the directory it writes into.
  */
 import { ArchiveBoxArrowDownIcon, ArrowDownTrayIcon, CheckCircleIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'

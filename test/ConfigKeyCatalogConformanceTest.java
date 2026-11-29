@@ -422,7 +422,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         return lines;
     }
 
-    /** The expression starting at {@code from}: up to a top-level comma, semicolon or closing bracket. */
+    /** The expression starting at {@code from}: up to a top-level , ; ? : or closing bracket. */
     private static String expressionAt(String code, int from) {
         int depth = 0;
         for (int i = from; i < code.length(); i++) {

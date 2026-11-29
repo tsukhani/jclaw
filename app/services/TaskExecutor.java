@@ -376,9 +376,9 @@ public final class TaskExecutor {
             return true;
         } catch (RunCancelledException _) {
             // JCLAW-414: this fire's cooperative-cancel flag was flipped mid-run.
-            // Two flippers share this path: an operator (POST /task-runs/{id}/cancel)
+            // A shutdown, an operator (POST /task-runs/{id}/cancel)
             // and JCLAW-803's TaskFireDeadline watchdog (fire blew its max
-            // duration). Both stamp the run CANCELLED here (idempotent —
+            // duration) flip it. The last two stamp the run CANCELLED here (idempotent —
             // onCancelled only acts on a still-RUNNING row) so the run is terminal
             // even if the endpoint's write lagged. Do NOT rethrow — a clean
             // cancellation, not a failure for JClawFailureHandler to classify.

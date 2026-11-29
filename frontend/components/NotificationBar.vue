@@ -6,8 +6,8 @@ import type { ApiErrorDetails } from '~/types/api'
  * Global notification toast overlay (JCLAW reminders feature).
  *
  * Polls /api/notifications?status=unread every NOTIFICATION_POLL_MS and
- * stacks any returned rows as floating toasts in the bottom-right of the
- * viewport. Clicking a toast acknowledges it (POST /api/notifications/{id}/ack)
+ * stacks any returned rows as floating toasts in the top-right of the
+ * viewport. Mark as seen acknowledges it (POST /api/notifications/{id}/ack)
  * and animates it out; the trash icon hard-deletes it server-side.
  *
  * Mounted once at layout level (layouts/default.vue) so reminders surface

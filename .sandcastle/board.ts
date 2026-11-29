@@ -34,7 +34,7 @@ export type Document = {
   blockers: BoardBlocker[];
 };
 
-// Why a candidate waits on its blockers, or undefined once every one is Done.
+// Why a candidate waits on its blockers, or undefined once every one is done.
 export const blockedReason = (blockedBy: { key: string; status: string; done: boolean }[]): string | undefined => {
   const open = blockedBy.filter((b) => !b.done);
   return open.length > 0 ? `blocked by ${open.map((b) => `${b.key} (${b.status})`).join(", ")}` : undefined;

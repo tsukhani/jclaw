@@ -1435,7 +1435,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     ])
   })
 
-  // A page's own address change can reach the route after the page has moved on. A route.afterEach hook runs after the
+  // A page's own address change can reach the route after the page has moved on. router.afterEach runs after the
   // route changes and before the page's watchers do, the gap a loaded run leaves (JF-474).
   it('a conversation opened as New Chat\'s address change lands stays open, with its stream and its address', async () => {
     serveConversation(5, [row(1, 'user', 'kept open')])

@@ -781,7 +781,7 @@ if (providers.gradleProperty("jclaw.stripDebugInfo").orNull == "true") {
 }
 
 // ── Release bundle: no Playwright driver-bundle, no test libraries ─────────────
-// driver-bundle is Node.js for all five Playwright platforms (~194 MB, near half the bundle).
+// driver-bundle is Node.js for all five Playwright platforms (~218 MB, near half the bundle).
 // A bundle install, and the Docker image built from the bundle, downloads its one platform's
 // official Node on first browser use (services.browser.PlaywrightNode), so the zip needs none.
 // ArchUnit, jetCheck and MockWebServer are `implementation` only so the fork's test runner sees

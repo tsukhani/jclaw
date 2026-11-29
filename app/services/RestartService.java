@@ -138,7 +138,7 @@ public final class RestartService {
     /**
      * True when this tree carries sources, so a prod restart pays the
      * precompile + SPA-build passes. Mirrors {@code do_start_prod}'s own
-     * {@code [[ ! -d app ]]} branch — a dist install has neither and boots
+     * {@code [[ -d app ]]} branch — a dist install has neither and boots
      * straight from {@code precompiled/}.
      */
     static boolean isDeveloperClone() {

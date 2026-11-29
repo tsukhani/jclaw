@@ -2102,7 +2102,7 @@ describe('Settings page — Image captioning single-select (JCLAW-214)', () => {
     const optionValues = pickerOptionValues(await openPicker(component, 'Vision model (Ollama)'))
     expect(optionValues).toContain('moondream:latest') // vision model listed
     expect(optionValues).not.toContain('deepseek-r1:8b') // non-vision filtered out
-    expect(optionValues).toContain('') // "(default: llava)" escape hatch
+    expect(optionValues).toContain('') // "(select a model)" escape hatch
     await pickValue(component, 'Vision model (Ollama)', 'moondream:latest')
     await flushPromises()
     expect(captured.find(b => b.key === 'caption.model')?.value).toBe('moondream:latest')

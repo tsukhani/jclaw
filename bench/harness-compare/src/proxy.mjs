@@ -1,6 +1,6 @@
 // Timing proxy. Each harness reaches Ollama Cloud, for the model and for web search, through its own local port.
 // For every request it logs one JSON line of timings, sizes and token counts. It never logs a header, a query
-// string or any message text: from a request body it keeps only the model, the thinking settings and the offered
+// string or any message text: from a request body it keeps only model, settings, roles, counts and the offered
 // tool names, and from a response only counts and the names of the tools the model called. So neither the key
 // nor a prompt nor an answer reaches the log. A status port reports in-flight requests per harness, so the driver
 // can wait out a harness's background calls before the next turn.

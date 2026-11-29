@@ -239,11 +239,6 @@ const renderedHtml = computed(() => {
   })
 })
 
-/**
- * Intercept clicks on internal-app links so they navigate via the Nuxt
- * router rather than a full page reload. External links and in-page
- * fragment links fall through untouched.
- */
 const article = ref<HTMLElement | null>(null)
 
 /** A table wider than the column scrolls inside its wrapper (WCAG 1.4.10). */
@@ -258,6 +253,11 @@ onMounted(() => {
 onBeforeUnmount(() => globalThis.removeEventListener('resize', markScrollingTables))
 watch(renderedHtml, () => nextTick(markScrollingTables))
 
+/**
+ * Intercept clicks on internal-app links so they navigate via the Nuxt
+ * router rather than a full page reload. External links and in-page
+ * fragment links fall through untouched.
+ */
 function onClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
   if (!target) return

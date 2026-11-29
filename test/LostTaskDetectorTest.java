@@ -96,8 +96,8 @@ class LostTaskDetectorTest extends UnitTest {
     void leavesScheduledTasksRowIntact() throws Exception {
         // Design A: LOST is visibility-only. Insert a scheduled_tasks
         // row with stale heartbeat; run detect(); assert the row is
-        // still present (db-scheduler still owns recovery via its own
-        // dead-execution mechanism).
+        // still present (TaskDeadExecutionHandler owns what
+        // happens to a dead row).
         var task = persistTask("design-a", Task.Status.RUNNING);
         insertScheduledTaskRow(task.id, Instant.now().minusSeconds(90));
 
@@ -106,7 +106,7 @@ class LostTaskDetectorTest extends UnitTest {
         assertEquals(1, flipped);
         assertTrue(scheduledTaskRowExists(task.id),
                 "detector must NOT remove the scheduled_tasks row — "
-                        + "db-scheduler owns the re-fire");
+                        + "TaskDeadExecutionHandler owns it");
     }
 
     // === detect(): production JDBC path ===

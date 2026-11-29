@@ -620,9 +620,7 @@ function providerLabel(name: string): string {
 }
 
 const groupedProviders = computed(() => {
-  // Build provider -> entries directly from the config store. The page keeps its
-  // own providerEntries computed for the Unmanaged-config diagnostic, so this panel
-  // derives the same grouping locally rather than reaching across (JCLAW-680 Stage 3).
+  // Build provider -> entries directly from the config store.
   const providers = new Map<string, ConfigEntry[]>()
   for (const e of configData.value?.entries ?? []) {
     if (!e.key.startsWith('provider.')) continue

@@ -21,8 +21,8 @@ import java.util.concurrent.TimeUnit;
  * <p>db-scheduler's dead-execution detection cannot see a hung-but-heartbeating
  * fire — the heartbeat on {@code scheduled_tasks.last_heartbeat} is refreshed by
  * db-scheduler's housekeeper, not by the fire itself — so a fire wedged in an
- * agent loop would run forever, holding a virtual thread and re-firing on every
- * revive after a restart. When a limit passes, the watchdog flips the fire's
+ * agent loop would run forever, holding a virtual thread.
+ * When a limit passes, the watchdog flips the fire's
  * {@link TaskRunRegistry} cancel flag; {@link agents.AgentRunner}'s tool-loop checkpoints observe
  * the flag and bail with {@link agents.RunCancelledException} at the next safe boundary, and
  * {@link SubagentRegistry#stopWhenTaskRunCancelled} stops the subagents the fire is waiting on.

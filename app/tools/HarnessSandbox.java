@@ -641,7 +641,7 @@ public final class HarnessSandbox {
     /**
      * The Main Agent's Seatbelt profile, public so a test can pin its text. Rules take effect as
      * {@link #macosProfile(File, List, String, List, boolean, List)} says: the program files lose their writes, the
-     * workspaces get them back, the secret folders lose everything after that, and a readable folder inside one gets
+     * workspaces get them back, the secret folders lose everything after that, and a readable path inside one gets
      * its reads back.
      *
      * <p>macOS runs no setuid program inside a sandbox (measured: {@code ps}, {@code top}, {@code sudo},
@@ -670,7 +670,7 @@ public final class HarnessSandbox {
     /**
      * The Main Agent's bwrap argv, public so a test can pin its order. bwrap applies mounts in argument order: the
      * whole filesystem as it is, the program files read-only over it, the workspaces writable inside them, a tmpfs
-     * over each secret folder, and a readable folder bound back read-only over its tmpfs. A root bwrap runs in a user
+     * over each secret folder, and a readable path bound back read-only over its tmpfs. A root bwrap runs in a user
      * namespace of its own, so its commands have no real root.
      */
     public static List<String> mainFenceLinuxArgv(List<String> argv, MainFence fence, boolean asRoot) {

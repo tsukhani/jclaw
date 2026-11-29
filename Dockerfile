@@ -255,7 +255,7 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries && \
         libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
 
-# Combined into one ENV block — four values, one layer.
+# Combined into one ENV block — five values, one layer.
 # LANG: without a UTF-8 locale the JVM encodes process arguments and file
 # names as ASCII (sun.jnu.encoding), so `exec` would turn "café" into "caf?".
 # JCLAW_CONTAINER makes the in-app upgrade refuse: here the image is the

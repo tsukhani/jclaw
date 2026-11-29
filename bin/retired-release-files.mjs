@@ -17,7 +17,7 @@ export const TABLE = join("conf", "retired-release-files.tsv");
 // reads instead, so this table never grows past it.
 export const LAST_UNLISTED = "v1.0.23";
 
-// jclaw.sh's UPGRADE_NO_MERGE plus the bundle's own lib/, modules/ and framework/: an upgrade replaces these
+// jclaw.sh's UPGRADE_NO_MERGE, lib/, modules/ and framework/ among them: an upgrade replaces these
 // wholesale and never carries a file out of them, so none of them can be left behind.
 const NEVER_CARRIED = ["precompiled", "lib", "framework", "modules", ".classpath", "public/spa", "server.pid"];
 

@@ -24,8 +24,7 @@ const mainAgent = computed(() => agentsList.value?.find(a => a.name === 'main') 
 const IMAGE_ONLY_PROVIDERS = new Set(['bfl', 'replicate'])
 
 // Distinct LLM-provider names configured in the Config DB (provider.<name>.*),
-// minus the image-only providers. Built directly from the config store — same
-// list the picker consumed before providerEntries moved to the Unmanaged panel.
+// minus the image-only providers. Built directly from the config store.
 const availableProviderNames = computed(() => {
   const names = new Set<string>()
   for (const e of configData.value?.entries ?? []) {
