@@ -429,12 +429,12 @@ async function deleteApp(app: AppEntry) {
             <div class="text-sm font-medium text-fg-strong break-words">
               {{ app.name }}
             </div>
-            <div class="text-[11px] text-fg-muted break-words">
+            <div class="text-xs text-fg-muted break-words">
               v{{ app.version }}<span v-if="app.creator"> · {{ app.creator }}</span>
             </div>
             <div
               v-if="app.price"
-              class="text-[11px] text-emerald-700 dark:text-emerald-400"
+              class="text-xs text-emerald-700 dark:text-emerald-400"
             >
               {{ app.price }}
             </div>

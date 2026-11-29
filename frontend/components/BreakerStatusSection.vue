@@ -55,7 +55,7 @@ const groups = computed(() => {
       <h2 class="text-sm font-medium text-fg-primary shrink-0">
         Circuit Breakers
       </h2>
-      <span class="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300">
+      <span class="px-1.5 py-0.5 text-xs font-medium uppercase tracking-wider bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300">
         {{ notServing.length }} not serving
       </span>
       <span class="ml-auto text-xs text-fg-muted">
@@ -68,7 +68,7 @@ const groups = computed(() => {
       :key="g.subsystem"
       :data-testid="`breaker-group-${g.subsystem}`"
     >
-      <h3 class="px-4 py-1.5 text-[10px] font-medium uppercase tracking-wider text-fg-muted bg-muted/30 border-b border-border">
+      <h3 class="px-4 py-1.5 text-xs font-medium uppercase tracking-wider text-fg-muted bg-muted/30 border-b border-border">
         {{ g.title }}
       </h3>
       <div class="divide-y divide-border border-b border-border last:border-b-0">

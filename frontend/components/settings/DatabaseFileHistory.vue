@@ -34,7 +34,7 @@ function choose(next: Form) {
 const MiB = 1024 * 1024
 const SLOTS = 30 // DatabaseGrowth.TREND_DAYS
 const H = 188
-const ML = 52
+const ML = 58
 const MT = 10
 const MB_BAND = 26
 const PLOT_H = H - MT - MB_BAND
@@ -276,7 +276,7 @@ const summary = computed(() => {
             :x="ML - 8"
             :y="t.y + 4"
             text-anchor="end"
-            font-size="11"
+            font-size="12"
             fill="var(--color-fg-muted)"
           >{{ t.label }}</text>
         </g>
@@ -286,7 +286,7 @@ const summary = computed(() => {
           :x="t.x"
           :y="H - 8"
           :text-anchor="t.anchor"
-          font-size="11"
+          font-size="12"
           fill="var(--color-fg-muted)"
         >{{ t.label }}</text>
         <text
@@ -390,7 +390,7 @@ const summary = computed(() => {
 
         <g
           v-if="endLabels"
-          font-size="11"
+          font-size="12"
           fill="var(--color-fg-primary)"
         >
           <text

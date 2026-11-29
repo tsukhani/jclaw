@@ -144,7 +144,7 @@ const pills = computed<PillDef[]>(() => {
 const sizeCls = computed(() =>
   props.size === 'md'
     ? 'text-xs px-2.5 py-1.5 gap-1.5'
-    : 'text-[10px] px-1.5 py-0.5 gap-1',
+    : 'text-xs px-1.5 py-0.5 gap-1',
 )
 const iconCls = computed(() => (props.size === 'md' ? 'w-3.5 h-3.5' : 'w-3 h-3'))
 

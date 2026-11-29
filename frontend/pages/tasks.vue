@@ -1009,7 +1009,7 @@ function zoneForTaskRender(task: Task): string | undefined {
       class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-8 gap-2 mb-4"
     >
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Runs today
         </div>
         <div class="text-lg font-semibold text-fg-strong">
@@ -1017,7 +1017,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Success rate
         </div>
         <div class="text-lg font-semibold text-fg-strong">
@@ -1025,7 +1025,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Avg duration
         </div>
         <div class="text-lg font-semibold text-fg-strong">
@@ -1033,7 +1033,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Running
         </div>
         <div
@@ -1044,7 +1044,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Paused
         </div>
         <div
@@ -1055,7 +1055,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Active
         </div>
         <div
@@ -1066,7 +1066,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Pending
         </div>
         <div
@@ -1077,7 +1077,7 @@ function zoneForTaskRender(task: Task): string | undefined {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Failed
         </div>
         <div
@@ -1115,7 +1115,7 @@ function zoneForTaskRender(task: Task): string | undefined {
       v-if="transcriptActive"
       class="bg-surface-elevated border border-border mb-4"
     >
-      <div class="px-4 py-2 text-[10px] uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
+      <div class="px-4 py-2 text-xs uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
         Transcript results for "{{ transcriptQuery }}"
       </div>
       <p
@@ -1151,14 +1151,14 @@ function zoneForTaskRender(task: Task): string | undefined {
           >
             <div class="flex flex-wrap items-center gap-2 mb-0.5">
               <span class="text-xs text-fg-primary font-medium">{{ hit.taskName ?? '—' }}</span>
-              <span class="text-[10px] font-mono uppercase text-fg-muted">{{ hit.role }}</span>
+              <span class="text-xs font-mono uppercase text-fg-muted">{{ hit.role }}</span>
               <span
                 v-if="hit.agentName"
-                class="text-[10px] text-fg-muted"
+                class="text-xs text-fg-muted"
               >· {{ hit.agentName }}</span>
               <span
                 v-if="hit.createdAt"
-                class="text-[10px] text-fg-muted ml-auto"
+                class="text-xs text-fg-muted ml-auto"
               >{{ new Date(hit.createdAt).toLocaleString() }}</span>
             </div>
             <p class="text-xs text-fg-muted break-words">
@@ -1471,7 +1471,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                      value before PATCH; the backend re-validates and 400s. -->
                     <section>
                       <div class="flex items-center justify-between mb-1.5">
-                        <div class="text-[10px] uppercase tracking-wider font-medium text-fg-muted">
+                        <div class="text-xs uppercase tracking-wider font-medium text-fg-muted">
                           Name
                         </div>
                         <button
@@ -1555,7 +1555,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                      default with an inline editor (slice E) behind Edit. -->
                     <section>
                       <div class="flex items-center justify-between mb-1.5">
-                        <div class="text-[10px] uppercase tracking-wider font-medium text-fg-muted">
+                        <div class="text-xs uppercase tracking-wider font-medium text-fg-muted">
                           Instructions
                         </div>
                         <button
@@ -1610,7 +1610,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                           :key="i"
                           class="flex items-start gap-1.5"
                         >
-                          <span class="text-[10px] text-fg-muted font-mono mt-1.5 w-4 text-right shrink-0">{{ i + 1 }}</span>
+                          <span class="text-xs text-fg-muted font-mono mt-1.5 w-4 text-right shrink-0">{{ i + 1 }}</span>
                           <textarea
                             v-model="editSteps[i]"
                             rows="2"
@@ -1704,7 +1704,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                      the backend re-validates on PATCH and 400s with a message. -->
                     <section>
                       <div class="flex items-center justify-between mb-1.5">
-                        <div class="text-[10px] uppercase tracking-wider font-medium text-fg-muted">
+                        <div class="text-xs uppercase tracking-wider font-medium text-fg-muted">
                           Channel
                         </div>
                         <button
@@ -1733,7 +1733,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                        bot can't reach (private/uninvited). Lazily fetched on expand. -->
                       <p
                         v-if="editingDeliveryId !== task.id && deliveryAdvisories[task.id]"
-                        class="mt-1 flex items-start gap-1 text-[11px] text-amber-700 dark:text-amber-400"
+                        class="mt-1 flex items-start gap-1 text-xs text-amber-700 dark:text-amber-400"
                       >
                         <span aria-hidden="true">⚠</span>
                         <span>{{ deliveryAdvisories[task.id] }}</span>
@@ -1833,7 +1833,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                      types are duration-based and ignore the field entirely. -->
                     <section v-if="task.type === 'CRON' || task.type === 'SCHEDULED'">
                       <div class="flex items-center justify-between mb-1.5">
-                        <div class="text-[10px] uppercase tracking-wider font-medium text-fg-muted">
+                        <div class="text-xs uppercase tracking-wider font-medium text-fg-muted">
                           Timezone
                         </div>
                         <button
@@ -1910,7 +1910,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                   </div>
                   <!-- Run history: lazy-loaded TaskRuns, most-recent first. -->
                   <section>
-                    <div class="text-[10px] uppercase tracking-wider font-medium text-fg-muted mb-1.5">
+                    <div class="text-xs uppercase tracking-wider font-medium text-fg-muted mb-1.5">
                       Run history
                     </div>
                     <p
@@ -2059,11 +2059,11 @@ function zoneForTaskRender(task: Task): string | undefined {
           :class="msg.role === 'user' ? 'ml-8' : msg.role === 'tool' ? 'ml-4' : ''"
         >
           <div class="flex items-center gap-2 mb-0.5">
-            <span class="text-[10px] font-mono uppercase text-fg-muted">{{ msg.role }}</span>
-            <span class="text-[10px] text-fg-muted">turn {{ msg.turnIndex }}</span>
+            <span class="text-xs font-mono uppercase text-fg-muted">{{ msg.role }}</span>
+            <span class="text-xs text-fg-muted">turn {{ msg.turnIndex }}</span>
             <span
               v-if="msg.truncated"
-              class="text-[10px] text-amber-700 dark:text-amber-400"
+              class="text-xs text-amber-700 dark:text-amber-400"
             >truncated</span>
           </div>
           <p
@@ -2080,11 +2080,11 @@ function zoneForTaskRender(task: Task): string | undefined {
           </div>
           <pre
             v-if="msg.toolCalls"
-            class="bg-muted border border-border px-2 py-1 text-[11px] text-fg-muted overflow-x-auto mt-1 whitespace-pre-wrap break-words"
+            class="bg-muted border border-border px-2 py-1 text-xs text-fg-muted overflow-x-auto mt-1 whitespace-pre-wrap break-words"
           >{{ msg.toolCalls }}</pre>
           <pre
             v-if="msg.toolResults"
-            class="bg-muted border border-border px-2 py-1 text-[11px] text-fg-muted overflow-x-auto mt-1 whitespace-pre-wrap break-words"
+            class="bg-muted border border-border px-2 py-1 text-xs text-fg-muted overflow-x-auto mt-1 whitespace-pre-wrap break-words"
           >{{ msg.toolResults }}</pre>
         </div>
       </div>

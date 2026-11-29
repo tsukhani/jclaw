@@ -518,7 +518,7 @@ const plot = computed(() => {
 
     <dl
       v-if="plot"
-      class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] font-mono mt-2"
+      class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs font-mono mt-2"
       data-testid="latency-stats-footer"
     >
       <div class="flex items-baseline gap-1.5">

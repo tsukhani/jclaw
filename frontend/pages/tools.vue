@@ -293,7 +293,7 @@ function toggleAllExpanded() {
               @click="toggleExpand(card.key)"
             >
               <div class="flex items-center gap-2">
-                <span class="text-[11px] font-medium text-fg-muted group-hover:text-fg-primary transition-colors">
+                <span class="text-xs font-medium text-fg-muted group-hover:text-fg-primary transition-colors">
                   Functions
                 </span>
                 <span class="text-xs text-fg-primary bg-muted px-1.5 py-px rounded tabular-nums">

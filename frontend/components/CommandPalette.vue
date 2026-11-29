@@ -120,7 +120,7 @@ function toggleTheme() {
     :open="open"
     :show-close-button="false"
     class="top-[15vh] translate-y-0 shadow-2xl sm:max-w-[640px]
-           **:data-[slot=command-group-heading]:text-[11px]
+           **:data-[slot=command-group-heading]:text-xs
            **:data-[slot=command-group-heading]:font-semibold
            **:data-[slot=command-group-heading]:tracking-wider
            **:data-[slot=command-group-heading]:uppercase"

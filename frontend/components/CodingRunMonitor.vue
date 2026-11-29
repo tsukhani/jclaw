@@ -299,7 +299,7 @@ function attachmentIcon(kind: MessageAttachment['kind']): typeof DocumentIcon {
         >
           <div class="flex items-center gap-1.5">
             <span
-              class="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded font-medium"
+              class="text-xs uppercase tracking-wide px-1.5 py-0.5 rounded font-medium"
               :class="kindMeta(step.kind).badge"
             >{{ kindMeta(step.kind).label }}</span>
             <span

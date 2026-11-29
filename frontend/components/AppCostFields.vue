@@ -158,7 +158,7 @@ watch(priceLabel, v => emit('update:priceLabel', v), { immediate: true })
 
     <p
       v-if="priceLabel"
-      class="text-[11px] text-fg-muted"
+      class="text-xs text-fg-muted"
     >
       Shown on the card as <span class="font-mono text-fg-primary">{{ priceLabel }}</span>.
     </p>

@@ -666,7 +666,7 @@ const groupedProviders = computed(() => {
         Off by default — the toggle names the GitHub network call so the operator
         opts in deliberately.
       -->
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2 first:pt-0">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2 first:pt-0">
       Pricing
     </h3>
     <div class="bg-surface-elevated border border-border">
@@ -712,13 +712,13 @@ const groupedProviders = computed(() => {
           </button>
           <span
             v-if="priceRefreshStatus"
-            class="text-[11px] text-fg-muted"
+            class="text-xs text-fg-muted"
           >{{ priceRefreshStatus }}</span>
         </div>
       </div>
     </div>
 
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Primary Provider
     </h3>
     <div class="bg-surface-elevated border border-border">
@@ -740,7 +740,7 @@ const groupedProviders = computed(() => {
         v-if="group.items.length > 0"
         class="pt-2 first:pt-0"
       >
-        <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide">
+        <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide">
           {{ group.label }}
         </h3>
         <p class="text-xs text-fg-muted mt-1">

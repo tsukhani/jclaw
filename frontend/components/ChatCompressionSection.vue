@@ -329,7 +329,7 @@ function fmt(n: number) {
         <!-- KPI tiles: every scalar metric in one scannable row. -->
         <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
           <div class="bg-surface border border-border p-3">
-            <div class="text-[11px] uppercase tracking-wide text-fg-muted">
+            <div class="text-xs uppercase tracking-wide text-fg-muted">
               Tokens saved
             </div>
             <div class="mt-1 text-2xl font-semibold leading-none tabular-nums text-emerald-700 dark:text-emerald-400">
@@ -340,7 +340,7 @@ function fmt(n: number) {
             </div>
           </div>
           <div class="bg-surface border border-border p-3">
-            <div class="text-[11px] uppercase tracking-wide text-fg-muted">
+            <div class="text-xs uppercase tracking-wide text-fg-muted">
               Reduction
             </div>
             <div class="mt-1 text-2xl font-semibold leading-none tabular-nums text-fg-strong">
@@ -351,7 +351,7 @@ function fmt(n: number) {
             </div>
           </div>
           <div class="bg-surface border border-border p-3">
-            <div class="text-[11px] uppercase tracking-wide text-fg-muted">
+            <div class="text-xs uppercase tracking-wide text-fg-muted">
               CCR hit rate
             </div>
             <div class="mt-1 text-2xl font-semibold leading-none tabular-nums text-fg-strong">
@@ -362,7 +362,7 @@ function fmt(n: number) {
             </div>
           </div>
           <div class="bg-surface border border-border p-3">
-            <div class="text-[11px] uppercase tracking-wide text-fg-muted">
+            <div class="text-xs uppercase tracking-wide text-fg-muted">
               Inflation guards
             </div>
             <div class="mt-1 text-2xl font-semibold leading-none tabular-nums text-fg-strong">
@@ -373,7 +373,7 @@ function fmt(n: number) {
             </div>
           </div>
           <div class="bg-surface border border-border p-3">
-            <div class="text-[11px] uppercase tracking-wide text-fg-muted">
+            <div class="text-xs uppercase tracking-wide text-fg-muted">
               First-call cache
             </div>
             <div
@@ -393,7 +393,7 @@ function fmt(n: number) {
 
         <!-- Saved by content type -->
         <div v-if="agg.byType.length">
-          <div class="text-[11px] uppercase tracking-wide text-fg-muted mb-2">
+          <div class="text-xs uppercase tracking-wide text-fg-muted mb-2">
             Saved by content type
           </div>
           <div
@@ -459,7 +459,7 @@ function fmt(n: number) {
 
         <!-- Algorithm usage -->
         <div v-if="agg.byAlgo.length">
-          <div class="text-[11px] uppercase tracking-wide text-fg-muted mb-2">
+          <div class="text-xs uppercase tracking-wide text-fg-muted mb-2">
             Algorithm usage
           </div>
           <div
@@ -525,7 +525,7 @@ function fmt(n: number) {
           v-if="agg.byTool.length"
           data-testid="fetch-backs-by-tool"
         >
-          <div class="text-[11px] uppercase tracking-wide text-fg-muted mb-2">
+          <div class="text-xs uppercase tracking-wide text-fg-muted mb-2">
             Fetch-back rate by tool
           </div>
           <div

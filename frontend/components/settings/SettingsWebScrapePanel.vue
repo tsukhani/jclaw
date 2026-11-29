@@ -224,7 +224,7 @@ async function save(key: string, value: string) {
       v-for="group in GROUPS"
       :key="group.label"
     >
-      <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+      <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
         {{ group.label }}
       </h3>
       <div class="bg-surface-elevated border border-border">

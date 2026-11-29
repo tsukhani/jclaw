@@ -347,7 +347,7 @@ onBeforeUnmount(() => {
          packed so every card matches height in the grid. -->
     <div class="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
       <div class="bg-surface-elevated border border-border p-4">
-        <div class="text-[10px] font-medium uppercase tracking-wider text-fg-muted mb-3">
+        <div class="text-xs font-medium uppercase tracking-wider text-fg-muted mb-3">
           Agents
         </div>
         <div class="grid grid-cols-2 gap-3">
@@ -383,7 +383,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border p-4">
-        <div class="text-[10px] font-medium uppercase tracking-wider text-fg-muted mb-3">
+        <div class="text-xs font-medium uppercase tracking-wider text-fg-muted mb-3">
           Conversations
         </div>
         <div class="text-2xl font-semibold text-fg-strong leading-none">
@@ -394,7 +394,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border p-4">
-        <div class="text-[10px] font-medium uppercase tracking-wider text-fg-muted mb-3">
+        <div class="text-xs font-medium uppercase tracking-wider text-fg-muted mb-3">
           Channels
         </div>
         <div class="text-2xl font-semibold text-fg-strong leading-none">
@@ -405,7 +405,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border p-4">
-        <div class="text-[10px] font-medium uppercase tracking-wider text-fg-muted mb-3">
+        <div class="text-xs font-medium uppercase tracking-wider text-fg-muted mb-3">
           Tasks
         </div>
         <div class="grid grid-cols-3 gap-3">
@@ -436,7 +436,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border p-4">
-        <div class="text-[10px] font-medium uppercase tracking-wider text-fg-muted mb-3">
+        <div class="text-xs font-medium uppercase tracking-wider text-fg-muted mb-3">
           Reminders
         </div>
         <div class="grid grid-cols-2 gap-3">
@@ -904,7 +904,7 @@ onBeforeUnmount(() => {
             <!-- Column headers — same flex template as data rows so the columns
                stay aligned to the same shrink-0 widths. Hidden under lg, where
                the row wraps and the columns no longer line up. -->
-            <div class="px-4 py-2 hidden lg:flex items-center gap-3 text-[10px] uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
+            <div class="px-4 py-2 hidden lg:flex items-center gap-3 text-xs uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
               <span class="shrink-0 w-10">Level</span>
               <span class="shrink-0 w-28 lg:w-44">Category</span>
               <span class="shrink-0 w-16">Agent</span>
@@ -951,7 +951,7 @@ onBeforeUnmount(() => {
           <div v-if="recentVideoJobs?.length">
             <!-- Column headers — same flex widths as the rows below. Hidden under
                sm, where the row wraps and the columns no longer line up. -->
-            <div class="px-4 py-2 hidden sm:flex items-center gap-3 text-[10px] uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
+            <div class="px-4 py-2 hidden sm:flex items-center gap-3 text-xs uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
               <span class="shrink-0 w-20">State</span>
               <span class="flex-1 min-w-0">Prompt</span>
               <span class="shrink-0 w-48 text-right">Submitted</span>
@@ -964,7 +964,7 @@ onBeforeUnmount(() => {
                 class="px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3"
               >
                 <span
-                  class="shrink-0 w-20 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-center"
+                  class="shrink-0 w-20 px-1.5 py-0.5 text-xs uppercase tracking-wide text-center"
                   :class="{
                     'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300': job.state === 'SUCCEEDED',
                     'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300': job.state === 'FAILED',

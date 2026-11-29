@@ -56,7 +56,7 @@ async function restore() {
   <div class="min-w-0">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       <span
-        class="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider shrink-0"
+        class="px-1.5 py-0.5 text-xs font-medium uppercase tracking-wider shrink-0"
         :class="stateClass(breaker.state)"
         data-testid="breaker-state"
       >{{ breaker.state.replace('_', ' ') }}</span>

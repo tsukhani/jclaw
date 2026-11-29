@@ -304,7 +304,7 @@ async function saveSelection() {
           </label>
           <p
             v-if="discovering"
-            class="mt-1 text-[11px] text-fg-muted"
+            class="mt-1 text-xs text-fg-muted"
             data-testid="memory-embedding-discovering"
           >
             Loading models from {{ selectedProvider }}…

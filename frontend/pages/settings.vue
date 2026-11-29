@@ -100,7 +100,7 @@ watch(() => route.query.section, (s) => {
             :key="group.label"
             :class="gi > 0 ? 'border-t border-border' : ''"
           >
-            <div class="px-3 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fg-muted">
+            <div class="px-3 pt-2.5 pb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">
               {{ group.label }}
             </div>
             <ul class="pb-1.5">

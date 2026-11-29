@@ -440,7 +440,7 @@ onUnmounted(() => stopTtsPolling())
         </div>
         <p
           v-if="!ttsStateLoading && supportsCloning && refError"
-          class="px-4 pb-2.5 -mt-1 text-[11px] text-red-600 dark:text-red-400"
+          class="px-4 pb-2.5 -mt-1 text-xs text-red-600 dark:text-red-400"
         >
           {{ refError }}
         </p>

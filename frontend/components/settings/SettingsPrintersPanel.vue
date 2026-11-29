@@ -316,7 +316,7 @@ async function persist(body: Record<string, unknown>) {
             <span class="text-sm text-fg-strong">{{ p.name }}</span>
             <span
               v-if="p.isDefault"
-              class="ml-2 px-1.5 py-0.5 text-[10px] uppercase tracking-wide
+              class="ml-2 px-1.5 py-0.5 text-xs uppercase tracking-wide
                      bg-secondary text-secondary-foreground rounded"
             >Default</span>
             <div class="text-xs text-fg-muted mt-0.5">
@@ -348,7 +348,7 @@ async function persist(body: Record<string, unknown>) {
             for="printer-manual-host"
             class="block"
           >
-            <span class="block text-[11px] text-fg-muted mb-1">Host or IP</span>
+            <span class="block text-xs text-fg-muted mb-1">Host or IP</span>
             <input
               id="printer-manual-host"
               v-model="manualHost"
@@ -361,7 +361,7 @@ async function persist(body: Record<string, unknown>) {
             for="printer-manual-port"
             class="block"
           >
-            <span class="block text-[11px] text-fg-muted mb-1">Port</span>
+            <span class="block text-xs text-fg-muted mb-1">Port</span>
             <input
               id="printer-manual-port"
               v-model="manualPort"
@@ -374,7 +374,7 @@ async function persist(body: Record<string, unknown>) {
             for="printer-manual-protocol"
             class="block"
           >
-            <span class="block text-[11px] text-fg-muted mb-1">Protocol</span>
+            <span class="block text-xs text-fg-muted mb-1">Protocol</span>
             <select
               id="printer-manual-protocol"
               v-model="manualProtocol"
@@ -423,7 +423,7 @@ async function persist(body: Record<string, unknown>) {
           :for="`printer-opt-${opt.name}`"
           class="block"
         >
-          <span class="block text-[11px] text-fg-muted mb-1">{{ opt.label }}</span>
+          <span class="block text-xs text-fg-muted mb-1">{{ opt.label }}</span>
           <!-- Ranges are number inputs: copies-supported is 1-99, and a
                ninety-nine item dropdown is not a control. -->
           <input

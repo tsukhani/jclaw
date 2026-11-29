@@ -84,7 +84,7 @@ const archiveLabel = computed(() => {
     <div class="bg-surface-elevated border border-border">
       <dl class="grid grid-cols-2 sm:grid-cols-3 gap-4 p-4">
         <div>
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Current log
           </dt>
           <dd
@@ -95,7 +95,7 @@ const archiveLabel = computed(() => {
           </dd>
         </div>
         <div>
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Archives
           </dt>
           <dd
@@ -106,7 +106,7 @@ const archiveLabel = computed(() => {
           </dd>
         </div>
         <div>
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Total on disk
           </dt>
           <dd

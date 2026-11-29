@@ -124,7 +124,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
                 :for="requireInputId"
                 class="block mt-3"
               >
-                <span class="block text-[11px] text-fg-muted mb-1">
+                <span class="block text-xs text-fg-muted mb-1">
                   Type <code class="font-mono text-fg-strong">{{ state.requireText }}</code> to confirm
                 </span>
                 <input

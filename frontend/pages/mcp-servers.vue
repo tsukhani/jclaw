@@ -725,7 +725,7 @@ function removeHeaderRow(i: number) {
                 {{ server.name }}
                 <span
                   v-if="server.duplicateOf"
-                  class="ml-2 text-[10px] text-amber-700 dark:text-amber-400 border border-amber-400/40 px-1 whitespace-nowrap"
+                  class="ml-2 text-xs text-amber-700 dark:text-amber-400 border border-amber-400/40 px-1 whitespace-nowrap"
                   :title="`Same transport and configuration as ${server.duplicateOf}. It runs a second process and lists every action twice.`"
                   data-testid="mcp-duplicate-of"
                 >duplicate of {{ server.duplicateOf }}</span>
@@ -919,10 +919,10 @@ function removeHeaderRow(i: number) {
                   class="border-y border-border"
                 >
                   <div class="flex items-center justify-between px-4 py-2 bg-muted/40 border-b border-border">
-                    <span class="text-[11px] uppercase tracking-wider font-medium text-fg-muted">
+                    <span class="text-xs uppercase tracking-wider font-medium text-fg-muted">
                       Tools
                     </span>
-                    <span class="text-[11px] font-mono tabular-nums text-fg-muted">
+                    <span class="text-xs font-mono tabular-nums text-fg-muted">
                       {{ expandedTools.length }}
                     </span>
                   </div>
@@ -932,7 +932,7 @@ function removeHeaderRow(i: number) {
                       :key="tool.name"
                       class="grid grid-cols-[2.5rem_1fr] items-baseline gap-x-3 px-4 py-2.5 hover:bg-muted/40 transition-colors"
                     >
-                      <span class="text-[10px] font-mono tabular-nums text-fg-muted select-none">
+                      <span class="text-xs font-mono tabular-nums text-fg-muted select-none">
                         {{ String(idx + 1).padStart(3, '0') }}
                       </span>
                       <div class="flex flex-col gap-0.5 min-w-0">

@@ -84,7 +84,7 @@ async function toggleOcrBackend(backend: { name: string, configKey: string, avai
           >not detected</span>
           <span
             v-if="backend.available && backend.version"
-            class="text-[10px] text-fg-muted font-mono ml-1"
+            class="text-xs text-fg-muted font-mono ml-1"
           >{{ backend.version }}</span>
         </div>
         <button
@@ -117,7 +117,7 @@ async function toggleOcrBackend(backend: { name: string, configKey: string, avai
         >{{ backend.installHint }}</span>
       </div>
     </div>
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Tesseract Tuning
     </h3>
     <div class="bg-surface-elevated border border-border divide-y divide-border">

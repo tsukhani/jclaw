@@ -483,7 +483,7 @@ const columns: DataTableColumn<Conversation>[] = [
       if (parentId != null) {
         children.push(
           h('span', {
-            class: 'inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide rounded bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300',
+            class: 'inline-flex items-center px-1.5 py-0.5 text-xs font-mono uppercase tracking-wide rounded bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300',
             title: `Subagent run spawned from conversation #${parentId}`,
           }, 'subagent'),
         )

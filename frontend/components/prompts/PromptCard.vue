@@ -35,7 +35,7 @@ async function copy() {
       <h3 class="text-sm font-medium text-fg-strong truncate">
         {{ prompt.title }}
       </h3>
-      <span class="shrink-0 inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-fg-muted whitespace-nowrap">
+      <span class="shrink-0 inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded-full bg-muted text-fg-muted whitespace-nowrap">
         <component
           :is="promptCategoryIcon(prompt.category)"
           class="w-3 h-3"
@@ -54,7 +54,7 @@ async function copy() {
       <span
         v-for="t in tagList"
         :key="t"
-        class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-fg-muted"
+        class="text-xs px-1.5 py-0.5 rounded bg-muted text-fg-muted"
       >#{{ t }}</span>
     </div>
     <div class="flex items-center gap-1 mt-auto pt-1">

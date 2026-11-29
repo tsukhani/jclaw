@@ -59,7 +59,7 @@ function subagentAnnounceTruncated(m: Message): boolean {
             Subagent: {{ subagentAnnounceLabel(msg) || 'run' }}
           </span>
           <span
-            class="px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide rounded shrink-0"
+            class="px-1.5 py-0.5 text-xs font-mono uppercase tracking-wide rounded shrink-0"
             :class="{
               'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300': subagentAnnounceStatus(msg) === 'COMPLETED',
               'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300': subagentAnnounceStatus(msg) === 'FAILED' || subagentAnnounceStatus(msg) === 'TIMEOUT',

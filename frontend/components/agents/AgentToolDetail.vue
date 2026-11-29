@@ -39,10 +39,10 @@ defineProps<{
       </p>
       <!-- Hairline dividers and zero-padded indices keep a 119-action server (google-workspace) scannable. -->
       <div class="flex items-center justify-between px-4 py-2 bg-muted/40 border-b border-border">
-        <span class="text-[11px] uppercase tracking-wider font-medium text-fg-muted">
+        <span class="text-xs uppercase tracking-wider font-medium text-fg-muted">
           {{ heading }}
         </span>
-        <span class="text-[11px] font-mono tabular-nums text-fg-muted">
+        <span class="text-xs font-mono tabular-nums text-fg-muted">
           {{ detail.actions.length }}
         </span>
       </div>

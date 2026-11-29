@@ -197,7 +197,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
         Subagent: {{ runLabel }}
       </span>
       <span
-        class="px-1.5 py-0.5 text-[10px] font-mono uppercase tracking-wide rounded"
+        class="px-1.5 py-0.5 text-xs font-mono uppercase tracking-wide rounded"
         :class="{
           'bg-muted text-fg-muted': runStatus === 'Running',
           'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300': runStatus === 'Completed',
@@ -552,12 +552,12 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           >· {{ route.thinkingMode }} effort</span>
           <span
             v-if="route.failover"
-            class="px-1.5 py-0.5 text-[10px] uppercase tracking-wide rounded text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20"
+            class="px-1.5 py-0.5 text-xs uppercase tracking-wide rounded text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20"
             aria-hidden="true"
           >failover</span>
           <span
             v-if="route.downshifted"
-            class="px-1.5 py-0.5 text-[10px] uppercase tracking-wide rounded text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20"
+            class="px-1.5 py-0.5 text-xs uppercase tracking-wide rounded text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20"
             aria-hidden="true"
           >budget</span>
         </div>
@@ -653,7 +653,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
             v-if="readAloudErrorKey === String(msg.id ?? msg._key) && readAloudErrorMessage"
             role="status"
             aria-live="polite"
-            class="text-[11px] text-red-600 dark:text-red-400"
+            class="text-xs text-red-600 dark:text-red-400"
           >{{ readAloudErrorMessage }}</span>
           <button
             type="button"
@@ -765,7 +765,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   class="border-t border-neutral-200 dark:border-neutral-700/50"
                 />
                 <div>
-                  <p class="mb-1 text-[11px] leading-4 font-medium uppercase tracking-wider text-fg-muted">
+                  <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
                     Tokens
                   </p>
                   <dl class="grid gap-0.5">
@@ -816,7 +816,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   </p>
                 </div>
                 <div v-if="msg.usage.lastPrompt != null">
-                  <p class="mb-1 text-[11px] leading-4 font-medium uppercase tracking-wider text-fg-muted">
+                  <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
                     Memory
                   </p>
                   <dl class="grid gap-0.5">
@@ -834,7 +834,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   </p>
                 </div>
                 <div>
-                  <p class="mb-1 text-[11px] leading-4 font-medium uppercase tracking-wider text-fg-muted">
+                  <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
                     {{ formatUsageCost(msg.usage) ? 'Speed and cost' : 'Speed' }}
                   </p>
                   <dl class="grid gap-0.5">
@@ -891,7 +891,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                     class="border-t border-neutral-200 dark:border-neutral-700/50"
                   />
                   <div>
-                    <p class="mb-1 text-[11px] leading-4 font-medium uppercase tracking-wider text-fg-muted">
+                    <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
                       Reported by {{ msg.usage.modelProvider ?? 'the provider' }}
                     </p>
                     <dl class="grid gap-0.5">

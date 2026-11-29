@@ -390,7 +390,7 @@ function fmtRunTime(run: RecentRunView): string {
 
     <!-- Month: 6×7 day grid of projected fires (compact per-day fire list). -->
     <template v-if="calGranularity === 'month'">
-      <div class="grid grid-cols-7 text-[10px] uppercase tracking-wider text-fg-muted border-b border-border">
+      <div class="grid grid-cols-7 text-xs uppercase tracking-wider text-fg-muted border-b border-border">
         <div
           v-for="dn in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']"
           :key="dn"
@@ -428,7 +428,7 @@ function fmtRunTime(run: RecentRunView): string {
             <li
               v-for="(fire, i) in cell.fires.slice(0, 4)"
               :key="i"
-              class="relative text-[10px] truncate"
+              class="relative text-xs truncate"
               :class="[
                 fire.isPast || fire.taskPaused ? 'text-fg-muted' : (statusColors[fire.taskStatus] || 'text-fg-muted'),
                 fire.taskPaused ? 'line-through' : '',
@@ -474,7 +474,7 @@ function fmtRunTime(run: RecentRunView): string {
           :key="col.date.toISOString()"
           class="flex-1 px-1 py-1.5 text-center border-l border-border"
         >
-          <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+          <div class="text-xs uppercase tracking-wider text-fg-muted">
             {{ col.date.toLocaleDateString(undefined, { weekday: 'short' }) }}
           </div>
           <div
@@ -490,7 +490,7 @@ function fmtRunTime(run: RecentRunView): string {
           <div
             v-for="h in hours"
             :key="h"
-            class="h-12 text-[10px] text-fg-muted text-right pr-1 -translate-y-1.5"
+            class="h-12 text-xs text-fg-muted text-right pr-1 -translate-y-1.5"
           >
             {{ formatHour(h) }}
           </div>
@@ -518,7 +518,7 @@ function fmtRunTime(run: RecentRunView): string {
             v-for="(blk, bi) in col.runs"
             :key="`r${bi}`"
             type="button"
-            class="absolute rounded-sm border px-1 text-[10px] text-white text-left leading-tight overflow-hidden hover:brightness-125 transition z-10"
+            class="absolute rounded-sm border px-1 text-xs text-white text-left leading-tight overflow-hidden hover:brightness-125 transition z-10"
             :class="statusBg[blk.run.status ?? ''] ?? 'bg-neutral-700 border-neutral-600 dark:bg-neutral-600/60 dark:border-neutral-500'"
             :style="{ top: `${blk.topPct}%`, height: `${blk.heightPct}%`, ...laneStyle(blk) }"
             :title="`${blk.run.taskName ?? 'run'} · ${blk.run.status} · ${fmtRunTime(blk.run)}`"
@@ -537,7 +537,7 @@ function fmtRunTime(run: RecentRunView): string {
             <span class="w-1.5 h-1.5 rounded-full border border-emerald-400 bg-surface-elevated shrink-0" />
             <span class="flex-1 border-t border-dashed border-emerald-400/50" />
             <span
-              class="text-[10px] font-mono truncate max-w-[70%]"
+              class="text-xs font-mono truncate max-w-[70%]"
               :class="[(fm.fire.taskPaused || fm.fire.isPast) ? 'text-fg-muted' : 'text-emerald-700 dark:text-emerald-300', fm.fire.taskPaused ? 'line-through' : '']"
               :title="`${fm.fire.taskName} · ${fm.fire.fireAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}${fm.fire.taskPaused ? ' · paused' : ''}`"
             >{{ fm.fire.taskName }}</span>

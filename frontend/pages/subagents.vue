@@ -792,7 +792,7 @@ function closePeek() {
             <td class="px-4 py-2.5">
               <span
                 :class="SUBAGENT_STATUS_BADGE[run.status]"
-                class="inline-flex items-center gap-1 -ml-1.5 text-[10px] font-mono uppercase tracking-wide px-1.5 py-0.5 border"
+                class="inline-flex items-center gap-1 -ml-1.5 text-xs font-mono uppercase tracking-wide px-1.5 py-0.5 border"
               >
                 <span
                   v-if="run.status === 'RUNNING'"

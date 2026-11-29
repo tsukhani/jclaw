@@ -592,7 +592,7 @@ onUnmounted(() => stopImagegenLocalPolling())
           </div>
           <!-- READY — host summary + (when it can't run) why Self-Hosted is disabled. -->
           <template v-else-if="imageCapState === 'READY' && imageCapability?.capability">
-            <div class="px-4 py-1.5 text-[11px] text-fg-muted">
+            <div class="px-4 py-1.5 text-xs text-fg-muted">
               {{ imageCapability.capability.gpu }} ·
               {{ imageCapability.capability.freeVramGb }} GB free / {{ imageCapability.capability.totalVramGb }} GB total
             </div>

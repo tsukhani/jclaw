@@ -157,7 +157,7 @@ figure.visual-view figcaption, .visual-note, .visual-error { font-size: 0.875em;
 /* A figure is never drawn below its designed size, so in a narrow reply the drawing scrolls instead of shrinking its labels. */
 .visual-scroll { overflow-x: auto; }
 .visual-scroll:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.visual-figure text { fill: currentcolor; font-size: 11px; }
+.visual-figure text { fill: currentcolor; font-size: 12px; }
 .visual-grid { stroke: currentcolor; stroke-opacity: 0.08; }
 .visual-axis { stroke: currentcolor; stroke-opacity: 0.45; }
 .visual-tick { fill-opacity: 0.8; }
@@ -176,7 +176,7 @@ figure.visual-view figcaption, .visual-note, .visual-error { font-size: 0.875em;
 .visual-edge path { stroke: currentcolor; stroke-opacity: 0.6; stroke-width: 1.25; }
 .visual-edge.visual-back path { stroke-dasharray: 5 3; }
 .visual-arrow { fill: currentcolor; fill-opacity: 0.6; }
-.visual-figure .visual-edge-label { font-size: 10px; fill-opacity: 0.8; }
+.visual-figure .visual-edge-label { font-size: 12px; fill-opacity: 0.8; }
 .visual-detail, .visual-step-body { font-size: 0.875em; margin: 0.35em 0; }
 .visual-steps, .visual-params { margin-top: 0.5rem; font-size: 0.8125rem; }
 .visual-step-controls { display: flex; gap: 0.5rem; }

@@ -1440,7 +1440,7 @@ function totalSkillCount(agentId: number) {
                 aria-hidden="true"
               >
                 <span class="h-px flex-1 bg-input" />
-                <span class="text-[10px] font-mono uppercase tracking-[0.15em] text-fg-muted">CUSTOM SKILLS</span>
+                <span class="text-xs font-mono uppercase tracking-[0.15em] text-fg-muted">CUSTOM SKILLS</span>
                 <span class="h-px flex-1 bg-input" />
               </div>
             </template>
@@ -1650,7 +1650,7 @@ function totalSkillCount(agentId: number) {
                 aria-hidden="true"
               >
                 <span class="h-px flex-1 bg-input" />
-                <span class="text-[10px] font-mono uppercase tracking-[0.15em] text-fg-muted">CUSTOM AGENTS</span>
+                <span class="text-xs font-mono uppercase tracking-[0.15em] text-fg-muted">CUSTOM AGENTS</span>
                 <span class="h-px flex-1 bg-input" />
               </div>
             </template>
@@ -1862,7 +1862,7 @@ function totalSkillCount(agentId: number) {
           <!-- File sidebar -->
           <div class="w-52 max-sm:w-full shrink-0 bg-surface-elevated border border-border overflow-y-auto">
             <div class="px-3 py-2 border-b border-border">
-              <span class="text-[10px] font-medium text-fg-muted uppercase tracking-wider">Files</span>
+              <span class="text-xs font-medium text-fg-muted uppercase tracking-wider">Files</span>
             </div>
             <SkillFileTree
               :nodes="fileTree"

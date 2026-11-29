@@ -1292,7 +1292,7 @@ function exportConversation() {
                   <span
                     v-for="(name, idx) in queued.attachmentNames"
                     :key="`${name}-${idx}`"
-                    class="inline-flex items-center gap-1.5 px-2 py-1 bg-muted border border-input rounded text-[11px] text-fg-primary"
+                    class="inline-flex items-center gap-1.5 px-2 py-1 bg-muted border border-input rounded text-xs text-fg-primary"
                   >
                     <PaperClipIcon
                       class="w-3 h-3 text-fg-muted shrink-0"
@@ -1502,7 +1502,7 @@ function exportConversation() {
               <span
                 v-for="(f, idx) in attachedFiles"
                 :key="`${f.name}-${idx}`"
-                class="inline-flex items-center gap-1.5 px-2 py-1 bg-muted border border-input rounded text-[11px] text-fg-primary"
+                class="inline-flex items-center gap-1.5 px-2 py-1 bg-muted border border-input rounded text-xs text-fg-primary"
               >
                 <img
                   v-if="attachmentPreviews.get(f)"

@@ -138,14 +138,14 @@ const model = computed(() => {
 
 <template>
   <section data-testid="task-permissions">
-    <div class="text-[10px] uppercase tracking-wider font-medium text-fg-muted mb-1.5">
+    <div class="text-xs uppercase tracking-wider font-medium text-fg-muted mb-1.5">
       Permissions
     </div>
 
     <div class="flex flex-wrap items-center gap-1.5 mb-2">
-      <span class="text-[11px] text-fg-muted">Origin</span>
+      <span class="text-xs text-fg-muted">Origin</span>
       <span
-        class="text-[11px] px-1.5 py-0.5 border font-mono"
+        class="text-xs px-1.5 py-0.5 border font-mono"
         :class="origin.tone"
         :title="origin.title"
         data-testid="task-origin-pill"
@@ -163,26 +163,26 @@ const model = computed(() => {
     </div>
 
     <div class="flex flex-wrap items-center gap-1.5 mb-2">
-      <span class="text-[11px] text-fg-muted">Model</span>
+      <span class="text-xs text-fg-muted">Model</span>
       <span
         v-if="model"
-        class="text-[11px] px-1.5 py-0.5 border border-border text-fg-strong font-mono"
+        class="text-xs px-1.5 py-0.5 border border-border text-fg-strong font-mono"
         title="Pinned — this task always fires on this model, whatever its agent is set to."
         data-testid="task-model-pill"
       >{{ model }}</span>
       <span
         v-else
-        class="text-[11px] px-1.5 py-0.5 border border-border text-fg-muted"
+        class="text-xs px-1.5 py-0.5 border border-border text-fg-muted"
         title="Not pinned — this task fires on its agent's current model, and follows any change to it."
         data-testid="task-model-unpinned"
       >follows the agent</span>
     </div>
 
     <div class="flex flex-wrap items-center gap-1.5">
-      <span class="text-[11px] text-fg-muted">Tools</span>
+      <span class="text-xs text-fg-muted">Tools</span>
       <span
         v-if="!tools"
-        class="text-[11px] px-1.5 py-0.5 border border-border text-fg-muted"
+        class="text-xs px-1.5 py-0.5 border border-border text-fg-muted"
         title="No allow-list — this task may use every tool its agent has."
         data-testid="task-tools-unrestricted"
       >all the agent&rsquo;s tools</span>
@@ -190,7 +190,7 @@ const model = computed(() => {
         v-for="tool in tools"
         v-else
         :key="tool"
-        class="text-[11px] px-1.5 py-0.5 border font-mono"
+        class="text-xs px-1.5 py-0.5 border font-mono"
         :class="unoffered(tool) ? 'border-amber-500/40 text-amber-700 dark:text-amber-400' : 'border-border text-fg-strong'"
         :title="pillTitle(tool)"
         :data-unoffered="unoffered(tool) || undefined"

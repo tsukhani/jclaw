@@ -224,7 +224,7 @@ const gcContext = computed(() => {
            sparklines are grouped onto their own rows for the same reason. -->
       <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-5 p-4">
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Heap
           </dt>
           <dd
@@ -233,7 +233,7 @@ const gcContext = computed(() => {
           >
             {{ heapLabel }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             {{ heapContext }}
           </dd>
           <dd class="mt-auto pt-2">
@@ -246,7 +246,7 @@ const gcContext = computed(() => {
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Non-heap
           </dt>
           <dd
@@ -255,13 +255,13 @@ const gcContext = computed(() => {
           >
             {{ stats ? bytes(stats.nonHeapUsed) : '—' }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             metaspace, code cache, buffers
           </dd>
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Process memory
           </dt>
           <dd
@@ -270,7 +270,7 @@ const gcContext = computed(() => {
           >
             {{ stats ? bytes(stats.rssBytes) : '—' }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             <template v-if="stats?.rssBytes && stats.machineMemoryBytes">
               of {{ bytes(stats.machineMemoryBytes) }} on this machine
             </template>
@@ -285,7 +285,7 @@ const gcContext = computed(() => {
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             CPU
           </dt>
           <dd
@@ -294,7 +294,7 @@ const gcContext = computed(() => {
           >
             {{ cpuLabel }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             of {{ stats?.availableProcessors ?? '—' }} cores
           </dd>
           <dd class="mt-auto pt-2">
@@ -307,7 +307,7 @@ const gcContext = computed(() => {
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Garbage collection
           </dt>
           <dd
@@ -316,7 +316,7 @@ const gcContext = computed(() => {
           >
             {{ gcLabel }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             {{ gcContext }}
           </dd>
           <dd class="mt-auto pt-2">
@@ -329,7 +329,7 @@ const gcContext = computed(() => {
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             LLM calls in flight
           </dt>
           <dd
@@ -338,7 +338,7 @@ const gcContext = computed(() => {
           >
             {{ llmLabel }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             {{ llmContext }}
           </dd>
           <dd class="mt-auto pt-2">
@@ -351,19 +351,19 @@ const gcContext = computed(() => {
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Uptime
           </dt>
           <dd class="mt-1 text-sm font-mono text-fg-primary">
             {{ stats ? duration(stats.uptimeMs) : '—' }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             since this JVM started
           </dd>
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             Platform threads
           </dt>
           <dd
@@ -372,13 +372,13 @@ const gcContext = computed(() => {
           >
             {{ stats ? stats.platformThreads : '—' }}
           </dd>
-          <dd class="text-[11px] text-fg-muted">
+          <dd class="text-xs text-fg-muted">
             peak {{ stats?.peakPlatformThreads ?? '—' }}
           </dd>
         </div>
 
         <div class="flex flex-col">
-          <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+          <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
             JVM
           </dt>
           <dd
@@ -388,7 +388,7 @@ const gcContext = computed(() => {
             {{ stats?.javaVersion ?? '—' }}
           </dd>
           <dd
-            class="text-[11px] text-fg-muted"
+            class="text-xs text-fg-muted"
             data-testid="jvm-vendor"
           >
             {{ jvmContext }}

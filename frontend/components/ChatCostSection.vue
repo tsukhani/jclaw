@@ -1217,7 +1217,7 @@ defineExpose({ refresh })
                   :class="providerSwatchColor(p.name)"
                 />
                 <div class="px-3 py-2 flex-1">
-                  <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                  <div class="text-xs text-fg-muted uppercase tracking-wide">
                     {{ p.displayName }}
                   </div>
                   <div class="mt-0.5 font-mono text-sm text-fg-primary">
@@ -1232,14 +1232,14 @@ defineExpose({ refresh })
                        undefined) — the card falls back to the bare fee. -->
                   <div
                     v-if="p.effectivePerMillion !== null"
-                    class="mt-1 font-mono text-[11px] text-fg-muted"
+                    class="mt-1 font-mono text-xs text-fg-muted"
                     :title="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
                   >
                     ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
                   </div>
                   <div
                     v-if="p.breakEvenTokensPerMonth !== null"
-                    class="text-[10px] text-fg-muted"
+                    class="text-xs text-fg-muted"
                     :title="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
                   >
                     break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
@@ -1548,7 +1548,7 @@ defineExpose({ refresh })
                 :class="providerSwatchColor(p.name)"
               />
               <div class="px-3 py-2 flex-1">
-                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
                   {{ p.displayName }}
                 </div>
                 <div class="mt-0.5 font-mono text-sm text-fg-primary">
@@ -1556,7 +1556,7 @@ defineExpose({ refresh })
                 </div>
                 <div
                   v-if="p.avgPerMillion !== null"
-                  class="mt-1 font-mono text-[11px] text-fg-muted"
+                  class="mt-1 font-mono text-xs text-fg-muted"
                   :title="`Average rate — ${p.displayName}'s total per-token spend ÷ its prompt + completion + reasoning tokens this window.`"
                 >
                   ≈ {{ formatRatePerMillion(p.avgPerMillion) }}/1M

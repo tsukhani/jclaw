@@ -786,7 +786,7 @@ watch(() => props.agentId, () => {
           >with everything in it</span>
           <span
             v-if="!item.shown"
-            class="shrink-0 rounded px-1 bg-muted text-[10px] uppercase tracking-wide text-fg-muted"
+            class="shrink-0 rounded px-1 bg-muted text-xs uppercase tracking-wide text-fg-muted"
             title="Filtered out, or inside a collapsed folder"
           >hidden</span>
           <button
@@ -914,9 +914,10 @@ watch(() => props.agentId, () => {
           :style="{ paddingLeft: `${12 + row.depth * 16}px` }"
           :data-testid="`ws-row-${row.entry.path}`"
         >
+          <!-- Below sm the "protected" badge wraps under a name that needs the room, rather than squeezing it to a letter. -->
           <span
             role="cell"
-            class="flex items-center gap-2 min-w-0 max-sm:min-w-36 flex-1"
+            class="flex max-sm:flex-wrap items-center gap-2 min-w-0 max-sm:min-w-36 flex-1"
           >
             <template v-if="selecting">
               <input
@@ -939,7 +940,7 @@ watch(() => props.agentId, () => {
             <button
               v-if="row.entry.kind === 'dir'"
               type="button"
-              class="flex items-center gap-1.5 min-w-0 flex-1 text-left text-fg-primary bg-transparent border-0"
+              class="flex items-center gap-1.5 min-w-0 flex-1 max-sm:basis-auto text-left text-fg-primary bg-transparent border-0"
               :aria-expanded="isShownOpen(row.entry.path)"
               @click="toggle(row.entry.path)"
             >
@@ -961,7 +962,7 @@ watch(() => props.agentId, () => {
             </button>
             <span
               v-else
-              class="flex items-center gap-1.5 min-w-0 flex-1 text-fg-primary"
+              class="flex items-center gap-1.5 min-w-0 flex-1 max-sm:basis-auto text-fg-primary"
             >
               <span
                 class="w-3 shrink-0"
@@ -982,7 +983,7 @@ watch(() => props.agentId, () => {
 
             <span
               v-if="row.entry.protected"
-              class="shrink-0 rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide bg-muted text-fg-muted"
+              class="shrink-0 rounded px-1.5 py-0.5 text-xs uppercase tracking-wide bg-muted text-fg-muted"
               title="A Standing Orders file: listed, never deleted"
               :data-testid="`ws-protected-${row.entry.path}`"
             >protected</span>

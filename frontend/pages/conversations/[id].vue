@@ -251,7 +251,7 @@ function exportConversation() {
         <!-- Identity zone -->
         <dl class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 p-4">
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Channel
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary truncate">
@@ -259,7 +259,7 @@ function exportConversation() {
             </dd>
           </div>
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Agent
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary truncate">
@@ -267,7 +267,7 @@ function exportConversation() {
             </dd>
           </div>
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Peer
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary truncate">
@@ -275,7 +275,7 @@ function exportConversation() {
             </dd>
           </div>
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Messages
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
@@ -283,7 +283,7 @@ function exportConversation() {
             </dd>
           </div>
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Created
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
@@ -291,7 +291,7 @@ function exportConversation() {
             </dd>
           </div>
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Updated
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
@@ -306,7 +306,7 @@ function exportConversation() {
           class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 p-4 border-t border-border bg-muted/40"
         >
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Input tokens
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
@@ -317,7 +317,7 @@ function exportConversation() {
             v-if="conversationStats.cachedTokens > 0"
             :title="`${conversationStats.cachedTokens.toLocaleString()} of ${conversationStats.inputTokens.toLocaleString()} input tokens served from prompt cache`"
           >
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Cached
             </dt>
             <dd class="mt-1 text-sm font-mono text-amber-700 dark:text-amber-400 tabular-nums">
@@ -325,7 +325,7 @@ function exportConversation() {
             </dd>
           </div>
           <div>
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Output tokens
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
@@ -333,7 +333,7 @@ function exportConversation() {
             </dd>
           </div>
           <div v-if="conversationStats.avgTokPerSec">
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Avg speed
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
@@ -341,7 +341,7 @@ function exportConversation() {
             </dd>
           </div>
           <div v-if="conversationStats.totalCost !== null">
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Cost
             </dt>
             <dd class="mt-1 text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
@@ -352,7 +352,7 @@ function exportConversation() {
             v-if="conversationStats.savings !== null"
             :title="`Estimated savings vs. paying full input rate for every token (${conversationStats.savingsPct.toFixed(0)}% off)`"
           >
-            <dt class="text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Saved
             </dt>
             <dd class="mt-1 text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">

@@ -504,7 +504,7 @@ onUnmounted(() => stopVideoCapPolling())
 
           <!-- READY — host summary + one radio per engine, tiered for this machine. -->
           <template v-else-if="videoCapState === 'READY' && videoCapability?.capability">
-            <div class="px-4 py-1.5 text-[11px] text-fg-muted border-b border-border">
+            <div class="px-4 py-1.5 text-xs text-fg-muted border-b border-border">
               {{ videoCapability.capability.gpu }} ·
               {{ videoCapability.capability.freeVramGb }} GB free / {{ videoCapability.capability.totalVramGb }} GB total
             </div>

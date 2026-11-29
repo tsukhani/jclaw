@@ -2711,7 +2711,7 @@ const agentKinds = [
           <div class="overflow-x-auto">
             <table class="w-full text-xs">
               <thead>
-                <tr class="text-fg-muted text-[10px] uppercase tracking-wide">
+                <tr class="text-fg-muted text-xs uppercase tracking-wide">
                   <th class="text-left font-medium py-1 pr-4">
                     Command
                   </th>
@@ -2825,9 +2825,9 @@ const agentKinds = [
               -->
               <div
                 v-if="skill.commands?.length"
-                class="mt-1.5 text-[11px] text-fg-muted flex flex-wrap items-center gap-1"
+                class="mt-1.5 text-xs text-fg-muted flex flex-wrap items-center gap-1"
               >
-                <span class="text-fg-muted uppercase tracking-wide text-[10px]">Provides:</span>
+                <span class="text-fg-muted uppercase tracking-wide text-xs">Provides:</span>
                 <span
                   v-for="cmd in skill.commands"
                   :key="cmd"
@@ -2926,7 +2926,7 @@ const agentKinds = [
             <!-- Category header row -->
             <div class="px-4 py-1.5 border-b border-border bg-surface-elevated">
               <span
-                class="text-[10px] font-semibold uppercase tracking-widest"
+                class="text-xs font-semibold uppercase tracking-widest"
                 :class="{
                   'text-fg-muted': catGroup.category === 'System',
                   'text-amber-700 dark:text-amber-400': catGroup.category === 'Files',
@@ -3650,7 +3650,7 @@ const agentKinds = [
                   aria-label="Prompt text"
                 >
                   <pre
-                    class="p-3 text-[11px] leading-relaxed font-mono text-fg-primary whitespace-pre-wrap break-words"
+                    class="p-3 text-xs leading-relaxed font-mono text-fg-primary whitespace-pre-wrap break-words"
                     data-testid="full-prompt-text"
                   >{{ promptText }}</pre>
                 </div>
@@ -3681,7 +3681,7 @@ const agentKinds = [
             <!-- Totals strip -->
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div class="bg-muted border border-border px-3 py-2">
-                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
                   Total chars
                 </div>
                 <div class="text-sm font-mono text-fg-strong">
@@ -3692,7 +3692,7 @@ const agentKinds = [
                 </div>
               </div>
               <div class="bg-muted border border-border px-3 py-2">
-                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
                   ≈ tokens
                 </div>
                 <div class="text-sm font-mono text-amber-700 dark:text-amber-300">
@@ -3706,7 +3706,7 @@ const agentKinds = [
                 class="bg-muted border border-border px-3 py-2"
                 title="Bytes above the core-memory boundary — the fully static segment. It carries its own cache breakpoint, so editing a core memory does not re-prefill it."
               >
-                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
                   Static prefix
                 </div>
                 <div class="text-sm font-mono text-emerald-700 dark:text-emerald-400">
@@ -3721,7 +3721,7 @@ const agentKinds = [
                 class="bg-muted border border-border px-3 py-2"
                 title="Core memories — cached on its own breakpoint, so a memory write re-prefills only this block rather than the static prefix above it"
               >
-                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
                   Core memories
                 </div>
                 <div class="text-sm font-mono text-amber-700 dark:text-amber-400">
@@ -3735,7 +3735,7 @@ const agentKinds = [
                 class="bg-muted border border-border px-3 py-2"
                 title="Bytes after the cache boundary, which carry no cache breakpoint of their own. In a conversation the compaction summary and a subagent's parent context go here; this preview has neither."
               >
-                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                <div class="text-xs text-fg-muted uppercase tracking-wide">
                   After boundary
                 </div>
                 <div class="text-sm font-mono text-rose-700 dark:text-rose-400">
@@ -3761,7 +3761,7 @@ const agentKinds = [
             (no :total), so the arcs close exactly.
           -->
             <div v-if="promptBreakdownView === 'chart'">
-              <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
+              <h4 class="text-xs text-fg-muted uppercase tracking-wide mb-1.5">
                 Prompt sections + tool schemas
               </h4>
               <PromptSizeDonut
@@ -3772,7 +3772,7 @@ const agentKinds = [
 
             <!-- Sections table -->
             <div v-else>
-              <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
+              <h4 class="text-xs text-fg-muted uppercase tracking-wide mb-1.5">
                 Prompt sections
               </h4>
               <div class="overflow-x-auto">
@@ -3881,31 +3881,31 @@ const agentKinds = [
                         v-for="sk in (s.name === 'Skills' && skillsExpanded ? promptBreakdownData.skills : [])"
                         :key="'skill-' + sk.name"
                       >
-                        <td class="py-0.5 pr-2 pl-6 text-fg-muted text-[11px]">
+                        <td class="py-0.5 pr-2 pl-6 text-fg-muted text-xs">
                           <span class="text-fg-muted mr-1">└</span>{{ sk.name }}
                         </td>
-                        <td class="py-0.5 px-2 text-right text-fg-muted text-[11px]">
+                        <td class="py-0.5 px-2 text-right text-fg-muted text-xs">
                           {{ formatChars(sk.chars) }}
                         </td>
-                        <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-[11px]">
+                        <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-xs">
                           {{ formatTokens(sk.tokens) }}
                         </td>
-                        <td class="py-0.5 pl-2 text-right text-[11px]" />
+                        <td class="py-0.5 pl-2 text-right text-xs" />
                       </tr>
                       <tr
                         v-if="s.name === 'Skills' && skillsExpanded && promptBreakdownData.skills.length > 0 && skillsMatchingGap.chars > 0"
                         class="border-b border-neutral-900/50"
                       >
-                        <td class="py-0.5 pr-2 pl-6 text-fg-muted text-[11px]">
+                        <td class="py-0.5 pr-2 pl-6 text-fg-muted text-xs">
                           <span class="text-fg-muted mr-1">└</span>matching instructions
                         </td>
-                        <td class="py-0.5 px-2 text-right text-fg-muted text-[11px]">
+                        <td class="py-0.5 px-2 text-right text-fg-muted text-xs">
                           {{ formatChars(skillsMatchingGap.chars) }}
                         </td>
-                        <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-[11px]">
+                        <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-xs">
                           {{ formatTokens(skillsMatchingGap.tokens) }}
                         </td>
-                        <td class="py-0.5 pl-2 text-right text-[11px]" />
+                        <td class="py-0.5 pl-2 text-right text-xs" />
                       </tr>
                     </template>
                     <tr class="border-t border-border">
@@ -3929,7 +3929,7 @@ const agentKinds = [
 
             <!-- Tools table -->
             <div v-if="promptBreakdownView === 'table' && promptBreakdownData.tools.length > 0">
-              <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
+              <h4 class="text-xs text-fg-muted uppercase tracking-wide mb-1.5">
                 Tool schemas ({{ promptBreakdownData.tools.length }})
               </h4>
               <p class="text-xs text-fg-muted mb-1">

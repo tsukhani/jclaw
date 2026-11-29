@@ -25,7 +25,7 @@ function choices(...values: string[]) {
       notifier cooldown override the matching row. Changes apply from the next message.
     </p>
 
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Replies &amp; Delivery
     </h3>
     <div class="bg-surface-elevated border border-border divide-y divide-border">
@@ -76,7 +76,7 @@ function choices(...values: string[]) {
       />
     </div>
 
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Inbound Messages
     </h3>
     <div class="bg-surface-elevated border border-border divide-y divide-border">
@@ -135,7 +135,7 @@ function choices(...values: string[]) {
       />
     </div>
 
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Agent Message Actions
     </h3>
     <div class="bg-surface-elevated border border-border divide-y divide-border">

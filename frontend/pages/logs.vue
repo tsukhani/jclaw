@@ -191,7 +191,7 @@ function formatTimestamp(iso: string): string {
              bearing entries without breaking column alignment. Width
              stays fixed whether or not a given row has details — only
              the chevron's opacity differs. -->
-        <div class="px-4 py-2 flex items-center gap-3 text-[10px] uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
+        <div class="px-4 py-2 flex items-center gap-3 text-xs uppercase tracking-wider font-medium text-fg-muted border-b border-border bg-muted/30">
           <span
             class="shrink-0 w-4"
             aria-hidden="true"

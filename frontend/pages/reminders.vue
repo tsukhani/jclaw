@@ -331,7 +331,7 @@ const statusColors: Record<string, string> = {
       class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4"
     >
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Active
         </div>
         <div
@@ -342,7 +342,7 @@ const statusColors: Record<string, string> = {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Pending
         </div>
         <div
@@ -353,7 +353,7 @@ const statusColors: Record<string, string> = {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Paused
         </div>
         <div
@@ -364,7 +364,7 @@ const statusColors: Record<string, string> = {
         </div>
       </div>
       <div class="bg-surface-elevated border border-border px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wider text-fg-muted">
+        <div class="text-xs uppercase tracking-wider text-fg-muted">
           Failed
         </div>
         <div

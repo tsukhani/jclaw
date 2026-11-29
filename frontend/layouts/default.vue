@@ -439,7 +439,7 @@ const navGroups: NavGroup[] = [
             v-if="sidebarOpen"
             class="leading-tight"
           >
-            <div class="text-[10px] text-fg-muted uppercase tracking-wider font-medium">
+            <div class="text-xs text-fg-muted uppercase tracking-wider font-medium">
               Control
             </div>
             <div
@@ -484,7 +484,7 @@ const navGroups: NavGroup[] = [
         >
           <div
             v-if="sidebarOpen && group.label"
-            class="px-4 pt-3 pb-1 text-[10px] text-fg-muted uppercase tracking-wider font-medium"
+            class="px-4 pt-3 pb-1 text-xs text-fg-muted uppercase tracking-wider font-medium"
           >
             {{ group.label }}
           </div>

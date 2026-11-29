@@ -239,7 +239,7 @@ function keepFocusWhereItIs(event: Event) {
             class="border-t border-neutral-200 dark:border-neutral-700/50"
           />
           <div>
-            <p class="mb-1 text-[11px] leading-4 font-medium uppercase tracking-wider text-fg-muted">
+            <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
               So far in this conversation
             </p>
             <dl class="grid gap-0.5">

@@ -14,7 +14,7 @@ import SettingsConfigField from './SettingsConfigField.vue'
       the next voice session; the run-on limit applies from the next reply.
     </p>
 
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Turn Detection
     </h3>
     <div class="bg-surface-elevated border border-border divide-y divide-border">
@@ -59,7 +59,7 @@ import SettingsConfigField from './SettingsConfigField.vue'
       />
     </div>
 
-    <h3 class="text-[11px] font-semibold text-fg-muted uppercase tracking-wide pt-2">
+    <h3 class="text-xs font-semibold text-fg-muted uppercase tracking-wide pt-2">
       Transcripts &amp; Speech
     </h3>
     <div class="bg-surface-elevated border border-border divide-y divide-border">

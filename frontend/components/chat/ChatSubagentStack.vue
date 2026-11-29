@@ -280,7 +280,7 @@ watch(() => props.runs.map(r => r.status), () => {
                     data-testid="subagent-chip-status"
                     class="ml-auto shrink-0"
                     :class="needsAttention(run.status)
-                      ? ['rounded-full border px-1.5 py-px text-[11px] font-medium', SUBAGENT_STATUS_BADGE[run.status]]
+                      ? ['rounded-full border px-1.5 py-px text-xs font-medium', SUBAGENT_STATUS_BADGE[run.status]]
                       : 'text-fg-muted'"
                     :title="failureReason(run)"
                   >{{ statusWords[run.status] }}</span>

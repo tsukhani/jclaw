@@ -178,7 +178,7 @@ function onCloseAutoFocus(event: Event) {
             v-for="(groupRows, provider) in filtered"
             :key="provider"
           >
-            <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               {{ provider }}
             </div>
             <button
@@ -195,7 +195,7 @@ function onCloseAutoFocus(event: Event) {
               <span
                 v-if="row.toolIncapable"
                 class="shrink-0 rounded border border-orange-400/40 bg-orange-400/5 px-1 py-px
-                       text-[10px] text-orange-700 dark:text-orange-400"
+                       text-xs text-orange-700 dark:text-orange-400"
                 title="This model cannot call tools — an agent's tools and skills are unavailable with it"
               >no tools</span>
               <span class="ml-auto flex items-center gap-1.5 shrink-0 text-muted-foreground truncate max-w-[160px]">

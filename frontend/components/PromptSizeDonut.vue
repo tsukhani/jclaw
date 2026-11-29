@@ -175,7 +175,7 @@ const summary = computed(() =>
       >
         <div
           class="flex items-center gap-2 pb-1 mb-1 border-b border-border
-                 text-[10px] text-fg-muted uppercase tracking-wide"
+                 text-xs text-fg-muted uppercase tracking-wide"
           data-testid="legend-header"
         >
           <span
