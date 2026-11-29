@@ -229,3 +229,31 @@ describe('ConfirmDialog — named, and Tab stays inside it', () => {
     expect(document.activeElement).toBe(last)
   })
 })
+
+describe('ConfirmDialog — Enter acts on the focused button', () => {
+  // What a browser does with Enter on a focused button: it clicks it, unless a keydown handler prevented the default.
+  function pressEnterOn(button: HTMLButtonElement) {
+    button.focus()
+    const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    button.dispatchEvent(ev)
+    if (!ev.defaultPrevented) button.click()
+  }
+
+  it('cancels when Enter is pressed on Cancel', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const { confirm } = useConfirm()
+    const promise = confirm({ title: 'Delete prompt', message: 'This cannot be undone.', confirmText: 'Delete', variant: 'danger' })
+    await flushPromises()
+    pressEnterOn(findButton('Cancel')!)
+    expect(await promise).toBe(false)
+  })
+
+  it('confirms once when Enter is pressed on the confirm button', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const { confirm } = useConfirm()
+    const promise = confirm({ message: 'proceed?', confirmText: 'Yes' })
+    await flushPromises()
+    pressEnterOn(findButton('Yes')!)
+    expect(await promise).toBe(true)
+  })
+})

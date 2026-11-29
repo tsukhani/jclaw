@@ -38,6 +38,8 @@ function onKeydown(e: KeyboardEvent) {
     onCancel()
   }
   else if (e.key === 'Enter') {
+    // A focused button takes Enter as its own click: intercepting it made Enter on Cancel confirm the action.
+    if ((e.target as Element | null)?.closest?.('button')) return
     e.preventDefault()
     onConfirm()
   }
