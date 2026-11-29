@@ -437,6 +437,13 @@ function closePairing() {
 }
 
 onBeforeUnmount(stopPoll)
+
+// Escape closes the pairing panel, as it does the app's other modals.
+function onPairingKeydown(e: KeyboardEvent) {
+  if (pairing.value && e.key === 'Escape') closePairing()
+}
+onMounted(() => document.addEventListener('keydown', onPairingKeydown))
+onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
 </script>
 
 <template>

@@ -261,6 +261,20 @@ describe('whatsapp WhatsApp-Web QR pairing (JCLAW-448)', () => {
     c.unmount()
   })
 
+  it('closes the pairing panel on Escape and gives focus back to Pair', async () => {
+    bindingsResponse = [binding({ transport: 'WHATSAPP_WEB', phoneNumberId: null })]
+    const c = await mountSuspended(WhatsApp, { attachTo: document.body })
+    const pair = c.find<HTMLButtonElement>('[aria-label="Pair binding"]')
+    pair.element.focus()
+    await pair.trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull())
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+    await vi.waitFor(() => expect(document.activeElement).toBe(pair.element))
+    c.unmount()
+  })
+
   it('shows a Connected state and stops once paired=true', async () => {
     bindingsResponse = [binding({ transport: 'WHATSAPP_WEB', phoneNumberId: null })]
     qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: true, qr: null }
