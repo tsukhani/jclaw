@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { LatencyHistogram } from '~/types/api'
 import LatencyOverlayChart from '~/components/LatencyOverlayChart.vue'
@@ -291,6 +291,80 @@ describe('LatencyOverlayChart — chart rendering', () => {
     await hitTargets[0]!.trigger('mouseenter')
     const countText = wrapper.findAll('[data-testid="bar-counts"] text')[0]!.text()
     expect([60, 40]).toContain(Number(countText))
+  })
+})
+
+// ─── Pixel scale ──────────────────────────────────────────────────────────
+
+describe('LatencyOverlayChart — drawn in pixels at its container width', () => {
+  const CHAR_W = 7.3 // a 12px monospace advance, as the component estimates it
+  function atWidth(px: number) {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: (entries: Array<{ contentRect: { width: number } }>) => void) {}
+      observe() { this.cb([{ contentRect: { width: px } }]) }
+      disconnect() {}
+    })
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function mountAt(px: number, key = 'total') {
+    atWidth(px)
+    localStorage.setItem(STORAGE_KEY, key)
+    const wrapper = await mountSuspended(LatencyOverlayChart, { props: { series: buildSeries() } })
+    await new Promise(r => setTimeout(r, 0))
+    return wrapper
+  }
+  // The horizontal extent a text element covers, from its x, anchor and length.
+  function extent(t: { attributes: (n: string) => string | undefined, text: () => string }): [number, number] {
+    const x = Number(t.attributes('x')), w = t.text().length * CHAR_W
+    const a = t.attributes('text-anchor')
+    return a === 'end' ? [x - w, x] : a === 'middle' ? [x - w / 2, x + w / 2] : [x, x + w]
+  }
+
+  for (const px of [212, 680, 1092]) {
+    it(`sizes itself to a ${px}px container and keeps every label 12px and inside it`, async () => {
+      const wrapper = await mountAt(px)
+      const svg = wrapper.find('svg[role="img"]')
+      expect(svg.attributes('width')).toBe(String(px))
+      expect(svg.attributes('viewBox')).toMatch(new RegExp(`^0 0 ${px} \\d+$`))
+      const texts = svg.findAll('text')
+      expect(texts.length).toBeGreaterThan(0)
+      for (const t of texts) {
+        expect(t.attributes('font-size')).toBe('12')
+        const [left, right] = extent(t)
+        expect(left).toBeGreaterThanOrEqual(0)
+        expect(right).toBeLessThanOrEqual(px)
+      }
+    })
+  }
+
+  it('keeps clustered percentile labels from overlapping on a phone-width chart', async () => {
+    const wrapper = await mountAt(212, 'queue_wait')
+    const labels = wrapper.findAll('[data-testid="percentile-markers"] text')
+    const boxes = labels.map(t => ({ y: Number(t.attributes('y')), span: extent(t) }))
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i]!, b = boxes[j]!
+      const sameLine = Math.abs(a.y - b.y) < 12
+      const apart = a.span[1] <= b.span[0] || b.span[1] <= a.span[0]
+      expect(sameLine && !apart).toBe(false)
+    }
+  })
+
+  it('widens its left gutter for five-digit counts, so the y-axis labels stay inside', async () => {
+    atWidth(680)
+    const busy = hist({ count: 98000, buckets: [{ le_ms: 2, count: 1200 }, { le_ms: 4, count: 63297 }, { le_ms: 8, count: 31649 }, { le_ms: 16, count: 1854 }] })
+    const wrapper = await mountSuspended(LatencyOverlayChart, { props: { series: [{ key: 'total', label: 'Total', histogram: busy }] } })
+    await new Promise(r => setTimeout(r, 0))
+    const yLabels = wrapper.findAll('[data-testid="y-axis"] text')
+    expect(yLabels.map(t => t.text())).toContain('63297')
+    for (const t of yLabels) expect(extent(t)[0]).toBeGreaterThanOrEqual(0)
+  })
+
+  it('shows two x-axis labels on a phone-width chart and four on a wide one', async () => {
+    const narrow = await mountAt(212)
+    expect(narrow.findAll('[data-testid="x-ticks"] text').length).toBe(2)
+    const wide = await mountAt(1092)
+    expect(wide.findAll('[data-testid="x-ticks"] text').length).toBe(4)
   })
 })
 

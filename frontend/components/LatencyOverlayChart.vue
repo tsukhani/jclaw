@@ -70,12 +70,33 @@ function select(key: string) {
 }
 
 // ── Geometry ────────────────────────────────────────────────────────────────
-const VIEWBOX_W = 640
-const VIEWBOX_H = 240
-const PAD_L = 32 // room for y-axis count labels (up to 4 digits)
+// Drawn in CSS pixels at the container's width, so labels stay 12px on a phone and on a wide
+// screen alike; the fixed 640-unit viewBox this replaced scaled them from 3px to 17px.
+const FONT = 12
+// A 12px monospace advance: spacing labels by it keeps them apart and inside the chart.
+const CHAR_W = 7.3
+const MIN_PAD_L = 40 // room for four-digit y-axis counts
 const PAD_R = 14
-const PAD_T = 68 // room for up to 4 rows of percentile labels (16px row pitch)
-const PAD_B = 26
+const PAD_B = 28
+const ROW_H = 30 // one marker's name and value, stacked
+const MAX_ROWS = 4
+
+const box = ref<HTMLElement | null>(null)
+const width = ref(640)
+let observer: ResizeObserver | null = null
+onMounted(() => {
+  const el = box.value
+  if (!el) return
+  if (el.clientWidth > 0) width.value = el.clientWidth
+  if (typeof ResizeObserver === 'undefined') return
+  observer = new ResizeObserver(([entry]) => {
+    if (entry && entry.contentRect.width > 0) width.value = Math.round(entry.contentRect.width)
+  })
+  observer.observe(el)
+})
+onBeforeUnmount(() => observer?.disconnect())
+// Height follows width between 240px and 400px, which keeps a wide chart's old proportions.
+const chartH = computed(() => Math.round(Math.min(400, Math.max(240, width.value * 0.375))))
 
 // Which bar (if any) is currently under the user's cursor — drives the
 // hover-revealed count label and a subtle highlight on the bar itself.
@@ -104,6 +125,8 @@ interface YTick {
 }
 interface PercentileMarker {
   x: number
+  /** Where the labels sit: x, moved inward when a label would run past the chart's edge */
+  labelX: number
   label: string
   value: number
   valueLabel: string
@@ -163,52 +186,6 @@ const plot = computed(() => {
   }
   const xSpan = Math.max(maxLog - minLog, 0.001)
 
-  const plotW = VIEWBOX_W - PAD_L - PAD_R
-  const plotH = VIEWBOX_H - PAD_T - PAD_B
-  const baseline = PAD_T + plotH
-
-  const xForLog = (log: number) =>
-    PAD_L + Math.max(0, Math.min(1, (log - minLog) / xSpan)) * plotW
-  const xForMs = (ms: number) => xForLog(Math.log2(ms))
-
-  // Four markers: min, p50, p99, max. Skip zero-valued ones (e.g. p99 on
-  // single-sample fixtures). Stagger label rows when consecutive markers
-  // cluster within ~36 px so names / values never overlap.
-  const percentileBase = ([
-    ['min', min_ms],
-    ['p50', p50_ms],
-    ['p99', p99_ms],
-    ['max', max_ms],
-  ] as const)
-    .filter(([, v]) => v > 0)
-    .map(([label, v]) => ({ label, value: v, valueLabel: formatMs(v), x: xForMs(v) }))
-
-  const LABEL_OVERLAP_THRESHOLD = 40
-  const ROW_OFFSETS = [
-    { nameDY: -12, valueDY: -3 }, // row 0 (closest to plot)
-    { nameDY: -28, valueDY: -19 }, // row 1
-    { nameDY: -44, valueDY: -35 }, // row 2
-    { nameDY: -60, valueDY: -51 }, // row 3 (topmost, just inside viewBox)
-  ]
-  let row = 0
-  const percentiles: PercentileMarker[] = percentileBase.map((m, i) => {
-    if (i === 0) {
-      row = 0
-    }
-    else {
-      const distance = m.x - percentileBase[i - 1]!.x
-      row = distance < LABEL_OVERLAP_THRESHOLD
-        ? Math.min(row + 1, ROW_OFFSETS.length - 1)
-        : 0
-    }
-    const offset = ROW_OFFSETS[row]!
-    return {
-      ...m,
-      nameY: PAD_T + offset.nameDY,
-      valueY: PAD_T + offset.valueDY,
-    }
-  })
-
   // Buckets: drop the 0..1ms bucket, then attach each remaining bucket's
   // lower bound (taken from the previous bucket's le_ms so we don't assume
   // any particular bucket spacing — the backend emits a 2^(1/4) grid, not
@@ -222,10 +199,56 @@ const plot = computed(() => {
   }))
   const relevant = withLow.filter(b => b.le_ms >= min_ms && b.lo_ms <= max_ms)
 
+  const maxCount = relevant.length > 0 ? Math.max(...relevant.map(b => b.count), 0) : 0
+
+  const W = width.value
+  // The left gutter fits the widest y-axis count at 12px.
+  const padL = Math.max(MIN_PAD_L, String(maxCount).length * CHAR_W + 10)
+  const plotW = Math.max(1, W - padL - PAD_R)
+
+  const xForLog = (log: number) =>
+    padL + Math.max(0, Math.min(1, (log - minLog) / xSpan)) * plotW
+  const xForMs = (ms: number) => xForLog(Math.log2(ms))
+
+  // Four markers: min, p50, p99, max. Skip zero-valued ones (e.g. p99 on
+  // single-sample fixtures).
+  const percentileBase = ([
+    ['min', min_ms],
+    ['p50', p50_ms],
+    ['p99', p99_ms],
+    ['max', max_ms],
+  ] as const)
+    .filter(([, v]) => v > 0)
+    .map(([label, v]) => ({ label, value: v, valueLabel: formatMs(v), x: xForMs(v) }))
+
+  // Each marker's labels take the lowest row where they clear every label already placed, judged by
+  // their width at 12px, so clustered markers stack instead of printing over each other.
+  const taken: Array<Array<[number, number]>> = []
+  const placed = percentileBase.map((m) => {
+    const half = Math.max(m.label.length, m.valueLabel.length) * CHAR_W / 2
+    const labelX = Math.min(Math.max(m.x, half), W - half)
+    const lo = labelX - half - 4
+    const hi = labelX + half + 4
+    let row = 0
+    while (row < MAX_ROWS - 1 && (taken[row] ?? []).some(([a, b]) => lo < b && a < hi)) row++
+    ;(taken[row] ??= []).push([lo, hi])
+    return { ...m, labelX, row }
+  })
+  const padT = Math.max(1, taken.length) * ROW_H + 8
+  const plotH = Math.max(1, chartH.value - padT - PAD_B)
+  const baseline = padT + plotH
+  const percentiles: PercentileMarker[] = placed.map(m => ({
+    x: m.x,
+    labelX: m.labelX,
+    label: m.label,
+    value: m.value,
+    valueLabel: m.valueLabel,
+    valueY: padT - 8 - m.row * ROW_H,
+    nameY: padT - 8 - m.row * ROW_H - 14,
+  }))
+
   let bars: Bar[] = []
-  let maxCount = 0
   if (relevant.length > 0) {
-    maxCount = Math.max(...relevant.map(b => b.count), 0)
     const scale = Math.max(maxCount, 1)
     bars = relevant.map((b) => {
       const logUpper = Math.log2(b.le_ms)
@@ -255,19 +278,22 @@ const plot = computed(() => {
       ])
     : ''
 
-  const ticks = [0, 0.333, 0.666, 1].map((f) => {
-    const log = minLog + xSpan * f
-    return { x: xForLog(log), label: formatMs(Math.pow(2, log)) }
+  // As many x-axis labels as sit about 90px apart, the outer two anchored inward so neither runs off the chart.
+  const tickCount = Math.min(4, Math.max(2, Math.floor(plotW / 90) + 1))
+  const ticks = Array.from({ length: tickCount }, (_, i) => {
+    const log = minLog + xSpan * (i / (tickCount - 1))
+    const anchor = i === 0 ? 'start' : i === tickCount - 1 ? 'end' : 'middle'
+    return { x: xForLog(log), label: formatMs(Math.pow(2, log)), anchor }
   })
 
   // Y-axis ticks: 0, midpoint, max. Maps to the bar-height scale — top of the
-  // tallest bar is at y=PAD_T, baseline is y=baseline. Omit the axis entirely
+  // tallest bar is at y=padT, baseline is y=baseline. Omit the axis entirely
   // when there are no bars to describe.
   const yTicks: YTick[] = maxCount > 0
     ? [
         { value: 0, y: baseline },
         { value: Math.round(maxCount / 2), y: baseline - plotH / 2 },
-        { value: maxCount, y: PAD_T },
+        { value: maxCount, y: padT },
       ]
     : []
 
@@ -281,6 +307,8 @@ const plot = computed(() => {
     ticks,
     yTicks,
     baseline,
+    padL,
+    padT,
     plotW,
     plotH,
     // Pre-formatted stats for the footer — same values as the markers, but
@@ -329,192 +357,195 @@ const plot = computed(() => {
       </button>
     </div>
 
-    <!-- Chart -->
-    <div
-      v-if="!plot"
-      class="h-[240px] flex items-center justify-center text-xs text-fg-muted"
-    >
-      Not enough samples yet for this segment
-    </div>
-
-    <!-- ARIA img role on inline SVG is the WAI ARIA recommended way to expose a meaningful chart to screen readers, paired with aria-label; there is no semantic HTML alternative for a custom data plot. -->
-    <svg
-      v-else
-      :viewBox="`0 0 ${VIEWBOX_W} ${VIEWBOX_H}`"
-      class="w-full h-auto block"
-      preserveAspectRatio="none"
-      role="img"
-      :aria-label="`${plot.label} latency distribution`"
-    >
-      <!-- baseline -->
-      <line
-        :x1="PAD_L"
-        :x2="VIEWBOX_W - PAD_R"
-        :y1="plot.baseline"
-        :y2="plot.baseline"
-        stroke="var(--color-border)"
-        stroke-width="0.5"
-      />
-
-      <!-- y-axis: vertical line + count ticks -->
-      <g
-        data-testid="y-axis"
-        aria-hidden="true"
+    <!-- Chart: the box is measured, and the chart drawn at its width -->
+    <div ref="box">
+      <div
+        v-if="!plot"
+        class="h-[240px] flex items-center justify-center text-xs text-fg-muted"
       >
+        Not enough samples yet for this segment
+      </div>
+
+      <!-- ARIA img role on inline SVG is the WAI ARIA recommended way to expose a meaningful chart to screen readers, paired with aria-label; there is no semantic HTML alternative for a custom data plot. -->
+      <svg
+        v-else
+        :viewBox="`0 0 ${width} ${chartH}`"
+        :width="width"
+        :height="chartH"
+        class="block w-full"
+        role="img"
+        :aria-label="`${plot.label} latency distribution`"
+      >
+        <!-- baseline -->
         <line
-          :x1="PAD_L"
-          :x2="PAD_L"
-          :y1="PAD_T"
+          :x1="plot.padL"
+          :x2="width - PAD_R"
+          :y1="plot.baseline"
           :y2="plot.baseline"
           stroke="var(--color-border)"
           stroke-width="0.5"
         />
-        <template
-          v-for="(t, ti) in plot.yTicks"
-          :key="`yt-${ti}`"
+
+        <!-- y-axis: vertical line + count ticks -->
+        <g
+          data-testid="y-axis"
+          aria-hidden="true"
         >
           <line
-            :x1="PAD_L - 3"
-            :x2="PAD_L"
-            :y1="t.y"
-            :y2="t.y"
+            :x1="plot.padL"
+            :x2="plot.padL"
+            :y1="plot.padT"
+            :y2="plot.baseline"
             stroke="var(--color-border)"
             stroke-width="0.5"
           />
-          <text
-            :x="PAD_L - 5"
-            :y="t.y + 3"
-            fill="var(--color-fg-muted)"
-            font-size="9"
-            font-family="ui-monospace, SFMono-Regular, monospace"
-            text-anchor="end"
-          >{{ t.value }}</text>
-        </template>
-      </g>
+          <template
+            v-for="(t, ti) in plot.yTicks"
+            :key="`yt-${ti}`"
+          >
+            <line
+              :x1="plot.padL - 3"
+              :x2="plot.padL"
+              :y1="t.y"
+              :y2="t.y"
+              stroke="var(--color-border)"
+              stroke-width="0.5"
+            />
+            <text
+              :x="plot.padL - 5"
+              :y="t.y + 4"
+              fill="var(--color-fg-muted)"
+              :font-size="FONT"
+              font-family="ui-monospace, SFMono-Regular, monospace"
+              text-anchor="end"
+            >{{ t.value }}</text>
+          </template>
+        </g>
 
-      <!-- histogram bars: the 25% fill measures ~1.3–1.8:1, so a full-colour top edge carries 1.4.11's 3:1 -->
-      <template
-        v-for="(b, bi) in plot.bars"
-        :key="`bar-${bi}`"
-      >
-        <rect
-          :x="b.x1"
-          :y="b.y"
-          :width="Math.max(0.5, b.x2 - b.x1 - 1)"
-          :height="plot.baseline - b.y"
-          :fill="plot.color"
-          :fill-opacity="hoveredBarIdx === bi ? 0.5 : 0.25"
-        />
-        <line
-          v-if="plot.baseline - b.y > 0"
-          data-testid="bar-edge"
-          :x1="b.x1"
-          :x2="b.x1 + Math.max(0.5, b.x2 - b.x1 - 1)"
-          :y1="b.y + 0.75"
-          :y2="b.y + 0.75"
-          :stroke="plot.color"
-          stroke-width="1.5"
-        />
-      </template>
-
-      <!-- smooth density curve -->
-      <path
-        v-if="plot.curvePath"
-        :d="plot.curvePath"
-        fill="none"
-        :stroke="plot.color"
-        stroke-width="1.75"
-        stroke-linejoin="round"
-        stroke-linecap="round"
-      />
-
-      <!-- Hover count label for the currently-hovered bar. Always shown on top
-           of the curve so it remains readable over the density overlay. -->
-      <g data-testid="bar-counts">
-        <text
-          v-if="hoveredBar"
-          :x="hoveredBar.labelX"
-          :y="Math.max(PAD_T + 10, hoveredBar.y - 4)"
-          fill="var(--color-fg-strong)"
-          font-size="10"
-          font-family="ui-monospace, SFMono-Regular, monospace"
-          text-anchor="middle"
-          font-weight="600"
-        >{{ hoveredBar.count }}</text>
-      </g>
-
-      <!-- Percentile markers — always visible since only one series is in view.
-           Each marker has two stacked labels: name ("p50") and value ("5ms"). -->
-      <g
-        data-testid="percentile-markers"
-        aria-hidden="true"
-      >
+        <!-- histogram bars: the 25% fill measures ~1.3–1.8:1, so a full-colour top edge carries 1.4.11's 3:1 -->
         <template
-          v-for="m in plot.percentiles"
-          :key="m.label"
+          v-for="(b, bi) in plot.bars"
+          :key="`bar-${bi}`"
         >
-          <line
-            :x1="m.x"
-            :x2="m.x"
-            :y1="PAD_T"
-            :y2="plot.baseline"
-            :stroke="plot.color"
-            stroke-width="1"
-            stroke-dasharray="3 3"
+          <rect
+            :x="b.x1"
+            :y="b.y"
+            :width="Math.max(0.5, b.x2 - b.x1 - 1)"
+            :height="plot.baseline - b.y"
+            :fill="plot.color"
+            :fill-opacity="hoveredBarIdx === bi ? 0.5 : 0.25"
           />
-          <text
-            :x="m.x"
-            :y="m.nameY"
-            fill="var(--color-fg-primary)"
-            font-size="9"
-            font-family="ui-monospace, SFMono-Regular, monospace"
-            text-anchor="middle"
-            font-weight="500"
-          >{{ m.label }}</text>
-          <text
-            :x="m.x"
-            :y="m.valueY"
-            fill="var(--color-fg-muted)"
-            font-size="9"
-            font-family="ui-monospace, SFMono-Regular, monospace"
-            text-anchor="middle"
-          >{{ m.valueLabel }}</text>
+          <line
+            v-if="plot.baseline - b.y > 0"
+            data-testid="bar-edge"
+            :x1="b.x1"
+            :x2="b.x1 + Math.max(0.5, b.x2 - b.x1 - 1)"
+            :y1="b.y + 0.75"
+            :y2="b.y + 0.75"
+            :stroke="plot.color"
+            stroke-width="1.5"
+          />
         </template>
-      </g>
 
-      <!-- x-axis ticks -->
-      <g>
-        <text
-          v-for="(t, i) in plot.ticks"
-          :key="i"
-          :x="t.x"
-          :y="VIEWBOX_H - 8"
-          fill="var(--color-fg-muted)"
-          font-size="10"
-          font-family="ui-monospace, SFMono-Regular, monospace"
-          text-anchor="middle"
-        >{{ t.label }}</text>
-      </g>
+        <!-- smooth density curve -->
+        <path
+          v-if="plot.curvePath"
+          :d="plot.curvePath"
+          fill="none"
+          :stroke="plot.color"
+          stroke-width="1.75"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+        />
 
-      <!-- Transparent full-height hover targets. Kept last in the DOM so they
+        <!-- Hover count label for the currently-hovered bar. Always shown on top
+           of the curve so it remains readable over the density overlay. -->
+        <g data-testid="bar-counts">
+          <text
+            v-if="hoveredBar"
+            :x="hoveredBar.labelX"
+            :y="Math.max(plot.padT + 12, hoveredBar.y - 4)"
+            fill="var(--color-fg-strong)"
+            :font-size="FONT"
+            font-family="ui-monospace, SFMono-Regular, monospace"
+            text-anchor="middle"
+            font-weight="600"
+          >{{ hoveredBar.count }}</text>
+        </g>
+
+        <!-- Percentile markers — always visible since only one series is in view.
+           Each marker has two stacked labels: name ("p50") and value ("5ms"). -->
+        <g
+          data-testid="percentile-markers"
+          aria-hidden="true"
+        >
+          <template
+            v-for="m in plot.percentiles"
+            :key="m.label"
+          >
+            <line
+              :x1="m.x"
+              :x2="m.x"
+              :y1="plot.padT"
+              :y2="plot.baseline"
+              :stroke="plot.color"
+              stroke-width="1"
+              stroke-dasharray="3 3"
+            />
+            <text
+              :x="m.labelX"
+              :y="m.nameY"
+              fill="var(--color-fg-primary)"
+              :font-size="FONT"
+              font-family="ui-monospace, SFMono-Regular, monospace"
+              text-anchor="middle"
+              font-weight="500"
+            >{{ m.label }}</text>
+            <text
+              :x="m.labelX"
+              :y="m.valueY"
+              fill="var(--color-fg-muted)"
+              :font-size="FONT"
+              font-family="ui-monospace, SFMono-Regular, monospace"
+              text-anchor="middle"
+            >{{ m.valueLabel }}</text>
+          </template>
+        </g>
+
+        <!-- x-axis ticks -->
+        <g data-testid="x-ticks">
+          <text
+            v-for="(t, i) in plot.ticks"
+            :key="i"
+            :x="t.x"
+            :y="chartH - 8"
+            fill="var(--color-fg-muted)"
+            :font-size="FONT"
+            font-family="ui-monospace, SFMono-Regular, monospace"
+            :text-anchor="t.anchor"
+          >{{ t.label }}</text>
+        </g>
+
+        <!-- Transparent full-height hover targets. Kept last in the DOM so they
            sit above bars/curve/markers and always receive pointer events, even
            over zero-count buckets where no visible bar exists. -->
-      <g data-testid="bar-hit-targets">
-        <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions, vuejs-accessibility/mouse-events-have-key-events -- SVG chart hit targets for pointer-only tooltip; chart is decorative (stats visible below in dl) -->
-        <rect
-          v-for="(b, bi) in plot.bars"
-          :key="`hit-${bi}`"
-          :x="b.x1"
-          :y="PAD_T"
-          :width="Math.max(0.5, b.x2 - b.x1)"
-          :height="plot.plotH"
-          fill="transparent"
-          style="cursor: crosshair"
-          @mouseenter="hoveredBarIdx = bi"
-          @mouseleave="hoveredBarIdx = null"
-        />
-      </g>
-    </svg>
+        <g data-testid="bar-hit-targets">
+          <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions, vuejs-accessibility/mouse-events-have-key-events -- SVG chart hit targets for pointer-only tooltip; chart is decorative (stats visible below in dl) -->
+          <rect
+            v-for="(b, bi) in plot.bars"
+            :key="`hit-${bi}`"
+            :x="b.x1"
+            :y="plot.padT"
+            :width="Math.max(0.5, b.x2 - b.x1)"
+            :height="plot.plotH"
+            fill="transparent"
+            style="cursor: crosshair"
+            @mouseenter="hoveredBarIdx = bi"
+            @mouseleave="hoveredBarIdx = null"
+          />
+        </g>
+      </svg>
+    </div>
 
     <dl
       v-if="plot"
