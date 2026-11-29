@@ -38,7 +38,8 @@ between, and `SecretGrants.callWithCaptureFaultsForTest` what each grant runs wh
 stores a captured value, so a test can fail either (JF-374); `SecretGrants.openForTest`,
 `SecretProxy.portForTest` and `caForTest` open a grant with no agent and read the proxy's port and CA, and
 `SkillLoader.callWithScanHookForTest` runs a hook in each skill scan once it has read the config, so a test can change
-what a running scan read (JF-390).
+what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and `AtomicDirSwap.callWithMoveHookForTest`
+run a hook before each kept file opens and each swap's move (JF-389).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

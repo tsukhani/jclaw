@@ -84,7 +84,7 @@ The installer does these steps:
    the SHA-256 that Azul publishes. JClaw runs on this Java, and
    **Settings → Maintenance → Java runtime** keeps it patched. The installer does this even when
    Java is already installed. It uses your own Java 25 or later, with the `jdk.incubator.vector`
-   module, only when you set `JCLAW_NO_JRE=1`, when Azul's catalog cannot be reached, or when
+   module, only when you decline, set `JCLAW_NO_JRE=1`, Azul's catalog cannot be reached, or
    Azul has no JRE that runs on your system.
 2. It downloads `jclaw-bundle.zip` from the latest GitHub Release. This self-contained bundle
    holds everything JClaw needs.

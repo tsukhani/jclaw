@@ -46,5 +46,5 @@ capture against `main` ran an inline child inside the operator's newest chat.
 Related, and not eval-specific: per-agent tool config used to be schema-only —
 it hid a tool from the model but did not stop it running, so a model that guessed
 a real tool name bypassed the operator's configuration. JCLAW-883 added the
-execution guard in `ToolRegistry.execute`/`executeRich` for native tools; MCP
+execution guard in `ToolRegistry.executeRich` for native tools; MCP
 tools already gated through `AgentSkillAllowedTool`.

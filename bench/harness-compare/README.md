@@ -89,7 +89,7 @@ A full run took 31 minutes on the abundent server (2026-11-24): about a minute t
 
 Update the benchmark itself with `git -C ~/jclaw pull` as `harnessbench`.
 
-Exit codes: 0 for a run that passed conformance, 1 for one that failed it or failed to run, 2 for a malformed plugin pin, 3 for an unapproved one.
+Exit codes: 0 for a run that passed conformance, 1 for one that failed it or failed to run, 2 for a bad option or pin, 3 for an unapproved one.
 
 ### Approving Hermes's plugin pin
 

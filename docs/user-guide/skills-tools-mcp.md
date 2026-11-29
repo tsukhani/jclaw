@@ -376,7 +376,7 @@ Once a server has been called, a bolt in the **Actions** column of its row on th
 With [Alerts](/guide#settings-alerts) on, JClaw sends you a message when a server's breaker opens and again when it recovers; isolating one yourself sends nothing.
 
 :::gotcha STDIO servers run with your user's permissions
-A STDIO server is just a subprocess. It inherits the JClaw server's environment and process privileges. Register only servers you trust to run code on your behalf, the same care you would take installing a CLI from npm. For the same reason, only you and the `main` agent can add a STDIO server or change its command, arguments or environment; any other agent calling the API is refused.
+A STDIO server is just a subprocess. It runs as your user, behind the Main Agent's fence unless you turn on **Run without the fence**. JClaw leaves its own secret variables out of the server's environment. Register only servers you trust to run code on your behalf, the same care you would take installing a CLI from npm. For the same reason, only you and the `main` agent can add a STDIO server or change its command, arguments or environment; any other agent calling the API is refused.
 :::
 
 :::tip Start with the official servers
@@ -387,7 +387,7 @@ The MCP project's GitHub org publishes a growing list of well-tested servers (fi
 
 ## Where to go next
 
-You have covered the full layered model: base chat, the agents behind it, where conversations live, three flavors of "outside-the-turn" work, and three ways to extend what agents can do. The sections after this one cover operating the platform:
+You have covered the full layered model: base chat, the agents behind it, where conversations live, three flavors of "outside-the-turn" work, and three ways to extend what agents can do. Later sections cover operating the platform:
 
 - [Settings](/guide#settings): the platform control panel where API keys and per-feature knobs live.
 - [Logs & Dashboard](/guide#logs-and-dashboard): operator visibility into what JClaw is doing.

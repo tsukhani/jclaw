@@ -45,7 +45,7 @@ trees. Nothing here ships in a `play dist` tarball.
 
 ```bash
 ./jclaw.sh diagnostics                        # compile errors, on stdout
-./jclaw.sh diagnostics --tests                # also run play autotest (~10 min)
+./jclaw.sh diagnostics --tests                # also run play autotest (~20 min)
 ./jclaw.sh diagnostics --tests --out d.json   # write the document to a file
 ./jclaw.sh diagnostics --tests --select main  # run only the classes select-tests.mjs picks for main...HEAD
 ```
@@ -55,7 +55,7 @@ without the toolchain checks. Both emit one JSON document: an array of records.
 
 The command parses, it does not add builds. It runs `./gradlew compileTestJava` — with
 `--tests`, `play autotest` as well — and reads javac's output plus the xunit reports in
-`test-result/`. Parsing ~870 reports costs a few milliseconds against a compile measured
+`test-result/`. Parsing ~900 reports costs a few milliseconds against a compile measured
 in seconds and a suite measured in minutes.
 
 ### Record schema
@@ -154,10 +154,10 @@ Exit 0 printed a selection; exit 2 means there were no compiled classes, or git 
 ## playwright-chromium.mjs
 
 ```bash
-node bin/playwright-chromium.mjs   # Playwright 1.64.0's Chromium 1248 is installed in ~/Library/Caches/ms-playwright
+node bin/playwright-chromium.mjs   # Playwright 1.65.1's Chromium 1255 is installed in ~/Library/Caches/ms-playwright
 ```
 
-`./jclaw.sh test` turns the live-browser tests on only when this prints 0 (JF-452). The pinned revisions come from
+`./jclaw.sh test` turns the live-browser tests on only when this exits 0 (JF-452). The pinned revisions come from
 `driver/package/browsers.json` in the Playwright `driver` jar of the version `gradle.lockfile` resolves, read from the
 Gradle cache (`GRADLE_USER_HOME`, else `~/.gradle`) with `unzip`. The build is installed when `chromium`,
 `chromium_headless_shell` and `ffmpeg` each hold `INSTALLATION_COMPLETE` at those revisions under

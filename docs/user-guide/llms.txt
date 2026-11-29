@@ -18,6 +18,6 @@ The JClaw app shows the same text on its User Guide page. The pages are written 
 - [Subagents, Tasks, or Reminders?](subagents-tasks-reminders.md): how the three compare, and which one to choose
 - [Skills, Tools & MCP Servers](skills-tools-mcp.md): the three ways to give an agent new capabilities
 - [Apps](apps.md): small static web apps JClaw hosts, and their `app.json` manifest
-- [Settings](settings.md): every section of the Settings page, from providers to security; the longest file
+- [Settings](settings.md): every section of the Settings page, from system to security; the longest file
 - [Memories](memory.md): how agents capture facts after each turn, recall them later, and how to tune that
 - [Logs & Dashboard](logs-and-dashboard.md): the Dashboard home page, the Logs page, and the sidebar status pip

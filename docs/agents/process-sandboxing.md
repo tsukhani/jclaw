@@ -150,7 +150,7 @@ Its environment is `HOME` and `TMPDIR`, both its scratch folder, and nothing of 
   JClaw's hidden folders or a `$HOME` secret folder, or lies in a secret folder: on Linux a bind after the `$HOME`
   tmpfs brings back everything under it. A refused folder, like a host where no sandbox starts, makes `wrapScript`
   throw `SandboxUnavailableException`, and nothing is started. There is no fallback.
-- Measured on macOS 27 (`ScriptSandboxTest`, with the pinned Node 24.22.1 copied into a version folder under
+- Measured on macOS 27 (`ScriptSandboxTest`, with a Node binary on disk copied into a version folder under
   `data/`): the script reads its own interpreter and nothing beside it in `data/`, nor `certs/`, `logs/`, the home
   folder or `~/.ssh` (EPERM); it writes to its scratch folder and not to the home folder, `/private/tmp`, the temp
   folder beside its scratch folder or its interpreter folder (EPERM); a loopback connection fails with EPERM and the

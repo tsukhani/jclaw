@@ -28,7 +28,7 @@ Current version: see `application.version` in `conf/application.conf` (the sourc
 | HTTP (outbound) | **OkHttp 5** single stack (`okhttp-jvm` + `okhttp-sse`), provisioned via `utils.HttpFactories` | — |
 | Persistence | JPA/Hibernate on H2 file DB (dev, `MODE=MYSQL`) or PostgreSQL (prod template, commented) | — |
 | Full-text search | **Lucene 10** (`services.search.LuceneIndexer`, per-scope `FSDirectory` under `data/jclaw-lucene/`) | — |
-| Scheduling | User Tasks on **db-scheduler** 16.x (`scheduled_tasks` table); internal maintenance on Play `@Every`/`@OnApplicationStart` | — |
+| Scheduling | User Tasks on **db-scheduler** 17.x (`scheduled_tasks` table); internal maintenance on Play `@Every`/`@OnApplicationStart` | — |
 | DI / model pattern | Play `Model` + static finders, `@With(AuthCheck.class)` interceptors | Vue Composition API, `useState`-based singletons (no Pinia) |
 | LLM | Sealed `LlmProvider` hierarchy: OpenAI, Ollama, OpenRouter, TogetherAI (OpenAI-compatible) + local probes (Ollama, LM Studio, vLLM) | — |
 | Browser automation | Microsoft Playwright for Java | Playwright (E2E tests only) |

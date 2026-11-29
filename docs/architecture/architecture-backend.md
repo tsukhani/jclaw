@@ -25,7 +25,7 @@ The architectural style is **service-oriented with a static-method convention** 
 | Outbound HTTP | **OkHttp 5** | `okhttp-jvm` 5 + `okhttp-sse` | Single outbound stack via `utils.HttpFactories`; virtual-thread dispatcher; pluggable DNS for SSRF. No `java.net.http.HttpClient` in `app/`. |
 | LLM | OpenAI/Ollama/OpenRouter/TogetherAI | — | Sealed `LlmProvider` hierarchy; OpenAI-compatible wire format. |
 | Full-text search | Apache Lucene | 10 | `services.search.LuceneIndexer` owns per-scope `FSDirectory` under `data/jclaw-lucene/`. |
-| Scheduling | db-scheduler | 16.x | Persistent task scheduling (`scheduled_tasks` table) with atomic row-claim, retries, heartbeat recovery. |
+| Scheduling | db-scheduler | 17.x | Persistent task scheduling (`scheduled_tasks` table) with atomic row-claim, retries, heartbeat recovery. |
 | Browser automation | Playwright for Java | pinned in `build.gradle.kts` | Chromium downloaded on first browser use into `PLAYWRIGHT_BROWSERS_PATH=/app/data/pw-browsers` in Docker. |
 | Document parsing | Apache Tika | 4 | Tika parsers package with several excludes (lucene, mail) to slim the deploy; Tesseract OCR subprocess. |
 | Markdown | flexmark | 0.64.x | Plus extensions: tables, strikethrough, tasklist, autolink, typographic. |

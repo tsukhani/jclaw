@@ -25,7 +25,7 @@ Per-logger log-level overrides for the running JVM, the operator counterpart to 
 - **Logger**: any dotted name: a single class (`controllers.ApiChatController`) or a whole subtree (`play`). The alias **`root`** targets the root logger (the global floor). An autocomplete list suggests loggers that have already emitted a line; JClaw accepts a name that has not logged yet with a soft amber hint, and does not reject it.
 - **Level**: one of `OFF`, `FATAL`, `ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`, `ALL` (least to most verbose).
 
-JClaw applies the overrides through log4j2 *after* Play's own logging init, so a row here **wins over both `conf/log4j2.xml` and `application.conf`**. Deleting a row reverts that logger to its inherited (parent) level; deleting the `root` override restores the baseline captured before you first changed it (falling back to `INFO`). The overrides are stored under reserved `logging.level.<logger>` config keys, so they never show up in the [Unmanaged keys](#settings-unmanaged-keys) list.
+JClaw applies the overrides through log4j2 *after* Play's own logging init, so a row here **wins over both `conf/log4j2.xml` and `application.conf`**. Deleting a row reverts that logger to its inherited (parent) level; deleting the `root` override restores the baseline captured before you first changed it (falling back to `INFO`). The overrides are stored under reserved `logging.level.<logger>` config keys.
 
 ### Event log retention
 
@@ -122,6 +122,7 @@ Alerts are sent through the `main` agent's channel connections, so the channel y
 - **An LLM provider, MCP server or decision provider stops answering.** Its circuit breaker opened, and the message says why: the failure rate, slow calls or failures in a row. You get one message per outage, however many times the breaker retries in between, and at most one every 15 minutes for a provider that keeps dropping out and coming back. An outage still going when those 15 minutes are up is reported then.
 - **It recovers**, but only if you were told it went down.
 - **A run of a recurring task fails for good**, after its retries. The message names the task, the error and when it runs next. The task keeps its schedule unless it is paused for failing too often (see [Tasks](/guide#tasks)).
+- **A task's run is cut off when JClaw stops**, before the run ends. The run is not started again, so nothing it already did happens twice. The message names the task. For a one-off task, it says to retry it from the Tasks page. For a recurring task, it says when the task runs next.
 - **JClaw moves an MCP server to the Handshake protocol**, because it failed MCP v2 while MCP v1 still worked. It stays on Handshake until you set its Protocol back to Automatic on the MCP Servers page.
 - **An agent's workspace file has a change that waits for your approval.** The agent, or something outside JClaw, changed `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md` or `AGENT.md`, and the change did not apply on its own. The message names the file and the agent, and the prompt-injection rule the change matches, if any. Approve or reject it on the agent's page. You are told once for each version of the file.
 - **Stored credentials do not decrypt at startup.** The message says how many. Put back the `certs/.env` they were saved under and restart, or enter them again in Settings.
@@ -202,7 +203,7 @@ JClaw never compacts on its own: not on a schedule, and not when it starts or re
 
 Below the health strip, **Where the space goes** shows what the data file holds and how each part has grown. Once a day, shortly after it starts and then in each new day, JClaw records the size and the number of rows of every table, and the size of the file. The card compares the newest of these with older ones.
 
-Three figures lead the card: the size of the **Data file**, how much of it is **In use**, and its **Free space**, which a compaction would remove. Under each is its share of the file, and how much it changed since the first day the chart shows.
+Three figures lead the card: the size of the **Data file**, how much of it is **In use**, and its **Free space**, which a compaction would remove. Under each is its share of the file or its change since the chart's first day; **In use** shows both.
 
 The chart shows the file over the last 30 days, one column a day: the part in use at the bottom, and the free space outlined above it. Point at a column to see that day's figures, or move to the chart with Tab and use the arrow keys. **Columns** and **Area** switch between the columns and an area, and JClaw remembers your choice in this browser. The area joins the days with straight lines, so a compaction, which happens at one moment, shows as a slope across its day. If the free space grows quickly, something is leaving the file mostly unused (see [Compaction](#settings-compaction)).
 
@@ -277,7 +278,7 @@ JClaw carries across everything the release does not ship, so an upgrade never r
 
 The rule is inverted on purpose. Rather than listing directories to preserve, a list that goes stale the moment a release adds one, the upgrade keeps *anything the new release does not ship*. The exceptions are build outputs (`precompiled/`, `lib/`, `framework/`, `public/spa/`), which must come from the release verbatim: merging those would leave a deleted class on the classpath or two versions of a jar side by side.
 
-There is one more exception. Each release records the files it ships. When a newer release stops shipping one of them, such as a bundled skill it removes, the upgrade leaves it out, as long as it is still the copy the old release installed. If you changed it, it is kept, and the upgrade's output names it. The workspace, a skill's `credentials/` folder, `data/`, `logs/` and `certs/` are always yours and always kept. Releases up to 1.0.23 recorded no list, so after an upgrade from one of them, the first start of the new version removes the files those releases left behind in the same way, and names any it kept.
+There is one more exception. Each release records the files it ships. When a newer release stops shipping one of them, such as a bundled skill it removes, the upgrade leaves it out, as long as it is still the copy the old release installed. If you changed it, it is kept, and the upgrade's output names it. The workspace, a skill's `credentials/` folder, `data/`, `logs/` and `certs/` are always yours and always kept. After an upgrade from a release that recorded no list, the first start of the new version removes the files it left behind in the same way, and names any it kept.
 
 `conf/application.conf` is handled separately. If you never edited it, the release's copy is installed so new settings take effect. If you did, **your file is kept** and the release's copy is written beside it as `conf/application.conf.new-<version>` so you can see what changed. The upgrade's output in `logs/upgrade.log` says when this happens.
 
@@ -348,7 +349,7 @@ Reboots this JClaw instance without a shell. The **Restart** button hands off to
 
 Before it acts, the panel shows what the reboot will interrupt: task runs and subagent runs currently in flight. Restart is deliberately **not** blocked when work is running, because the moment you most want to reboot is usually the moment something is stuck. So the counts are there to inform the confirmation, not to veto it. In-flight chat streams are cut as well.
 
-The Main Agent can restart JClaw for you too. Ask it in a conversation. It first checks what the restart would interrupt and tells you, then asks for the restart. Its reply ends when JClaw stops, so it can only say the restart was requested. Once JClaw is back, the conversation where you asked gets the message "JClaw is back after the restart you asked for." Then ask the agent how the restart went. The restart is a write through its `jclaw_api` tool, which [Tool Approvals](#settings-tool-approvals) decides. A scheduled task cannot restart JClaw, because a task cut off by a restart runs again once JClaw is back and would restart it again. No other agent can restart JClaw.
+The Main Agent can restart JClaw for you too. Ask it in a conversation. It first checks what the restart would interrupt and tells you, then asks for the restart. Its reply ends when JClaw stops, so it can only say the restart was requested. Once JClaw is back, the conversation where you asked gets the message "JClaw is back after the restart you asked for." Then ask the agent how the restart went. The restart is a write through its `jclaw_api` tool, which [Tool Approvals](#settings-tool-approvals) decides. A scheduled task cannot restart JClaw, because the restart would cut off its own run, which then never runs again. No other agent can restart JClaw.
 
 The page reconnects on its own: it waits for the backend to go down, then polls until it answers again, then reloads. While it waits, the panel lists each step of the restart as it happens, with the seconds each one took:
 
@@ -1008,6 +1009,7 @@ A page can contain text that tries to give the agent instructions. JClaw marks p
 | `agent.<name>.chromeBridge.allowedSites` | The sites that agent may open, separated by spaces. |
 | `agent.main.chromeBridge.allowAllSites` | `true` or `false`. JClaw refuses it for any agent but `main`. |
 | `agent.main.chromeBridge.clickWithoutApproval` | `true` or `false`. JClaw refuses it for any agent but `main`. |
+| `agent.main.chromeBridge.allowScript` | `true` or `false`. JClaw refuses it for any agent but `main`. |
 
 ## Tasks
 

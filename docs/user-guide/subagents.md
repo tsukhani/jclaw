@@ -396,7 +396,7 @@ The sandbox **fails closed**. If it is enabled where no mechanism is available (
 
 ## Where to go next
 
-Subagents fan out work *now*, in this turn. The next two sections cover fanning out *later*:
+Subagents fan out work *now*, in this turn. Two sections ahead cover fanning out *later*:
 
 - [Tasks](/guide#tasks): scheduled work the agent figures out at fire time.
 - [Reminders](/guide#reminders): scheduled pre-written nudges that skip the LLM entirely.

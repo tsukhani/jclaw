@@ -29,7 +29,7 @@ Key steps:
 - **Test.Frontend** — `(cd frontend && pnpm test --coverage)` (Vitest + lcov).
 - **Sonar** — `./gradlew sonar -Dsonar.projectVersion=v${appVersion}` (project key `abundent:jclaw`), with the quality-gate binding.
 - **Package** — `./gradlew playDist playBundle` writes `dist/jclaw.zip` and `dist/jclaw-bundle.zip`, archived as Jenkins artifacts. The SPA **is** baked into the bundle — `nuxi generate` output is copied into `public/spa/` before packaging.
-- **Release** (param `RELEASE=true`): refresh the GitHub Release `v<application.version>` with both zips, the one-line installers (`install.sh`, `install.ps1`, `install-docker.sh`, also published as `docker-pull-verified.sh`) and `release-signing.pub`, plus `SHA256SUMS` listing all seven and `SHA256SUMS.sig`, then multi-arch `buildx` push of `ghcr.io/tsukhani/jclaw:<tag>` + `:latest` for `linux/amd64` + `linux/arm64` (QEMU binfmt for cross-arch).
+- **Release** (param `RELEASE=true`): refresh the GitHub Release `v<application.version>` with both zips, the one-line installers (`install.sh`, `install.ps1`, `install-docker.sh`, also published as `docker-pull-verified.sh`) and `release-signing.pub`, plus `SHA256SUMS` listing all seven and `SHA256SUMS.sig`, then tag the candidate build's tested `linux/amd64` + `linux/arm64` image as `ghcr.io/tsukhani/jclaw:<tag>` + `:latest`.
 - **Publish Dev Container** (param `PUBLISH_DEVCONTAINER=true`): buildx push `ghcr.io/tsukhani/jclaw-devcontainer:latest`.
 - **Cleanup** (on release): keep the 5 most recent GitHub Releases and only the GHCR images they and `:latest` reference (`bin/ghcr-prune.mjs`); prune BuildKit cache older than 30 days.
 
@@ -124,5 +124,5 @@ If fronting with nginx:
 ## Release cadence
 
 - `/release-check` bumps `application.version` in `conf/application.conf` in the signed release commit; `/deploy` pushes that commit to both remotes and tags it (`vX.Y.Z`).
-- Jenkins triggers on push; release builds (tag + GitHub Release + GHCR) are gated by the `RELEASE` parameter.
+- Jenkins triggers on push; release builds (GitHub Release + GHCR) are gated by the `RELEASE` parameter.
 - Current release version is `application.version` in `conf/application.conf`; the matching tag is `v<application.version>`.

@@ -29,7 +29,7 @@ development machine, run JClaw from source, test it, and find your way around th
 Building from source needs more than running a bundle:
 
 - **JDK 25+** (Zulu recommended)
-- **Node.js** 24.15+ or 26+, the range Nuxt 4.6 accepts above this project's Node 24 floor
+- **Node.js** 24.15+ or 26+, the range Nuxt 4.7 accepts above this project's Node 24 floor
 - **pnpm** 12+, installed standalone rather than through corepack
 - the **`play` CLI** from the [Abundent Play 1.x fork](https://github.com/tsukhani/play1)
 
@@ -185,7 +185,7 @@ This runs `play autotest` (backend JUnit + functional tests), `pnpm test` (front
 
 Each check writes its full output to `logs/test-<check>.log` (e.g. `logs/test-backend.log`, `logs/test-typecheck.log`) for post-mortem on failure. The command exits non-zero if any check failed, so it's safe to wire into git hooks or CI.
 
-When a Playwright headless Chromium is cached (under `PLAYWRIGHT_BROWSERS_PATH`, else Playwright's per-OS cache), the backend run also includes the live-browser tests; otherwise it prints one line saying they stay skipped. Set `JCLAW_PLAYWRIGHT_TEST=0` to skip them.
+When the pinned Playwright Chromium is cached (under `PLAYWRIGHT_BROWSERS_PATH`, else Playwright's per-OS cache), the backend run also includes the live-browser tests; otherwise it prints one line saying they stay skipped. Set `JCLAW_PLAYWRIGHT_TEST=0` to skip them.
 
 A few more developer commands sit beside it:
 
@@ -201,13 +201,13 @@ A few more developer commands sit beside it:
 
 ### Git hooks
 
-`./jclaw.sh setup` wires the three in-repo hooks from `.githooks/` once per clone. `pre-commit` runs lint-staged over staged `frontend/**` files; `pre-push` skips by itself when the push only deletes refs or tags commits the remote already has (as `/deploy` does once a release's build passes), or changes only documentation (`docs/`, `*.md`, `.github/`) or only the `application.version` line; otherwise it runs `./jclaw.sh check --backend-only` (the wildcard-import check, `spotlessCheck` and `compileJava`) and `compileTestJava`, then `./jclaw.sh test` narrowed to the push: the backend test classes `bin/select-tests.mjs` picks (none, a list, or the whole suite) and the four frontend checks only when an input of the factory's frontend gate changed (the hook reads its `FRONTEND_INPUTS` from `.sandcastle/frontend-gate.ts`: `frontend/`, `docs/user-guide/`, `bin/llms-full.mjs` and `chrome-extension/`). When a `bin/` file changed it also runs the `bin/` scripts' own tests (`node --test bin/*.test.mjs`), which nothing else runs. Jenkins runs the full Java suite on every push. The hook does this before a push reaches the remote, and caches the tested SHA in `$GIT_DIR/jclaw-last-tested-sha`, so the second push in a two-remote deploy flow (origin + github) reuses the result instead of re-running the suite; `post-checkout` seeds a new worktree via `./jclaw.sh init-worktree`. To wire them by hand instead:
+`./jclaw.sh setup` wires the three in-repo hooks from `.githooks/` once per clone. `pre-commit` runs lint-staged over staged `frontend/**` files; `pre-push` skips by itself when the push only deletes refs or tags commits the remote already has (as `/deploy` does once a release's build passes), creates only `candidate/*` branches, or changes only documentation (`docs/`, `*.md`, `.github/`) or only the `application.version` line; otherwise it runs `./jclaw.sh check --backend-only` (every fast check but the frontend's) and `compileTestJava`, then `./jclaw.sh test` narrowed to the push: the backend test classes `bin/select-tests.mjs` picks (none, a list, or the whole suite) and the four frontend checks only when an input of the factory's frontend gate changed (the hook reads its `FRONTEND_INPUTS` from `.sandcastle/frontend-gate.ts`: `frontend/`, `docs/user-guide/`, `bin/llms-full.mjs` and `chrome-extension/`). When a `bin/` file changed it also runs the `bin/` scripts' own tests (`node --test bin/*.test.mjs`), which nothing else runs. A release commit a green candidate tested runs only the fast checks and the `bin/` tests. Jenkins runs the full suite on each candidate. The hook does this before a push reaches the remote, and caches the tested SHA in `$GIT_DIR/jclaw-last-tested-sha`, so the second push in a two-remote deploy flow (origin + github) reuses the result instead of re-running the suite; `post-checkout` seeds a new worktree via `./jclaw.sh init-worktree`. To wire them by hand instead:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-`pre-push` first runs the policy guard (`bin/policy-guard.mjs`), which lets out only `/deploy`'s and `/renovate`'s pushes. A human can skip the tests for a one-off push with `JCLAW_SKIP_TESTS=1 git push origin HEAD`, which still goes through the guard; an agent never does.
+`pre-push` first runs the policy guard (`bin/policy-guard.mjs`), which lets out only `/deploy`'s, `/release-check`'s and `/renovate`'s pushes. A human can skip the tests for a one-off push with `JCLAW_SKIP_TESTS=1 git push origin HEAD`, which still goes through the guard; an agent never does.
 
 ---
 
@@ -354,7 +354,7 @@ The implementation is entirely original — no code is shared with any of them. 
 - 🎙️ **Voice, Image & Video** — Real-time voice mode, local ASR/TTS and image/video generation through the optional Python sidecars
 - 🗂️ **Apps** — Static mini-apps under `public/apps`, managed from the Apps page and installable as desktop PWAs
 - 📁 **Workspace Manager** — Browse each agent's workspace with sizes from the Agents page, download a file or a folder as a zip, back up the whole workspace, and delete entries, with Standing Orders files protected
-- 🔔 **Operator Alerts** — Name one channel under **Settings → System → Alerts** and JClaw messages you there when an LLM provider or MCP server circuit breaker opens or recovers, an MCP server is moved to the Handshake protocol, stored credentials do not decrypt at boot, a recurring task's occurrence fails for good or pauses the task, or a persona file's change waits for your approval
+- 🔔 **Operator Alerts** — Name one channel under **Settings → System → Alerts** and JClaw messages you there when an LLM provider or MCP server circuit breaker opens or recovers, an MCP server is moved to the Handshake protocol, stored credentials do not decrypt at boot, a restart cuts off a task's run, a recurring task's occurrence fails for good or pauses the task, or a persona file's change waits for your approval
 - 🛡️ **Tool Approvals & Sandboxing** — Dangerous actions (shell commands, coding-harness launches) ask you for approval; custom agents' shell commands always run in the OS sandbox, and opt-in OS sandboxing (`shell.sandbox` for the main agent, `subagent.acp.sandbox`) confines what the other processes can write and read
 - 🚀 **Lightweight** — Minimal resource footprint, fast startup
 

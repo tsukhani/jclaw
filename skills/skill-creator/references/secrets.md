@@ -39,7 +39,7 @@ Each line of the block is `NAME=example-host   # what it is`:
 - **After `#`**: what the secret is and where the operator finds it. Start it with `Optional` when the skill can run without the secret.
 - **Never a value**, not even a sample one. A key in this block is treated as a leak.
 
-Until every secret that is not marked Optional has a value, the skill shows **Needs secrets** and no agent is offered it.
+Until every secret that is not marked Optional has a value, the skill shows **Needs values** and no agent is offered it.
 
 Write one such block, at the top level of SKILL.md. A `secrets` block inside another code block is read as an example and declares nothing.
 
@@ -159,5 +159,5 @@ A draft that fails any of these is fixed before it is saved: never save it and f
 
 1. Add the `## Secrets` section with its `secrets` block: a line for each key, token or password, and a `setting` line for each address, user name or path.
 2. Replace each command that reads the file, such as `$(cat skills/x/credentials/api-key.txt)` or `$(jq -r .baseUrl ...)`, with `$NAME`.
-3. Declare a session key the skill signs in for as a renewed secret (section 4), and drop the step that saved it. Move anything else the skill writes between runs to `skill-state/{skill-name}/` (section 5).
+3. Declare a session key the skill signs in for as a renewed secret (section 4), and drop the step that saved it. Move a cookie jar to `skill-state/{skill-name}/`, the rest to `skill-data/` (section 5).
 4. Do not read the values and do not copy them anywhere: the filesystem tool cannot open a credentials folder anyway. Tell the user to fill each one in in the Secrets panel, and to delete the old file once the skill works.

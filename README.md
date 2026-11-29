@@ -85,8 +85,8 @@ sources and sends tool calls that do not depend on each other together.
 
 We also compared how you set up and run JClaw, Hermes and OpenClaw. JClaw was the easiest of the three:
 
-- **One command installs it.** The installer downloads JClaw and starts it. If you need Java, it
-  offers to download it for you.
+- **One command installs it.** The installer downloads JClaw and starts it. It also
+  offers to download the Java JClaw runs on.
 - **The rest happens in your browser.** You choose your password, connect an AI model, set up
   agents and connect channels in the JClaw web app. There is no setup wizard to run in a terminal.
 - **Chat apps in a few clicks.** On the **Channels** page, fill in the bot's details, choose the
@@ -117,7 +117,7 @@ irm https://github.com/tsukhani/jclaw/releases/latest/download/install.ps1 | iex
 ```
 
 The installer downloads JClaw and starts it.
-JClaw needs Java 25. If your computer does not have it, the installer offers to download it for you.
+JClaw runs on Java 25. The installer offers to download a copy that JClaw keeps patched.
 On Windows, JClaw also needs Git Bash or WSL (the Windows Subsystem for Linux).
 
 ### 2. Open JClaw

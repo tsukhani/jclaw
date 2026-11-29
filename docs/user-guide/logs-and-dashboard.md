@@ -67,7 +67,7 @@ With `alerts.delivery` set under [Settings → Alerts](/guide#settings-alerts), 
 
 ### Chat Performance
 
-This panel shows latency percentiles per pipeline segment of a turn, not per model. The segments are: queue wait, TTFT, the tool rounds or reasoning before the first text, stream body, tool execution, the voice group, and total. Filters sit in the panel header: a **7d / 30d / All** window (default 30d), an agent select, and a channel select. Three views are toggled in the panel header:
+This panel shows latency percentiles per pipeline segment of a turn, not per model. The segments are, top to bottom: **Voice**, **Queue wait**, **Prologue**, **Dispatcher wait**, **Time to first text**, **Stream body**, **Tool execution**, **Persist**, **Terminal delivery**, then **TTFT**, **Tool rounds before text**, **Reasoning before text**, **Memory recall** and any other segment, and **Total**. Filters sit in the panel header: a **7d / 30d / All** window (default 30d), an agent select, and a channel select. Three views are toggled in the panel header:
 
 - **Table**: per-segment latency. Columns: sample count (n), p50 / p90 / p99 / p999 percentiles, and min/max. Child segments are indented under their parent.
 - **Distribution chart**: overlapping latency density curves, so you can compare the segments' distributions at a glance.

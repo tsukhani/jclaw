@@ -44,7 +44,7 @@ managed-challenge. Every entry now carries all three:
 |---|---|---|
 | **vendor** | `none`, `cloudflare`, `cloudfront`, `akamai`, `imperva`, `datadome`, `sucuri`, `fastly` | response fingerprints |
 | **outcome** | `served`, `denied`, `challenge`, `interactive`, `unreachable` | what the origin did |
-| **rendering** | `ssr`, `spa` (null unless served) | text vs. markup ratio |
+| **rendering** | `ssr`, `spa`, `unknown` (null unless served) | text vs. markup ratio |
 
 They are genuinely independent. CloudFront in front does **not** mean CloudFront is blocking —
 `cloudflare/served` is 20% of the web on its own. `abundent.academy` is `none/served/spa`;

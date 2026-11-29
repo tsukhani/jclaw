@@ -355,7 +355,7 @@ registry later — which seeding disabled rows at provisioning would not.
 It is enforced at execution, not only in the schema. That distinction cost a
 round: the first `__evaltest__` sweep was offered no tools, guessed `web_search`
 anyway, and it *ran* — because per-agent tool config was consulted only when
-building the tool list sent to the model. `ToolRegistry.execute` now refuses a
+building the tool list sent to the model. `ToolRegistry.executeRich` refuses a
 native tool the agent has not been granted (JCLAW-883). MCP tools keep their own
 execution gate, the `AgentSkillAllowedTool` allowlist, and are not double-gated.
 
@@ -415,8 +415,8 @@ Adding a case is safe: a case absent from the baseline is not a regression.
 Changing or removing a case redefines what the pass rate means, and that is what
 the fingerprint is for. Every run records a short hash of the suite content that
 scored it, printed beside the id as `tool-selection@6e7927aeefe4`. Compare two
-runs whose fingerprints differ and the CLI says so before it prints anything
-else, because case ids can match across two rulers while meaning different
+runs whose fingerprints differ and the CLI says so before it lists regressions,
+because case ids can match across two rulers while meaning different
 things.
 
 What the hash covers: each case's id and input, and each check's kind, args,

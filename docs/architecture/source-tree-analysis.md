@@ -10,7 +10,7 @@ jclaw/
 │   │   ├── Webhook*Controller.java  # Inbound webhooks — exempted from auth, verified per-channel.
 │   │   ├── AuthCheck.java        # Play @Before interceptor — session cookie + Bearer ApiToken.
 │   │   └── Application.java      # SPA fallback (serves public/spa/index.html for unknown routes).
-│   ├── models/                   # JPA entities extending play.db.jpa.Model (~42 entities).
+│   ├── models/                   # JPA entities extending play.db.jpa.Model (~44 entities).
 │   │   ├── Agent, AgentBinding   # Agent config + channel→agent routing bindings.
 │   │   ├── Conversation, Message, MessageAttachment, SessionCompaction  # Chat history + media + summaries.
 │   │   ├── Task, TaskRun, TaskRunMessage  # Scheduling + run history + transcripts.
@@ -49,7 +49,7 @@ jclaw/
 │   │   ├── PlaywrightBrowserTool, DocumentsTool (Tika), GenerateImageTool, GenerateVideoTool
 │   │   ├── TaskTool, SubagentSpawnTool, SubagentYieldTool, MessageTool, ConversationHistoryTool
 │   │   └── JClawApiTool, CheckListTool, DateTimeTool, LoadTestSleepTool
-│   ├── jobs/                     # Play @Every / @OnApplicationStart jobs (~55).
+│   ├── jobs/                     # Play @Every / @OnApplicationStart jobs (~63).
 │   │   ├── DbSchedulerBootstrapJob, DbSchedulerSchemaInitJob  # db-scheduler wiring (task execution).
 │   │   ├── FullTextSearchInitJob # Opens Lucene indices at boot.
 │   │   ├── DefaultConfigJob, ToolRegistrationJob, McpStartupJob, TokenizerCalibrationJob
@@ -96,7 +96,7 @@ jclaw/
 │   ├── middleware/auth.global.ts # Routes to /login or /setup-password based on auth state.
 │   ├── types/                    # api.ts (wire types) + schemas.ts (Zod) + ambient .d.ts.
 │   ├── utils/                    # Pure helpers (format, usage-cost, tool-calls, schedule, …).
-│   ├── test/                     # Vitest unit tests (~237 files).
+│   ├── test/                     # Vitest unit tests (~246 files).
 │   ├── tests/e2e/, playwright.config.ts  # Playwright E2E harness.
 │   ├── vitest.config.ts          # jsdom env.
 │   ├── nuxt.config.ts, components.json, eslint.config.mjs, stylelint.config.mjs

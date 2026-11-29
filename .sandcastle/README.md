@@ -4,7 +4,7 @@ An unattended software factory for JClaw, built on [Sandcastle](https://github.c
 Jira stories in the active sprint that are labelled `afk` or belong to an epic labelled `afk`, and GitHub issues you
 label `afk` when you set it up, has a coding
 agent implement each one in its own isolated container,
-runs the full test suite itself, has a second agent review the work, and hands you a local branch `agent/<KEY>` with a
+runs the affected tests itself, has a second agent review the work, and hands you a local branch `agent/<KEY>` with a
 brief on the ticket. It never pushes, and merges only a story you labelled `afk-merge`. You review the branch, merge
 it into `main` and ship it with `/deploy`.
 
@@ -422,7 +422,7 @@ other, never a partial one. `FACTORY_PLAN_ONLY` writes nothing.
 | `state` | Extra fields | Means |
 |---|---|---|
 | `waiting` | `reason`, and `blockedBy` while open stories block it | A candidate not started: blocked by named stories, a named file overlap, every slot busy, interrupted by the last stop, or a model API overload with the time it is eligible again. `blockedBy` holds the keys of the open stories blocking it |
-| `running` | `phase`, `phaseStartedAt` | `picked-up`, then `implement`, `rework`, `spec`, `build`, `gate-N`, `repair-N`, `review`, `gate-review`, `brief`; a landing runs `merge`, then `gate-merge` |
+| `running` | `phase`, `phaseStartedAt` | `picked-up`, then `implement`, `rework`, `spec`, `build`, `gate-N`, `repair-N`, `review`, `gate-review`, `brief`, each gate after its `-check` phase; a landing runs `merge`, then `gate-merge` |
 | `review` | | Offered for review, awaiting a human |
 | `blocked` | `reason` | The factory gave up, or would not start it (a won't-do verdict, or a GitHub issue edited after its label) |
 | `refused` | `reason` | Auto-merge refused it; it stays in review |
