@@ -89,6 +89,7 @@ AI agent platform on a Play 1.x fork (Java 25, virtual threads) with a Nuxt 4 SP
 
 - After every fresh clone, re-clones included, run `./jclaw.sh setup`: it wires `.githooks/`, installs the frontend dependencies the pre-commit hook's `lint-staged` needs, and checks that the `origin` (Bitbucket) and `github` remotes exist. No clone carries `core.hooksPath` (it lives in `.git/config`) or `frontend/node_modules/`, so without it the hooks silently don't fire and `/deploy` fails on the github push.
 - `./jclaw.sh e2e` runs the Playwright suite against whichever mode is listening, with `JCLAW_ADMIN_PASSWORD` from `certs/.env`. It is local UAT, not a gate, and needs a live server, so `./jclaw.sh test` leaves it out.
+- While an instance runs from the main checkout (`./jclaw.sh status`), run backend tests in a worktree, a temporary detached one for work with no ticket ([worktrees](docs/agents/worktrees.md)): a test server started in the main checkout, `./jclaw.sh test` included, truncates `logs/system.out` under the live JVM, which keeps writing at its old offset, so its console lines from before the run are lost (2026-11-29). `application.log` keeps the log4j lines, but some failures reach only `system.out`.
 
 ## Topic guides
 
