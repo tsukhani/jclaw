@@ -81,6 +81,11 @@ describe('renderMarkdown code-block copy button', () => {
     const html = renderMarkdown('use `yield` here')
     expect(html).not.toContain('code-copy')
   })
+
+  it('lets the keyboard reach a code block that scrolls sideways', () => {
+    const doc = new DOMParser().parseFromString(renderMarkdown('```sh\necho one\n```'), 'text/html')
+    expect(doc.querySelector('.code-block pre')?.getAttribute('tabindex')).toBe('0')
+  })
 })
 
 describe('renderMarkdownStreaming', () => {

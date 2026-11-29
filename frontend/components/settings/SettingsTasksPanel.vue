@@ -83,7 +83,7 @@ async function saveTasksField(configKey: string, value: string) {
     <div class="bg-surface-elevated border border-border">
       <div class="divide-y divide-border">
         <div class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3">
-          <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5">
+          <span class="text-xs font-mono text-fg-muted w-56 max-sm:w-full shrink-0 flex items-center gap-1.5">
             retentionDays
             <InfoTip
               label="About retentionDays"
@@ -140,7 +140,7 @@ async function saveTasksField(configKey: string, value: string) {
              that don't carry their own. Saved to Config DB, which
              overrides application.conf at runtime. -->
         <div class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3">
-          <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5">
+          <span class="text-xs font-mono text-fg-muted w-56 max-sm:w-full shrink-0 flex items-center gap-1.5">
             defaultTimezone
             <InfoTip
               label="About defaultTimezone"
@@ -204,7 +204,6 @@ async function saveTasksField(configKey: string, value: string) {
           kind="number"
           fallback="600"
           :min="0"
-          label-width="w-48"
           tip="Seconds a task run may go without activity before it is cancelled. Work done by the subagents it is waiting on counts as activity. 0 turns the limit off."
         />
         <SettingsConfigField
@@ -213,7 +212,6 @@ async function saveTasksField(configKey: string, value: string) {
           kind="number"
           fallback="1800"
           :min="0"
-          label-width="w-48"
           tip="Longest one task run may take, in seconds, however busy. When it elapses the run is cancelled, with the subagents it is waiting on. 0 turns the limit off."
         />
         <SettingsConfigField
@@ -222,7 +220,6 @@ async function saveTasksField(configKey: string, value: string) {
           kind="number"
           fallback="0"
           :min="0"
-          label-width="w-48"
           tip="Pause a recurring task when this many of its scheduled runs fail in a row. A run counts as failed only after its retries give up. A run that completes starts the count again, and so does Resume. You get one alert when a task is paused. 0 turns this off."
         />
       </div>

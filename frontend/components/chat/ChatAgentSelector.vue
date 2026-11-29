@@ -29,13 +29,14 @@ const selectedName = computed(() => props.agents?.find(a => a.id === props.model
   <label
     v-if="(agents?.length ?? 0) > 1"
     :for="agentSelectId"
-    class="text-sm text-fg-muted flex items-center gap-1.5"
+    class="min-w-0 text-sm text-fg-muted flex items-center gap-1.5"
   >
     <span>Agent:</span>
+    <!-- min-w-0: a select's minimum is its widest option, so without it the header could not narrow the select to fit. -->
     <select
       :id="agentSelectId"
       v-model="selected"
-      class="bg-transparent border-0 text-base text-fg-strong px-1 py-1
+      class="min-w-0 bg-transparent border-0 text-base text-fg-strong px-1 py-1
              focus:outline-hidden cursor-pointer hover:bg-muted rounded"
     >
       <option
@@ -49,16 +50,15 @@ const selectedName = computed(() => props.agents?.find(a => a.id === props.model
   </label>
   <!--
     Single-agent case: no dropdown — the user has nothing to pick
-    between. Render as static text to preserve the same horizontal
-    slot (keeps the absolute-centered model combobox optically
-    centered) while making it obvious no choice is expected. Uses
-    a div, not a label: there's no input to associate with.
+    between. Render as static text in the same slot, which makes it
+    obvious no choice is expected. Uses a div, not a label: there's
+    no input to associate with.
   -->
   <div
     v-else-if="(agents?.length ?? 0) === 1"
-    class="text-sm text-fg-muted flex items-center gap-1.5"
+    class="min-w-0 text-sm text-fg-muted flex items-center gap-1.5"
   >
     <span>Agent:</span>
-    <span class="text-base text-fg-strong px-1 py-1">{{ selectedName }}</span>
+    <span class="min-w-0 truncate text-base text-fg-strong px-1 py-1">{{ selectedName }}</span>
   </div>
 </template>

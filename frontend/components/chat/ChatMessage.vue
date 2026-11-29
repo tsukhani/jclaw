@@ -748,7 +748,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   </div>
                   <p
                     v-if="msg.usage.modelId"
-                    class="font-mono text-[11.5px] leading-[18px] text-muted-foreground break-all"
+                    class="font-mono text-xs leading-[18px] text-muted-foreground break-all"
                   >
                     {{ formatModelLabel(msg) }}
                   </p>
@@ -810,7 +810,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   </dl>
                   <p
                     v-if="usageReadNotes(msg.usage).length"
-                    class="mt-1.5 text-[11.5px] leading-4 text-fg-muted"
+                    class="mt-1.5 text-xs leading-4 text-fg-muted"
                   >
                     {{ usageReadNotes(msg.usage).join(' ') }}
                   </p>
@@ -829,7 +829,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                       </dd>
                     </div>
                   </dl>
-                  <p class="mt-1.5 text-[11.5px] leading-4 text-fg-muted">
+                  <p class="mt-1.5 text-xs leading-4 text-fg-muted">
                     The meter at the top shows this for the latest reply.
                   </p>
                 </div>
@@ -875,7 +875,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   </dl>
                   <p
                     v-if="writingSpeed(msg.usage) == null && averageSpeed(msg.usage) != null"
-                    class="mt-1.5 text-[11.5px] leading-4 text-fg-muted"
+                    class="mt-1.5 text-xs leading-4 text-fg-muted"
                   >
                     Output over the whole reply's time, the wait for the first word included.
                   </p>

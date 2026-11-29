@@ -223,7 +223,7 @@ watch(() => props.runs.map(r => r.status), () => {
           class="grid"
         >
           <!-- clip, not hidden: a clip box is no scroll container, so scrollIntoView cannot shift the list mid-slide. -->
-          <div class="min-h-0 overflow-clip">
+          <div class="min-h-0 min-w-0 overflow-clip">
             <!-- max-h-36 shows four minimized rows and part of a fifth; an expanded chip needs room for its transcript. -->
             <ul
               id="subagent-stack-list"

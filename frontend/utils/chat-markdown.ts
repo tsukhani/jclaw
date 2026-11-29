@@ -42,10 +42,11 @@ marked.setOptions({
 // button off pages/skills/[[name]].vue, which parses through the same shared instance.
 const chatRenderer = new Renderer()
 const renderCodeBlock = chatRenderer.code.bind(chatRenderer)
+// tabindex lets a keyboard reach the scroll of a block wider than the reply (WCAG 2.1.1).
 const codeBlock = (token: Tokens.Code) =>
   `<div class="code-block">`
   + `<button type="button" class="code-copy">Copy</button>`
-  + renderCodeBlock(token)
+  + renderCodeBlock(token).replace('<pre>', '<pre tabindex="0">')
   + `</div>`
 
 // A fence still streaming runs to the end of the text, so its raw has no closing line of its own.

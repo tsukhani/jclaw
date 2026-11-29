@@ -312,7 +312,7 @@ async function saveSelection() {
           <button
             v-else-if="hiddenModelCount > 0"
             type="button"
-            class="mt-1 text-[11px] text-fg-muted underline hover:text-fg-strong"
+            class="mt-1 text-xs text-fg-muted underline hover:text-fg-strong"
             data-testid="memory-embedding-show-all"
             @click="showAllModels = true"
           >

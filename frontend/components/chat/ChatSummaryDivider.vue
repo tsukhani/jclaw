@@ -24,7 +24,7 @@ defineProps<{
     />
     <NuxtLink
       :to="`/conversations/${conversationId}#summary-${marker.number}`"
-      class="flex items-center gap-1.5 whitespace-nowrap hover:text-fg-strong hover:underline"
+      class="flex items-center gap-1.5 whitespace-nowrap max-sm:whitespace-normal hover:text-fg-strong hover:underline"
       data-testid="chat-summary-divider-link"
     >
       <ArrowsPointingInIcon

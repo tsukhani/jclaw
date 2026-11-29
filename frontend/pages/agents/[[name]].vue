@@ -3388,6 +3388,9 @@ const agentKinds = [
             v-if="showWorkspacePreview"
             class="min-w-0 overflow-auto px-4 py-3"
             :class="showWorkspaceEditor ? 'w-1/2' : 'w-full'"
+            tabindex="0"
+            role="region"
+            aria-label="Preview"
           >
             <!-- eslint-disable vue/no-v-html -- renderMarkdown output is DOMPurify-sanitized; markPreview only adds marks -->
             <div
@@ -3631,6 +3634,9 @@ const agentKinds = [
                 v-if="showPromptRaw"
                 class="min-w-0 overflow-auto"
                 :class="showPromptRendered ? 'w-1/2 border-r border-border' : 'w-full'"
+                tabindex="0"
+                role="region"
+                aria-label="Prompt text"
               >
                 <pre
                   class="p-3 text-[11px] leading-relaxed font-mono text-fg-primary whitespace-pre-wrap break-words"
@@ -3641,6 +3647,9 @@ const agentKinds = [
                 v-if="showPromptRendered"
                 class="min-w-0 overflow-auto p-3"
                 :class="showPromptRaw ? 'w-1/2' : 'w-full'"
+                tabindex="0"
+                role="region"
+                aria-label="Rendered prompt"
               >
                 <!-- eslint-disable vue/no-v-html -- renderMarkdown output is DOMPurify-sanitized -->
                 <div

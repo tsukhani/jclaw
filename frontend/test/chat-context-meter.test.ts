@@ -324,3 +324,19 @@ describe('ChatContextMeter — trigger button interactions', () => {
     await trigger.trigger('mouseleave')
   })
 })
+
+describe('ChatContextMeter — the compact readout a phone-width header shows', () => {
+  it('shows the share of the limit in place of the two counts', async () => {
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 50_000, completionTokens: 0, contextWindow: 100_000 },
+    })
+    expect(component.find('[data-testid="context-readout-compact"]').text()).toBe('50%')
+  })
+
+  it('shows the count when no limit is known, rather than a share of nothing', async () => {
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 100, completionTokens: 50, contextWindow: null },
+    })
+    expect(component.find('[data-testid="context-readout-compact"]').text()).toBe('150')
+  })
+})

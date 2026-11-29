@@ -138,9 +138,16 @@ function keepFocusWhereItIs(event: Event) {
         @focus="open = true"
         @blur="open = false"
       >
+        <!-- A phone-width header has no room for both counts beside the agent select; the label and the card keep them. -->
+        <span
+          data-testid="context-readout-compact"
+          class="sm:hidden text-sm font-mono text-fg-muted tabular-nums"
+        >
+          {{ target ? percentLabel : total.toLocaleString() }}
+        </span>
         <span
           data-testid="context-readout"
-          class="text-sm font-mono text-fg-muted tabular-nums"
+          class="max-sm:hidden text-sm font-mono text-fg-muted tabular-nums"
         >
           {{ total.toLocaleString() }} / {{ triggerRight }}
         </span>
@@ -295,13 +302,13 @@ function keepFocusWhereItIs(event: Event) {
             </dl>
             <p
               v-if="cumulative > 0"
-              class="mt-1.5 text-[11.5px] leading-4 text-fg-muted"
+              class="mt-1.5 text-xs leading-4 text-fg-muted"
             >
               Tokens processed counts every reread, as providers bill it.
             </p>
           </div>
         </template>
-        <p class="-mx-4 -mb-4 px-4 py-2.5 border-t border-neutral-200 dark:border-neutral-700/50 bg-neutral-50 dark:bg-black/15 text-[11.5px] leading-4 text-fg-muted">
+        <p class="-mx-4 -mb-4 px-4 py-2.5 border-t border-neutral-200 dark:border-neutral-700/50 bg-neutral-50 dark:bg-black/15 text-xs leading-4 text-fg-muted">
           Tokens are word pieces: 100 tokens is about 75 English words.
         </p>
       </div>

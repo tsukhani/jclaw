@@ -932,24 +932,33 @@ function exportConversation() {
     >
       {{ progressAnnouncement }}
     </p>
+    <!-- The empty state's hero carries the visible h1; an open conversation keeps the page's heading for screen readers. -->
+    <h1
+      v-if="!isEmptyChat"
+      class="sr-only"
+    >
+      Chat with {{ selectedAgent?.name ?? 'your agent' }}
+    </h1>
     <!--
       Chat area takes the full main-content width now that the in-page
       Conversations sidebar has been removed. Multi-select delete + bulk
       management live on the dedicated /conversations page.
     -->
-    <div class="flex-1 flex flex-col">
+    <!-- min-w-0: a flex item's minimum is otherwise its widest unbreakable child, which widened the column past main on a phone. -->
+    <div class="flex-1 min-w-0 flex flex-col">
       <!--
         Chat header — Unsloth-style: compact agent selector on the left,
-        searchable model combobox absolute-centered, context meter on the
-        right. The per-turn Thinking level select moved out of the header;
+        searchable model combobox centered, context meter on the right.
+        The per-turn Thinking level select moved out of the header;
         the Think pill in the composer footer owns on/off, and the level is
         controlled from the agent detail page.
       -->
       <!--
-        Three-zone header: agent selector on the left, model combobox
-        absolute-centered on the row midpoint, context meter pushed to the
-        right edge. Absolute positioning on the model combobox keeps it
-        optically centered regardless of the left/right content widths.
+        Three-zone header. From md up, a grid whose two side columns are equal
+        and may shrink keeps the model combobox on the row midpoint while the
+        agent select truncates beside it; absolute centering let the combobox
+        cover the select below about 1,180px. Below md the row wraps and the
+        combobox takes a line of its own.
       -->
       <!--
         border-b uses neutral-300/700, a softer line than --border, so
@@ -957,13 +966,17 @@ function exportConversation() {
       -->
       <div
         data-testid="chat-header"
-        class="relative px-3 py-2 border-b border-neutral-300 dark:border-neutral-700 flex items-center gap-2"
+        class="relative px-3 py-2 border-b border-neutral-300 dark:border-neutral-700 flex max-md:flex-wrap items-center gap-2
+               md:grid md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
       >
+        <!-- max-md:flex-1: the selector takes what the meter leaves, so the two share a row on a phone. -->
         <ChatAgentSelector
           v-model="selectedAgentId"
           :agents="agents"
+          class="max-md:flex-1"
         />
-        <div class="absolute left-1/2 -translate-x-1/2">
+        <!-- -my: the combobox is 6px taller than the row the selector sets; the header keeps the height it had when the combobox sat out of flow. -->
+        <div class="min-w-0 max-md:order-last max-md:basis-full max-md:flex max-md:justify-center md:-my-[3px]">
           <ChatModelCombobox
             :providers="providers"
             :model-key="selectedModelKey"
