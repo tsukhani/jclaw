@@ -13,6 +13,7 @@ import {
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 import { Save } from '@lucide/vue'
+import { FocusScope } from 'reka-ui'
 import AgentToolDetail from '~/components/agents/AgentToolDetail.vue'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import { renderMarkdown } from '~/utils/chat-markdown'
@@ -3436,593 +3437,604 @@ const agentKinds = [
       class="fixed inset-0 z-50 flex items-start justify-center bg-black/70 p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="prompt-breakdown-title"
       @click.self="closePromptBreakdown()"
     >
       <!-- Wider for the two views that put content side by side: the raw/rendered
            prompt split, and the chart's legend-donut-legend row. Both leave their
            columns too narrow at 4xl. -->
-      <div
-        class="bg-surface-elevated border border-border w-full my-6 text-fg-primary"
-        :class="promptTextOpen || promptBreakdownView === 'chart' ? 'max-w-6xl' : 'max-w-4xl'"
+      <!-- aria-modal does not stop Tab: the scope keeps focus in the dialog and gives it back to the opening button on close. -->
+      <FocusScope
+        trapped
+        loop
+        as-child
       >
-        <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
-          <div class="min-w-0">
-            <h3 class="text-sm font-medium text-fg-strong truncate">
-              System prompt — {{ promptBreakdownAgent?.name }}
-            </h3>
-            <p class="text-xs text-fg-muted truncate">
-              {{ promptBreakdownAgent?.modelProvider }} / {{ promptBreakdownAgent?.modelId }}
-            </p>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <label
-              for="prompt-breakdown-channel"
-              class="flex items-center gap-1.5 text-xs text-fg-muted"
-            >
-              <span>channel</span>
-              <select
-                id="prompt-breakdown-channel"
-                v-model="promptBreakdownChannel"
-                class="px-2 py-1 bg-muted border border-input text-xs text-fg-strong
-                       focus:outline-hidden focus:border-ring transition-colors"
-                title="Preview the prompt as assembled for a specific channel"
-                @change="loadPromptBreakdown()"
+        <div
+          class="bg-surface-elevated border border-border w-full my-6 text-fg-primary"
+          :class="promptTextOpen || promptBreakdownView === 'chart' ? 'max-w-6xl' : 'max-w-4xl'"
+        >
+          <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <h3
+                id="prompt-breakdown-title"
+                class="text-sm font-medium text-fg-strong truncate"
               >
-                <option value="web">
-                  web
-                </option>
-                <option value="telegram">
-                  telegram
-                </option>
-                <option value="slack">
-                  slack
-                </option>
-                <option value="whatsapp">
-                  whatsapp
-                </option>
-              </select>
-            </label>
-            <div
-              v-if="promptBreakdownData && !promptTextOpen"
-              class="flex border border-input"
-              role="group"
-              aria-label="Breakdown view"
-            >
-              <button
-                v-for="v in (['table', 'chart'] as const)"
-                :key="v"
-                class="px-2 py-1 text-xs capitalize"
-                :class="promptBreakdownView === v
-                  ? 'bg-muted text-fg-strong'
-                  : 'text-fg-muted hover:text-fg-strong'"
-                :aria-pressed="promptBreakdownView === v"
-                @click="promptBreakdownView = v"
-              >
-                {{ v }}
-              </button>
+                System prompt — {{ promptBreakdownAgent?.name }}
+              </h3>
+              <p class="text-xs text-fg-muted truncate">
+                {{ promptBreakdownAgent?.modelProvider }} / {{ promptBreakdownAgent?.modelId }}
+              </p>
             </div>
-            <button
-              v-if="promptBreakdownData && !promptTextOpen"
-              class="px-2 py-1 text-xs text-fg-muted border border-input hover:text-fg-strong hover:border-neutral-500"
-              title="Read the full assembled system prompt for this agent"
-              data-testid="view-full-prompt"
-              @click="openPromptText()"
-            >
-              View Full
-            </button>
-            <!-- Raw / rendered pane toggles, mirroring the workspace file editor.
+            <div class="flex items-center gap-2 shrink-0">
+              <label
+                for="prompt-breakdown-channel"
+                class="flex items-center gap-1.5 text-xs text-fg-muted"
+              >
+                <span>channel</span>
+                <select
+                  id="prompt-breakdown-channel"
+                  v-model="promptBreakdownChannel"
+                  class="px-2 py-1 bg-muted border border-input text-xs text-fg-strong
+                       focus:outline-hidden focus:border-ring transition-colors"
+                  title="Preview the prompt as assembled for a specific channel"
+                  @change="loadPromptBreakdown()"
+                >
+                  <option value="web">
+                    web
+                  </option>
+                  <option value="telegram">
+                    telegram
+                  </option>
+                  <option value="slack">
+                    slack
+                  </option>
+                  <option value="whatsapp">
+                    whatsapp
+                  </option>
+                </select>
+              </label>
+              <div
+                v-if="promptBreakdownData && !promptTextOpen"
+                class="flex border border-input"
+                role="group"
+                aria-label="Breakdown view"
+              >
+                <button
+                  v-for="v in (['table', 'chart'] as const)"
+                  :key="v"
+                  class="px-2 py-1 text-xs capitalize"
+                  :class="promptBreakdownView === v
+                    ? 'bg-muted text-fg-strong'
+                    : 'text-fg-muted hover:text-fg-strong'"
+                  :aria-pressed="promptBreakdownView === v"
+                  @click="promptBreakdownView = v"
+                >
+                  {{ v }}
+                </button>
+              </div>
+              <button
+                v-if="promptBreakdownData && !promptTextOpen"
+                class="px-2 py-1 text-xs text-fg-muted border border-input hover:text-fg-strong hover:border-neutral-500"
+                title="Read the full assembled system prompt for this agent"
+                data-testid="view-full-prompt"
+                @click="openPromptText()"
+              >
+                View Full
+              </button>
+              <!-- Raw / rendered pane toggles, mirroring the workspace file editor.
                  At least one stays on, so neither can be un-toggled into an
                  empty panel. -->
-            <div
-              v-if="promptTextOpen && promptText"
-              class="flex items-center gap-1"
-            >
-              <button
-                type="button"
-                :class="showPromptRaw ? 'text-fg-strong bg-muted' : 'text-fg-muted'"
-                class="p-1.5 hover:text-fg-strong transition-colors"
-                :aria-pressed="showPromptRaw"
-                title="Toggle raw markdown"
-                data-testid="toggle-prompt-raw"
-                @click="togglePromptRaw()"
+              <div
+                v-if="promptTextOpen && promptText"
+                class="flex items-center gap-1"
               >
-                <CodeBracketIcon
-                  class="w-4 h-4"
-                  aria-hidden="true"
-                />
-                <span class="sr-only">Toggle raw markdown pane</span>
+                <button
+                  type="button"
+                  :class="showPromptRaw ? 'text-fg-strong bg-muted' : 'text-fg-muted'"
+                  class="p-1.5 hover:text-fg-strong transition-colors"
+                  :aria-pressed="showPromptRaw"
+                  title="Toggle raw markdown"
+                  data-testid="toggle-prompt-raw"
+                  @click="togglePromptRaw()"
+                >
+                  <CodeBracketIcon
+                    class="w-4 h-4"
+                    aria-hidden="true"
+                  />
+                  <span class="sr-only">Toggle raw markdown pane</span>
+                </button>
+                <button
+                  type="button"
+                  :class="showPromptRendered ? 'text-fg-strong bg-muted' : 'text-fg-muted'"
+                  class="p-1.5 hover:text-fg-strong transition-colors"
+                  :aria-pressed="showPromptRendered"
+                  title="Toggle rendered markdown"
+                  data-testid="toggle-prompt-rendered"
+                  @click="togglePromptRendered()"
+                >
+                  <EyeIcon
+                    class="w-4 h-4"
+                    aria-hidden="true"
+                  />
+                  <span class="sr-only">Toggle rendered markdown pane</span>
+                </button>
+              </div>
+              <button
+                v-if="promptTextOpen"
+                class="px-2 py-1 text-xs text-fg-muted border border-input hover:text-fg-strong hover:border-neutral-500"
+                @click="closePromptText()"
+              >
+                Back
               </button>
               <button
-                type="button"
-                :class="showPromptRendered ? 'text-fg-strong bg-muted' : 'text-fg-muted'"
-                class="p-1.5 hover:text-fg-strong transition-colors"
-                :aria-pressed="showPromptRendered"
-                title="Toggle rendered markdown"
-                data-testid="toggle-prompt-rendered"
-                @click="togglePromptRendered()"
+                v-if="promptTextOpen && promptText"
+                class="px-2 py-1 text-xs text-fg-muted border border-input hover:text-fg-strong hover:border-neutral-500"
+                title="Copy the full system prompt"
+                @click="copyPromptText()"
               >
-                <EyeIcon
+                Copy
+              </button>
+              <button
+                class="p-1 text-fg-muted hover:text-fg-strong"
+                title="Close"
+                @click="closePromptBreakdown()"
+              >
+                <XMarkIcon
                   class="w-4 h-4"
                   aria-hidden="true"
                 />
-                <span class="sr-only">Toggle rendered markdown pane</span>
               </button>
             </div>
-            <button
-              v-if="promptTextOpen"
-              class="px-2 py-1 text-xs text-fg-muted border border-input hover:text-fg-strong hover:border-neutral-500"
-              @click="closePromptText()"
-            >
-              Back
-            </button>
-            <button
-              v-if="promptTextOpen && promptText"
-              class="px-2 py-1 text-xs text-fg-muted border border-input hover:text-fg-strong hover:border-neutral-500"
-              title="Copy the full system prompt"
-              @click="copyPromptText()"
-            >
-              Copy
-            </button>
-            <button
-              class="p-1 text-fg-muted hover:text-fg-strong"
-              title="Close"
-              @click="closePromptBreakdown()"
-            >
-              <XMarkIcon
-                class="w-4 h-4"
-                aria-hidden="true"
-              />
-            </button>
           </div>
-        </div>
 
-        <div
-          v-if="promptBreakdownLoading"
-          class="px-4 py-6 text-sm text-fg-muted"
-        >
-          Loading…
-        </div>
+          <div
+            v-if="promptBreakdownLoading"
+            class="px-4 py-6 text-sm text-fg-muted"
+          >
+            Loading…
+          </div>
 
-        <div
-          v-else-if="promptBreakdownError"
-          class="px-4 py-6 text-sm text-red-700 dark:text-red-400"
-        >
-          {{ promptBreakdownError }}
-        </div>
+          <div
+            v-else-if="promptBreakdownError"
+            class="px-4 py-6 text-sm text-red-700 dark:text-red-400"
+          >
+            {{ promptBreakdownError }}
+          </div>
 
-        <!--
+          <!--
           Full assembled prompt. Replaces the breakdown body rather than opening a
           nested dialog — one overlay keeps the Escape handler and focus trap
           single-owner, and Back returns to the numbers in place.
         -->
-        <div
-          v-else-if="promptTextOpen"
-          class="px-4 py-4"
-        >
-          <p
-            v-if="promptTextLoading"
-            class="text-sm text-fg-muted"
+          <div
+            v-else-if="promptTextOpen"
+            class="px-4 py-4"
           >
-            Loading…
-          </p>
-          <p
-            v-else-if="promptTextError"
-            class="text-sm text-red-700 dark:text-red-400"
-          >
-            {{ promptTextError }}
-          </p>
-          <template v-else>
-            <p class="text-xs text-fg-muted mb-2">
-              The exact system prompt string for
-              <span class="font-mono">{{ promptBreakdownChannel }}</span>, as the model
-              receives it. Tool schemas travel separately and are not part of this text.
-              <span data-testid="prompt-text-recall-placement">{{ promptTextRecallPlacement }}</span>
-            </p>
-            <div
-              v-if="promptTextWithheldSkills"
-              class="text-xs text-fg-muted mb-2"
-              data-testid="prompt-text-withheld-skills"
+            <p
+              v-if="promptTextLoading"
+              class="text-sm text-fg-muted"
             >
-              A turn you start also sends, in that message:
-              <pre class="font-mono whitespace-pre-wrap break-words mt-1">{{ promptTextWithheldSkills.trim() }}</pre>
-            </div>
-            <!-- Panes scroll independently: the raw string and its rendered form
+              Loading…
+            </p>
+            <p
+              v-else-if="promptTextError"
+              class="text-sm text-red-700 dark:text-red-400"
+            >
+              {{ promptTextError }}
+            </p>
+            <template v-else>
+              <p class="text-xs text-fg-muted mb-2">
+                The exact system prompt string for
+                <span class="font-mono">{{ promptBreakdownChannel }}</span>, as the model
+                receives it. Tool schemas travel separately and are not part of this text.
+                <span data-testid="prompt-text-recall-placement">{{ promptTextRecallPlacement }}</span>
+              </p>
+              <div
+                v-if="promptTextWithheldSkills"
+                class="text-xs text-fg-muted mb-2"
+                data-testid="prompt-text-withheld-skills"
+              >
+                A turn you start also sends, in that message:
+                <pre class="font-mono whitespace-pre-wrap break-words mt-1">{{ promptTextWithheldSkills.trim() }}</pre>
+              </div>
+              <!-- Panes scroll independently: the raw string and its rendered form
                  have very different heights, so a shared scroller would strand
                  one of them. -->
-            <div class="flex h-[60vh] bg-muted border border-border">
-              <div
-                v-if="showPromptRaw"
-                class="min-w-0 overflow-auto"
-                :class="showPromptRendered ? 'w-1/2 border-r border-border' : 'w-full'"
-                tabindex="0"
-                role="region"
-                aria-label="Prompt text"
-              >
-                <pre
-                  class="p-3 text-[11px] leading-relaxed font-mono text-fg-primary whitespace-pre-wrap break-words"
-                  data-testid="full-prompt-text"
-                >{{ promptText }}</pre>
-              </div>
-              <div
-                v-if="showPromptRendered"
-                class="min-w-0 overflow-auto p-3"
-                :class="showPromptRaw ? 'w-1/2' : 'w-full'"
-                tabindex="0"
-                role="region"
-                aria-label="Rendered prompt"
-              >
-                <!-- eslint-disable vue/no-v-html -- renderMarkdown output is DOMPurify-sanitized -->
+              <div class="flex h-[60vh] bg-muted border border-border">
                 <div
-                  class="md-preview text-[13px] text-fg-primary"
-                  data-testid="full-prompt-rendered"
-                  v-html="promptTextHtml"
-                />
+                  v-if="showPromptRaw"
+                  class="min-w-0 overflow-auto"
+                  :class="showPromptRendered ? 'w-1/2 border-r border-border' : 'w-full'"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Prompt text"
+                >
+                  <pre
+                    class="p-3 text-[11px] leading-relaxed font-mono text-fg-primary whitespace-pre-wrap break-words"
+                    data-testid="full-prompt-text"
+                  >{{ promptText }}</pre>
+                </div>
+                <div
+                  v-if="showPromptRendered"
+                  class="min-w-0 overflow-auto p-3"
+                  :class="showPromptRaw ? 'w-1/2' : 'w-full'"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Rendered prompt"
+                >
+                  <!-- eslint-disable vue/no-v-html -- renderMarkdown output is DOMPurify-sanitized -->
+                  <div
+                    class="md-preview text-[13px] text-fg-primary"
+                    data-testid="full-prompt-rendered"
+                    v-html="promptTextHtml"
+                  />
                 <!-- eslint-enable vue/no-v-html -->
+                </div>
               </div>
-            </div>
-          </template>
-        </div>
-
-        <div
-          v-else-if="promptBreakdownData"
-          class="px-4 py-4 space-y-5"
-        >
-          <!-- Totals strip -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-            <div class="bg-muted border border-border px-3 py-2">
-              <div class="text-[10px] text-fg-muted uppercase tracking-wide">
-                Total chars
-              </div>
-              <div class="text-sm font-mono text-fg-strong">
-                {{ formatChars(promptBreakdownData.totalChars) }}
-              </div>
-              <div class="text-xs text-fg-muted">
-                prompt + tool schemas
-              </div>
-            </div>
-            <div class="bg-muted border border-border px-3 py-2">
-              <div class="text-[10px] text-fg-muted uppercase tracking-wide">
-                ≈ tokens
-              </div>
-              <div class="text-sm font-mono text-amber-700 dark:text-amber-300">
-                {{ formatTokens(promptBreakdownData.totalTokenEstimate) }}
-              </div>
-              <div class="text-xs text-fg-muted">
-                chars/4 heuristic
-              </div>
-            </div>
-            <div
-              class="bg-muted border border-border px-3 py-2"
-              title="Bytes above the core-memory boundary — the fully static segment. It carries its own cache breakpoint, so editing a core memory does not re-prefill it."
-            >
-              <div class="text-[10px] text-fg-muted uppercase tracking-wide">
-                Static prefix
-              </div>
-              <div class="text-sm font-mono text-emerald-700 dark:text-emerald-400">
-                {{ formatChars(promptBreakdownData.staticPrefixChars) }}
-              </div>
-              <div class="text-xs text-fg-muted">
-                ≈ {{ formatTokens(Math.round(promptBreakdownData.staticPrefixChars / 4)) }} tokens
-              </div>
-            </div>
-            <div
-              v-if="promptBreakdownData.coreMemoryChars > 0"
-              class="bg-muted border border-border px-3 py-2"
-              title="Core memories — cached on its own breakpoint, so a memory write re-prefills only this block rather than the static prefix above it"
-            >
-              <div class="text-[10px] text-fg-muted uppercase tracking-wide">
-                Core memories
-              </div>
-              <div class="text-sm font-mono text-amber-700 dark:text-amber-400">
-                {{ formatChars(promptBreakdownData.coreMemoryChars) }}
-              </div>
-              <div class="text-xs text-fg-muted">
-                ≈ {{ formatTokens(Math.round(promptBreakdownData.coreMemoryChars / 4)) }} tokens
-              </div>
-            </div>
-            <div
-              class="bg-muted border border-border px-3 py-2"
-              title="Bytes after the cache boundary, which carry no cache breakpoint of their own. In a conversation the compaction summary and a subagent's parent context go here; this preview has neither."
-            >
-              <div class="text-[10px] text-fg-muted uppercase tracking-wide">
-                After boundary
-              </div>
-              <div class="text-sm font-mono text-rose-700 dark:text-rose-400">
-                {{ formatChars(promptBreakdownData.variableSuffixChars) }}
-              </div>
-              <div class="text-xs text-fg-muted">
-                ≈ {{ formatTokens(Math.round(promptBreakdownData.variableSuffixChars / 4)) }} tokens
-              </div>
-            </div>
+            </template>
           </div>
-          <p
-            class="text-xs text-fg-muted"
-            data-testid="prompt-recall-placement"
-          >
-            {{ promptBreakdownData.recallPlacement }}
-          </p>
 
-          <!--
+          <div
+            v-else-if="promptBreakdownData"
+            class="px-4 py-4 space-y-5"
+          >
+            <!-- Totals strip -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div class="bg-muted border border-border px-3 py-2">
+                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                  Total chars
+                </div>
+                <div class="text-sm font-mono text-fg-strong">
+                  {{ formatChars(promptBreakdownData.totalChars) }}
+                </div>
+                <div class="text-xs text-fg-muted">
+                  prompt + tool schemas
+                </div>
+              </div>
+              <div class="bg-muted border border-border px-3 py-2">
+                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                  ≈ tokens
+                </div>
+                <div class="text-sm font-mono text-amber-700 dark:text-amber-300">
+                  {{ formatTokens(promptBreakdownData.totalTokenEstimate) }}
+                </div>
+                <div class="text-xs text-fg-muted">
+                  chars/4 heuristic
+                </div>
+              </div>
+              <div
+                class="bg-muted border border-border px-3 py-2"
+                title="Bytes above the core-memory boundary — the fully static segment. It carries its own cache breakpoint, so editing a core memory does not re-prefill it."
+              >
+                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                  Static prefix
+                </div>
+                <div class="text-sm font-mono text-emerald-700 dark:text-emerald-400">
+                  {{ formatChars(promptBreakdownData.staticPrefixChars) }}
+                </div>
+                <div class="text-xs text-fg-muted">
+                  ≈ {{ formatTokens(Math.round(promptBreakdownData.staticPrefixChars / 4)) }} tokens
+                </div>
+              </div>
+              <div
+                v-if="promptBreakdownData.coreMemoryChars > 0"
+                class="bg-muted border border-border px-3 py-2"
+                title="Core memories — cached on its own breakpoint, so a memory write re-prefills only this block rather than the static prefix above it"
+              >
+                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                  Core memories
+                </div>
+                <div class="text-sm font-mono text-amber-700 dark:text-amber-400">
+                  {{ formatChars(promptBreakdownData.coreMemoryChars) }}
+                </div>
+                <div class="text-xs text-fg-muted">
+                  ≈ {{ formatTokens(Math.round(promptBreakdownData.coreMemoryChars / 4)) }} tokens
+                </div>
+              </div>
+              <div
+                class="bg-muted border border-border px-3 py-2"
+                title="Bytes after the cache boundary, which carry no cache breakpoint of their own. In a conversation the compaction summary and a subagent's parent context go here; this preview has neither."
+              >
+                <div class="text-[10px] text-fg-muted uppercase tracking-wide">
+                  After boundary
+                </div>
+                <div class="text-sm font-mono text-rose-700 dark:text-rose-400">
+                  {{ formatChars(promptBreakdownData.variableSuffixChars) }}
+                </div>
+                <div class="text-xs text-fg-muted">
+                  ≈ {{ formatTokens(Math.round(promptBreakdownData.variableSuffixChars / 4)) }} tokens
+                </div>
+              </div>
+            </div>
+            <p
+              class="text-xs text-fg-muted"
+              data-testid="prompt-recall-placement"
+            >
+              {{ promptBreakdownData.recallPlacement }}
+            </p>
+
+            <!--
             Chart view: ONE pie over both series. Sections and tool schemas are
             disjoint halves of the same total, so a single chart is the only one
             that reads as a composition — two charts invited the reader to treat
             each as its own 100%. Shares normalise within the merged series
             (no :total), so the arcs close exactly.
           -->
-          <div v-if="promptBreakdownView === 'chart'">
-            <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
-              Prompt sections + tool schemas
-            </h4>
-            <PromptSizeDonut
-              :entries="promptChartEntries"
-              label="Prompt composition"
-            />
-          </div>
+            <div v-if="promptBreakdownView === 'chart'">
+              <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
+                Prompt sections + tool schemas
+              </h4>
+              <PromptSizeDonut
+                :entries="promptChartEntries"
+                label="Prompt composition"
+              />
+            </div>
 
-          <!-- Sections table -->
-          <div v-else>
-            <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
-              Prompt sections
-            </h4>
-            <div class="overflow-x-auto">
-              <table
-                class="w-full min-w-[28rem] text-xs font-mono table-fixed"
-              >
-                <colgroup>
-                  <col>
-                  <col class="w-24">
-                  <col class="w-24">
-                  <col class="w-24">
-                </colgroup>
-                <thead class="text-xs text-fg-muted border-b border-border">
-                  <tr>
-                    <th class="text-left py-1 pr-2">
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
-                        :class="sectionsSortBy === 'name' ? 'text-fg-strong' : ''"
-                        @click="cycleSectionsSort('name')"
-                      >
-                        Section
-                        <ChevronUpIcon
-                          v-if="sectionsSortBy === 'name' && sectionsSortDir === 'asc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                        <ChevronDownIcon
-                          v-else-if="sectionsSortBy === 'name' && sectionsSortDir === 'desc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </th>
-                    <th class="text-right py-1 px-2">
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
-                        :class="sectionsSortBy === 'chars' ? 'text-fg-strong' : ''"
-                        @click="cycleSectionsSort('chars')"
-                      >
-                        Chars
-                        <ChevronUpIcon
-                          v-if="sectionsSortBy === 'chars' && sectionsSortDir === 'asc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                        <ChevronDownIcon
-                          v-else-if="sectionsSortBy === 'chars' && sectionsSortDir === 'desc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </th>
-                    <th class="text-right py-1 px-2 whitespace-nowrap">
-                      ≈ Tokens
-                    </th>
-                    <th class="text-right py-1 pl-2 whitespace-nowrap">
-                      % of total
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <template
-                    v-for="s in sortedSections"
-                    :key="'section-' + s.name"
-                  >
-                    <tr class="border-b border-neutral-900/50">
-                      <td class="py-1 pr-2 text-fg-primary">
+            <!-- Sections table -->
+            <div v-else>
+              <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
+                Prompt sections
+              </h4>
+              <div class="overflow-x-auto">
+                <table
+                  class="w-full min-w-[28rem] text-xs font-mono table-fixed"
+                >
+                  <colgroup>
+                    <col>
+                    <col class="w-24">
+                    <col class="w-24">
+                    <col class="w-24">
+                  </colgroup>
+                  <thead class="text-xs text-fg-muted border-b border-border">
+                    <tr>
+                      <th class="text-left py-1 pr-2">
                         <button
-                          v-if="s.name === 'Skills' && promptBreakdownData.skills.length > 0"
                           type="button"
-                          data-testid="toggle-skills-breakdown"
-                          class="inline-flex items-center p-0 bg-transparent border-0 cursor-pointer text-fg-primary hover:text-fg-strong"
-                          :aria-expanded="skillsExpanded"
-                          @click="skillsExpanded = !skillsExpanded"
+                          class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
+                          :class="sectionsSortBy === 'name' ? 'text-fg-strong' : ''"
+                          @click="cycleSectionsSort('name')"
                         >
-                          {{ s.name }}<ChevronRightIcon
-                            class="inline-block w-2.5 h-2.5 ml-1 align-middle transition-transform"
-                            :class="skillsExpanded ? 'rotate-90' : ''"
+                          Section
+                          <ChevronUpIcon
+                            v-if="sectionsSortBy === 'name' && sectionsSortDir === 'asc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                          <ChevronDownIcon
+                            v-else-if="sectionsSortBy === 'name' && sectionsSortDir === 'desc'"
+                            class="w-3 h-3"
                             aria-hidden="true"
                           />
                         </button>
-                        <template v-else>
-                          {{ s.name }}
-                        </template>
-                      </td>
-                      <td class="py-1 px-2 text-right text-fg-muted">
-                        {{ formatChars(s.chars) }}
-                      </td>
-                      <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300">
-                        {{ formatTokens(s.tokens) }}
-                      </td>
-                      <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400">
-                        {{ percentOfTotal(s.chars, promptBreakdownData.totalChars) }}
-                      </td>
+                      </th>
+                      <th class="text-right py-1 px-2">
+                        <button
+                          type="button"
+                          class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
+                          :class="sectionsSortBy === 'chars' ? 'text-fg-strong' : ''"
+                          @click="cycleSectionsSort('chars')"
+                        >
+                          Chars
+                          <ChevronUpIcon
+                            v-if="sectionsSortBy === 'chars' && sectionsSortDir === 'asc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                          <ChevronDownIcon
+                            v-else-if="sectionsSortBy === 'chars' && sectionsSortDir === 'desc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </th>
+                      <th class="text-right py-1 px-2 whitespace-nowrap">
+                        ≈ Tokens
+                      </th>
+                      <th class="text-right py-1 pl-2 whitespace-nowrap">
+                        % of total
+                      </th>
                     </tr>
-                    <!-- Inlined skill itemization: indented child rows under
+                  </thead>
+                  <tbody>
+                    <template
+                      v-for="s in sortedSections"
+                      :key="'section-' + s.name"
+                    >
+                      <tr class="border-b border-neutral-900/50">
+                        <td class="py-1 pr-2 text-fg-primary">
+                          <button
+                            v-if="s.name === 'Skills' && promptBreakdownData.skills.length > 0"
+                            type="button"
+                            data-testid="toggle-skills-breakdown"
+                            class="inline-flex items-center p-0 bg-transparent border-0 cursor-pointer text-fg-primary hover:text-fg-strong"
+                            :aria-expanded="skillsExpanded"
+                            @click="skillsExpanded = !skillsExpanded"
+                          >
+                            {{ s.name }}<ChevronRightIcon
+                              class="inline-block w-2.5 h-2.5 ml-1 align-middle transition-transform"
+                              :class="skillsExpanded ? 'rotate-90' : ''"
+                              aria-hidden="true"
+                            />
+                          </button>
+                          <template v-else>
+                            {{ s.name }}
+                          </template>
+                        </td>
+                        <td class="py-1 px-2 text-right text-fg-muted">
+                          {{ formatChars(s.chars) }}
+                        </td>
+                        <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300">
+                          {{ formatTokens(s.tokens) }}
+                        </td>
+                        <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400">
+                          {{ percentOfTotal(s.chars, promptBreakdownData.totalChars) }}
+                        </td>
+                      </tr>
+                      <!-- Inlined skill itemization: indented child rows under
                        the Skills section row. Chars/tokens are *inside*
                        the Skills row's totals, not additive — same pattern
                        as the dashboard's per-model rollup under Total.
                        The trailing "matching instructions" row absorbs
                        the prose preamble + <available_skills> wrapper so
                        all subrows together equal the parent. -->
-                    <tr
-                      v-for="sk in (s.name === 'Skills' && skillsExpanded ? promptBreakdownData.skills : [])"
-                      :key="'skill-' + sk.name"
-                    >
-                      <td class="py-0.5 pr-2 pl-6 text-fg-muted text-[11px]">
-                        <span class="text-fg-muted mr-1">└</span>{{ sk.name }}
+                      <tr
+                        v-for="sk in (s.name === 'Skills' && skillsExpanded ? promptBreakdownData.skills : [])"
+                        :key="'skill-' + sk.name"
+                      >
+                        <td class="py-0.5 pr-2 pl-6 text-fg-muted text-[11px]">
+                          <span class="text-fg-muted mr-1">└</span>{{ sk.name }}
+                        </td>
+                        <td class="py-0.5 px-2 text-right text-fg-muted text-[11px]">
+                          {{ formatChars(sk.chars) }}
+                        </td>
+                        <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-[11px]">
+                          {{ formatTokens(sk.tokens) }}
+                        </td>
+                        <td class="py-0.5 pl-2 text-right text-[11px]" />
+                      </tr>
+                      <tr
+                        v-if="s.name === 'Skills' && skillsExpanded && promptBreakdownData.skills.length > 0 && skillsMatchingGap.chars > 0"
+                        class="border-b border-neutral-900/50"
+                      >
+                        <td class="py-0.5 pr-2 pl-6 text-fg-muted text-[11px]">
+                          <span class="text-fg-muted mr-1">└</span>matching instructions
+                        </td>
+                        <td class="py-0.5 px-2 text-right text-fg-muted text-[11px]">
+                          {{ formatChars(skillsMatchingGap.chars) }}
+                        </td>
+                        <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-[11px]">
+                          {{ formatTokens(skillsMatchingGap.tokens) }}
+                        </td>
+                        <td class="py-0.5 pl-2 text-right text-[11px]" />
+                      </tr>
+                    </template>
+                    <tr class="border-t border-border">
+                      <td class="py-1 pr-2 text-fg-primary font-semibold">
+                        Total
                       </td>
-                      <td class="py-0.5 px-2 text-right text-fg-muted text-[11px]">
-                        {{ formatChars(sk.chars) }}
+                      <td class="py-1 px-2 text-right text-fg-primary font-semibold">
+                        {{ formatChars(sectionsAggregate.chars) }}
                       </td>
-                      <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-[11px]">
-                        {{ formatTokens(sk.tokens) }}
+                      <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300 font-semibold">
+                        {{ formatTokens(sectionsAggregate.tokens) }}
                       </td>
-                      <td class="py-0.5 pl-2 text-right text-[11px]" />
+                      <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {{ percentOfTotal(sectionsAggregate.chars, promptBreakdownData.totalChars) }}
+                      </td>
                     </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Tools table -->
+            <div v-if="promptBreakdownView === 'table' && promptBreakdownData.tools.length > 0">
+              <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
+                Tool schemas ({{ promptBreakdownData.tools.length }})
+              </h4>
+              <p class="text-xs text-fg-muted mb-1">
+                Sent separately as the <code class="text-fg-muted">tools</code> array, not part of the prompt string, but counted as input tokens by every provider.
+              </p>
+              <div class="overflow-x-auto">
+                <table
+                  class="w-full min-w-[28rem] text-xs font-mono table-fixed"
+                >
+                  <colgroup>
+                    <col>
+                    <col class="w-24">
+                    <col class="w-24">
+                    <col class="w-24">
+                  </colgroup>
+                  <thead class="text-xs text-fg-muted border-b border-border">
+                    <tr>
+                      <th class="text-left py-1 pr-2">
+                        <button
+                          type="button"
+                          class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
+                          :class="toolsSortBy === 'name' ? 'text-fg-strong' : ''"
+                          @click="cycleToolsSort('name')"
+                        >
+                          Tool
+                          <ChevronUpIcon
+                            v-if="toolsSortBy === 'name' && toolsSortDir === 'asc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                          <ChevronDownIcon
+                            v-else-if="toolsSortBy === 'name' && toolsSortDir === 'desc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </th>
+                      <th class="text-right py-1 px-2">
+                        <button
+                          type="button"
+                          class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
+                          :class="toolsSortBy === 'chars' ? 'text-fg-strong' : ''"
+                          @click="cycleToolsSort('chars')"
+                        >
+                          Chars
+                          <ChevronUpIcon
+                            v-if="toolsSortBy === 'chars' && toolsSortDir === 'asc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                          <ChevronDownIcon
+                            v-else-if="toolsSortBy === 'chars' && toolsSortDir === 'desc'"
+                            class="w-3 h-3"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </th>
+                      <th class="text-right py-1 px-2 whitespace-nowrap">
+                        ≈ Tokens
+                      </th>
+                      <th class="text-right py-1 pl-2 whitespace-nowrap">
+                        % of total
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
                     <tr
-                      v-if="s.name === 'Skills' && skillsExpanded && promptBreakdownData.skills.length > 0 && skillsMatchingGap.chars > 0"
+                      v-for="t in sortedTools"
+                      :key="'tool-' + t.name"
                       class="border-b border-neutral-900/50"
                     >
-                      <td class="py-0.5 pr-2 pl-6 text-fg-muted text-[11px]">
-                        <span class="text-fg-muted mr-1">└</span>matching instructions
+                      <td class="py-1 pr-2 text-fg-primary">
+                        {{ t.name }}
                       </td>
-                      <td class="py-0.5 px-2 text-right text-fg-muted text-[11px]">
-                        {{ formatChars(skillsMatchingGap.chars) }}
+                      <td class="py-1 px-2 text-right text-fg-muted">
+                        {{ formatChars(t.chars) }}
                       </td>
-                      <td class="py-0.5 px-2 text-right text-amber-700 dark:text-amber-300 text-[11px]">
-                        {{ formatTokens(skillsMatchingGap.tokens) }}
+                      <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300">
+                        {{ formatTokens(t.tokens) }}
                       </td>
-                      <td class="py-0.5 pl-2 text-right text-[11px]" />
+                      <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400">
+                        {{ percentOfTotal(t.chars, promptBreakdownData.totalChars) }}
+                      </td>
                     </tr>
-                  </template>
-                  <tr class="border-t border-border">
-                    <td class="py-1 pr-2 text-fg-primary font-semibold">
-                      Total
-                    </td>
-                    <td class="py-1 px-2 text-right text-fg-primary font-semibold">
-                      {{ formatChars(sectionsAggregate.chars) }}
-                    </td>
-                    <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300 font-semibold">
-                      {{ formatTokens(sectionsAggregate.tokens) }}
-                    </td>
-                    <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
-                      {{ percentOfTotal(sectionsAggregate.chars, promptBreakdownData.totalChars) }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- Tools table -->
-          <div v-if="promptBreakdownView === 'table' && promptBreakdownData.tools.length > 0">
-            <h4 class="text-[11px] text-fg-muted uppercase tracking-wide mb-1.5">
-              Tool schemas ({{ promptBreakdownData.tools.length }})
-            </h4>
-            <p class="text-xs text-fg-muted mb-1">
-              Sent separately as the <code class="text-fg-muted">tools</code> array, not part of the prompt string, but counted as input tokens by every provider.
-            </p>
-            <div class="overflow-x-auto">
-              <table
-                class="w-full min-w-[28rem] text-xs font-mono table-fixed"
-              >
-                <colgroup>
-                  <col>
-                  <col class="w-24">
-                  <col class="w-24">
-                  <col class="w-24">
-                </colgroup>
-                <thead class="text-xs text-fg-muted border-b border-border">
-                  <tr>
-                    <th class="text-left py-1 pr-2">
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
-                        :class="toolsSortBy === 'name' ? 'text-fg-strong' : ''"
-                        @click="cycleToolsSort('name')"
-                      >
-                        Tool
-                        <ChevronUpIcon
-                          v-if="toolsSortBy === 'name' && toolsSortDir === 'asc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                        <ChevronDownIcon
-                          v-else-if="toolsSortBy === 'name' && toolsSortDir === 'desc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </th>
-                    <th class="text-right py-1 px-2">
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-1 whitespace-nowrap hover:text-fg-strong transition-colors"
-                        :class="toolsSortBy === 'chars' ? 'text-fg-strong' : ''"
-                        @click="cycleToolsSort('chars')"
-                      >
-                        Chars
-                        <ChevronUpIcon
-                          v-if="toolsSortBy === 'chars' && toolsSortDir === 'asc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                        <ChevronDownIcon
-                          v-else-if="toolsSortBy === 'chars' && toolsSortDir === 'desc'"
-                          class="w-3 h-3"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </th>
-                    <th class="text-right py-1 px-2 whitespace-nowrap">
-                      ≈ Tokens
-                    </th>
-                    <th class="text-right py-1 pl-2 whitespace-nowrap">
-                      % of total
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="t in sortedTools"
-                    :key="'tool-' + t.name"
-                    class="border-b border-neutral-900/50"
-                  >
-                    <td class="py-1 pr-2 text-fg-primary">
-                      {{ t.name }}
-                    </td>
-                    <td class="py-1 px-2 text-right text-fg-muted">
-                      {{ formatChars(t.chars) }}
-                    </td>
-                    <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300">
-                      {{ formatTokens(t.tokens) }}
-                    </td>
-                    <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400">
-                      {{ percentOfTotal(t.chars, promptBreakdownData.totalChars) }}
-                    </td>
-                  </tr>
-                  <tr class="border-t border-border">
-                    <td class="py-1 pr-2 text-fg-primary font-semibold">
-                      Total
-                    </td>
-                    <td class="py-1 px-2 text-right text-fg-primary font-semibold">
-                      {{ formatChars(toolSchemasAggregate.chars) }}
-                    </td>
-                    <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300 font-semibold">
-                      {{ formatTokens(toolSchemasAggregate.tokens) }}
-                    </td>
-                    <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
-                      {{ percentOfTotal(toolSchemasAggregate.chars, promptBreakdownData.totalChars) }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                    <tr class="border-t border-border">
+                      <td class="py-1 pr-2 text-fg-primary font-semibold">
+                        Total
+                      </td>
+                      <td class="py-1 px-2 text-right text-fg-primary font-semibold">
+                        {{ formatChars(toolSchemasAggregate.chars) }}
+                      </td>
+                      <td class="py-1 px-2 text-right text-amber-700 dark:text-amber-300 font-semibold">
+                        {{ formatTokens(toolSchemasAggregate.tokens) }}
+                      </td>
+                      <td class="py-1 pl-2 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {{ percentOfTotal(toolSchemasAggregate.chars, promptBreakdownData.totalChars) }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </FocusScope>
     </div>
   </div>
 </template>

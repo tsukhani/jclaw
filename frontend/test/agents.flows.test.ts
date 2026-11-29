@@ -1003,6 +1003,47 @@ describe('Agents page — Inspect prompt dialog', () => {
     await vi.waitFor(() => expect(calls.some(u => u.includes('channelType=telegram'))).toBe(true))
   })
 
+  it('is named by its title, keeps Tab inside it, and gives focus back to its button on close', async () => {
+    registerEndpoint('/api/agents/2/prompt-breakdown', () => ({
+      totalChars: 100,
+      totalTokenEstimate: 25,
+      cacheBoundaryMarker: '',
+      cacheablePrefixChars: 80,
+      staticPrefixChars: 80,
+      coreMemoryChars: 0,
+      variableSuffixChars: 20,
+      sections: [{ name: 'Identity', chars: 100, tokens: 25 }],
+      skills: [],
+      tools: [],
+    }))
+    setupAgentsApi()
+    const component = await mountSuspended(Agents, { attachTo: document.body })
+    await flushPromises()
+
+    await openHelperEdit(component)
+    const inspectBtn = component.findAll('button').find(b => b.text().trim() === 'Inspect prompt')!
+    ;(inspectBtn.element as HTMLButtonElement).focus()
+    await inspectBtn.trigger('click')
+    await vi.waitFor(() => expect(component.find('select#prompt-breakdown-channel').exists()).toBe(true))
+    await flushPromises()
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const titleId = dialog.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent?.trim() ?? '').toMatch(/^System prompt — /)
+
+    const tabbable = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), select, a[href], [tabindex="0"]')]
+    tabbable.at(-1)!.focus()
+    tabbable.at(-1)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(tabbable[0])
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+    // FocusScope hands focus back on a timer once the dialog has unmounted.
+    await vi.waitFor(() => expect(document.activeElement).toBe(inspectBtn.element))
+  })
+
   it('swaps both tables for a single donut spanning sections and tool schemas', async () => {
     registerEndpoint('/api/agents/2/prompt-breakdown', () => ({
       totalChars: 400,
