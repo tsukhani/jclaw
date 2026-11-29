@@ -362,9 +362,9 @@ describe('LatencyOverlayChart — drawn in pixels at its container width', () =>
 
   it('shows two x-axis labels on a phone-width chart and four on a wide one', async () => {
     const narrow = await mountAt(212)
-    expect(narrow.findAll('[data-testid="x-ticks"] text').length).toBe(2)
+    expect(narrow.findAll('[data-testid="x-ticks"] text')).toHaveLength(2)
     const wide = await mountAt(1092)
-    expect(wide.findAll('[data-testid="x-ticks"] text').length).toBe(4)
+    expect(wide.findAll('[data-testid="x-ticks"] text')).toHaveLength(4)
   })
 })
 

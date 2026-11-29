@@ -230,8 +230,12 @@ const plot = computed(() => {
     const lo = labelX - half - 4
     const hi = labelX + half + 4
     let row = 0
-    while (row < MAX_ROWS - 1 && (taken[row] ?? []).some(([a, b]) => lo < b && a < hi)) row++
-    ;(taken[row] ??= []).push([lo, hi])
+    while (row < MAX_ROWS - 1 && (taken[row] ?? []).some(([a, b]) => lo < b && a < hi)) {
+      row++
+    }
+    const spans = taken[row] ?? []
+    spans.push([lo, hi])
+    taken[row] = spans
     return { ...m, labelX, row }
   })
   const padT = Math.max(1, taken.length) * ROW_H + 8
@@ -282,7 +286,9 @@ const plot = computed(() => {
   const tickCount = Math.min(4, Math.max(2, Math.floor(plotW / 90) + 1))
   const ticks = Array.from({ length: tickCount }, (_, i) => {
     const log = minLog + xSpan * (i / (tickCount - 1))
-    const anchor = i === 0 ? 'start' : i === tickCount - 1 ? 'end' : 'middle'
+    let anchor: 'start' | 'middle' | 'end' = 'middle'
+    if (i === 0) anchor = 'start'
+    else if (i === tickCount - 1) anchor = 'end'
     return { x: xForLog(log), label: formatMs(Math.pow(2, log)), anchor }
   })
 
