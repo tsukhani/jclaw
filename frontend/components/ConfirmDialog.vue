@@ -5,6 +5,7 @@ import { FocusScope } from 'reka-ui'
 const { _state: state, _resolve } = useConfirm()
 
 const confirmBtn = ref<HTMLButtonElement | null>(null)
+const cancelBtn = ref<HTMLButtonElement | null>(null)
 const requireInput = ref<HTMLInputElement | null>(null)
 const lastFocus = ref<HTMLElement | null>(null)
 
@@ -57,6 +58,8 @@ watch(() => state.open, async (open) => {
     // moment. The input keeps Enter routing to onConfirm via the global
     // keydown listener.
     if (state.requireText) requireInput.value?.focus()
+    // A danger dialog opens on Cancel: an Enter pressed once too often, or held, would otherwise delete or restart.
+    else if (state.variant === 'danger') cancelBtn.value?.focus()
     else confirmBtn.value?.focus()
   }
   else if (lastFocus.value) {
@@ -140,6 +143,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 
             <div class="px-5 py-3 border-t border-border flex items-center justify-end gap-2">
               <button
+                ref="cancelBtn"
                 type="button"
                 class="px-3 py-1.5 text-xs text-fg-muted hover:text-fg-strong transition-colors"
                 @click="onCancel"

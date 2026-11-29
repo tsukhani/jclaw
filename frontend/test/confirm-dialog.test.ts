@@ -248,6 +248,16 @@ describe('ConfirmDialog — Enter acts on the focused button', () => {
     expect(await promise).toBe(false)
   })
 
+  it('opens a danger dialog on Cancel, so a stray Enter calls the action off', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const { confirm } = useConfirm()
+    const promise = confirm({ title: 'Restart JClaw', message: 'Running work stops.', confirmText: 'Restart', variant: 'danger' })
+    await flushPromises()
+    expect(document.activeElement).toBe(findButton('Cancel'))
+    pressEnterOn(document.activeElement as HTMLButtonElement)
+    expect(await promise).toBe(false)
+  })
+
   it('confirms once when Enter is pressed on the confirm button', async () => {
     await mountSuspended(ConfirmDialog, { attachTo: document.body })
     const { confirm } = useConfirm()
