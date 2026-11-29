@@ -69,6 +69,7 @@ Documentation inside a source file is part of that file, so an edit to it runs t
   git grep -lE 'Path\.of\("app"|Paths\.get\("app"|"app/|\.java"\)|endsWith\("\.java"\)|"conf/routes"|"conf/application\.conf"|Path\.of\("conf|Path\.of\("frontend|"jclaw\.sh"|"build\.gradle\.kts"' -- 'test/*.java'
   ```
   The `archunit_store/` entries carry line numbers, but the frozen rules do not match on them, so a comment that adds or removes lines leaves them passing.
+- **Prose** (Markdown and the other files in [Reference prose](#reference-prose)): a test can read a doc by its path, and that grep finds none of them. `node bin/select-tests.mjs --base <baseline> --head <commit>` lists the classes that name a changed file, the ones pre-push would run; run them in one `./gradlew playAutotest -Ptests=…` start. It reads committed history only, so run it on the local commit, and keep the prose in a commit of its own: a build or `conf/` change in the range selects the whole suite.
 - **Frontend**: `cd frontend && pnpm lint && pnpm typecheck && pnpm test`.
 - **Python**: `python3 -m py_compile <file>`.
 - **Shell**: `bash -n <script>`. `install.ps1` has no local gate.
