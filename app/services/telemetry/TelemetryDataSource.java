@@ -4,6 +4,8 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.instrumentation.jdbc.datasource.JdbcTelemetry;
 import org.jspecify.annotations.Nullable;
+import play.db.Configuration;
+import play.db.DB;
 
 import javax.sql.DataSource;
 
@@ -11,8 +13,7 @@ import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /**
@@ -22,9 +23,7 @@ import java.util.logging.Logger;
  * in the old one. Installed from {@code db.factory} at plugin start, before the SDK exists,
  * so it reaches nothing else in this package; {@link OtelRuntime} calls in.
  */
-public final class TelemetryDataSource implements DataSource {
-
-    private static final List<TelemetryDataSource> ALL = new CopyOnWriteArrayList<>();
+public final class TelemetryDataSource implements DataSource, Consumer<@Nullable OpenTelemetry> {
 
     static {
         // opentelemetry-jdbc 2.31 emits db.statement/db.system unless the stable database
@@ -48,9 +47,7 @@ public final class TelemetryDataSource implements DataSource {
 
     /** Makes one {@code pool}'s inner datasource; must run before the pool starts. */
     static void install(HikariDataSource pool, DataSource raw) {
-        var ds = new TelemetryDataSource(raw, pool);
-        pool.setDataSource(ds);
-        ALL.add(ds);
+        pool.setDataSource(new TelemetryDataSource(raw, pool));
     }
 
     /**
@@ -61,11 +58,27 @@ public final class TelemetryDataSource implements DataSource {
         return pool.unwrap(HikariDataSource.class).getDataSource();
     }
 
-    /** A non-null {@code api} switches every pool to instrumented connections; null switches back. */
+    /** A non-null {@code api} switches every pool Play holds to instrumented connections; null switches back. */
     static void attach(@Nullable OpenTelemetry api) {
-        for (var ds : ALL) {
-            ds.switchTo(api);
+        for (var name : Configuration.getDbNames()) {
+            attachTo(DB.getDataSource(name), api);
         }
+    }
+
+    /**
+     * {@link #attach} for one pool. Its datasource is reached as a {@link Consumer}, which every class loader shares, and
+     * not as this class: see {@link #behind} (JF-648). Public so a test can pass a pool of its own.
+     */
+    @SuppressWarnings("unchecked") // the one datasource here that is a Consumer is this class, whichever loader's
+    public static void attachTo(@Nullable DataSource pool, @Nullable OpenTelemetry api) {
+        if (pool instanceof HikariDataSource hikari && hikari.getDataSource() instanceof Consumer<?> inner) {
+            ((Consumer<@Nullable OpenTelemetry>) inner).accept(api);
+        }
+    }
+
+    @Override
+    public void accept(@Nullable OpenTelemetry api) {
+        switchTo(api);
     }
 
     /** True while new pooled connections come from the instrumented datasource. */

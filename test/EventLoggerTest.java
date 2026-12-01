@@ -1,18 +1,12 @@
-import com.zaxxer.hikari.HikariDataSource;
-import com.zaxxer.hikari.util.DriverDataSource;
 import models.EventLog;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.Play;
-import play.db.DB;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.EventLogger;
 import services.telemetry.TelemetryDataSource;
 import utils.AppClock;
-
-import javax.sql.DataSource;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -286,13 +280,7 @@ class EventLoggerTest extends UnitTest {
      */
     @Test
     void aShutdownBatchIsWrittenThroughAPoolWhoseDatasourceIsAnOlderClassLoaders() throws Exception {
-        var live = DB.getDataSource().unwrap(HikariDataSource.class);
-        var raw = new DriverDataSource(live.getJdbcUrl(), live.getDriverClassName(), live.getDataSourceProperties(),
-                live.getUsername(), live.getPassword());
-        try (var kept = new HikariDataSource()) {
-            kept.setDataSource(anOlderLoadersTelemetryDataSource(raw, kept));
-            kept.setMaximumPoolSize(1);
-            kept.setConnectionTimeout(1_000);
+        try (var kept = DevReloadPool.open(1)) {
             assertFalse(kept.getDataSource() instanceof TelemetryDataSource, "the class must be another loader's, or the test proves nothing");
             try (var only = kept.getConnection()) {
                 assertTrue(only.isValid(1));
@@ -301,19 +289,6 @@ class EventLoggerTest extends UnitTest {
             }
             assertEquals(List.of("written after a reload"), messages("eltest.older-loader"));
         }
-    }
-
-    private static DataSource anOlderLoadersTelemetryDataSource(DataSource raw, HikariDataSource pool) throws ReflectiveOperationException {
-        var name = TelemetryDataSource.class.getName();
-        var bytes = Play.classes.getApplicationClass(name).enhancedByteCode;
-        var older = new ClassLoader(Play.classloader) {
-            Class<?> define() {
-                return defineClass(name, bytes, 0, bytes.length);
-            }
-        };
-        var constructor = older.define().getDeclaredConstructor(DataSource.class, HikariDataSource.class);
-        constructor.setAccessible(true);
-        return (DataSource) constructor.newInstance(raw, pool);
     }
 
     private static EventLog row(String category, String message) {

@@ -38,7 +38,9 @@ one on each toggle with a soft-evict that holds one connection across the evicti
 in-memory database is dropped with its last connection. A DEV restart keeps the pool and loads the
 class anew, so the kept pool's is an instance of the older one: reach it with
 `TelemetryDataSource.behind(pool)`, never by a cast or `unwrap` to the class, which fails from then
-on (JF-647). Its static initializer sets
+on (JF-647). `attach` walks Play's pools and switches each through `Consumer`, a type every loader
+shares, so the toggle still reaches a kept pool (JF-648); an edit to the class itself takes a new
+JVM. Its static initializer sets
 `otel.semconv-stability.opt-in=database` unless already set.
 
 **Propagation boundary.** OTel `Context` is a `ThreadLocal`, with exactly the boundary the
