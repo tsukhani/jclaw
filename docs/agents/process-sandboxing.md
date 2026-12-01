@@ -134,8 +134,8 @@ interpreter is started, and it always goes through `HarnessSandbox.wrapScript`: 
 whatever `shell.sandbox` and `shell.sandbox.network` say, because a script reaches the world only through JClaw's tools.
 Its environment is `HOME` and `TMPDIR`, both its scratch folder, and nothing of JClaw's.
 
-- **macOS** — `scriptMacosProfile`: `(deny network*)`; every write denied but the scratch folder's, the shared temp
-  folders and `/dev` included; the home folder hidden but for the scratch folder and the interpreter folder (the
+- **macOS** — `scriptMacosProfile`: `(deny network*)`; every write denied but the scratch folder's and the data of
+  `/dev/null` (JF-597), the shared temp folders and the rest of `/dev` included; the home folder hidden but for the scratch folder and the interpreter folder (the
   interpreter's own version folder); JClaw's hidden folders denied after that, and the interpreter folder beneath
   `data/` reopened for reading only, then the `$HOME` secrets; `(deny lsopen)` and the custom agent's signal rule
   last. The custom agent's socket and JVM-attach rules are left out: the network deny refuses every socket, and the
@@ -144,7 +144,7 @@ Its environment is `HOME` and `TMPDIR`, both its scratch folder, and nothing of 
 - **Linux** — `scriptLinuxArgv`: a custom agent's argv, with its user namespace, PID namespace, session and runtime
   folders (no resolver file or `PATH` folder is bound back), plus `--unshare-net`; the scratch folder is the one
   read-write bind and the interpreter folder a read-only bind after `data/`'s tmpfs. Its `/tmp`, `$HOME` and hidden
-  folders are empty tmpfs mounts of the run's own. No Linux run was measured:
+  folders are empty tmpfs mounts of the run's own. Of a Linux run only its `/dev` was measured (below):
   `HarnessSandboxTest.scriptLinuxArgvHasNoNetworkAndBindsTheInterpreterFolderAfterDataIsHidden` pins the argv.
 - `HarnessSandbox.scriptFolderRejection` refuses a scratch or interpreter folder that holds the home folder, one of
   JClaw's hidden folders or a `$HOME` secret folder, or lies in a secret folder: on Linux a bind after the `$HOME`
@@ -156,6 +156,14 @@ Its environment is `HOME` and `TMPDIR`, both its scratch folder, and nothing of 
   folder beside its scratch folder or its interpreter folder (EPERM); a loopback connection fails with EPERM and the
   Mac's own `.local` name with ENOTFOUND. `localhost` still resolves inside (measured by hand); the same network rule
   refuses a connection to it.
+- Writes to `/dev` (JF-597, measured on macOS 27 with the driver's Node 26.13.1 and `/bin/sh`): a shell's `2>/dev/null`
+  and a Node child with `stdio: 'ignore'` open `/dev/null` for writing, and failed with EPERM before the profile gave its
+  data back; `(allow file-write* …)` would also have let the run `touch` it. Node opens neither `/dev/null` nor `/dev/tty`
+  at start. Every process tries `/dev/dtracehelper` and `/bin/sh` tries `/dev/tty`, and both run on when refused (found
+  with a deny rule that kills the process, `(with send-signal SIGKILL)`). `/dev/zero`, `/dev/tty`, `/dev/stdout`,
+  `/dev/stderr` and `/dev/fd/N` stay refused, so a script writes to its streams directly (`>&2`). On Linux bwrap's
+  `--dev` already gives `/dev/null`, `/dev/zero` and `/dev/stdout`: measured with `scriptLinuxArgv`'s flags by hand, in
+  a throwaway container of the published image, with `/bin/sh` and Node 26.13.0.
 
 **Every sandbox but a script's takes the secrets proxy's trust folder read-only (JF-324).** A command holding a
 skill secret is pointed at two files in the temp folder, `SecretProxy.trustFolder()`. A Linux sandbox replaces

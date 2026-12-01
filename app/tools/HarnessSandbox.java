@@ -164,6 +164,13 @@ public final class HarnessSandbox {
      * program the run wrote with none of this profile's rules.
      */
     private static final String MAC_DENY_LAUNCH_SERVICES = "(deny lsopen)\n";
+
+    /**
+     * Where a script discards output: a shell's redirect and a Node child with {@code stdio: 'ignore'} open it for
+     * writing and fail without this (JF-597). Data only, so the run changes nothing about the device itself.
+     */
+    private static final String MAC_ALLOW_DEV_NULL = "(allow file-write-data (literal \"/dev/null\"))\n";
+
     /** The setuid process viewers the Main Agent's fence runs outside the sandbox, where alone macOS starts them. */
     private static final List<String> MAC_SETUID_VIEWERS = List.of("/bin/ps", "/usr/bin/top");
 
@@ -534,9 +541,10 @@ public final class HarnessSandbox {
     /**
      * Wrap a script's interpreter run (JF-380). It is confined for every agent, the Main Agent's included, and
      * whatever {@link #SHELL_SANDBOX_KEY} and {@link #SHELL_NETWORK_KEY} say, because a script reaches the world
-     * only through JClaw's tools: no network, writes only to {@code scratch}, and of {@code $HOME} and JClaw's
-     * hidden folders it reads only {@code scratch} and {@code interpreter}, the interpreter's own version folder.
-     * On macOS that is {@link #scriptMacosProfile}; on Linux {@link #scriptLinuxArgv}. The
+     * only through JClaw's tools: no network, writes only to {@code scratch} and {@code /dev/null} (and on Linux to
+     * the rest of bwrap's own {@code /dev} and the run's own tmpfs mounts), and of {@code $HOME} and JClaw's hidden
+     * folders it reads only {@code scratch} and {@code interpreter}, the interpreter's own version folder. On macOS
+     * that is {@link #scriptMacosProfile}; on Linux {@link #scriptLinuxArgv}. The
      * {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run, once the
      * folders have passed.
      *
@@ -593,16 +601,16 @@ public final class HarnessSandbox {
     /**
      * A script's Seatbelt profile, public so a test can pin its text on any host. Rules take effect as
      * {@link #macosProfile(File, List, String, List, boolean, List)} says: the network and every write go,
-     * {@code scratch} gets its writes back, {@code $HOME} is hidden but for {@code scratch} and
-     * {@code interpreter}, JClaw's hidden folders go after that, either folder lying beneath one is reopened,
-     * {@code interpreter} for reading only, with the metadata of the folders above it, and the secret folders of
-     * {@code $HOME} come last.
+     * {@code scratch} gets its writes back and {@link #MAC_ALLOW_DEV_NULL} follows, {@code $HOME} is hidden but for
+     * {@code scratch} and {@code interpreter}, JClaw's hidden folders go after that, either folder lying beneath one
+     * is reopened, {@code interpreter} for reading only, with the metadata of the folders above it, and the secret
+     * folders of {@code $HOME} come last.
      * A custom agent's socket and JVM attach rules are left out: {@code (deny network*)} refuses every socket, and
      * the run writes to no shared temp folder from which one could be moved.
      */
     public static String scriptMacosProfile(Path scratch, Path interpreter, String home, List<Path> hidden) {
         var sb = new StringBuilder("(version 1)\n(allow default)\n(deny network*)\n(deny file-write* (subpath \"/\"))\n");
-        sb.append(writeAllow(scratch.toString()));
+        sb.append(writeAllow(scratch.toString())).append(MAC_ALLOW_DEV_NULL);
         var metadata = appendHiddenHome(sb, scratch.toString(), home, List.of(interpreter.toString()));
         for (var root : hidden) {
             sb.append(rule("deny", "file-read* file-write*", root.toString()));

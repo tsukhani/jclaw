@@ -1540,6 +1540,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny network*)
                 (deny file-write* (subpath "/"))
                 (allow file-write* (subpath "/private/var/folders/x/T/jclaw-script-1"))
+                (allow file-write-data (literal "/dev/null"))
                 (deny file-read* (subpath "/h/u"))
                 (allow file-read* (subpath "/private/var/folders/x/T/jclaw-script-1"))
                 (allow file-read* (subpath "/h/u/jc/data/playwright-node/24.22.1-darwin-arm64"))
@@ -1574,6 +1575,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny network*)
                 (deny file-write* (subpath "/"))
                 (allow file-write* (subpath "/h/u/jc/data/scripts/run-1"))
+                (allow file-write-data (literal "/dev/null"))
                 (deny file-read* (subpath "/h/u"))
                 (allow file-read* (subpath "/h/u/jc/data/scripts/run-1"))
                 (allow file-read* (subpath "/opt/node/24.22.1"))
@@ -1609,6 +1611,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny network*)
                 (deny file-write* (subpath "/"))
                 (allow file-write* (subpath "/srv/jc/data/scripts/run-1"))
+                (allow file-write-data (literal "/dev/null"))
                 (deny file-read* (subpath "/h/u"))
                 (allow file-read* (subpath "/srv/jc/data/scripts/run-1"))
                 (allow file-read* (subpath "/srv/jc/data/playwright-node/24"))
@@ -1648,12 +1651,11 @@ class HarnessSandboxTest extends UnitTest {
             Files.writeString(data.resolve("secret.txt"), "secret\n");
             var profile = HarnessSandbox.scriptMacosProfile(scratch, interpreter, System.getProperty("user.home"),
                     List.of(data));
-            // A script writes only its scratch folder, /dev/null included, so stderr goes to a file there.
             var script = String.join("\n",
                     "mkdir -p '%s' && echo MKDIR-P-SCRATCH".formatted(scratch.resolve("a/b")),
-                    "stat -f %%HT '%s' 2>err || echo NO-STAT-DATA".formatted(data),
-                    "ls '%s' >err 2>&1 || echo NO-LIST-DATA".formatted(data),
-                    "cat '%s' 2>err || echo NO-READ-SECRET".formatted(data.resolve("secret.txt")));
+                    "stat -f %%HT '%s' 2>/dev/null || echo NO-STAT-DATA".formatted(data),
+                    "ls '%s' >/dev/null 2>&1 || echo NO-LIST-DATA".formatted(data),
+                    "cat '%s' 2>/dev/null || echo NO-READ-SECRET".formatted(data.resolve("secret.txt")));
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(scratch.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
