@@ -46,6 +46,7 @@ public final class GenAiSpans {
     public static final String OPERATION_CHAT = "chat";
     public static final String OPERATION_EMBEDDINGS = "embeddings";
     public static final String FINISH_REASON_ERROR = "error";
+    public static final String FINISH_REASON_INTERRUPTED = "interrupted";
 
     private static final String SCOPE = "jclaw";
 
@@ -269,15 +270,24 @@ public final class GenAiSpans {
         }
 
         public void failed(Throwable t) {
+            failed(t, FINISH_REASON_ERROR);
+        }
+
+        /** The caller ended the stream unread: upstream reports its missing finish reason apart from a failure's. */
+        public void interrupted(Throwable t) {
+            failed(t, FINISH_REASON_INTERRUPTED);
+        }
+
+        private void failed(Throwable t, String missingFinishReason) {
             if (!live || ended) return;
             ended = true;
             span.recordException(t);
             span.setAttribute(ErrorAttributes.ERROR_TYPE, t.getClass().getName());
-            // Upstream reports a finish reason that was expected and never arrived as "error" rather than omitting it;
-            // an embeddings call expects none. Its "interrupted" belongs to realtime sessions, which jclaw never opens.
+            // Upstream reports a finish reason that was expected and never arrived rather than omitting it; an
+            // embeddings call expects none.
             if (!OPERATION_EMBEDDINGS.equals(operation)) {
                 span.setAttribute(GenAiAttributes.GEN_AI_RESPONSE_FINISH_REASONS,
-                        finishReasons.isEmpty() ? List.of(FINISH_REASON_ERROR) : finishReasons);
+                        finishReasons.isEmpty() ? List.of(missingFinishReason) : finishReasons);
             }
             span.setStatus(StatusCode.ERROR, t.getClass().getSimpleName());
             span.end();

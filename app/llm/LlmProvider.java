@@ -767,7 +767,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (settled.compareAndSet(false, true)) {
                 guard.cancelled();
                 var e = new LlmException("Stream canceled before it was read");
-                call.failed(e);
+                call.interrupted(e);
                 onError.accept(e);
             }
             var abortCall = cancelTransport.get();

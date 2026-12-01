@@ -38,6 +38,7 @@ import utils.LatencyTrace;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 
 /**
@@ -83,6 +84,9 @@ class GenAiSpansTest extends UnitTest {
             """;
 
     private static final String RETIRED_OPERATION_DURATION = "gen_ai.client.operation.duration";
+
+    private static final List<Double> SEMCONV_SECONDS =
+            List.of(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0);
 
     private static final Usage USAGE = new Usage(10, 5, 15, 0, 0, 0, 0);
 
@@ -205,7 +209,7 @@ class GenAiSpansTest extends UnitTest {
 
         var metrics = OtelRuntime.captureMetricsForTest(() -> { });
         var duration = histogramPoint(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_DURATION_NAME);
-        assertTrue(duration.getBoundaries().contains(0.01), () -> "semconv buckets on the duration: " + duration.getBoundaries());
+        assertEquals(SEMCONV_SECONDS, duration.getBoundaries());
         // Aggregation is cumulative and the streamed test records the same model, so key on this call's host.
         var input = hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_OPERATION_INPUT_TOKENS_NAME, "api.example.test");
         var output = hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_INFERENCE_OPERATION_OUTPUT_TOKENS_NAME, "api.example.test");
@@ -233,6 +237,19 @@ class GenAiSpansTest extends UnitTest {
                 .flatMap(m -> m.getHistogramData().getPoints().stream())
                 .findFirst()
                 .orElseThrow(() -> new AssertionError(name + " in " + metrics.stream().map(MetricData::getName).toList()));
+    }
+
+    @Test
+    void aStreamTheCallerCancelsReportsInterrupted() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(new MockResponse.Builder().headersDelay(30, TimeUnit.SECONDS).build());
+            var p = provider(server.url("/v1").toString());
+
+            var chat = one(OtelRuntime.captureForTest(() -> p.chatStreamAccumulate("gpt-x", List.of(ChatMessage.user("hi")),
+                    null, t -> { }, r -> { }, null, null, "web").cancel()), "chat gpt-x");
+            assertEquals(List.of("interrupted"), chat.getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_FINISH_REASONS));
+        }
     }
 
     private static List<SpanData> streamedSpans(String sse) throws Exception {
@@ -501,8 +518,7 @@ class GenAiSpansTest extends UnitTest {
         assertEquals("embeddings", duration.getFirst().getAttributes().get(GenAiAttributes.GEN_AI_OPERATION_NAME));
         assertEquals("embed-x", duration.getFirst().getAttributes().get(GenAiAttributes.GEN_AI_REQUEST_MODEL));
         assertEquals("embed-x-2024", duration.getFirst().getAttributes().get(GenAiAttributes.GEN_AI_RESPONSE_MODEL));
-        assertTrue(duration.getFirst().getBoundaries().contains(0.01),
-                () -> "semconv buckets on the duration: " + duration.getFirst().getBoundaries());
+        assertEquals(SEMCONV_SECONDS, duration.getFirst().getBoundaries());
 
         var input = hostSeries(metrics, GenAiMetrics.GEN_AI_CLIENT_EMBEDDINGS_OPERATION_INPUT_TOKENS_NAME, "embeds.example.test");
         assertEquals(1, input.size(), () -> "input points: " + input);
