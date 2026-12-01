@@ -93,7 +93,7 @@ export default defineNuxtConfig({
   vite: {
     plugins: [tailwindcss(), bundledPackages()],
     build: {
-      // 3Dmol ships as one pre-minified 534 kB file that cannot be split; it loads only when a structure fence is drawn.
+      // 3Dmol ships as one pre-minified 593 kB file that cannot be split; it loads only when a structure fence is drawn.
       chunkSizeWarningLimit: 600,
       rolldownOptions: {
         // Times Nuxt's and Tailwind's own plugin hooks, which nothing in this repo can tune.

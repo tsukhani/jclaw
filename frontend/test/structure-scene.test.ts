@@ -1,15 +1,26 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { GLViewer } from '3dmol'
 import { cellMatrix, mulv, type Cell, type Site, type Vec3 } from '~/utils/structure/crystal'
-import { buildScene, load3Dmol, type ViewerOptions } from '~/utils/structure/viewer'
+import { acquireViewer, buildScene, load3Dmol, type ViewerOptions } from '~/utils/structure/viewer'
 
 const JMOL = { Na: 0xab5cf2, Cl: 0x1ff01f, Co: 0xf090a0, Ag: 0xc0c0c0, N: 0x3050f8 }
 const autoload = vi.hoisted(() => vi.fn())
 // As the real bundle does on import, the mock arms its autoloader on the document.
 vi.mock('3dmol/build/3Dmol.es6-min.js', () => {
   document.onreadystatechange = autoload
-  return { elementColors: { Jmol: JMOL } }
+  return { elementColors: { Jmol: JMOL }, createViewer: pooledViewer }
 })
+
+// 3Dmol's own rule: a viewer whose container leaves the document is destroyed a timer task later, unless autoDestroy is false.
+function pooledViewer(container: HTMLElement, { autoDestroy = true } = {}) {
+  let destroyed = false
+  if (autoDestroy) {
+    new MutationObserver(() => setTimeout(() => {
+      destroyed ||= !container.isConnected
+    })).observe(document, { childList: true, subtree: true })
+  }
+  return { clear: vi.fn(), resize: vi.fn(), isDestroyed: () => destroyed }
+}
 
 interface Point { x: number, y: number, z: number }
 // One recorder for every shape method; each call fills only the fields its method takes.
@@ -58,6 +69,24 @@ describe('load3Dmol', () => {
     document.dispatchEvent(new Event('readystatechange'))
     expect(autoload).not.toHaveBeenCalled()
     armed.mockRestore()
+  })
+})
+
+describe('acquireViewer', () => {
+  it('lends a released viewer again, still alive after its container left the page', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const first = await acquireViewer(host, () => {})
+    expect(host.querySelector('.structure-gl')).not.toBeNull()
+    first.release()
+    expect(host.querySelector('.structure-gl')).toBeNull()
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const second = await acquireViewer(host, () => {})
+    expect(second.viewer).toBe(first.viewer)
+    expect(second.viewer.isDestroyed()).toBe(false)
+    second.release()
+    host.remove()
   })
 })
 

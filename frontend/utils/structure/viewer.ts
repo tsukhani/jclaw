@@ -1,9 +1,8 @@
 /**
  * 3Dmol for the chat's structure viewer (JCLAW-1321): the lazy load, a fixed pool of viewers, and the scene build.
  *
- * 3Dmol has no dispose: each viewer binds window and document listeners it never removes and starts observers it
- * never disconnects, so a viewer made per figure would leak one scene per figure ever shown. Viewers are pooled
- * instead and their containers move between figures, which also bounds live WebGL contexts (browsers cap them near 16).
+ * Viewers are pooled and their containers move between figures, which bounds live WebGL contexts (browsers cap them
+ * near 16).
  */
 import type { GLModel, GLShape, GLViewer } from '3dmol'
 import { cellMatrix, faceNormal, hullFaces, invert3, isPolyhedronCenter, ligandShell, type Site, type Vec3 } from './crystal'
@@ -47,7 +46,8 @@ export async function acquireViewer(host: HTMLElement, onEvict: () => void): Pro
     container.className = 'structure-gl'
     // Attached before creation so the viewer measures a real size.
     host.append(container)
-    const viewer = $3Dmol.createViewer(container)
+    // By default 3Dmol destroys a viewer whose container leaves the document, where a released container waits.
+    const viewer = $3Dmol.createViewer(container, { autoDestroy: false })
     slot = { viewer, container, owner: null, onEvict: () => {}, since: 0 }
     slots.push(slot)
   }
