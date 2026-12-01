@@ -1019,12 +1019,13 @@ public final class HarnessSandbox {
      * denied after every write grant (hiding it even inside a grant above it), a grant beneath one is
      * reopened after that, and the {@code $HOME} secrets come last so no reopen can reach them.
      *
+     * <p>A write root reopened beneath a hidden root brings the metadata of the folders from that root down to it,
+     * so a {@code stat} of them works, which BSD {@code mkdir -p} needs (JF-561, JF-598).
+     *
      * @param homeReads null keeps {@code $HOME} readable. Otherwise {@code $HOME} is denied for reading
      *                  after the write grants, then the write root and these directories are reopened, and
-     *                  {@code $HOME} and each directory between it and a reopen get their metadata back, so
-     *                  a {@code stat} of them works, which BSD {@code mkdir -p} needs; only the write root is
-     *                  reopened beneath a hidden root, with the metadata of the folders from that root down to
-     *                  it.
+     *                  {@code $HOME} and each directory between it and a reopen get their metadata back too; only
+     *                  the write root is reopened beneath a hidden root.
      */
     public static String macosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
                                       boolean denyNetwork, @Nullable List<String> homeReads) {
@@ -1043,15 +1044,16 @@ public final class HarnessSandbox {
             sb.append(writeAllow(abs));
             grants.add(abs);
         }
-        var metadata = homeReads == null ? null : appendHiddenHome(sb, writeRoot.getAbsolutePath(), home, homeReads);
+        var workspace = writeRoot.getAbsolutePath();
+        var metadata = homeReads == null ? new LinkedHashSet<String>() : appendHiddenHome(sb, workspace, home, homeReads);
         for (var root : hidden) {
             sb.append(rule("deny", "file-read* file-write*", root.toString()));
         }
-        for (var g : metadata == null ? grants : List.of(writeRoot.getAbsolutePath())) {
+        for (var g : homeReads == null ? grants : List.of(workspace)) {
             var reopened = SandboxHiddenRoots.beneath(g, hidden);
             if (reopened == null) continue;
             sb.append(rule("allow", "file-read* file-write*", reopened.toString()));
-            if (metadata != null) appendHiddenAncestorsMetadata(sb, reopened, hidden, metadata);
+            if (g.equals(workspace)) appendHiddenAncestorsMetadata(sb, reopened, hidden, metadata);
         }
         for (var s : DENY_READ_HOME) {
             sb.append(rule("deny", "file-read*", absHome(home, s)));
@@ -1188,8 +1190,9 @@ public final class HarnessSandbox {
      * Gives back the metadata of each hidden root {@code reopened} lies beneath and of each folder between that root
      * and it, top first, except those in {@code given}, which it adds to. BSD {@code mkdir -p} {@code stat}s every
      * existing component of an absolute path, so without these a run cannot make a folder inside its own reopened
-     * folder once that lies outside {@code $HOME}, where {@link #appendHiddenHome} gives nothing back (JF-561). A
-     * metadata rule outranks the hidden root's {@code file-read*} deny whatever their order, and lists nothing.
+     * folder where {@link #appendHiddenHome} gave nothing back: outside {@code $HOME} (JF-561), and anywhere in a run
+     * that keeps {@code $HOME} readable (JF-598). A metadata rule outranks the hidden root's {@code file-read*} deny
+     * whatever their order, and lists nothing.
      */
     private static void appendHiddenAncestorsMetadata(StringBuilder sb, Path reopened, List<Path> hidden,
                                                       Set<String> given) {

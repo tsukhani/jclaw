@@ -255,6 +255,41 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
+     * JF-598: for main and a harness run, a write root beneath a hidden root gives each folder from that root down to
+     * it its metadata back after its reopen, so {@code mkdir -p} in it can stat them; an allowance beneath one is
+     * reopened with no folder above it.
+     */
+    @Test
+    void macProfileForMainBeneathAHiddenRootGivesTheFoldersAboveItsWorkspaceTheirMetadataBack() {
+        var profile = HarnessSandbox.macosProfile(new File("/srv/jc/data/workspace/a"),
+                List.of(".claude", "/srv/jc/data/voice/refs"), "/h/u",
+                List.of(Path.of("/srv/jc/data"), Path.of("/srv/jc/certs")), false);
+        assertEquals("""
+                (version 1)
+                (allow default)
+                (deny file-write* (subpath "/"))
+                (allow file-write* (subpath "/srv/jc/data/workspace/a"))
+                (allow file-write* (subpath "/private/tmp"))
+                (allow file-write* (subpath "/private/var/folders"))
+                (allow file-write* (subpath "/dev"))
+                (allow file-write* (subpath "/h/u/.claude"))
+                (allow file-write* (subpath "/srv/jc/data/voice/refs"))
+                (deny file-read* file-write* (subpath "/srv/jc/data"))
+                (deny file-read* file-write* (subpath "/srv/jc/certs"))
+                (allow file-read* file-write* (subpath "/srv/jc/data/workspace/a"))
+                (allow file-read-metadata (literal "/srv/jc/data"))
+                (allow file-read-metadata (literal "/srv/jc/data/workspace"))
+                (allow file-read* file-write* (subpath "/srv/jc/data/voice/refs"))
+                (deny file-read* (subpath "/h/u/.ssh"))
+                (deny file-read* (subpath "/h/u/.aws"))
+                (deny file-read* (subpath "/h/u/.gnupg"))
+                (deny file-read* (subpath "/h/u/.config/gcloud"))
+                (deny file-read* (subpath "/h/u/.kube"))
+                (deny file-read* (subpath "/h/u/.netrc"))
+                """, profile);
+    }
+
+    /**
      * A custom agent's profile denies $HOME after the write grants, reopens the workspace and the PATH
      * directories, gives back the metadata between, and only then hides JClaw's state and the $HOME secrets:
      * a reopen above data/ or above .config/gcloud reopens neither.
@@ -1435,6 +1470,80 @@ class HarnessSandboxTest extends UnitTest {
             assertFalse(wholeOut.contains("sibling-secret"), "a write root equal to data/ must not reopen it: " + wholeOut);
             assertTrue(wholeOut.contains("SIBLING_DENIED"), wholeOut);
         } finally {
+            deleteTree(mine);
+        }
+    }
+
+    /**
+     * JF-598, measured outside the home folder: a confined harness run, with its adapter's allowances, and main under
+     * {@code shell.sandbox} make folders with {@code mkdir -p} in a workspace beneath a hidden folder. The folders
+     * above it can be stat'ed but not listed, and nothing else beneath the hidden folder is reached.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macAHarnessRunAndMainBeneathAHiddenFolderOutsideTheHomeFolderCanMakeFolders() throws Exception {
+        for (var allowances : List.of(new ClaudeAdapter().sandboxAllowances(), List.<String>of())) {
+            var base = SandboxHiddenRoots.canonical(Files.createTempDirectory("jf598-install-"));
+            try {
+                var data = base.resolve("data");
+                var own = Files.createDirectories(data.resolve("workspace/own"));
+                var other = Files.createDirectories(data.resolve("workspace/other"));
+                Files.writeString(own.resolve("mine.txt"), "mine\n");
+                Files.writeString(data.resolve("secret.txt"), "secret\n");
+                var profile = HarnessSandbox.macosProfile(own.toFile(), allowances, System.getProperty("user.home"),
+                        List.of(data), false);
+                var script = String.join("\n",
+                        "mkdir -p '%s' && echo MKDIR-P-OWN".formatted(own.resolve("a/b/c")),
+                        "cat mine.txt",
+                        "stat -f %%HT '%s' 2>/dev/null || echo NO-STAT-DATA".formatted(data),
+                        "stat -f %%HT '%s' 2>/dev/null || echo NO-STAT-WORKSPACES".formatted(data.resolve("workspace")),
+                        "stat -f %%HT '%s' 2>/dev/null || echo NO-STAT-OTHER".formatted(other),
+                        "ls '%s' >/dev/null 2>&1 || echo NO-LIST-DATA".formatted(data),
+                        "ls '%s' >/dev/null 2>&1 || echo NO-LIST-WORKSPACES".formatted(data.resolve("workspace")),
+                        "cat '%s' 2>/dev/null || echo NO-READ-SECRET".formatted(data.resolve("secret.txt")),
+                        "touch '%s' 2>/dev/null || echo NO-WRITE-OTHER".formatted(other.resolve("written")));
+                var out = run(List.of("sandbox-exec", "-p", profile, "/bin/sh", "-c", script), own);
+                assertEquals("""
+                        MKDIR-P-OWN
+                        mine
+                        Directory
+                        Directory
+                        NO-STAT-OTHER
+                        NO-LIST-DATA
+                        NO-LIST-WORKSPACES
+                        NO-READ-SECRET
+                        NO-WRITE-OTHER
+                        """, out, "allowances " + allowances);
+                assertTrue(Files.isDirectory(own.resolve("a/b/c")));
+            } finally {
+                deleteTree(base);
+            }
+        }
+    }
+
+    /**
+     * JF-598: the same through {@link HarnessSandbox#wrap} under each of the two keys, beneath this install's own
+     * data/. Where the home folder lies makes no difference to these two profiles: they never hide it.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macAWrappedRunBeneathDataCanMakeFoldersUnderEitherKey() throws Exception {
+        var data = Files.createDirectories(Play.applicationPath.toPath().resolve("data"));
+        var mine = Files.createDirectory(data.resolve("jf598-sbx-" + java.util.UUID.randomUUID()));
+        ShellSandboxSync.acquire();
+        try {
+            for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, HarnessSandbox.SHELL_SANDBOX_KEY)) {
+                var writeRoot = Files.createDirectory(mine.resolve(key));
+                // Set right before the wrap: another class's table wipe can clear the key.
+                ConfigService.set(key, "true");
+                var wrapped = HarnessSandbox.wrap(List.of("/bin/sh", "-c",
+                                "mkdir -p '%s' && echo MKDIR-P-OWN".formatted(writeRoot.resolve("a/b/c"))),
+                        writeRoot.toFile(), List.of(), key, false);
+                assertEquals("sandbox-exec", wrapped.get(0), key);
+                assertEquals("MKDIR-P-OWN\n", run(wrapped, writeRoot), key);
+            }
+        } finally {
+            ShellSandboxSync.release();
             deleteTree(mine);
         }
     }

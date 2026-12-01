@@ -60,7 +60,10 @@ that root down to it, and the `DENY_READ_HOME` denies. BSD `mkdir -p` `stat`s ev
 component of an absolute path, so without those metadata grants it fails in the run's own workspace
 ("Operation not permitted"), while `getcwd`, `pwd -P` and `realpath` resolve either way. Under the
 home folder the first set already covers the workspaces folder; outside it only the second does
-(JF-561). Seatbelt's precedence, measured: among rules that name operations by wildcard (`file-read*`,
+(JF-561). `main` under `shell.sandbox` and a confined harness run get the second set alone, wherever JClaw lies,
+because their profile never hides the home folder: their write root beneath a hidden root (a workspace root or a
+coding run folder in `data/`) could not `mkdir -p` in itself without it (JF-598). An allowance beneath one is reopened
+without the folders above it. Seatbelt's precedence, measured: among rules that name operations by wildcard (`file-read*`,
 `file-write*`) the last that matches wins, so a PATH reopen above `data/`, `certs/` or `~/.ssh` never
 reopens them; but a rule naming one operation outranks a `file-read*` rule whatever their order. An
 earlier `(allow file-read-metadata (literal X))` survives a later `(deny file-read* (subpath X))`, and
