@@ -2,10 +2,15 @@
 
 Traces and metrics leave the process over OTLP from `app/services/telemetry/` (JCLAW-34), and
 nothing leaves until an operator turns it on. `OtelRuntime.init()` builds the SDK once, from
-`jobs.TelemetryBootstrapJob` rather than a plugin start hook: it reads the Config DB, and a
-`conf/play.plugins` entry is compiled on its own when Play loads it, before the app, so the
-plugin may reach nothing in `app/` beyond its own package (`TelemetryState` is the three volatile
-fields it reads). Only three
+`jobs.TelemetryBootstrapJob` rather than a plugin start hook: it reads the Config DB, and outside
+a precompiled start a `conf/play.plugins` entry is compiled when Play loads it, before the app, with
+every application class it reaches. Under ECJ a plugin that reached `OtelRuntime` failed the main
+compile ("type … is already defined"). Under javac it does not (JF-596, fork 1.13.125): with the boot
+moved into the plugin the early compile grew from 13 classes to 1,634, the telemetry tests passed,
+and edits to a method body, a signature and the plugin itself each reloaded in dev mode. The split
+stays for its cost: that graph took about 0.9 s more of every warm dev start (10.2–10.8 s without
+it, 11.1–11.4 s with it, three runs each on the test server), with no consistent difference in cold
+starts or reloads. So the plugin reads only `TelemetryState`, three volatile fields. Only three
 leaves ever change — `DelegatingSampler`, `DelegatingSpanExporter`, `DelegatingMetricExporter` —
 and `applyConfig()` swaps them from `ConfigService.setWithSideEffects` on every `otel.*` write,
 force-flushing the meter and tracer providers to the exporter being replaced first (bounded at
