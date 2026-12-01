@@ -13,6 +13,7 @@ import { test, expect, gotoPage, blockApiWrites } from './helpers'
  * - the bounded-mount test: jsdom has no layout, so the unit tests can only prove that figures the
  *   IntersectionObserver reports get mounted;
  * - list markers (JF-240): jsdom never loads Tailwind's preflight, which removes them.
+ * - structures (JCLAW-1321): the unit tests mock 3Dmol, so only a browser draws with the real one.
  */
 const CONVERSATION_ID = 999_999_001
 
@@ -90,6 +91,25 @@ async function drawn(figure: Locator) {
   await expect(figure.locator('.visual-host svg').first()).toBeVisible()
   return figure
 }
+
+const water = '```structure xyz Water\n3\nwater\nO 0 0 0.117\nH 0 0.757 -0.47\nH 0 -0.757 -0.47\n```'
+
+/** Pixels of the structure's canvas that differ from its background corner; 0 while there is no canvas. */
+const structurePixels = (viewer: Locator) => viewer.evaluate((el) => {
+  const canvas = el.querySelector('canvas')
+  if (!canvas?.width || !canvas.height) return 0
+  const copy = document.createElement('canvas')
+  copy.width = canvas.width
+  copy.height = canvas.height
+  const context = copy.getContext('2d')!
+  context.drawImage(canvas, 0, 0)
+  const { data } = context.getImageData(0, 0, copy.width, copy.height)
+  let drawn = 0
+  for (let i = 0; i < data.length; i += 4) {
+    if (Math.abs(data[i]! - data[0]!) + Math.abs(data[i + 1]! - data[1]!) + Math.abs(data[i + 2]! - data[2]!) > 24) drawn++
+  }
+  return drawn
+})
 
 const mountedCount = (page: Page) =>
   page.evaluate(() => [...document.querySelectorAll('.visual-host')].filter(h => h.childElementCount > 0).length)
@@ -258,6 +278,29 @@ test.describe('UAT-25 chat visuals', () => {
       .toEqual(['none', 'none'])
     expect(await page.locator('.visual-step-list li').evaluateAll(els => els.map(el => getComputedStyle(el).listStyleType)))
       .toEqual(['none', 'none'])
+    expect(blocked(), 'the staged page wrote to the instance').toEqual([])
+  })
+
+  test('a structure draws again after leaving the page and coming back', async ({ page }) => {
+    const blocked = await serveTranscript(page, [water])
+    await gotoPage(page, `/conversations/${CONVERSATION_ID}`)
+    const viewer = page.locator('.structure-viewer')
+    await viewer.scrollIntoViewIfNeeded()
+    await expect(viewer.getByRole('toolbar', { name: '3D view controls' })).toBeVisible()
+    const first = await structurePixels(viewer)
+    expect(first, 'the structure drew something').toBeGreaterThan(0)
+
+    // A full load would start a fresh viewer pool, and the pooled viewer is the one a leave can kill.
+    await page.evaluate(() => Object.assign(window, { sameDocument: true }))
+    await page.getByRole('link', { name: 'Memories', exact: true }).click()
+    await page.waitForURL('**/memories')
+    await expect(viewer).toHaveCount(0)
+    await page.goBack()
+    await page.waitForURL(`**/conversations/${CONVERSATION_ID}`)
+
+    await expect(viewer.getByRole('toolbar', { name: '3D view controls' }), 'the structure is drawn again').toBeVisible()
+    await expect.poll(() => structurePixels(viewer)).toBe(first)
+    expect(await page.evaluate(() => 'sameDocument' in window), 'the document was not reloaded').toBe(true)
     expect(blocked(), 'the staged page wrote to the instance').toEqual([])
   })
 })
