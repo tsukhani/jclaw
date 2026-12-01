@@ -766,9 +766,11 @@ const has = (repo: string, ref: string) => g(repo, "for-each-ref", "--format=%(r
 const a = await attempt("T-1", story("T-1", "one.txt", "one\n"));
 const main1 = g(checkout, "rev-parse", "main");
 check("an unmoved main lands without a re-gate", typeof a === "object" && !a.regated && regates.length === 0 && main1 === a.merge, true);
-check("the merge commit and the rebased commit are signed", g(checkout, "log", "--format=%G?", "-2", "main").split("\n"), ["G", "G"]);
+// Named, not `-2`: log orders by commit date, so a base made in the same second takes the rebased commit's row.
+const mergeAndRebased = (format: string) => g(checkout, "log", "--no-walk=unsorted", `--format=${format}`, "main", "main^2").split("\n");
+check("the merge commit and the rebased commit are signed", mergeAndRebased("%G?"), ["G", "G"]);
 check("the operator commits the merge and the rebased commit, so GitHub can verify them; the agent stays the author",
-  g(checkout, "log", "--format=%ae %ce", "-2", "main").split("\n"), [`${operatorEmail} ${operatorEmail}`, `jclaw-factory-agent@localhost ${operatorEmail}`]);
+  mergeAndRebased("%ae %ce"), [`${operatorEmail} ${operatorEmail}`, `jclaw-factory-agent@localhost ${operatorEmail}`]);
 check("the merge has two parents and names the branch", [g(checkout, "rev-list", "--parents", "-n1", "main").split(" ").length, g(checkout, "log", "-1", "--format=%s", "main")], [3, "Merge branch 'agent/T-1'"]);
 check("the checkout fast-forwarded its working tree", fs.readFileSync(path.join(checkout, "one.txt"), "utf8"), "one\n");
 check("a landed story is recognised by its merge commit; an unlanded one is not", [typeof a === "object" && landedAs(checkout, "T-1") === a.merge, landedAs(checkout, "T-9")], [true, undefined]);
