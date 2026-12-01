@@ -74,7 +74,7 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | com.github.crawler-commons:crawler-commons | 1.6 | Apache-2.0 | below | https://github.com/crawler-commons/crawler-commons |
 | com.github.jai-imageio:jai-imageio-core | 1.4.0 | BSD-3-Clause | in the jar | https://github.com/jai-imageio/jai-imageio-core |
 | com.github.javaparser:javaparser-core | 3.28.2 | LGPL-2.1 / Apache-2.0 | below | https://github.com/javaparser |
-| com.github.kagkarlsson:db-scheduler | 17.1.0 | Apache-2.0 | below | https://github.com/kagkarlsson/db-scheduler |
+| com.github.kagkarlsson:db-scheduler | 17.2.0 | Apache-2.0 | below | https://github.com/kagkarlsson/db-scheduler |
 | com.github.kokorin.jaffree:jaffree | 2023.09.10 | Apache-2.0 | below | https://github.com/kokorin/Jaffree |
 | com.github.librepdf:openpdf | 1.3.35 | LGPL-2.1 / MPL-2.0 | below | https://github.com/LibrePDF/OpenPDF |
 | com.github.mangstadt:vinnie | 2.0.2 | MIT | below | http://github.com/mangstadt/vinnie |
@@ -326,7 +326,7 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 
 | Package | Version | License | Source |
 |---|---|---|---|
-| 3dmol | 2.5.5 | BSD-3-Clause | http://3dmol.org |
+| 3dmol | 3.0.0 | BSD-3-Clause | http://3dmol.org |
 | @floating-ui/core | 1.8.0 | MIT | https://floating-ui.com |
 | @floating-ui/dom | 1.8.0 | MIT | https://floating-ui.com |
 | @floating-ui/utils | 0.2.12 | MIT | https://floating-ui.com |
@@ -334,7 +334,7 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | @fontsource-variable/inter | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/inter |
 | @fontsource/caveat | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/caveat |
 | @heroicons/vue | 2.2.0 | MIT | https://github.com/tailwindlabs/heroicons#readme |
-| @lucide/vue | 1.78.0 | ISC | https://lucide.dev |
+| @lucide/vue | 1.81.0 | ISC | https://lucide.dev |
 | @tanstack/store | 0.11.3 | MIT | https://tanstack.com/store |
 | @tanstack/table-core | 9.3.1 | MIT | https://tanstack.com/table |
 | @tanstack/vue-table | 9.3.1 | MIT | https://tanstack.com/table |
@@ -349,7 +349,7 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | aria-hidden | 1.2.6 | MIT | https://github.com/theKashey/aria-hidden#readme |
 | class-variance-authority | 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva#readme |
 | clsx | 2.1.1 | MIT | lukeed/clsx |
-| cronstrue | 3.44.0 | MIT | https://github.com/bradymholt/cronstrue |
+| cronstrue | 3.51.0 | MIT | https://github.com/bradymholt/cronstrue |
 | defu | 6.1.7 | MIT | unjs/defu |
 | destr | 2.0.5 | MIT | unjs/destr |
 | dijkstrajs | 1.0.3 | MIT | https://github.com/tcort/dijkstrajs |
@@ -359,7 +359,7 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | h3 | 1.15.11 | MIT | h3js/h3 |
 | hookable | 6.1.2 | MIT | unjs/hookable |
 | katex | 0.19.1 | MIT | https://katex.org |
-| marked | 18.2.1 | MIT | https://marked.js.org |
+| marked | 18.3.0 | MIT | https://marked.js.org |
 | nostics | 1.4.0 | MIT | https://github.com/vercel-labs/nostics#readme |
 | nuxt | 4.7.0 | MIT | https://nuxt.com |
 | object-identity | 0.2.3 | MIT | https://github.com/maraisr/object-identity |
