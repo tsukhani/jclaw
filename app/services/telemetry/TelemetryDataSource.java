@@ -53,6 +53,14 @@ public final class TelemetryDataSource implements DataSource {
         ALL.add(ds);
     }
 
+    /**
+     * The datasource {@code pool} draws its connections from. Asked for by Hikari's type, not this class: a DEV restart
+     * keeps the pool and loads this class anew, so the kept pool's is an instance of the older one (JF-647).
+     */
+    public static DataSource behind(DataSource pool) throws SQLException {
+        return pool.unwrap(HikariDataSource.class).getDataSource();
+    }
+
     /** A non-null {@code api} switches every pool to instrumented connections; null switches back. */
     static void attach(@Nullable OpenTelemetry api) {
         for (var ds : ALL) {

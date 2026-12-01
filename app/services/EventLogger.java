@@ -11,6 +11,8 @@ import utils.AppClock;
 import utils.GsonHolder;
 import utils.SecretRedactor;
 
+import javax.sql.DataSource;
+
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.sql.SQLException;
@@ -149,17 +151,22 @@ public class EventLogger {
         return root;
     }
 
+    private static void writeOnNewConnection(List<EventLog> batch) {
+        writeOnNewConnection(batch, DB.getDataSource());
+    }
+
     /**
      * Throws only for a failure before the commit starts, so the retry never writes a batch twice.
      * The inserts are flushed first for that reason: a commit that throws may still have gone through.
+     * Public so a test can pass a pool of its own.
      */
-    private static void writeOnNewConnection(List<EventLog> batch) {
+    public static void writeOnNewConnection(List<EventLog> batch, DataSource pool) {
         SessionFactory sessions;
         try (var em = JPA.newEntityManager()) {
             sessions = em.getEntityManagerFactory().unwrap(SessionFactory.class);
         }
         var committing = false;
-        try (var connection = DB.getDataSource().unwrap(TelemetryDataSource.class).getConnection();
+        try (var connection = TelemetryDataSource.behind(pool).getConnection();
              var session = sessions.withOptions().connection(connection).openSession()) {
             var tx = session.beginTransaction();
             for (var ev : batch) {

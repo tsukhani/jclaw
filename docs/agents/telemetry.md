@@ -35,7 +35,10 @@ clients. JDBC rides `db.factory=services.telemetry.OtelHikariDataSourceFactory` 
 fork's PF-174 loader fix, 1.13.70): the pool stays a `HikariDataSource` drawing connections from
 `TelemetryDataSource`, which switches between the raw datasource and a `JdbcTelemetry`-wrapped
 one on each toggle with a soft-evict that holds one connection across the eviction — an H2
-in-memory database is dropped with its last connection. Its static initializer sets
+in-memory database is dropped with its last connection. A DEV restart keeps the pool and loads the
+class anew, so the kept pool's is an instance of the older one: reach it with
+`TelemetryDataSource.behind(pool)`, never by a cast or `unwrap` to the class, which fails from then
+on (JF-647). Its static initializer sets
 `otel.semconv-stability.opt-in=database` unless already set.
 
 **Propagation boundary.** OTel `Context` is a `ThreadLocal`, with exactly the boundary the
