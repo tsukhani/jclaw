@@ -409,17 +409,16 @@ dependencies {
     // the canonical seams the audit waves keep having to re-consolidate: outbound
     // HTTP goes through HttpFactories, no JDK java.net.http creeps back in, and a
     // bare `new Gson()` can't bypass GsonHolder's wire-format contract. Declared as
-    // `implementation` (not testImplementation) because playAutotest builds
-    // its classpath from the main dependency set + framework/lib; only transitive
-    // dep is slf4j-api, already on the classpath. Never loaded at runtime (only the
-    // test class references it), so its presence in the dist is inert.
+    // `implementation` (not testImplementation) because playPrecompile and playTest run
+    // Play in test mode, where the testrunner adds test/ to Play's own compile, and their
+    // classpath is the main runtime one: as testImplementation, playPrecompile fails on
+    // test/ (JF-654). Its only transitive dep, slf4j-api, is already on the classpath;
+    // no app/ class loads it, and the bundle leaves it out (see playBundle below).
     implementation("com.tngtech.archunit:archunit:1.5.1")
 
     // jetCheck: the property checker the test/*PropertyTest classes call from ordinary
-    // tests. `implementation` for the same reason as ArchUnit above:
-    // playAutotest builds its classpath from sourceSets.main.runtimeClasspath, so a
-    // testImplementation dep is invisible to the fork's runner; never loaded at runtime,
-    // and the bundle leaves it out (see playBundle below).
+    // tests. `implementation` for the same reason as ArchUnit above; no app/ class loads
+    // it, and the bundle leaves it out (see playBundle below).
     implementation("org.jetbrains:jetCheck:0.3.0")
 
     // JCLAW-911: printer discovery over mDNS/Bonjour. Pure Java, Apache-2.0, no
@@ -592,7 +591,8 @@ dependencies {
     }
 
     // JCLAW-185: MockWebServer 5.x, the one OkHttp module the fork does not ship. It calls
-    // okhttp3.internal, so it takes the version of framework/lib's okhttp-jvm.
+    // okhttp3.internal, so it takes the version of framework/lib's okhttp-jvm. Only test/
+    // uses it; `implementation` for the same reason as ArchUnit above.
     val forkOkHttp = file("/opt/play1/framework/lib-coordinates.properties").readLines()
         .map { it.substringAfter('=').split(':') }
         .first { it.size >= 3 && it[0] == "com.squareup.okhttp3" && it[1] == "okhttp-jvm" }[2]
@@ -730,7 +730,7 @@ dependencies {
 // was spiked and deferred — it breaks Play's string-based class resolution, and
 // only a commercial tool makes logic unreadable. This step is behaviour-neutral,
 // so it is gated on a property and OFF by default: the Jenkins Package stage
-// turns it on with -Pjclaw.stripDebugInfo=true, while `play run`, `play autotest`
+// turns it on with -Pjclaw.stripDebugInfo=true, while `play run`, `./gradlew test`
 // and a plain `./jclaw.sh dist` are untouched.
 //
 // Three typed tasks rather than doLast{} closures, so the chain stays
@@ -812,13 +812,14 @@ if (providers.gradleProperty("jclaw.stripDebugInfo").orNull == "true") {
 // driver-bundle is Node.js for all five Playwright platforms (~218 MB, near half the bundle).
 // A bundle install, and the Docker image built from the bundle, downloads its one platform's
 // official Node on first browser use (services.browser.PlaywrightNode), so the zip needs none.
-// ArchUnit, jetCheck and MockWebServer are `implementation` only so the fork's test runner sees
-// them (see their declarations); no app/ class loads one.
+// ArchUnit, jetCheck and MockWebServer are `implementation` only because playPrecompile, which
+// compiles test/ in test mode, reads the main runtime classpath (see their declarations); no app/
+// class loads one.
 // sherpa-onnx's native-lib jar is the build host's platform only, so a bundle for no named target
 // drops it and fetches its own host's on first use (services.voice.SherpaNative, JF-188). Docker
 // builds its bundle for one -PtargetArch and keeps that platform's.
 // framework/lib also carries the fork's test runner and build tools: JUnit and its companions
-// for play autotest, and Ivy for resolving framework/dependencies.yml or an app's
+// for Gradle's test task and /@tests, and Ivy for resolving framework/dependencies.yml or an app's
 // conf/dependencies.yml (JClaw has none).
 // Dev, tests and `play run` keep the jars on the classpath. playBundle fills both lib/ and the
 // launcher's .classpath from playClasspath, and framework/lib/ and its .classpath entries from
