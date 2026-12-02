@@ -77,16 +77,12 @@ pipeline {
         ))
         // Ceiling, not a target: the longest legitimate run is a candidate,
         // the whole suite and then an image whose arm64 runtime stage runs
-        // apt under QEMU emulation. Without this a hung `play
-        // autotest` or a wedged BuildKit step pins an executor indefinitely.
+        // apt under QEMU emulation. Without this a hung test run or a
+        // wedged BuildKit step pins an executor indefinitely.
         timeout(time: 120, unit: 'MINUTES')
-        // This agent has no per-build test-port isolation: PLAY_TEST_PORT is
-        // seeded into certs/.env by `./jclaw.sh init-worktree` via the
-        // post-checkout hook, and a plain Jenkins SCM checkout runs neither
-        // (core.hooksPath is never configured here, and certs/ is gitignored),
-        // so concurrent `play autotest` runs would collide on the default
-        // port. Overlapping builds would also share the jclaw-builder buildx
-        // instance, ~/.gradle, and any live Gradle daemon.
+        // Overlapping builds would share the jclaw-builder buildx instance,
+        // ~/.gradle and any live Gradle daemon, and two suites would share
+        // the host's cores and memory.
         disableConcurrentBuilds()
         // JClaw-candidate runs this Jenkinsfile too, and disableConcurrentBuilds holds within one job only, so both
         // jobs take this lock (Lockable Resources plugin) for the reasons above (JF-453).
@@ -346,7 +342,7 @@ pipeline {
                         // resolves transitively as needed.
                         sh 'play precompile'
                         // Eval dataset gate (JCLAW-875). EvalSuiteConformanceTest
-                        // covers the same validation under `play autotest`, but
+                        // covers the same validation in the test suite, but
                         // running it here fails a malformed suite in seconds
                         // instead of after the full suite — and exercises the
                         // operator-facing CLI, which is how command rot is caught.
@@ -372,19 +368,24 @@ pipeline {
             parallel {
                 stage('Backend') {
                     steps {
-                        sh 'play autotest'
+                        // Gradle's test task, the fork's JUnit Platform runner
+                        // (PF-230, JF-12), in the build's play1 { testJvms }
+                        // JVMs. --rerun so a reused workspace can never skip it
+                        // as up to date.
+                        sh './gradlew test --rerun'
                         // Convert the JaCoCo binary exec dump that the test
-                        // JVM wrote (via %test.javaagent.path=bin/jacocoagent.jar
-                        // in conf/application.conf) into the XML format Sonar
-                        // expects at sonar.coverage.jacoco.xmlReportPaths.
-                        // Runs after play autotest so the exec file is flushed
-                        // to disk; --classfiles points at precompiled/java from
+                        // JVMs wrote (via %test.javaagent.path=bin/jacocoagent.jar
+                        // in conf/application.conf; each appends to it under a
+                        // file lock) into the XML format Sonar expects at
+                        // sonar.coverage.jacoco.xmlReportPaths. Runs after the
+                        // test task so every JVM has exited and flushed its
+                        // data; --classfiles points at precompiled/java from
                         // the Build stage, not tmp/classes, so the report
                         // matches what Sonar's binaries path sees.
                         //
                         // That works because playPrecompile runs with
                         // playId="test" (Play1Plugin.kt:220) — so precompiled/
-                        // and the tmp/classes the test JVM actually loaded are
+                        // and the tmp/classes the test JVMs actually loaded are
                         // both Play test-mode-enhanced and carry matching
                         // class IDs. JaCoCo matches execution data to classes
                         // by a bytecode CRC and SILENTLY DROPS classes whose
@@ -400,7 +401,9 @@ pipeline {
                     }
                     post {
                         always {
-                            junit testResults: 'test-result/*.xml', allowEmptyResults: true
+                            // One report per class. Not allowEmptyResults: a
+                            // run that wrote none must not read as green.
+                            junit testResults: 'build/test-results/test/*.xml'
                         }
                     }
                 }
@@ -419,7 +422,7 @@ pipeline {
                     }
                     post {
                         always {
-                            // Separate from the backend's test-result/ so the two
+                            // Separate from the backend's build/test-results/ so the two
                             // globs stay disjoint and Sonar's junit path keeps
                             // resolving to the backend results only.
                             junit testResults: 'frontend/test-report/junit.xml',

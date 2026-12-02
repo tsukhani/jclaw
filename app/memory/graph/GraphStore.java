@@ -11,6 +11,7 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 import services.AtomicDirSwap;
 import services.database.H2Maintenance;
+import utils.TestJvm;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -126,7 +127,8 @@ public final class GraphStore {
         private static GraphStore create() {
             var data = Play.applicationPath.toPath().resolve("data");
             if (!Play.runningInTestMode()) return new GraphStore(data.resolve(DIR_NAME));
-            var root = data.resolve(TEST_DIR_NAME);
+            // One per test JVM: each clears its root here, which would delete the graphs another JVM's class is reading.
+            var root = data.resolve(TEST_DIR_NAME).resolve(TestJvm.number());
             // H2's test ids restart every run, so a previous run's graphs would be read as this run's.
             try {
                 AtomicDirSwap.deleteRecursive(root);
@@ -150,7 +152,7 @@ public final class GraphStore {
         this.root = root;
     }
 
-    /** The application's store under {@code data/}, or {@code data/memory-graph-test} under {@code %test}. */
+    /** The application's store under {@code data/}, or {@code data/memory-graph-test/<test JVM>} under {@code %test}. */
     public static GraphStore get() {
         return Default.INSTANCE;
     }

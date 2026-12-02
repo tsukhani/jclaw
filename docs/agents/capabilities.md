@@ -5,7 +5,7 @@ SecurityManager, so nothing confines one at runtime either — which class may s
 process or reach the database is invisible to both javac and the JVM. `ArchUnit`
 stands in for that at test time: `test/CapabilityRulesTest.java` holds six
 allowlists, one per authority the codebase actually exercises, and a class that picks
-up an authority it was never granted fails `play autotest` with a `because` clause
+up an authority it was never granted fails the test suite with a `because` clause
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`

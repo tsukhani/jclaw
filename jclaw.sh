@@ -154,9 +154,11 @@ Commands:
   init-worktree
             Slim per-worktree bootstrap: ensures certs/.env carries a fresh
             application secret (if missing) and a free, path-derived PLAY_TEST_PORT
-            so parallel \`play autotest\` runs across git worktrees don't
-            /@kill each other. Invoked automatically by .githooks/post-checkout
-            on \`git worktree add\`; run by hand to back-fill pre-hook worktrees.
+            so parallel \`./gradlew playAutotest\` runs across git worktrees
+            don't /@kill each other (Gradle's test task binds a free port in
+            each JVM and needs none). Invoked automatically by
+            .githooks/post-checkout on \`git worktree add\`; run by hand to
+            back-fill pre-hook worktrees.
   secret    Generate (or rotate) the application secret in certs/.env (delegates
             to 'play secret', which writes the variable named in
             application.conf's \${...} placeholder). Run after a suspected
@@ -197,7 +199,7 @@ Commands:
             leaves the frontend out.
   check-arch
             Run the ArchUnit and conformance test classes alone.
-  test      Run backend tests (play autotest), frontend tests (pnpm test),
+  test      Run backend tests (./gradlew test), frontend tests (pnpm test),
             and frontend quality gates (stylelint, lint, typecheck), and
             report a consolidated pass/fail summary. Exits non-zero on any
             failure.
@@ -623,8 +625,10 @@ Usage: ${INVOKE} init-worktree
 
 Slim per-worktree bootstrap (developer flow). Ensures certs/.env exists
 with a fresh application secret (only if missing — never rotates) and
-appends a free, path-derived PLAY_TEST_PORT so parallel \`play autotest\`
-runs across git worktrees don't /@kill each other on a shared port.
+appends a free, path-derived PLAY_TEST_PORT so parallel
+\`./gradlew playAutotest\` runs across git worktrees don't /@kill each other
+on a shared port. Gradle's test task, which ./jclaw.sh test runs, binds a free
+port in each of its JVMs and needs none.
 
 Invoked automatically by .githooks/post-checkout when \`git worktree add\`
 fires, so a fresh worktree is immediately safe for parallel testing.
@@ -642,7 +646,7 @@ Usage: ${INVOKE} init-worktree
 
 Not available in this distribution. The 'init-worktree' command is part
 of the developer flow (used by the post-checkout hook to prep fresh git
-worktrees for parallel \`play autotest\`).
+worktrees for parallel test runs).
 
 For the full list of commands in this distribution: ${INVOKE} help
 EOF
@@ -1204,7 +1208,7 @@ path. Capturing is the exception and says so — see below.
 With no --responses it validates the dataset — every suite parses, every
 check kind is one the scorer implements, every JSON Schema keyword is one it
 enforces — and prints the case/check counts. That is the same validation
-'play autotest' runs, so a malformed suite fails the build, not the next
+the test suite runs, so a malformed suite fails the build, not the next
 eval run.
 
 With --responses it scores a recorded agent run: pass rate, per-case
@@ -1271,10 +1275,11 @@ array (JCLAW-1157). Same facts \`${INVOKE} test\` prints for a human, in the
 form an agent repair loop can consume without scraping console output.
 
 The command parses rather than builds: it runs \`./gradlew compileTestJava\`,
-and with --tests \`play autotest\` as well, then reads javac's output and the
-xunit reports in test-result/. Nothing else is compiled or started.
+and with --tests \`./gradlew test --rerun\` as well, then reads javac's output
+and the JUnit XML reports in build/test-results/test/. Nothing else is
+compiled or started.
 
-Without --tests, test-result/ is not read at all — those reports belong to
+Without --tests, the reports are not read at all — they belong to
 whenever the suite last ran, and reporting them as current findings is exactly
 the plausible nonsense this command exists to avoid. A tree that does not
 compile skips the suite: the reports would describe the previous build.
@@ -1284,8 +1289,8 @@ test or arch), file, line, message, and fix when the compiler suggested one;
 bin/README.md is the schema contract.
 
 Options:
-  --tests            Also run \`play autotest\` and report its failures
-                     (~20 minutes; without it only the compile is checked)
+  --tests            Also run \`./gradlew test\` and report its failures
+                     (~6 minutes; without it only the compile is checked)
   --select <base>    With --tests, run only the classes bin/select-tests.mjs
                      picks for <base>...HEAD
   --out <file>       Write the JSON there; stdout stays empty
@@ -1368,7 +1373,7 @@ usage_test() {
         cat <<EOF
 Usage: ${INVOKE} test
 
-Run the full pre-push validation suite — backend tests (play autotest),
+Run the full pre-push validation suite — backend tests (./gradlew test),
 frontend tests (pnpm test), and frontend quality gates (stylelint, lint,
 typecheck) — and print a consolidated pass/fail summary. Logs at
 logs/test-*.log per check. Exits non-zero if any check fails, so it's
@@ -2393,15 +2398,16 @@ do_secret() {
     echo "      $0 ${dev_flag}restart"
 }
 
-# Per-worktree HTTP port for `play autotest`, derived deterministically
-# from this worktree's path. Parallel `play autotest` runs across git
+# Per-worktree HTTP port for `./gradlew playAutotest`, derived deterministically
+# from this worktree's path. Parallel playAutotest runs across git
 # worktrees would otherwise collide on the conf default (%test.http.port
 # = 9100): PlayAutotestTask.runAutotest() HTTP-POSTs /@kill to whatever
 # is listening on its target port before spawning its own server, so two
 # worktrees sharing 9100 alternately murder each other's test JVMs
 # mid-run. The patched plugin reads PLAY_TEST_PORT from certs/.env, so
-# pinning a stable port per worktree here makes `play autotest` safe
-# under parallelism without any per-invocation flag-juggling.
+# pinning a stable port per worktree here makes playAutotest safe
+# under parallelism without any per-invocation flag-juggling. Gradle's
+# test task, which ./jclaw.sh test runs, binds port 0 in each JVM instead.
 #
 # Idempotent: re-runs preserve any value already in certs/.env so the
 # operator can override the derived port by hand.
@@ -2446,7 +2452,7 @@ ensure_play_test_port() {
     done
     {
         echo ""
-        echo "# Per-worktree HTTP port for \`play autotest\`. Derived from this"
+        echo "# Per-worktree HTTP port for \`./gradlew playAutotest\`. Derived from this"
         echo "# worktree's path so parallel test runs across git worktrees bind"
         echo "# distinct ports and don't /@kill each other. Read by the patched"
         echo "# play1 plugin (PlayAutotestTask) and forwarded into the test JVM."
@@ -2457,7 +2463,7 @@ ensure_play_test_port() {
 
 # Slim worktree-state init: PLAY_SECRET + PLAY_TEST_PORT in certs/.env,
 # nothing else. Called by .githooks/post-checkout on `git worktree add`
-# so a fresh worktree can immediately run `play autotest` in parallel
+# so a fresh worktree can immediately run tests in parallel
 # with siblings, AND by do_setup as the first step of the full bootstrap.
 # Centralizing here means the secret-generation guard and the test-port
 # derivation live in exactly one place — neither caller can drift.
@@ -5713,22 +5719,39 @@ do_e2e() {
 
 # ─── Consolidated test runner ───
 
-# The classes in autotest log $2 whose status matches the ERE $1. FirePhoque prints one line per class,
-# "~ <class>... PASSED", "FAILED  !" or "ERROR   ?": anchored to that shape, Gradle's "BUILD FAILED in" is no class.
-autotest_class_count() {
-    grep -cE "^~ .+\.\.\. +($1) " "$2" 2>/dev/null || true
+# Over the JUnit XML reports Gradle's test task writes to $1, one per class, prints "<classes passed> <classes
+# failed> <tests>": a class whose testsuite counts a failure or an error has failed. No reports count zero.
+junit_counts() {
+    local reports=() f
+    for f in "$1"/TEST-*.xml; do
+        if [[ -f "$f" ]]; then reports+=("$f"); fi
+    done
+    if [[ ${#reports[@]} -eq 0 ]]; then
+        echo "0 0 0"
+        return 0
+    fi
+    awk '
+        function attr(name) {
+            if (match($0, " " name "=\"[0-9]+\"")) return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4) + 0
+            return 0
+        }
+        FNR == 1 { seen = 0 }
+        !seen && /<testsuite / {
+            seen = 1
+            tests += attr("tests")
+            if (attr("failures") + attr("errors") > 0) failed++; else passed++
+        }
+        END { printf "%d %d %d\n", passed, failed, tests }
+    ' "${reports[@]}"
 }
 
-# Runs the pre-push validation suite: backend tests (play autotest),
-# frontend tests (pnpm test), and frontend quality gates (stylelint, lint,
-# typecheck). Streams each check's output and prints a consolidated summary
-# at the end. Continues past failures so the user sees every result in one
-# round-trip — the whole point of this subcommand. Exits non-zero if any
-# check failed so CI/git hooks can depend on it.
-#
-# play autotest sometimes returns 0 even when assertions fail, so we also
-# scrape its log for the terminal "All tests passed" banner as a second
-# confirmation before declaring backend green.
+# Runs the pre-push validation suite: backend tests (Gradle's test task,
+# the fork's JUnit Platform runner), frontend tests (pnpm test), and
+# frontend quality gates (stylelint, lint, typecheck). Streams each check's
+# output and prints a consolidated summary at the end. Continues past
+# failures so the user sees every result in one round-trip — the whole
+# point of this subcommand. Exits non-zero if any check failed so CI/git
+# hooks can depend on it.
 do_test() {
     cd "$SCRIPT_DIR"
     mkdir -p "$SCRIPT_DIR/logs"
@@ -5739,7 +5762,7 @@ do_test() {
     local typecheck_log="$SCRIPT_DIR/logs/test-typecheck.log"
     local backend_rc=0 frontend_rc=0 stylelint_rc=0 lint_rc=0 typecheck_rc=0
     local t0 backend_elapsed frontend_elapsed stylelint_elapsed lint_elapsed typecheck_elapsed
-    local backend_passed backend_failed frontend_summary
+    local backend_passed=0 backend_failed=0 backend_tests=0 frontend_summary
 
     # Sub-second timing. Bash 3.2 (Apple's frozen build) lacks $EPOCHREALTIME,
     # but BSD `date +%s.%N` gives microsecond resolution on Darwin 25, and awk
@@ -5762,7 +5785,7 @@ do_test() {
         esac
     fi
 
-    # The pre-push hook narrows the run (bin/select-tests.mjs): JCLAW_TEST_BACKEND is "none" or a -Ptests
+    # The pre-push hook narrows the run (bin/select-tests.mjs): JCLAW_TEST_BACKEND is "none" or a comma-separated
     # class list, and JCLAW_TEST_FRONTEND=0 skips the four frontend checks. Unset, both run in full.
     local backend_scope="${JCLAW_TEST_BACKEND:-all}"
     local run_frontend="${JCLAW_TEST_FRONTEND:-1}"
@@ -5775,29 +5798,29 @@ do_test() {
         echo "==> Backend tests skipped: the change reaches none."
         backend_elapsed=0
     else
-    # JCLAW-684: clear this run's per-class result sentinels first so the
-    # post-run check below can't trip on stale *.class.failed.html from an
-    # earlier run (play does not purge them).
-    rm -f "$SCRIPT_DIR"/test-result/*.class.failed.html 2>/dev/null || true
-    set +e
+    # A report an earlier run left, of a class since deleted or outside this selection, would count as this run's.
+    rm -rf "$SCRIPT_DIR/build/test-results/test"
+    # --rerun: Gradle skips a test task whose inputs are unchanged, and the suite also reads files that are none of
+    # them (jclaw.sh, bin/, the docs).
+    local -a gradle_args=(test --rerun)
+    local -a classes=()
+    local cls
     if [[ "$backend_scope" == "all" ]]; then
-        echo "==> Running backend tests (play autotest)..."
-        play autotest 2>&1 | tee "$backend_log"
+        echo "==> Running backend tests (./gradlew test)..."
     else
-        echo "==> Running the $(printf '%s\n' "$backend_scope" | tr ',' '\n' | wc -l | tr -d ' ') selected backend test classes..."
-        ./gradlew playAutotest -Ptests="$backend_scope" 2>&1 | tee "$backend_log"
+        IFS=',' read -r -a classes <<< "$backend_scope"
+        for cls in "${classes[@]}"; do
+            gradle_args+=(--tests "$cls")
+        done
+        echo "==> Running the ${#classes[@]} selected backend test classes..."
     fi
+    set +e
+    ./gradlew "${gradle_args[@]}" 2>&1 | tee "$backend_log"
     backend_rc=${PIPESTATUS[0]}
     set -e
-    if ! grep -q "^~ All tests passed" "$backend_log" 2>/dev/null; then
-        backend_rc=1
-    fi
-    # JCLAW-684: belt-and-braces #3 — a per-class failed sentinel means a real
-    # failure even if the exit code and summary line were spuriously green (the
-    # "FirePhoque exit=0 but tests failed" / concurrent-collision class). This
-    # bakes the manual sentinel-truth-check into the gate itself.
-    if ls "$SCRIPT_DIR"/test-result/*.class.failed.html >/dev/null 2>&1; then
-        echo "[jclaw test] Failed per-class result sentinels present — backend FAILED." >&2
+    read -r backend_passed backend_failed backend_tests <<< "$(junit_counts "$SCRIPT_DIR/build/test-results/test")"
+    # Gradle's exit status is the verdict; a failed report, or a run that left none, overrules a 0 all the same.
+    if [[ "$backend_failed" -gt 0 || "$backend_passed" -eq 0 ]]; then
         backend_rc=1
     fi
     backend_elapsed=$(_elapsed "$t0")
@@ -5857,9 +5880,6 @@ do_test() {
     # Extract human-readable counts for the summary. Each grep is shielded
     # with `|| true` so a missing match under `set -e` + `pipefail` doesn't
     # tank the whole function before we get to print the verdict.
-    backend_passed=$(autotest_class_count PASSED "$backend_log")
-    # ERROR is a class that left no result, such as one that hung: it did not pass either.
-    backend_failed=$(autotest_class_count 'FAILED|ERROR' "$backend_log")
     # Vitest emits ANSI color escapes even when teed to a file, so strip them
     # once before line-anchored matching. Pull files count, tests count, and
     # Vitest's self-reported Duration so the summary tracks what the user saw
@@ -5882,11 +5902,12 @@ do_test() {
     if [[ "$backend_skipped" == 1 ]]; then
         printf " backend  : SKIPPED (the change reaches no backend test)\n"
     elif [[ "$backend_rc" -eq 0 ]]; then
-        printf " backend  : PASSED  (%s classes, %ss)\n" "${backend_passed:-?}" "$backend_elapsed"
+        printf " backend  : PASSED  (%s classes, %s tests, %ss)\n" "$backend_passed" "$backend_tests" "$backend_elapsed"
     else
-        printf " backend  : FAILED  (%s passed / %s failed, %ss)\n" \
-            "${backend_passed:-?}" "${backend_failed:-?}" "$backend_elapsed"
+        printf " backend  : FAILED  (%s classes passed / %s failed, %ss)\n" \
+            "$backend_passed" "$backend_failed" "$backend_elapsed"
         echo "            log: $backend_log"
+        echo "            report: $SCRIPT_DIR/build/reports/tests/test/index.html"
     fi
     if [[ "$frontend_skipped" == 1 ]]; then
         printf " frontend : SKIPPED (stylelint, lint and typecheck too: no frontend input changed)\n"

@@ -21,6 +21,7 @@ import services.Tx;
 import services.UpgradeService;
 import utils.AppClock;
 import utils.RestartNarrator;
+import utils.TestJvm;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -167,8 +168,9 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     @Test
     void theAotCacheSwitchIsOnUntilSwitchedOffAndOnlyEverTouchesTheTestDirectory() {
-        // The autotest server shares the checkout's data/, which the live instance's jclaw.sh reads.
-        assertEquals("aot-test", RestartService.aotDir().getFileName().toString());
+        // A test JVM shares the checkout's data/, which the live instance's jclaw.sh reads, with the others.
+        assertEquals(Path.of("data", "aot-test", TestJvm.number()),
+                Play.applicationPath.toPath().relativize(RestartService.aotDir()));
         login();
         assertTrue(getContent(GET("/api/system/restart")).contains("\"aotCacheEnabled\":true"));
 
@@ -472,8 +474,8 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     @Test
     void noStatusFileOrATornOneReadsAsNoRestart() throws IOException {
-        // The autotest server shares the checkout's logs/, where the live instance's jclaw.sh writes.
-        assertEquals(Path.of("logs", "restart-test", "restart-status.json"),
+        // A test JVM shares the checkout's logs/, where the live instance's jclaw.sh writes, with the others.
+        assertEquals(Path.of("logs", "restart-test", TestJvm.number(), "restart-status.json"),
                 Play.applicationPath.toPath().relativize(RestartService.statusFile()));
         login();
         assertEquals("none", json(GET("/api/system/restart/progress")).get("state").getAsString());

@@ -1,6 +1,6 @@
 ---
 name: quality
-description: Seven-pass source-quality sweep of app/ — trim verbose/redundant comments, normalize British spellings to American, remove provably-dead code, modernize to Java 25 idiom, replace inline fully-qualified names with imports, drop unused dependencies, and retire config keys no code reads — each behavior-preserving, applied in an isolated worktree, and gated on spotlessApply + compile + play autotest. Destructive passes (dead code, deps, config keys) present evidence and confirm before removing.
+description: Seven-pass source-quality sweep of app/ — trim verbose/redundant comments, normalize British spellings to American, remove provably-dead code, modernize to Java 25 idiom, replace inline fully-qualified names with imports, drop unused dependencies, and retire config keys no code reads — each behavior-preserving, applied in an isolated worktree, and gated on spotlessApply + compile + the full test suite. Destructive passes (dead code, deps, config keys) present evidence and confirm before removing.
 category: Quality
 tags: [quality, refactor, cleanup, dead-code, java25, modernization, imports, dependencies, comments, spelling, worktree]
 argument-hint: "[empty | comments | spelling | deadcode | modernize | imports | deps | configkeys] [path-scope]"
@@ -8,7 +8,7 @@ argument-hint: "[empty | comments | spelling | deadcode | modernize | imports | 
 
 **Code Quality Sweep Workflow**
 
-Run up to seven behavior-preserving cleanup passes over JClaw's production Java: **(1)** trim verbose/redundant comments, **(2)** normalize British spellings to American, **(3)** remove code that is *provably* dead, **(4)** modernize stale syntax to idiomatic Java 25, **(5)** replace inline fully-qualified names with imports, **(6)** remove dependencies that are *provably* unused, and **(7)** retire Config DB rows no code reads. Every pass runs in an **isolated git worktree**, is validated with `./gradlew spotlessApply && ./gradlew compileJava compileTestJava` and — for the passes that change behavior surface (spelling's identifier renames, dead code, modernization, imports, deps) — a full `play autotest`, and lands as its **own commit**. Nothing is pushed. Use `/usr/bin/git` for every git invocation (project convention).
+Run up to seven behavior-preserving cleanup passes over JClaw's production Java: **(1)** trim verbose/redundant comments, **(2)** normalize British spellings to American, **(3)** remove code that is *provably* dead, **(4)** modernize stale syntax to idiomatic Java 25, **(5)** replace inline fully-qualified names with imports, **(6)** remove dependencies that are *provably* unused, and **(7)** retire Config DB rows no code reads. Every pass runs in an **isolated git worktree**, is validated with `./gradlew spotlessApply && ./gradlew compileJava compileTestJava` and — for the passes that change behavior surface (spelling's identifier renames, dead code, modernization, imports, deps) — a full `./gradlew test --rerun`, and lands as its **own commit**. Nothing is pushed. Use `/usr/bin/git` for every git invocation (project convention).
 
 The bias throughout is **conservatism**: this codebase already scored A-/A on Clean Code and Imports & Idiom in the JCLAW-717 audit — its comments are largely intentional "why"s, its idiom is already broadly Java-25, and its deps are lean. So the job is to find the genuine residue, not to churn healthy code. **When in doubt, leave it and report it** rather than change it.
 
@@ -31,12 +31,8 @@ Reject anything else with a clear message; do not guess.
    ```bash
    /usr/bin/git worktree add ../jclaw-quality -b quality-sweep
    ```
-   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret **and** a deterministic `PLAY_TEST_PORT` derived from the worktree path — collision-free across worktrees and against the primary tree. Read it and note it in the report:
-   ```bash
-   grep '^PLAY_TEST_PORT=' ../jclaw-quality/certs/.env
-   ```
-   **Do not override it with a fixed port** — the primary tree pins its own value, so a hardcoded pin here risks colliding with a `play autotest` running there.
-   Do all work in `../jclaw-quality`. Establish a green baseline first (`cd ../jclaw-quality && play autotest`) so any later red is attributable to the sweep, not a pre-existing flake.
+   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so the worktree's `PLAY_TEST_PORT` matters only to `./gradlew playAutotest`.
+   Do all work in `../jclaw-quality`. Establish a green baseline first (`cd ../jclaw-quality && ./gradlew test --rerun`, after the pre-run checks in AGENTS.md) so any later red is attributable to the sweep, not a pre-existing flake.
 2. Resolve the **scope set**: the `.java` files under the path argument (default `app/`), minus the always-out-of-scope paths above. Report the file count so the run's breadth is visible.
 
 ---
@@ -93,7 +89,7 @@ Goal: one dialect across the source prose. American is the house convention — 
    ```
    docs(app): normalize British spellings to American
    ```
-   After the identifier renames, `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, then a full `play autotest`. A compile only proves the references javac can see; a name bound by reflection, a route or a serializer fails at run time. A red test means a rename crossed a contract: restore it and add it to the kept list. Commit:
+   After the identifier renames, `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, then a full `./gradlew test --rerun`. A compile only proves the references javac can see; a name bound by reflection, a route or a serializer fails at run time. A red test means a rename crossed a contract: restore it and add it to the kept list. Commit:
    ```
    refactor: rename British-spelled identifiers to American
    ```
@@ -115,7 +111,7 @@ Goal: remove code **definitely** not in use. The standard is *proof of non-use*,
    - **Not** marked as a deliberate keep: a retention Javadoc, `@SuppressWarnings("unused")`, a reflection test, or a `renameKeyIfPresent` call in `DefaultConfigJob`, which stays once applied (AGENTS.md).
    If a symbol is reachable by any of these, it is **not** dead — leave it. If evidence is merely *thin* (can't find a caller but can't rule out reflection), classify it **"possibly dead — needs human confirmation"** and report it; do not remove it.
 11. **Present the candidate list** (symbol, file:line, the non-use evidence) and get a quick confirmation before deleting anything. Then remove the confirmed-dead code, plus only the orphans your own deletion creates.
-12. Verify: `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, then `play autotest`. A compile error or a newly-red test means the code wasn't dead — restore it and reclassify. Commit:
+12. Verify: `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, then `./gradlew test --rerun`. A compile error or a newly-red test means the code wasn't dead — restore it and reclassify. Commit:
    ```
    refactor(app): remove dead/unreachable code
    ```
@@ -135,7 +131,7 @@ Goal: upgrade stale syntax to modern Java 25, behavior-preserving. This codebase
     - JDK helpers over hand-rolled equivalents: `Math.clamp`, `HashMap.newHashMap`, `List/Map.of`, `String.isBlank`/`strip`, `Optional` at internal boundaries (the JCLAW-705 convention), Sequenced-Collection accessors, `StringBuilder.isEmpty()`.
     - Interface constants/utility classes → `record`s / `sealed` where a real closed hierarchy or value carrier is hiding in old class-based code.
     Do **not**: introduce virtual threads (opt-in, config-gated — out of scope here), change public API shapes, or "modernize" purely for style where the old form is equally clear.
-14. Apply per file, `./gradlew compileJava compileTestJava` frequently (catch a bad rewrite early), then across the scope `./gradlew spotlessApply` and `play autotest` — a modernization that changes a test outcome changed behavior and must be reverted. Commit:
+14. Apply per file, `./gradlew compileJava compileTestJava` frequently (catch a bad rewrite early), then across the scope `./gradlew spotlessApply` and `./gradlew test --rerun` — a modernization that changes a test outcome changed behavior and must be reverted. Commit:
     ```
     refactor(app): modernize to Java 25 idiom
     ```
@@ -155,14 +151,14 @@ Goal: an inline `java.util.Map` or `@play.mvc.Util` becomes an import plus `Map`
     - **Deliberate cross-layer qualification.** `controllers.X` called from `services` announces a layer hop that a bare class name hides. That is a judgment call, not residue — report it, do not auto-convert.
     - **Do not introduce static imports.** Turning `Foo.bar()` into `bar()` removes the receiver from the call site; that is a readability change, not a qualification change, and belongs to no pass here.
 17. **Present the candidate list** (file:line, the FQN, the simple name it would become, and for anything in the "leave alone" categories why it was skipped) and get a quick confirmation before editing — some of these are judgment, not mechanics.
-18. **Verify against bytecode, not only tests.** A wrong binding compiles, and an untested path will not fail `play autotest`, so tests alone cannot clear this pass. Build before and after, then compare the disassembly with line numbers filtered — adding an import shifts every later line, so raw class-file bytes legitimately differ while the instruction stream must not:
+18. **Verify against bytecode, not only tests.** A wrong binding compiles, and an untested path will not fail the suite, so tests alone cannot clear this pass. Build before and after, then compare the disassembly with line numbers filtered — adding an import shifts every later line, so raw class-file bytes legitimately differ while the instruction stream must not:
     ```bash
     javap -p -c -cp build/classes/java/main <FQCN> | grep -vE 'LineNumberTable|^\s+line [0-9]+:' > /tmp/before.txt
     # apply the edits, ./gradlew compileJava
     javap -p -c -cp build/classes/java/main <FQCN> | grep -vE 'LineNumberTable|^\s+line [0-9]+:' > /tmp/after.txt
     diff /tmp/before.txt /tmp/after.txt   # must be empty
     ```
-    Any difference means the edit changed a type reference — revert that file. Then `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, and `play autotest`. Commit:
+    Any difference means the edit changed a type reference — revert that file. Then `./gradlew spotlessApply`, `./gradlew compileJava compileTestJava`, and `./gradlew test --rerun`. Commit:
     ```
     refactor(app): use imports instead of fully-qualified names
     ```
@@ -174,7 +170,7 @@ Goal: an inline `java.util.Map` or `@play.mvc.Util` becomes an import plus `Map`
 
 **Gate:** run this pass only when the scope is the full production tree — an empty/default run, or an explicit `app/` / `app` (or a direct `deps` invocation). For any **narrower subtree scope**, do not attempt a partial dependency analysis: skip the pass and report one line — *"Deps analysis is whole-tree; skipped for this subtree scope — run `/quality deps` to sweep dependencies."*
 
-Goal: remove `build.gradle.kts` dependencies **definitely** unused. This is the highest-risk pass — a dep can be needed at *runtime* with no compile-time import, so a dropped dep may only fail under `play autotest`, not `compileJava`.
+Goal: remove `build.gradle.kts` dependencies **definitely** unused. This is the highest-risk pass — a dep can be needed at *runtime* with no compile-time import, so a dropped dep may only fail in the test suite, not `compileJava`.
 
 19. **Enumerate** the declared dependencies (per configuration: `implementation`, `testImplementation`, `runtimeOnly`, `compileOnly`, annotation processors, and the deps the `/opt/play1` plugin contributes). For each, search app + test for imports and reflective/string usage of its packages.
 20. **A dependency is a removal candidate only if** it has zero compile-time imports **and** is not a known runtime-only kind:
@@ -182,7 +178,7 @@ Goal: remove `build.gradle.kts` dependencies **definitely** unused. This is the 
     - Framework-provided deps: much of the stack (JPA, Play, JUnit) is transitively provided by the `play1` plugin — don't "remove" something the framework owns.
     If a dep is only *possibly* unused, classify it **"possibly unused — needs human confirmation"** and report it; do not remove it.
 21. **Present the candidate list** (dependency, configuration, the zero-usage evidence, why it's not runtime-only) and get confirmation. Remove confirmed-dead deps one at a time.
-22. Verify after **each** removal: `./gradlew compileJava compileTestJava` **and a full `play autotest`** (the runtime-only failure mode only surfaces in tests). Any red → the dep was live; restore it. `./gradlew spotlessApply`, then commit:
+22. Verify after **each** removal: `./gradlew compileJava compileTestJava` **and a full `./gradlew test --rerun`** (the runtime-only failure mode only surfaces in tests). Any red → the dep was live; restore it. `./gradlew spotlessApply`, then commit:
     ```
     build(deps): drop unused dependencies
     ```
@@ -239,7 +235,7 @@ Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalo
     - A rename source (an old name in a `renameKeyIfPresent` call) is not a dead row: the boot job moves it.
     - If the evidence is thin, classify it **"possibly dead — needs human confirmation"** and leave it.
 26. **Present the list** (key, verdict: dead / catalog gap / possibly dead, and the commit or the code site behind it), never a value, and get confirmation.
-27. **Apply in the worktree.** A dead key goes on `RETIRED` (exact keys only, sorted), and a gap goes on `READ`. **Never delete a row by SQL or through the config API**: a catalog retirement reaches every install, and a hand delete reaches only this one. Run `./gradlew playAutotest -Ptests=ConfigKeyCatalogConformanceTest,ConfigKeyCatalogTest,ConfigServiceTest`, then commit:
+27. **Apply in the worktree.** A dead key goes on `RETIRED` (exact keys only, sorted), and a gap goes on `READ`. **Never delete a row by SQL or through the config API**: a catalog retirement reaches every install, and a hand delete reaches only this one. Run `./gradlew test --rerun --tests ConfigKeyCatalogConformanceTest --tests ConfigKeyCatalogTest --tests ConfigServiceTest`, then commit:
     ```
     fix(config): retire config keys no code reads
     ```
@@ -249,8 +245,8 @@ Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalo
 
 **Phase 8 — Validate & report**
 
-29. Final gate from the worktree: `cd ../jclaw-quality && ./gradlew spotlessApply && play autotest`. Confirm the JCLAW-684 green signal — the log contains `~ All tests passed` **and** there are no `test-result/*.class.failed.html` sentinels (exit code alone can lie). 
-    - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, `awaitCommitted` timeouts), that's the known live-app / load interference (the primary tree's dev server adds load) — confirm the worktree's hook-seeded `PLAY_TEST_PORT` is actually free (`lsof -nP -iTCP:<port> -sTCP:LISTEN`) and re-run once; don't chase it as a real failure.
+29. Final gate from the worktree: `cd ../jclaw-quality && ./gradlew spotlessApply && ./gradlew test --rerun`, redirected to a file. Green is exit 0 with no `<failure` or `<error` in `build/test-results/test/TEST-*.xml`, and as many reports as test classes, about 900.
+    - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, `awaitCommitted` timeouts), that's the known live-app / load interference (the primary tree's dev server adds load) — confirm no other suite ran beside it (the pre-run checks in AGENTS.md) and re-run once; don't chase it as a real failure.
 30. Summarize per pass: comments trimmed/removed (+ any kept-despite-verbosity), British spellings normalized (per-word counts, identifiers renamed and kept with reasons, and the string-literal hits left for the user), dead-code symbols removed (+ any "possibly dead" left for the human), modernizations by kind, fully-qualified names converted to imports (+ every FQN deliberately left and why), deps dropped (+ any "possibly unused" left) **or the "skipped — subtree scope" note**, and config keys retired or added to `READ` (+ any "possibly dead" left) — plus the worktree path (`../jclaw-quality`), branch (`quality-sweep`), the per-pass commit hashes, and the final test result. Leave the branch for the user to review and merge or `/deploy`. **If no pass produced a commit** (e.g. an already-clean subtree, as `app/utils` is post-audit), say so plainly and remove the empty worktree (`/usr/bin/git worktree remove ../jclaw-quality`) rather than leaving an empty branch to review.
 
 ---
@@ -258,7 +254,7 @@ Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalo
 **Hard rules**
 - **Proof, not guesswork.** Remove code or a dependency only when non-use is *proven* against Play's indirection (routes, reflection, SPI, lifecycle, serialization, frontend). Anything merely-probably-unused is reported as "needs human confirmation," never removed.
 - **Confirm before the destructive passes.** Present the dead-code, dead-dep and dead-config-key candidate lists with evidence and get a quick OK before deleting; comments, spelling, and modernization apply directly (they're behavior-preserving and git-revertable) but are still reported.
-- **Every pass is behavior-preserving and gated.** `spotlessApply` + `compileJava`/`compileTestJava` after every pass; a full `play autotest` after the dead-code, modernization, and dependency passes. Red means the change wasn't safe — revert it, don't force it.
+- **Every pass is behavior-preserving and gated.** `spotlessApply` + `compileJava`/`compileTestJava` after every pass; a full `./gradlew test --rerun` after the dead-code, modernization, and dependency passes. Red means the change wasn't safe — revert it, don't force it.
 - **Always `spotlessApply` before each commit** — the pre-push gate rejects import-order drift, and these passes (especially dead-code and modernization) churn imports.
 - Work in the `../jclaw-quality` worktree only; never edit the primary working tree. **Never `git push` or merge** — that's the user's call (`/deploy`). Once the user's merge has landed and `main` contains the branch tip, remove the worktree and the branch in the same turn without asking: `/usr/bin/git worktree remove ../jclaw-quality` (never `--force`, so uncommitted work stops it) and `/usr/bin/git branch -d quality-sweep` (never `-D`). Before an unmerged sweep's worktree goes, ask.
 - **The spelling pass changes spelling, nothing else.** Comments, Javadoc and identifiers, with every reference renamed — except the `cancelled` family (JDK vocabulary), overrides of JDK or library methods, and names that are a wire or storage contract (`models`, Gson-serialized fields, controller actions and their parameters, reflective lookups). Never string literals (tests assert on them, config keys persist), and never bundled with re-hyphenation, rewrapping, or grammar edits. Match an explicit word list, never an `-ise`/`-our`/`-re` suffix regex.

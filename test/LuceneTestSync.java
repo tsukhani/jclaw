@@ -30,7 +30,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>Both modes acquire one global lock so only one Lucene test runs at a time,
  * and {@link #release()} closes the index, clears the hold, and unlocks in
  * {@code @AfterEach}. The index path is the {@code %test.jclaw.search.lucenePath}
- * dir (data/jclaw-lucene-test), never the production index.
+ * dir (data/jclaw-lucene-test/<test JVM>), never the production index.
  *
  * <p>Residual (JCLAW-428 AC4 / JCLAW-737): a non-Lucene test that incidentally
  * indexes a same-scope entity during a search test's OPEN window can still add a

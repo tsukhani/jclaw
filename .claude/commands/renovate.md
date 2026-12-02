@@ -1,6 +1,6 @@
 ---
 name: renovate
-description: Audit what Renovate cannot see — version caps whose lift conditions have expired, and vendored specs with no artifact to bump — then discover origin/renovate/* branches, merge each into local main one at a time, and validate by ecosystem — play autotest for backend bumps, pnpm test/lint/typecheck/stylelint for frontend bumps (with a full lockfile regen). Stops at the local merges; hand off to /deploy to push.
+description: Audit what Renovate cannot see — version caps whose lift conditions have expired, and vendored specs with no artifact to bump — then discover origin/renovate/* branches, merge each into local main one at a time, and validate by ecosystem — the full test suite (./gradlew test) for backend bumps, pnpm test/lint/typecheck/stylelint for frontend bumps (with a full lockfile regen). Stops at the local merges; hand off to /deploy to push.
 category: Maintenance
 tags: [renovate, dependencies, merge, git, frontend, backend, tests]
 argument-hint: "[empty | caps | frontend | backend | <branch-substring>]"
@@ -8,7 +8,7 @@ argument-hint: "[empty | caps | frontend | backend | <branch-substring>]"
 
 **Renovate Merge Workflow**
 
-Incorporate the dangling `renovate/*` dependency-bump branches that Renovate pushes to **origin** (Bitbucket) but that never auto-merge (Jenkins doesn't gate-build them). Merge each into **local `main` one at a time**, and validate each by its ecosystem: **backend** bumps run `play autotest`; **frontend** bumps run the frontend gate (`pnpm test` + `lint` + `typecheck` + `stylelint`). Use `/usr/bin/git` for every git invocation (project convention).
+Incorporate the dangling `renovate/*` dependency-bump branches that Renovate pushes to **origin** (Bitbucket) but that never auto-merge (Jenkins doesn't gate-build them). Merge each into **local `main` one at a time**, and validate each by its ecosystem: **backend** bumps run the full test suite (`./gradlew test --rerun`); **frontend** bumps run the frontend gate (`pnpm test` + `lint` + `typecheck` + `stylelint`). Use `/usr/bin/git` for every git invocation (project convention).
 
 This works on `main` directly — the user wants the bumps *merged with main*, so there is **no worktree**. Stop at the local merge commits; **never push** — pushing is `/deploy`'s job.
 
@@ -74,8 +74,7 @@ With `$ARGUMENTS` = `caps`, stop here. Otherwise continue to Phase 1; a stale ca
 **Phase 2 — Pre-flight**
 
 5. Confirm the primary tree is on `main` with a **clean working tree** (`/usr/bin/git status -sb`). If dirty, stop and tell the user — don't merge onto uncommitted work.
-6. **A live instance does not need stopping — do not ask to.** `play autotest` resolves its port from `certs/.env`'s `PLAY_TEST_PORT` and binds that, not `:9000`. Measured 2026-09-21: an instance live on `:9000` survived a full suite run untouched while the test server held `:9300` for the duration. The earlier wording here claimed the suite needs a clean `:9000`; it does not, and acting on that claim costs a stop, a restart and a decision for nothing.
-   What the suite *does* do is truncate `logs/system.out` and redirect the test server's output into it, so a live instance loses its own log every run — and with it the evidence if it exits for an unrelated reason. `./jclaw.sh test` snapshots it to `logs/system.out.pre-test` first; bare `play autotest` does not. If you need to stop the instance for some *other* reason, confirm with the user first — never stop it autonomously (AGENTS.md).
+6. **A live instance does not need stopping — do not ask to.** Gradle's test task, which runs the suite, binds a free port in each of its JVMs, never `:9000`, and writes nothing to `logs/system.out` (measured 2026-12-02). `play autotest`, which it replaced, bound `certs/.env`'s `PLAY_TEST_PORT` and survived beside a live `:9000` too (2026-09-21), but it truncated `logs/system.out` and redirected the test server's output into it, so a live instance lost its own log every run; do not run it here. If you need to stop the instance for some *other* reason, confirm with the user first — never stop it autonomously (AGENTS.md).
 
 **Phase 3 — Merge & validate (backend first, then frontend)**
 
@@ -89,7 +88,7 @@ Process **BACKEND** branches first, then **FRONTEND**, then **FACTORY** — back
      /usr/bin/git diff gradle.lockfile
      ```
      Leave the rewrite uncommitted for now, and read the diff: expect the bumped modules and what they bring in or drop. A rewrite with nothing bumped reproduced the committed lock byte for byte (2026-11-11), so report any other move before running the suite. A fork bump moves the lock only when the fork starts or stops shipping a library, since the plugin leaves framework/lib's libraries out of the graph.
-   - After the rewrite, run `play autotest` **once**. **Pass** → commit the lock (`/usr/bin/git add gradle.lockfile && /usr/bin/git commit -S -m "chore(deps): rewrite gradle.lockfile after renovate backend merges"`), and all backend bumps are in. **Fail** → bisect by peeling merges off the top (`/usr/bin/git reset --keep HEAD~1`, rewrite the lock again, re-run the suite) until it passes, marking each peeled branch **FAILED/skipped**; with ≤3 branches, peeling newest-first converges in at most N−1 extra runs and only pays that cost on the rare failure. Never guess the culprit without a passing baseline. `--keep`, never `--hard`: other sessions share this checkout, and `--hard` discards their uncommitted edits where `--keep` refuses. Not `git revert` either: a reverted merge still counts the branch's commits as merged, so merging that branch again later brings none of them back.
+   - After the rewrite, run `./gradlew test --rerun` **once**, redirected to a file. **Pass** → commit the lock (`/usr/bin/git add gradle.lockfile && /usr/bin/git commit -S -m "chore(deps): rewrite gradle.lockfile after renovate backend merges"`), and all backend bumps are in. **Fail** → bisect by peeling merges off the top (`/usr/bin/git reset --keep HEAD~1`, rewrite the lock again, re-run the suite) until it passes, marking each peeled branch **FAILED/skipped**; with ≤3 branches, peeling newest-first converges in at most N−1 extra runs and only pays that cost on the rare failure. Never guess the culprit without a passing baseline. `--keep`, never `--hard`: other sessions share this checkout, and `--hard` discards their uncommitted edits where `--keep` refuses. Not `git revert` either: a reverted merge still counts the branch's commits as merged, so merging that branch again later brings none of them back.
 
 8. **Frontend: merge all, regen, then one gate** — Renovate frontend branches are usually **lockfile-only** (`^x.y.z` ranges in `package.json` already cover minor/patch), so they conflict with each other in sequence:
    - Merge each: `/usr/bin/git merge --no-edit origin/renovate/<b>`, falling back to `/usr/bin/git merge --no-edit -X theirs origin/renovate/<b>` on a `pnpm-lock.yaml` conflict.
@@ -141,7 +140,7 @@ Process **BACKEND** branches first, then **FRONTEND**, then **FACTORY** — back
 - **Never `git push` or run `/deploy`** as part of this command — stop at the local merge commits. The lone exception is the Phase-4 branch-deletion push, and only when the user explicitly asks for cleanup.
 - Never `--no-verify`, `--force`, `JCLAW_SKIP_TESTS=1`, or any other hook/signing bypass.
 - The frontend **lockfile regen is mandatory** after the merge cascade — a plain `pnpm install` is not sufficient and gives false greens.
-- Validate by ecosystem: backend → rewrite `gradle.lockfile`, then `play autotest`; frontend → `pnpm test` + `lint` + `typecheck` + `stylelint` (+ `pnpm install --frozen-lockfile`); factory → `pnpm install --frozen-lockfile` + `pnpm run check`, plus `sandbox-check.ts` diffed against the current version for a Sandcastle bump, in a scratch export **before** the merge, never in the live `.sandcastle/`. A BOTH branch runs both.
+- Validate by ecosystem: backend → rewrite `gradle.lockfile`, then `./gradlew test --rerun`; frontend → `pnpm test` + `lint` + `typecheck` + `stylelint` (+ `pnpm install --frozen-lockfile`); factory → `pnpm install --frozen-lockfile` + `pnpm run check`, plus `sandbox-check.ts` diffed against the current version for a Sandcastle bump, in a scratch export **before** the merge, never in the live `.sandcastle/`. A BOTH branch runs both.
 - Confirm before stopping jclaw for the backend suite; restart it afterward only if it was running.
 - A failing backend bump is undone (`reset --keep HEAD~1`) and skipped, not forced through; a failing frontend batch is reported for the user to triage; a factory bump that fails its scratch checks is never merged.
 - **Never lift a version cap without the user choosing it.** Report the verdict and the cost; the decision is theirs. A lift and the upgrade behind it land in one commit, never separately.

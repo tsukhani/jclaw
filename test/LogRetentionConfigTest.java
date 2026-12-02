@@ -114,6 +114,22 @@ class LogRetentionConfigTest extends UnitTest {
                 "application-2026-06-06.log.gz");
     }
 
+    /** Gradle's test task runs several JVMs over one checkout, and each rolled a shared file over on its own count. */
+    @Test
+    void eachTestJvmLogsToAndRollsOverAFileOfItsOwn() throws Exception {
+        var rolling = rollingFile("log4j2-test.xml");
+        assertEquals("logs/application-test-${sys:play.test.jvm:-0}.log", rolling.getAttribute("fileName"));
+        assertEquals("logs/application-test-${sys:play.test.jvm:-0}-%d{yyyy-MM-dd}-%i.log.gz",
+                rolling.getAttribute("filePattern"));
+    }
+
+    @Test
+    void aTestJvmsArchivesArePrunedByTheTestConfigAlone() throws Exception {
+        assertRetains("log4j2-test.xml", "application-test-3-2026-06-06-1.log.gz", "application-2026-06-06.log.gz");
+        assertRetains("log4j2.xml", "application-2026-06-06.log.gz", "application-test-3-2026-06-06-1.log.gz");
+        assertRetains("log4j2-prod.xml", "application-2026-06-06.log.gz", "application-test-3-2026-06-06-1.log.gz");
+    }
+
     /**
      * {@code max} is the {@code %i} cap, not a retention window — confusing the two is
      * the original defect. Its default is 7, which at 50MB an archive would start

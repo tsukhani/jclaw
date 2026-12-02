@@ -22,7 +22,7 @@ Reject anything else with a clear message; do not guess. Never *lower* an alread
 
 1. **Delete the stale dump first**: `rm -f jacoco.exec`. The JaCoCo agent (`%test.javaagent.path` in application.conf) runs with the default `append=true`, so `jacoco.exec` accumulates across historical runs — measuring from an appended file silently inflates coverage. Every measurement cycle starts from a fresh dump.
 2. Make sure no dev/prod JClaw instance is running (`./jclaw.sh status`) — a live app skews functional tests (known interference; see CLAUDE.md). Do **not** stop a running instance yourself; ask the user.
-3. Run the backend suite: `play autotest`. The test JVM writes `jacoco.exec` at shutdown. The suite must be green — a red suite is reported and fixed (if your change broke it) or surfaced to the user (if pre-existing) before any coverage work continues.
+3. Run the backend suite: `./gradlew test --rerun`, redirected to a file. Each test JVM appends its coverage to `jacoco.exec` at shutdown. The suite must be green — a red suite is reported and fixed (if your change broke it) or surfaced to the user (if pre-existing) before any coverage work continues.
 4. Refresh classfiles, then render the XML report (stale classfiles mis-map lines):
    ```bash
    play precompile
@@ -47,9 +47,9 @@ Reject anything else with a clear message; do not guess. Never *lower* an alread
 9. Every test must **assert observable behavior** — return values, state changes, emitted events, thrown exceptions. A test that merely executes lines without meaningful assertions is forbidden, even though it would move the number.
 10. Cover the **edge cases** of each target, not just the happy path: null/blank/absent inputs, boundary values, error and fallback branches, dialect/config splits (H2 vs Postgres, vector on/off), and concurrency contracts where the class documents one.
 11. Follow the house test idioms — violating these produces flaky false-reds:
-    - Backend: JUnit 6 extending Play's `UnitTest`/`FunctionalTest`; seed HTTP-visible data via `TxFixture.commitInFreshTx` (+ `awaitCommitted` where reads race); Lucene-touching tests use `LuceneTestSync` (`openForTest`/`closedForTest`/`release`); never flip process-global statics (unit + functional lanes run concurrently); no `Thread.interrupt` on DB-touching threads.
+    - Backend: JUnit 6 extending Play's `UnitTest`/`FunctionalTest`; seed HTTP-visible data via `TxFixture.commitInFreshTx` (+ `awaitCommitted` where reads race); Lucene-touching tests use `LuceneTestSync` (`openForTest`/`closedForTest`/`release`); never flip process-global statics (`play autotest` runs unit and functional lanes concurrently); no `Thread.interrupt` on DB-touching threads.
     - Frontend: Vitest + jsdom; `clearNuxtData()` in `beforeEach` when varying endpoints across mounts; match existing `frontend/test/` structure and naming.
-12. Fast feedback loop: compile new backend tests with `./gradlew compileTestJava` before paying for a full `play autotest`.
+12. Fast feedback loop: compile new backend tests with `./gradlew compileTestJava`, and run them alone with `./gradlew test --rerun --tests <Class>`, before paying for a full `./gradlew test --rerun`.
 13. **Hard prohibitions** — any of these invalidates the run:
     - editing `sonar.coverage.exclusions` (build.gradle.kts), `conf/jacoco-agent.properties`, vitest `coverage` config, or `bin/coverage-blend.mjs` exclusion lists;
     - adding `NOSONAR` or coverage-suppressing annotations;

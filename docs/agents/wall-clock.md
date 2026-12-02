@@ -47,8 +47,8 @@ interval measurement in `utils.LatencyStats`.
 `freeze.store.default.allowStoreUpdate=false`, so a run can neither mint a fresh baseline nor
 rewrite the committed one. That cuts both ways: a new read fails, and a listed read that migrates
 to `AppClock` also fails, naming the line to delete from the store by hand. To regenerate
-deliberately, flip both lines for a single run and flip them back — `playAutotest` does not forward
-`-D` to the Play JVM, so the properties file is the only lever. The store key is the rule's
+deliberately, flip both lines for a single run and flip them back — neither Gradle's `test` task nor
+`playAutotest` forwards `-D` to the Play JVMs, so the properties file is the only lever. The store key is the rule's
 description, so editing the rule's `because(...)` text fails the next run loudly, naming that run,
 rather than orphaning the baseline silently.
 

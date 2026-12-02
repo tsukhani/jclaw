@@ -71,22 +71,18 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
    ```bash
    /usr/bin/git worktree add ../jclaw-sonar -b sonar-fixes
    ```
-   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret **and** a deterministic `PLAY_TEST_PORT` derived from the worktree path — collision-free across worktrees and against the primary tree. Read it and note it in the report:
-   ```bash
-   grep '^PLAY_TEST_PORT=' ../jclaw-sonar/certs/.env
-   ```
-   **Do not override it with a fixed port.** The primary tree pins its own value, so any hardcoded pin here risks colliding with a `play autotest` running there — which surfaces as a broad batch of unrelated controller failures, not as an obvious port error.
+   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so the worktree's `PLAY_TEST_PORT` matters only to `./gradlew playAutotest`.
 8. Apply the fixes **inside the worktree**, smallest-diff-first, grouped by rule, matching the surrounding style. This covers FIX issues, FIXED hotspots (e.g. the ReDoS hardening), and REMEDIATE duplicated files — for the latter, lift the shared block to a base class/helper/SPI hook, keep the per-engine logic in place, and re-run the affected tests so the behavior is provably unchanged. Never blanket-suppress with `// NOSONAR` to silence a rule you didn't triage as a verified FP. Remove only orphans your own change creates.
 9. Mark the non-code verdicts in Sonar with their Phase 2 justifications: FALSE_POSITIVE / ACCEPT issues via `mcp__sonarqube__change_sonar_issue_status`; SAFE / ACKNOWLEDGED hotspots via `mcp__sonarqube__change_security_hotspot_status`. Mark FIXED hotspots only **after** the hardening lands and tests pass. Duplication carries no Sonar status — ACCEPT verdicts live in the report only; REMEDIATE verdicts simply land as code.
 
-**Phase 4 — Validate on the worktree's own test port**
+**Phase 4 — Validate in the worktree**
 
-10. From the worktree, run the suite isolated on its seeded `PLAY_TEST_PORT`:
+10. From the worktree, after the pre-run checks in AGENTS.md, run the suite:
    ```bash
    cd ../jclaw-sonar && ./jclaw.sh test
    ```
-   (Or `play autotest` for backend-only; `cd frontend && pnpm test` when only `frontend/**` changed.) Fix every failure the changes introduce; re-run until green. Regex hardening (possessive quantifiers) must keep the compression/detection tests green — if a match outcome changed, the quantifier choice was wrong; revisit it.
-   - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, search-scope mismatches), that's the known live-app/parallel-worktree interference — confirm the worktree's `PLAY_TEST_PORT` is the hook-seeded one and is actually free (`lsof -nP -iTCP:<port> -sTCP:LISTEN`), then re-run; do not chase it as a real failure.
+   (Or `./gradlew test --rerun` for backend-only; `cd frontend && pnpm test` when only `frontend/**` changed.) Fix every failure the changes introduce; re-run until green. Regex hardening (possessive quantifiers) must keep the compression/detection tests green — if a match outcome changed, the quantifier choice was wrong; revisit it.
+   - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, search-scope mismatches), that's the known load interference of another suite running beside it — confirm none did (the pre-run checks in AGENTS.md), then re-run; do not chase it as a real failure.
 11. Commit the fixes in the worktree with a clear message referencing the rules/hotspots/duplicated-files addressed. **Do not push or merge.**
 
 **Phase 5 — Report**

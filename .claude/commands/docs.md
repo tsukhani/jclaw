@@ -42,7 +42,7 @@ Build a small "truth sheet" of the facts docs most often get wrong, sourced from
 1. `conf/application.conf` → `application.version` (the live version) and any status line.
 2. `frontend/package.json` → Nuxt major version, the `packageManager` pnpm pin (and its `+sha512` hash), Node `engines`, and the `scripts` block (the real `pnpm` targets: `dev`, `build`, `lint`, `test`, `typecheck`, `stylelint`, …).
 3. `build.gradle.kts` + `settings.gradle.kts` → JDK level, the Play 1.x fork wiring, and notable dependency choices (e.g. the OkHttp-5 outbound stack, Lucene version).
-4. `jclaw.sh` → the real subcommands (`setup`, `init-worktree`, `start`, `stop`, `restart`, `status`, `test`, `dist`, `bundle`, `loadtest`, …) and the **`play autotest`** convention (`play test` is interactive — never document it as the CI command).
+4. `jclaw.sh` → the real subcommands (`setup`, `init-worktree`, `start`, `stop`, `restart`, `status`, `test`, `dist`, `bundle`, `loadtest`, …) and the **`./gradlew test`** convention, Gradle's test task on the fork's JUnit Platform runner (`play test` is interactive — never document it as the CI command).
 5. `conf/routes` + `app/controllers/` → the API surface under `/api/**` that contracts/feature docs reference.
 6. `.githooks/` → actual `pre-commit` (lint-staged on staged frontend files) and `pre-push` (full suite, per-HEAD cache) behavior.
 7. `frontend/nuxt.config.ts`, `frontend/pages/`, `frontend/composables/` → the frontend feature surface the user guide describes (channels, chat, agents, subagents, tasks, reminders, settings, logs/dashboard, skills/tools/MCP).
@@ -58,7 +58,7 @@ Fan the work out: one read-only auditor per cluster (a prose cluster, or one top
 
 - **Stale version / status** strings (e.g. `v0.1.0-alpha`, an old `0.x.y`).
 - **Wrong framework versions** (e.g. `Nuxt 3` where the code is on Nuxt 4; outdated JDK or Play levels).
-- **Renamed / removed commands** (e.g. `play test` / `play auto-test` → `play autotest`; pnpm script names; `./jclaw.sh` subcommands that changed).
+- **Renamed / removed commands** (e.g. `play test` / `play autotest` → `./gradlew test`; pnpm script names; `./jclaw.sh` subcommands that changed).
 - **Broken file / directory references** — verify every path a doc names still exists.
 - **Endpoint / feature mismatches** — feature lists or `/api` endpoints that no longer match `conf/routes`, controllers, or frontend pages.
 - **On-screen strings** — the user guide quotes them exactly, so the `.vue` source is the truth for every label, button, heading and empty state it quotes.
@@ -108,7 +108,7 @@ Present a table (file · drift item · `current → correct` · handling · FIX/
 
 15. Re-verify that every command, script, subcommand, and file path the **edited** docs now reference actually exists (`./jclaw.sh` subcommands, `pnpm` scripts in `package.json`, routes/controllers, on-disk paths).
 16. Confirm internal markdown and `/guide#` links in edited files resolve to real targets. Prove the link checker can fail first: feed it a copy with one bad anchor.
-17. For every source or config file edited, run its gate from `docs/README.md` § Gates. Check first that no test run is in flight (`pgrep -fl 'gradle-wrapper[.]jar playAutotest|[F]irePhoque'`): never compile under one. The Java gate's compile also runs doclint, so a Javadoc edit that breaks a reference fails there.
+17. For every source or config file edited, run its gate from `docs/README.md` § Gates. Check first that no test run is in flight (`pgrep -fl 'Gradle Test Executor|[F]irePhoque'`): never compile under one. The Java gate's compile also runs doclint, so a Javadoc edit that breaks a reference fails there.
 18. For approved shipped-text edits, run the tests found in step 14.
 
 **Phase 6 — Commit locally & report (stop here; never push)**
@@ -120,7 +120,7 @@ Present a table (file · drift item · `current → correct` · handling · FIX/
     docs: realign the docs with the codebase (v<VERSION>)
 
     <one short paragraph: what drifted and what was corrected — e.g. version
-    bump propagation, Nuxt 3→4, play test→autotest, fixed file references.>
+    bump propagation, Nuxt 3→4, play autotest→./gradlew test, fixed file references.>
 
     <Co-Authored-By trailer per step 20 — do not paste a model version from this file>
     EOF

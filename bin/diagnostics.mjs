@@ -9,12 +9,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
-const TEST_RESULT_DIR = join(PROJECT_ROOT, "test-result");
+const TEST_RESULT_DIR = join(PROJECT_ROOT, "build", "test-results", "test");
 const WINDOWS = process.platform === "win32";
 
 const USAGE = `Usage: node bin/diagnostics.mjs [--tests [--select BASE]] [--out FILE]
 
-  --tests        also run 'play autotest' and report its failures
+  --tests        also run './gradlew test' and report its failures
   --select BASE  with --tests, run only the classes bin/select-tests.mjs picks for BASE...HEAD
   --out FILE     write the JSON document there instead of stdout
 
@@ -56,25 +56,37 @@ export function parseCompileDiagnostics(text) {
   return records;
 }
 
-const TESTCASE = /<testcase\b[^>]*\bname="([^"]*)"[^>]*>([\s\S]*?)<\/testcase>/g;
+// Gradle closes a passing testcase in its own tag: matched as an open one, it took in the next testcase's failure.
+const TESTCASE = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+const NAME = /\bname="([^"]*)"/;
 const FAILURE = /<(failure|error)\b[^>]*\bmessage="([^"]*)"[^>]*>([\s\S]*?)<\/\1>/;
-// The CDATA body carries play.test.TestEngine's sourceInfos line, which points at the
-// assertion that blew up rather than at the suite file.
-const SOURCE_INFO = /In\s+(\S+\.java),\s+line\s+(\d+)/;
+// Gradle's report leads the message with the exception's class, which says nothing a loop acts on; an exception
+// with no message of its own keeps it, as it is then the whole message.
+const EXCEPTION_TYPE = /^[\w$.]+(?:Error|Exception|Throwable): /;
 const ARCH_RULE = /Rule '([\s\S]*?)' was violated/;
 const ARCH_SITE = /\((\w[\w$]*\.java):(\d+)\)\s*$/;
 
-// `locate` resolves ArchUnit's bare `Foo.java` to a repo-relative path.
+// The stack frame in the suite's own source file: the line of the test that failed, not of the assertion library.
+// A nested class's frames are in its outer class's file.
+function suiteFrame(stack, suite) {
+  const file = `${suite.split("$")[0]}.java`;
+  const escaped = file.replace(/[.$]/g, "\\$&");
+  const frame = new RegExp(`\\tat [^\\n(]*\\(${escaped}:(\\d+)\\)`).exec(stack);
+  return { file, line: frame ? Number(frame[1]) : null };
+}
+
+// `locate` resolves a bare `Foo.java`, the suite's or one ArchUnit names, to a repo-relative path.
 export function parseTestSuiteXml(xml, suite, locate = () => undefined) {
   const records = [];
-  for (const [, name, body] of xml.matchAll(TESTCASE)) {
+  for (const [, attributes, body = ""] of xml.matchAll(TESTCASE)) {
     const failure = FAILURE.exec(body);
     if (!failure) continue;
 
-    const message = decodeXml(failure[2]);
-    const source = SOURCE_INFO.exec(failure[3]);
-    const file = source ? source[1].replace(/^\//, "") : locate(`${suite}.java`) ?? null;
-    const line = source ? Number(source[2]) : null;
+    const name = NAME.exec(attributes)?.[1] ?? "";
+    const message = decodeXml(failure[2]).replace(EXCEPTION_TYPE, "");
+    const frame = suiteFrame(decodeXml(failure[3]), suite);
+    const file = locate(frame.file) ?? `test/${frame.file}`;
+    const line = frame.line;
 
     // One ArchUnit assertion names every offending site; reporting it as a single test
     // failure would hand the loop a rule to read instead of places to edit.
@@ -156,17 +168,22 @@ function sourceLocator() {
 }
 
 /**
- * The backend run for a bin/select-tests.mjs answer: none, the whole suite, or the listed classes. Anything that is
- * not a clean answer (an empty or failed selection) runs the whole suite.
+ * The backend run for a bin/select-tests.mjs answer: none, the whole suite, or the listed classes, on Gradle's test
+ * task. Anything that is not a clean answer (an empty or failed selection) runs the whole suite. --rerun because
+ * Gradle skips a test task whose inputs are unchanged, and the suite also reads files that are none of them.
  */
 export function backendRun(selection, gradlew) {
   const answer = (selection ?? "").trim();
   if (answer === "NONE") return { skip: true, label: "no backend test reaches the change" };
   if (answer === "" || answer === "ALL" || /\s/.test(answer)) {
-    return { command: "play", args: ["autotest"], label: "the whole suite" };
+    return { command: gradlew, args: ["test", "--rerun"], label: "the whole suite" };
   }
-  const count = answer.split(",").length;
-  return { command: gradlew, args: ["playAutotest", `-Ptests=${answer}`], label: `${count} classes the change reaches` };
+  const classes = answer.split(",");
+  return {
+    command: gradlew,
+    args: ["test", "--rerun", ...classes.flatMap((c) => ["--tests", c])],
+    label: `${classes.length} classes the change reaches`,
+  };
 }
 
 function fail(message) {
@@ -210,11 +227,9 @@ function main(argv) {
   if (runTests && records.length > 0) {
     process.stderr.write("==> Skipping tests — the tree does not compile.\n");
   } else if (runTests) {
-    // A class deleted since the last run leaves its report behind and play never purges
-    // it, so a stale report would be read back as a live failure.
-    for (const entry of existsSync(TEST_RESULT_DIR) ? readdirSync(TEST_RESULT_DIR) : []) {
-      if (/^TEST-.+\.xml$/.test(entry)) rmSync(join(TEST_RESULT_DIR, entry));
-    }
+    // A report left by an earlier run, of a class since deleted or outside this selection, would be read back as
+    // this run's.
+    rmSync(TEST_RESULT_DIR, { recursive: true, force: true });
     let selection;
     if (selectBase !== undefined) {
       const select = spawnSync(process.execPath, [join(PROJECT_ROOT, "bin", "select-tests.mjs"), "--base", selectBase, "--head", "HEAD"],

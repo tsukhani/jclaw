@@ -9,6 +9,7 @@ import play.Play;
 import utils.AppClock;
 import utils.HandoffShell;
 import utils.RestartNarrator;
+import utils.TestJvm;
 
 import java.io.File;
 import java.io.IOException;
@@ -312,15 +313,17 @@ public final class RestartService {
 
     static final String REQUEST_FILE = "logs/restart-request.json";
 
-    /** {@link #REQUEST_FILE}; the autotest server, which shares the checkout, keeps its own. */
+    /** {@link #REQUEST_FILE}; each test JVM, which shares the checkout, keeps its own. */
     public static Path requestFile() {
         return restartFile("restart-request.json");
     }
 
-    /** Under {@code logs/}, or {@code logs/restart-test/} for the autotest server, which shares the checkout. */
+    /** Under {@code logs/}, or {@code logs/restart-test/<test JVM>/} for a test JVM, which shares the checkout. */
     private static Path restartFile(String name) {
         var root = Play.applicationPath.toPath();
-        return Play.runningInTestMode() ? root.resolve("logs/restart-test").resolve(name) : root.resolve("logs").resolve(name);
+        return Play.runningInTestMode()
+                ? root.resolve("logs/restart-test").resolve(TestJvm.number()).resolve(name)
+                : root.resolve("logs").resolve(name);
     }
 
     /**
@@ -453,12 +456,12 @@ public final class RestartService {
     public record AotCacheState(boolean enabled, @Nullable String lastStatus, @Nullable Instant lastStatusAt) {}
 
     /**
-     * Where jclaw.sh keeps the switch and the status line: {@code data/}, beside the database. The
-     * autotest server shares this checkout's {@code data/}, so in test mode it is a directory of its own.
+     * Where jclaw.sh keeps the switch and the status line: {@code data/}, beside the database. A test
+     * JVM shares this checkout's {@code data/}, so in test mode each has a directory of its own.
      */
     public static Path aotDir() {
         var data = Play.applicationPath.toPath().resolve("data");
-        return Play.runningInTestMode() ? data.resolve("aot-test") : data;
+        return Play.runningInTestMode() ? data.resolve("aot-test").resolve(TestJvm.number()) : data;
     }
 
     public static AotCacheState aotCacheState() {

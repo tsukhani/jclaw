@@ -2,28 +2,28 @@
 
 ```bash
 ./jclaw.sh diagnostics                        # compile errors, as JSON on stdout
-./jclaw.sh diagnostics --tests                # also run play autotest (~20 min)
+./jclaw.sh diagnostics --tests                # also run ./gradlew test (~6 min)
 ./jclaw.sh diagnostics --tests --out d.json   # write the document to a file
 ./jclaw.sh diagnostics --tests --select main  # only the classes select-tests.mjs picks for main...HEAD
 ```
 
 The same facts `./jclaw.sh test` prints for a human, as one JSON array for an agent
 repair loop: an array of `{kind, file, line, message, fix?}` records, where `kind` is
-`compile` (a javac error), `test` (a failure in a `test-result/TEST-*.xml` report) or
+`compile` (a javac error), `test` (a failure in a `build/test-results/test/TEST-*.xml` report) or
 `arch` (one violated site from an ArchUnit rule). `bin/README.md` is the schema
 contract; `bin/diagnostics.mjs` is the implementation and `node --test
 bin/diagnostics.test.mjs` its parser tests.
 
 It parses, it does not add builds. It runs `./gradlew compileTestJava` — with `--tests`,
-`play autotest` as well — and reads javac's output plus the xunit reports already on
-disk. Parsing the ~900 reports costs milliseconds against a compile measured in seconds
+`./gradlew test --rerun` as well — and reads javac's output plus the JUnit XML reports
+Gradle wrote. Parsing the ~900 reports costs milliseconds against a compile measured in seconds
 and a suite measured in minutes. `--select BASE` narrows `--tests` to the classes
 `bin/select-tests.mjs` picks for `BASE...HEAD`, as the factory's gate does: a change no
 backend test reaches runs none, and a selection that fails runs the whole suite.
 
 Three contracts make the output safe to believe. A clean tree prints `[]`, never nothing:
 empty output means the command did not run. Without `--tests` the reports in
-`test-result/` are not read at all, because they belong to whenever the suite last ran —
+`build/test-results/test/` are not read at all, because they belong to whenever the suite last ran —
 and with `--tests` they are deleted before the suite runs, so a class deleted since the
 last run cannot be read back as still failing. And exit 2 is reserved for the harness
 failing rather than the build: a compile that broke without javac printing a diagnostic,

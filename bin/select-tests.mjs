@@ -17,10 +17,10 @@ const USAGE = `Usage: node bin/select-tests.mjs [--base REF] [--head REF] [--dep
   --base REF   compare against this commit (default origin/main); the diff is base...head
   --head REF   the change to test (default HEAD)
   --depth N    follow dependents N hops above a changed class (default 2; Infinity for all)
-  --json       print {mode, tests, fullBecause, reasons} instead of the -Ptests list
+  --json       print {mode, tests, fullBecause, reasons} instead of the class list
   --rules      print the rule checks alone, for ./jclaw.sh check-arch; needs no compiled classes
 
-Prints ALL, NONE, or a comma-separated class list for ./gradlew playAutotest -Ptests=.
+Prints ALL, NONE, or a comma-separated class list, each one a --tests of ./gradlew test.
 Exit: 0 printed a selection, 2 the selection could not be made (no compiled classes, git failed).`;
 
 // Rule checks guard the whole tree, not one class, so every gate runs them.

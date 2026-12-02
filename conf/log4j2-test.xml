@@ -1,16 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Test-mode log config (play.id=test): writes to a dedicated
-     logs/application-test.log so `play autotest` runs never share or clobber
-     the dev/prod application.log. Wired via %test.application.log.path in
-     conf/application.conf; mirrors log4j2.xml otherwise (Console + RollingFile,
-     synchronous + immediateFlush, shutdownHook disabled). -->
+     logs/application-test-<JVM>.log so test runs never share or clobber the
+     dev/prod application.log. <JVM> is the play.test.jvm number Gradle's test
+     task gives each of its JVMs (0 under play autotest): JVMs sharing one file
+     each rolled it over on their own count of its size. Wired via
+     %test.application.log.path in conf/application.conf; mirrors log4j2.xml
+     otherwise (Console + RollingFile, synchronous + immediateFlush,
+     shutdownHook disabled). -->
 <Configuration status="WARN" shutdownHook="disable">
     <Appenders>
         <Console name="Console" target="SYSTEM_OUT">
             <PatternLayout pattern="%d{HH:mm:ss.SSS} [%t] %-5level %logger{36} - %msg%n"/>
         </Console>
-        <RollingFile name="File" fileName="logs/application-test.log"
-                     filePattern="logs/application-test-%d{yyyy-MM-dd}-%i.log.gz">
+        <RollingFile name="File" fileName="logs/application-test-${sys:play.test.jvm:-0}.log"
+                     filePattern="logs/application-test-${sys:play.test.jvm:-0}-%d{yyyy-MM-dd}-%i.log.gz">
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} [%t] %-5level %logger{36} - %msg%n"/>
             <Policies>
                 <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
@@ -25,11 +28,12 @@
                  first. max caps that counter; the default of 7 would start discarding a
                  busy day's archives at 50MB each.
                  The -N in the regex is optional so archives written before %i was added
-                 are still pruned. Delete runs on rollover, so a backlog clears at the
-                 next one rather than at startup. -->
+                 are still pruned, and so is the JVM number, for those written before it.
+                 Delete runs on rollover, so a backlog clears at the next one rather than
+                 at startup. -->
             <DefaultRolloverStrategy max="100">
                 <Delete basePath="logs" maxDepth="1">
-                    <IfFileName regex="application-test-\d{4}-\d{2}-\d{2}(-\d+)?\.log\.gz"/>
+                    <IfFileName regex="application-test-(\d+-)?\d{4}-\d{2}-\d{2}(-\d+)?\.log\.gz"/>
                     <IfLastModified age="P30D"/>
                 </Delete>
             </DefaultRolloverStrategy>

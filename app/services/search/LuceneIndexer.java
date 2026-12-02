@@ -616,8 +616,8 @@ public final class LuceneIndexer {
     }
 
     /** The System-property override and the Play config key for {@link #indexPath(Scope)}'s
-     *  root. {@code %test.} points the autotest JVM at {@code data/jclaw-lucene-test}, so it
-     *  never fights a running production JVM for the production index's {@code write.lock}
+     *  root. {@code %test.} points each test JVM at {@code data/jclaw-lucene-test/<its number>}, so it
+     *  never fights a running production JVM, or another test JVM, for an index's {@code write.lock}
      *  (JCLAW-428). Unset (or blank) preserves the production default at
      *  {@code data/jclaw-lucene/<scope>/}. Each scope's subdirectory is created under whichever
      *  root resolves. */
@@ -674,8 +674,8 @@ public final class LuceneIndexer {
         // Resolution order:
         //   1. explicit System-property override (-Djclaw.search.lucenePath);
         //   2. Play config jclaw.search.lucenePath, which honors the %test.
-        //      prefix so the autotest JVM lands in data/jclaw-lucene-test and
-        //      never the production index (JCLAW-428);
+        //      prefix so each test JVM lands in data/jclaw-lucene-test/<its number>
+        //      and never the production index (JCLAW-428);
         //   3. production default data/jclaw-lucene.
         // Relative values resolve against the Play app root so the running JVM
         // and any subprocess (cli admin, migration tool) agree regardless of cwd.

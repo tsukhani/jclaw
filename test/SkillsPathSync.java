@@ -5,10 +5,11 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Serializes the classes that point the global skill registry ({@code jclaw.skills.path}) at a folder of their own.
- * The key is process-global, and {@code %test.jclaw.skills.path} sets it to {@code tmp/test-skills}. Removing it after
- * a test, as these classes did, dropped that override too, so every later class read the repo's own {@code skills/}
- * folder as the registry: {@code TaskCreatorSkillTest} found {@code task-creator} already there and, but for its
- * precondition, would have deleted the shipped copy. {@link #restore()} puts back the value {@link #point} found.
+ * The key is process-global, and {@code %test.jclaw.skills.path} sets it to {@code tmp/test-skills/<test JVM>}.
+ * Removing it after a test, as these classes did, dropped that override too, so every later class read the repo's own
+ * {@code skills/} folder as the registry: {@code TaskCreatorSkillTest} found {@code task-creator} already there and,
+ * but for its precondition, would have deleted the shipped copy. {@link #restore()} puts back the value
+ * {@link #point} found.
  */
 public final class SkillsPathSync {
 
@@ -23,6 +24,16 @@ public final class SkillsPathSync {
         LOCK.lock();
         if (LOCK.getHoldCount() == 1) original = Play.configuration.getProperty(KEY);
         Play.configuration.setProperty(KEY, registry.toString());
+    }
+
+    /** The key's value while no class has it pointed at a folder of its own. */
+    public static String configured() {
+        LOCK.lock();
+        try {
+            return Play.configuration.getProperty(KEY);
+        } finally {
+            LOCK.unlock();
+        }
     }
 
     /**

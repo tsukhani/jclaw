@@ -8,7 +8,7 @@ The goal it measures is *scrape most websites* — get past WAFs of every vendor
 JavaScript to reach the actual content. Not *get past Cloudflare*, which is a strict subset.
 
 This is **not** an eval suite. `evals/suites/` is deliberately offline — no backend, no network,
-no model call, validated inside `play autotest` by `EvalSuiteConformanceTest`. A corpus of live
+no model call, validated inside the test suite by `EvalSuiteConformanceTest`. A corpus of live
 URLs can never be offline, so it lives beside them rather than among them, and the harness follows
 the `loadtest` precedent (live backend, loopback + `X-Loadtest-Auth`) instead.
 

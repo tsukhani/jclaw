@@ -11,6 +11,7 @@ import services.BackgroundProcesses;
 import services.ConfigService;
 import tools.ShellExecTool;
 import utils.AppClock;
+import utils.TestJvm;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -254,7 +255,7 @@ class BackgroundProcessesTest extends UnitTest {
         // The link is the agent's attempt to hide its server; the file is exec's and its process holds it on fd 4.
         var link = Files.createLink(dir.resolve("c1-" + UUID.randomUUID() + ".log"), Path.of(entry.outputFile()));
         try {
-            assertTrue(Files.readString(play.Play.applicationPath.toPath().resolve("data/exec-outputs-test"))
+            assertTrue(Files.readString(play.Play.applicationPath.toPath().resolve("data/exec-outputs-test-" + TestJvm.number()))
                     .contains(entry.outputFile()), "the record under data/ names the file exec created");
             assertTrue(BackgroundProcesses.list(List.of(agent)).stream().anyMatch(e -> e.pid() == entry.pid()),
                     "a second link to its own file hides nothing");

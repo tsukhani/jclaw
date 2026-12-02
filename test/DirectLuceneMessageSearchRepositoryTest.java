@@ -44,7 +44,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     @BeforeEach
     void setup() {
         // JCLAW-428: serialize against other Lucene tests and open a clean index
-        // at the %test path (data/jclaw-lucene-test). The boot job skips Lucene
+        // at the %test path (data/jclaw-lucene-test/<test JVM>). The boot job skips Lucene
         // init in test mode, so openForTest() opens it; wipeForTest() clears
         // leftover docs so a different test class can't contaminate this one.
         LuceneTestSync.openForTest();

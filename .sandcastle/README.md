@@ -67,7 +67,7 @@ lockfile changes. Every two minutes it:
      30-minute deadline. A branch that changes
      `frontend/`, the user guide in `docs/user-guide/` that the web app bundles, or `bin/llms-full.mjs` or the
      `chrome-extension/` scripts that frontend tests import, also gets the frontend checks
-     `./jclaw.sh test` runs before a push, which `play autotest` does not:
+     `./jclaw.sh test` runs before a push, which the backend suite does not:
      `pnpm test`, `pnpm stylelint`, `pnpm lint` and `pnpm typecheck`. They are judged the same way: a failing test file
      is re-run alone, and a file or check that also fails on `main` is not counted.
    - **Review** by a second agent, then a **brief**. The reviewer fixes each defect the branch introduced at every

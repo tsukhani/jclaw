@@ -78,17 +78,24 @@ type GateLog = {
   flakes: { gate: string; failure: string }[];
 };
 
+// Gradle's test task writes one JUnit XML report per class; a class passed when its testsuite counts no failure and
+// no error.
+const REPORTS = "build/test-results/test";
+const PASSED_CLASSES =
+  `grep -l -E '<testsuite [^>]*failures="0" errors="0"' ${REPORTS}/TEST-*.xml 2>/dev/null | sed -e 's|.*/TEST-||' -e 's|\\.xml$||' || true`;
+
 // The gate on the sandbox's branch, returning only the failures that are new relative to main. It runs the backend test
 // classes the branch reaches (bin/select-tests.mjs, against main), and Jenkins runs the full suite once it is pushed. A
-// branch that changes what the SPA is built from gets the frontend checks too, which `play autotest` does not run.
+// branch that changes what the SPA is built from gets the frontend checks too, which the backend suite does not run.
 const gateIn = (sandbox: sandcastle.Sandbox, log: GateLog) => {
   const suiteOf = (r: Diagnostic) => r.message.split(".")[0];
   // Only a passed report clears a suite: a re-run that wrote no reports would otherwise forgive every failure.
   const failingSuites = async (suites: string[]): Promise<Set<string>> => {
+    const tests = suites.map((s) => `--tests ${s}`).join(" ");
     const r = await sandbox.exec(
-      `rm -rf test-result; ./gradlew playAutotest -Ptests=${suites.join(",")} > /tmp/rerun.log 2>&1; ls test-result | grep passed.html || true`,
+      `rm -rf ${REPORTS}; ./gradlew test --rerun ${tests} > /tmp/rerun.log 2>&1; ${PASSED_CLASSES}`,
     );
-    const passed = new Set(r.stdout.split("\n").filter(Boolean).map((f) => f.replace(".class.passed.html", "")));
+    const passed = new Set(r.stdout.split("\n").filter(Boolean));
     return new Set(suites.filter((s) => !passed.has(s)));
   };
   // Baseline on main in the same worktree, so a suite this image cannot run is never handed to the agent.
@@ -120,7 +127,7 @@ const gateIn = (sandbox: sandcastle.Sandbox, log: GateLog) => {
         throw new Error(`diagnostics harness failure (exit 2):\n${(await sandbox.exec("tail -40 /tmp/gate.log")).stdout}`);
       }
       const raw = (await sandbox.exec("cat /tmp/diag.json")).stdout;
-      const passed = (await sandbox.exec("ls test-result | grep -c passed.html")).stdout.trim();
+      const passed = (await sandbox.exec(`${PASSED_CLASSES} | wc -l`)).stdout.trim();
       const scope = (await sandbox.exec("grep -m1 '^==> Selection: ' /tmp/gate.log | cut -c16-")).stdout.trim() || "the whole suite";
       fs.writeFileSync(`${LOGS}/${log.key}-${label}-diag.json`, raw);
       const records = JSON.parse(raw) as Diagnostic[];

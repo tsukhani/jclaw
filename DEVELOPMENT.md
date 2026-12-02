@@ -173,10 +173,10 @@ Run the backend and frontend test suites together and print a consolidated pass/
 ./jclaw.sh test
 ```
 
-This runs `play autotest` (backend JUnit + functional tests), `pnpm test` (frontend Vitest), and the three frontend quality gates — `stylelint`, `lint`, and `typecheck` — streaming each check's output live, and finishes with a five-line verdict like:
+This runs `./gradlew test` (backend JUnit + functional tests, on the fork's JUnit Platform runner), `pnpm test` (frontend Vitest), and the three frontend quality gates — `stylelint`, `lint`, and `typecheck` — streaming each check's output live, and finishes with a five-line verdict like:
 
 ```
- backend  : PASSED  (47 classes, 26s)
+ backend  : PASSED  (47 classes, 512 tests, 26s)
  frontend : PASSED  (40 files, 199 tests, 5s)
  stylelint: PASSED  (3s)
  lint     : PASSED  (4s)
@@ -232,7 +232,7 @@ Agent behaviour is measured against datasets in `evals/suites/` — tool selecti
 ./jclaw.sh evals --capture run.json --agent __evaltest__ --suite tool-selection  # drive a live agent
 ```
 
-Validating and scoring are offline — no backend, no model call, no database — and `play autotest` validates the dataset on every run, so a malformed suite fails the build. `--capture` is the exception: it drives real agent turns, so it needs the backend running and spends model calls. See [evals/README.md](https://github.com/tsukhani/jclaw/blob/main/evals/README.md) for the format and for why a suite is edited in place, with a content fingerprint guarding comparability between runs.
+Validating and scoring are offline — no backend, no model call, no database — and the test suite validates the dataset on every run, so a malformed suite fails the build. `--capture` is the exception: it drives real agent turns, so it needs the backend running and spends model calls. See [evals/README.md](https://github.com/tsukhani/jclaw/blob/main/evals/README.md) for the format and for why a suite is edited in place, with a content fingerprint guarding comparability between runs.
 
 ### Measuring an agent
 

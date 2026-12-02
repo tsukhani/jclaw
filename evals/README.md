@@ -33,7 +33,7 @@ Running them costs nothing on the serving path, which is the epic's efficiency
 NFR applied to its own measurement tooling. Capture is the one command that
 spends model calls, and it is opt-in by construction — see below.
 
-`play autotest` runs the same validation via `EvalSuiteConformanceTest`, so a
+The test suite runs the same validation via `EvalSuiteConformanceTest`, so a
 malformed suite fails the build rather than the next eval run.
 
 ## Dataset format

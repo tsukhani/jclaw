@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.JsonArgs;
+import utils.TestJvm;
 
 import java.io.Closeable;
 import java.io.File;
@@ -221,10 +222,12 @@ public final class TailscaleFunnel {
         }
     }
 
-    /** Where a stop records the funnel it left on for a restart; jclaw.sh reads the same path. The autotest server, which shares the checkout, keeps its own. */
+    /** Where a stop records the funnel it left on for a restart; jclaw.sh reads the same path. Each test JVM, which shares the checkout, keeps its own. */
     public static Path keptFile() {
         var root = Play.applicationPath.toPath();
-        return root.resolve(Play.runningInTestMode() ? "tmp/test-funnel/tailscale-funnel.kept" : "data/tailscale-funnel.kept");
+        return Play.runningInTestMode()
+                ? root.resolve("tmp/test-funnel").resolve(TestJvm.number()).resolve("tailscale-funnel.kept")
+                : root.resolve("data/tailscale-funnel.kept");
     }
 
     private static boolean recordKept(Path keptFile) {

@@ -45,7 +45,7 @@ trees. Nothing here ships in a `play dist` tarball.
 
 ```bash
 ./jclaw.sh diagnostics                        # compile errors, on stdout
-./jclaw.sh diagnostics --tests                # also run play autotest (~20 min)
+./jclaw.sh diagnostics --tests                # also run ./gradlew test (~6 min)
 ./jclaw.sh diagnostics --tests --out d.json   # write the document to a file
 ./jclaw.sh diagnostics --tests --select main  # run only the classes select-tests.mjs picks for main...HEAD
 ```
@@ -54,9 +54,10 @@ trees. Nothing here ships in a `play dist` tarball.
 without the toolchain checks. Both emit one JSON document: an array of records.
 
 The command parses, it does not add builds. It runs `./gradlew compileTestJava` — with
-`--tests`, `play autotest` as well — and reads javac's output plus the xunit reports in
-`test-result/`. Parsing ~900 reports costs a few milliseconds against a compile measured
-in seconds and a suite measured in minutes.
+`--tests`, `./gradlew test --rerun` as well, on the fork's JUnit Platform runner — and
+reads javac's output plus the JUnit XML reports Gradle writes to
+`build/test-results/test/`. Parsing ~900 reports costs a few milliseconds against a
+compile measured in seconds and a suite measured in minutes.
 
 ### Record schema
 
@@ -79,8 +80,8 @@ in seconds and a suite measured in minutes.
 | `fix` | string | Present only when the compiler suggested one |
 
 `file` and `line` are null only when the source could not name a location — an ArchUnit
-site with no line number, a failure ArchUnit or play1 reported without source info. A
-consumer must handle null rather than assume a location.
+site with no line number, a failure whose stack trace never passed through the test's
+own source file. A consumer must handle null rather than assume a location.
 
 ### Kinds
 
@@ -88,8 +89,9 @@ consumer must handle null rather than assume a location.
   are not reported: a tree that compiles must produce an empty array, and that contract
   is worth nothing if a green build fails it. `fix` carries Error Prone's
   `Did you mean …?` suggestion when there is one.
-- **`test`** — a `<failure>` or `<error>` in a `test-result/TEST-*.xml` report. `file` and
-  `line` point at the assertion that threw, not at the suite's declaration. `message` is
+- **`test`** — a `<failure>` or `<error>` in a `build/test-results/test/TEST-*.xml`
+  report. `file` and `line` are the test's own frame in the stack trace, the line that
+  failed, not the suite's declaration or the assertion library's. `message` is
   prefixed with `Suite.testName()` so a record identifies the test to re-run on its own.
 - **`arch`** — one violated site from an ArchUnit rule. A single failing ArchUnit
   assertion names every offending class, so it expands into one record per site rather
@@ -100,7 +102,7 @@ consumer must handle null rather than assume a location.
 
 - **A clean tree prints `[]`, never nothing.** Empty output means the command did not
   run; an empty array means it ran and found nothing.
-- **Without `--tests`, `test-result/` is not read at all.** Those reports belong to
+- **Without `--tests`, `build/test-results/test/` is not read at all.** Those reports belong to
   whenever the suite last ran; presenting them as current findings is exactly the
   plausible nonsense this command exists to avoid. `--tests` deletes them before running
   the suite so a class deleted since the last run cannot be reported as still failing.
@@ -124,9 +126,9 @@ output is echoed to stderr so the cause is visible.
 ## select-tests.mjs
 
 ```bash
-node bin/select-tests.mjs                          # origin/main...HEAD, the -Ptests list on stdout
+node bin/select-tests.mjs                          # origin/main...HEAD, the class list on stdout
 node bin/select-tests.mjs --base main --json       # the selection with a reason for each class
-./gradlew playAutotest -Ptests="$(node bin/select-tests.mjs)"
+JCLAW_TEST_BACKEND="$(node bin/select-tests.mjs)" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test   # run them
 ```
 
 It needs compiled classes (`./gradlew compileJava compileTestJava`): it reads the class graph with `jdeps`, which
@@ -136,7 +138,8 @@ takes about a second. It prints one of three things:
   `application.conf` edit to the version line or comments only.
 - **`ALL`**: the change touches something no class graph can follow: `conf/` other than `application.conf`, the
   build files, `.play-version`, `lib/`, or a non-Java file under `app/`.
-- **A comma-separated class list**, made of:
+- **A comma-separated class list**, each one a `--tests` of `./gradlew test`, as `./jclaw.sh test` passes it, made
+  of:
   - every test class within `--depth` hops (default 2) above a changed `app/` or `test/` class;
   - for a changed controller, the tests that call its `conf/routes` paths over HTTP;
   - for any other changed file, `frontend/`, `docs/` and `.sandcastle/` ones included, the tests whose source
@@ -146,6 +149,10 @@ takes about a second. It prints one of three things:
 
 A deleted class selects nothing by itself, because the compile catches whatever still referred to it. The full
 suite is Jenkins' job: anything further than the selected depth is caught there.
+
+Every consumer runs the list on Gradle's `test` task, the fork's JUnit Platform runner (PF-230, JF-12), as
+`./gradlew test --rerun --tests <Class> …` in `play1 { testJvms }` JVMs: the pre-push hook through
+`./jclaw.sh test`, `diagnostics.mjs --select`, and the factory's gate, as Jenkins runs the whole suite.
 
 `--rules` prints the rule checks alone, for `./jclaw.sh check-arch`, and needs no compiled classes.
 

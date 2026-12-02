@@ -8,7 +8,7 @@
 
 Agent-behaviour datasets live in `evals/suites/` (`<id>.json`);
 `evals/README.md` is the format contract. Validating and scoring are offline —
-no backend, no model call, no DB — and `play autotest` validates the dataset via
+no backend, no model call, no DB — and the test suite validates the dataset via
 `EvalSuiteConformanceTest`, so a malformed suite fails the build.
 
 Suites are measuring sticks, so edit them in place and let git hold the history:

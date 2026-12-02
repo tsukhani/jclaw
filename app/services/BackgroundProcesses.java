@@ -4,6 +4,7 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.AppClock;
+import utils.TestJvm;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -197,8 +198,9 @@ public final class BackgroundProcesses {
     }
 
     private static Path recordFile() {
-        // Its own file under the test runner, as the workspace root has, so a test JVM never rewrites the live one.
-        var name = Play.runningInTestMode() ? "exec-outputs-test" : "exec-outputs";
+        // Each test JVM's own file, as each has its own workspace root, so no test JVM rewrites the live record or
+        // another's: at 8 JVMs a shared one failed BackgroundProcessesTest in 2 of 3 runs (JF-12).
+        var name = Play.runningInTestMode() ? "exec-outputs-test-" + TestJvm.number() : "exec-outputs";
         return Play.applicationPath.toPath().resolve("data").resolve(name);
     }
 

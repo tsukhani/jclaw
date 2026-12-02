@@ -12,8 +12,8 @@ plugins {
 
 // JCLAW-1149: nullness enforcement. Play's own javac compile inside the fork loads no javac
 // plugin (-proc:none, an empty processor path), so the checker rides the Gradle compileJava —
-// which Sonar, pre-push and, via the play CLI's task graph, `play run`/`play autotest` all pass
-// through first.
+// which Sonar, pre-push, Gradle's test task and, via the play CLI's task graph,
+// `play run`/`play autotest` all pass through first.
 tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
         // compileTestJava stays out of this block: test/ is 500+ default-package classes with
@@ -122,12 +122,28 @@ play1 {
     frameworkVersion.set(declared)
 }
 
-// The Jenkins pipeline runs `play precompile`, then `play autotest`, then
-// `./gradlew sonar`. None of those emits Gradle's test classes, so sonar.java.test
-// .binaries would point at a directory that never exists on CI. Compiling them here
-// is the cheapest way to keep the analysis property honest; javac output is enough
-// for symbol resolution, which is all the analyzer needs from it.
+// sonar.java.test.binaries names compileTestJava's output. The Jenkins pipeline's test
+// run compiles it first, but a sonar run on its own would point the property at a
+// directory that does not exist; javac output is enough for symbol resolution, which
+// is all the analyzer needs from it.
 tasks.named("sonar") { dependsOn(tasks.named("compileTestJava")) }
+
+play1 {
+    // JF-12: the suite runs on Gradle's test task, the fork's JUnit Platform runner (PF-230),
+    // in this many JVMs, one class at a time in each. -PtestJvms=<n> sets it for one build.
+    // Measured on a 14-core, 48 GB Mac on 2026-12-02, whole suite and peak RSS of the test
+    // JVMs: 4 JVMs 371 s, 8.5 GB; 6 JVMs 309-326 s over four runs, 9.1-12.1 GB; 8 JVMs 313 s,
+    // 9.4 GB; 12 JVMs 268 s, 12.3 GB (play autotest: 1,028 s, 5.1 GB). 8 was no faster than 6,
+    // and 12 saved under a minute but took 12 of the 14 cores the live instance and other
+    // checkouts' runs share.
+    testJvms = 6
+}
+
+tasks.named<Test>("test") {
+    // An environment variable is no input of the task, so a run that only turned the
+    // live-browser classes on or off would be skipped as up to date.
+    inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
+}
 
 sonar {
     properties {
@@ -195,16 +211,16 @@ sonar {
         // static imports as unused.
         //
         // Unlike the main path this points at Gradle output rather than precompiled/,
-        // because `play precompile` emits app classes only — no test class is written
-        // anywhere by the CI pipeline's own steps. `play autotest` compiles tests
-        // in-process and leaves nothing behind, so the directory below exists only
-        // because the sonar task is wired to compileTestJava above. Removing
-        // that wiring makes this property silently point at nothing.
+        // because `play precompile` emits app classes only. The test task compiles
+        // test/ through compileTestJava, but Play loads the classes it compiles itself,
+        // so the directory below is there for Sonar only, and a sonar run no test run
+        // preceded finds it because the sonar task is wired to compileTestJava above.
+        // Removing that wiring makes this property point at nothing on such a run.
         property("sonar.java.test.binaries", "build/classes/java/test")
 
         property("sonar.coverage.jacoco.xmlReportPaths", "jacoco.xml")
         property("sonar.javascript.lcov.reportPaths", "frontend/coverage/lcov.info")
-        property("sonar.junit.reportPaths", "test-result")
+        property("sonar.junit.reportPaths", "build/test-results/test")
         // sonar.junit.reportPaths is Java-only, so the Vitest suite needs the
         // language-neutral Generic Execution report instead — without it the
         // frontend shows coverage but zero tests, which reads as untested.
@@ -381,7 +397,7 @@ dependencies {
     // the canonical seams the audit waves keep having to re-consolidate: outbound
     // HTTP goes through HttpFactories, no JDK java.net.http creeps back in, and a
     // bare `new Gson()` can't bypass GsonHolder's wire-format contract. Declared as
-    // `implementation` (not testImplementation) because the play1 test runner builds
+    // `implementation` (not testImplementation) because playAutotest builds
     // its classpath from the main dependency set + framework/lib; only transitive
     // dep is slf4j-api, already on the classpath. Never loaded at runtime (only the
     // test class references it), so its presence in the dist is inert.
