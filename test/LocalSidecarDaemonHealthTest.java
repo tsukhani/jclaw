@@ -233,8 +233,8 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
                 "the uv launcher must match");
     }
 
-    /** JCLAW-990: the safety-critical negative. Sidecar ports are fixed config, not per-worktree
-     *  like PLAY_TEST_PORT, so a sibling clone can legitimately hold the same port — the cache
+    /** JCLAW-990: the safety-critical negative. Sidecar ports are fixed config that every
+     *  clone shares, so a sibling clone can legitimately hold the same port — the cache
      *  directory is the only thing distinguishing it, and it must be decisive. */
     @Test
     void argvIdentifiesSidecar_refusesASiblingCloneOnTheSamePort() {

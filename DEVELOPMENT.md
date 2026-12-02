@@ -83,7 +83,7 @@ What happens automatically once you click:
 3. The IDE runs the `postCreateCommand` automatically — `./jclaw.sh setup`, then `./gradlew playClasspath` to resolve the Gradle dependency cache, then a Playwright Chromium install (`com.microsoft.playwright.CLI install chromium`). `setup` itself:
    - Validates all prerequisites (every check passes — they're baked into the image)
    - Wires git hooks (`.githooks/pre-commit`, `.githooks/pre-push`, `.githooks/post-checkout`)
-   - Runs `./jclaw.sh init-worktree` (seeds `certs/.env` and `PLAY_TEST_PORT`)
+   - Runs `./jclaw.sh init-worktree` (seeds `certs/.env` with an application secret)
    - Resolves the pinned pnpm version, which pnpm verifies against the lockfile's signed package-manager record
    - Runs `pnpm install` for the frontend
    - Installs BMAD into `.claude/skills/` and registers the graphify hook in `.claude/settings.json` when graphify is installed

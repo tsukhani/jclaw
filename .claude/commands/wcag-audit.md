@@ -25,7 +25,7 @@ Audit the JClaw Nuxt frontend (`frontend/`) for **WCAG 2.2 AA**, with particular
    ```bash
    /usr/bin/git worktree add ../jclaw-wcag -b wcag-fixes
    ```
-   Do all work in `../jclaw-wcag`. The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env`; the backend test port it pins is irrelevant here (this skill runs no backend test) but leave it alone.
+   Do all work in `../jclaw-wcag`. The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret.
 
 2. **Install the frontend in the worktree.** `node_modules/` and `.nuxt/` are gitignored, so a fresh worktree has neither, and `pnpm test` / `pnpm typecheck` will **false-RED** on a missing `.nuxt/tsconfig.json` rather than on any real defect. `pnpm install` regenerates `.nuxt/` through the `postinstall` script (`nuxt prepare`):
    ```bash

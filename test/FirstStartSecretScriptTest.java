@@ -15,14 +15,16 @@ import java.util.regex.Pattern;
 
 /**
  * Runs the secret steps of jclaw.sh's start, {@code ensure_env_for_start}, {@code load_env_file} and
- * {@code require_application_secret} with {@code do_secret} as written, against a scratch install whose
- * {@code play} is a stub. The launcher that cannot run is a script whose interpreter does not exist, which
- * fails as the bundle's {@code play} did in a nixos/nix container ({@code bad interpreter}, exit 126).
+ * {@code require_application_secret}, and init-worktree's {@code do_init_worktree}, with {@code do_secret}
+ * as written, against a scratch install whose {@code play} is a stub. The launcher that cannot run is a
+ * script whose interpreter does not exist, which fails as the bundle's {@code play} did in a nixos/nix
+ * container ({@code bad interpreter}, exit 126).
  */
 class FirstStartSecretScriptTest extends UnitTest {
 
     private static final List<String> FUNCTIONS = List.of("secret_var_name", "env_file_value", "load_env_file",
-            "ensure_env_for_start", "uses_external_database", "require_application_secret", "do_secret");
+            "ensure_env_for_start", "uses_external_database", "require_application_secret", "do_secret",
+            "do_init_worktree");
 
     private static final String START = """
             ensure_env_for_start
@@ -251,6 +253,33 @@ class FirstStartSecretScriptTest extends UnitTest {
         assertEquals(HEADER + "PLAY_SECRET=outgoing\n"
                 + "# PLAY_SECRET_PREVIOUS: the secret before the last rotation. Remove it once JClaw logs that it can go.\n"
                 + "PLAY_SECRET_PREVIOUS=outgoing\n", Files.readString(env));
+    }
+
+    @Test
+    void initWorktreeSeedsAFreshWorktreeWithASecretAndNothingElse() throws Exception {
+        launcher(LAUNCHER);
+
+        var run = run("do_init_worktree\n", Map.of("STUB_SECRET", "seeded"));
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals(GENERATED, run.out());
+        assertEquals(HEADER + "PLAY_SECRET=seeded\n", Files.readString(env));
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(env)));
+    }
+
+    @Test
+    void initWorktreeLeavesAnExistingCertsEnvAsItIs() throws Exception {
+        var held = HEADER + "PLAY_SECRET=kept\n\n# added by hand\nSOME_SETTING=1\n";
+        envFile(held);
+        launcher(LAUNCHER);
+
+        var run = run("do_init_worktree\n", Map.of("STUB_SECRET", "must-not-appear"));
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals("    certs/.env already exists — leaving secret untouched.\n"
+                + "    Rotate with: jclaw.sh secret\n", run.out());
+        assertEquals(held, Files.readString(env));
+        assertEquals("", Files.readString(calls));
     }
 
     private void launcher(String body) throws Exception {

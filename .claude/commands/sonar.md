@@ -1,6 +1,6 @@
 ---
 name: sonar
-description: Triage and fix SonarQube issues, security hotspots (blocker→info), AND excessive code duplication (>60% file density) for abundent:jclaw — fix legitimate ones in an isolated worktree, mark false positives/accepts/safe with justifications, and validate via ./jclaw.sh test on the worktree's own seeded test port.
+description: Triage and fix SonarQube issues, security hotspots (blocker→info), AND excessive code duplication (>60% file density) for abundent:jclaw — fix legitimate ones in an isolated worktree, mark false positives/accepts/safe with justifications, and validate via ./jclaw.sh test in that worktree.
 category: Quality
 tags: [sonarqube, quality, triage, refactor, security, hotspots, duplication, worktree]
 argument-hint: "[empty | blocker|critical|major|minor|info | duplication | <rule-key>]"
@@ -8,7 +8,7 @@ argument-hint: "[empty | blocker|critical|major|minor|info | duplication | <rule
 
 **SonarQube Triage & Fix Workflow**
 
-Pull the open **issues and security hotspots**, plus the **most-duplicated files** (>60% duplicated-lines density), for the SonarQube project `abundent:jclaw`, triage each — issues as **fix / false-positive / accept**, hotspots as **fixed / safe / acknowledged**, duplicated files as **remediate / accept** — against JClaw's idiomatic Java 25 conventions, design, and architecture, fix the legitimate ones in an **isolated git worktree**, and validate with `./jclaw.sh test` on **the worktree's own seeded test port**. Use `/usr/bin/git` for every git invocation (project convention).
+Pull the open **issues and security hotspots**, plus the **most-duplicated files** (>60% duplicated-lines density), for the SonarQube project `abundent:jclaw`, triage each — issues as **fix / false-positive / accept**, hotspots as **fixed / safe / acknowledged**, duplicated files as **remediate / accept** — against JClaw's idiomatic Java 25 conventions, design, and architecture, fix the legitimate ones in an **isolated git worktree**, and validate with `./jclaw.sh test` **in that worktree**. Use `/usr/bin/git` for every git invocation (project convention).
 
 **Arguments** — `$ARGUMENTS` may be:
 - *(empty)* → every severity: BLOCKER, CRITICAL, MAJOR, MINOR, INFO — plus every TO_REVIEW security hotspot, plus the duplicated-files pass (>60% density).
@@ -71,7 +71,7 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
    ```bash
    /usr/bin/git worktree add ../jclaw-sonar -b sonar-fixes
    ```
-   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so nothing the suite runs reads the worktree's `PLAY_TEST_PORT`.
+   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so it shares no port with a run in another checkout.
 8. Apply the fixes **inside the worktree**, smallest-diff-first, grouped by rule, matching the surrounding style. This covers FIX issues, FIXED hotspots (e.g. the ReDoS hardening), and REMEDIATE duplicated files — for the latter, lift the shared block to a base class/helper/SPI hook, keep the per-engine logic in place, and re-run the affected tests so the behavior is provably unchanged. Never blanket-suppress with `// NOSONAR` to silence a rule you didn't triage as a verified FP. Remove only orphans your own change creates.
 9. Mark the non-code verdicts in Sonar with their Phase 2 justifications: FALSE_POSITIVE / ACCEPT issues via `mcp__sonarqube__change_sonar_issue_status`; SAFE / ACKNOWLEDGED hotspots via `mcp__sonarqube__change_security_hotspot_status`. Mark FIXED hotspots only **after** the hardening lands and tests pass. Duplication carries no Sonar status — ACCEPT verdicts live in the report only; REMEDIATE verdicts simply land as code.
 

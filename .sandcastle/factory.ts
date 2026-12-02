@@ -302,7 +302,7 @@ export const planHooks = { sandbox: { onSandboxReady: [{ command: CLAUDE_SETTING
 
 // createSandbox ignores a hook's exit code, so the harness checks the outcome itself.
 export const assertReady = async (sandbox: { exec: (cmd: string) => Promise<{ exitCode: number; stdout: string }> }) => {
-  const r = await sandbox.exec("grep -q '^PLAY_SECRET=' certs/.env && grep -q '^PLAY_TEST_PORT=' certs/.env");
+  const r = await sandbox.exec("grep -q '^PLAY_SECRET=' certs/.env");
   if (r.exitCode !== 0) {
     throw new Error(`sandbox setup failed:\n${(await sandbox.exec("tail -20 /tmp/setup.log")).stdout}`);
   }

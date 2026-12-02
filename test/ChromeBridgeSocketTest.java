@@ -63,7 +63,7 @@ class ChromeBridgeSocketTest extends FunctionalTest {
     }
 
     private static WebSocket open(String origin, Frames frames) {
-        var port = Play.configuration.getProperty("http.port", System.getenv().getOrDefault("PLAY_TEST_PORT", "9000"));
+        var port = Play.configuration.getProperty("http.port");
         var builder = HttpClient.newHttpClient().newWebSocketBuilder();
         if (origin != null) builder.header("Origin", origin);
         return builder.buildAsync(URI.create("ws://127.0.0.1:" + port + "/api/chrome-bridge/socket"), frames).join();

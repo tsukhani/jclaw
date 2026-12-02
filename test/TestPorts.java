@@ -13,7 +13,7 @@ import java.util.function.IntSupplier;
  */
 public final class TestPorts {
 
-    /** Lowest port handed out: above PLAY_TEST_PORT (9100-9899), the sidecars (9527-9533) and AOT training's BACKEND_PORT + 1000. */
+    /** Lowest port handed out: above the sidecars (9527-9533) and AOT training's BACKEND_PORT + 1000. */
     public static final int FIRST = 20000;
     /** Highest port handed out, just below Linux's default ephemeral range. */
     public static final int LAST = 32767;

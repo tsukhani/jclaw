@@ -103,8 +103,8 @@ class LlmAudioAndEvalsGateTest extends UnitTest {
     // ─── TtsSidecarManager: the surface that does not launch anything ────────
 
     // JCLAW-991: assert hasProcess() — this JVM's own state — never isRunning().
-    // isRunning() probes the fixed tts.local.port, which unlike PLAY_TEST_PORT is not
-    // isolated per worktree, so any app holding 9531 turned these red; and it reports
+    // isRunning() probes the fixed tts.local.port, which every checkout shares,
+    // so any app holding 9531 turned these red; and it reports
     // true for an adopted sidecar by design (JCLAW-637), the very thing they'd assert against.
 
     @Test

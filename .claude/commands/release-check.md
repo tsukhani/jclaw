@@ -61,7 +61,7 @@ Then, never stopping: `node bin/jira-release.mjs audit` lists each JF ticket out
 
 **Make the release commit**
 
-7. **A detached worktree at `HEAD`**, so neither `main` nor the shared checkout moves: `/usr/bin/git worktree add --detach .claude/worktrees/release/v<NEW_VERSION> HEAD`, and record `BASE=$(/usr/bin/git rev-parse HEAD)`. Its `post-checkout` hook seeds `certs/.env` with a test port of its own. Run steps 8 to 9 and 12 inside it.
+7. **A detached worktree at `HEAD`**, so neither `main` nor the shared checkout moves: `/usr/bin/git worktree add --detach .claude/worktrees/release/v<NEW_VERSION> HEAD`, and record `BASE=$(/usr/bin/git rev-parse HEAD)`. Its `post-checkout` hook seeds `certs/.env` with a secret of its own. Run steps 8 to 9 and 12 inside it.
 8. **Bump, refresh the notices, and commit.** In the worktree's `conf/application.conf`, replace the `application.version=` line with the Edit tool, so exactly one line changes. Then regenerate `THIRD-PARTY-NOTICES.md` for what this release ships, so each tag's copy matches its bundle (JF-502). The task reads the web bundle's packages, so install the frontend from its lockfile (the pnpm store already holds it) and build the SPA first, with no `-PtargetArch`, as the release zip is built:
     ```bash
     (cd frontend && pnpm install --frozen-lockfile)

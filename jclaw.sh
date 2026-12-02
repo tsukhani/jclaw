@@ -153,10 +153,7 @@ Commands:
             after every fresh clone. Idempotent — safe to re-run.
   init-worktree
             Slim per-worktree bootstrap: ensures certs/.env carries a fresh
-            application secret (if missing) and a free, path-derived PLAY_TEST_PORT
-            so parallel \`./gradlew playAutotest\` runs across git worktrees
-            don't /@kill each other (Gradle's test task binds a free port in
-            each JVM and needs none). Invoked automatically by
+            application secret (if missing). Invoked automatically by
             .githooks/post-checkout on \`git worktree add\`; run by hand to
             back-fill pre-hook worktrees.
   secret    Generate (or rotate) the application secret in certs/.env (delegates
@@ -624,18 +621,12 @@ usage_init_worktree() {
 Usage: ${INVOKE} init-worktree
 
 Slim per-worktree bootstrap (developer flow). Ensures certs/.env exists
-with a fresh application secret (only if missing — never rotates) and
-appends a free, path-derived PLAY_TEST_PORT so parallel
-\`./gradlew playAutotest\` runs across git worktrees don't /@kill each other
-on a shared port. Gradle's test task, which ./jclaw.sh test runs, binds a free
-port in each of its JVMs and needs none.
+with a fresh application secret (only if missing — never rotates).
 
 Invoked automatically by .githooks/post-checkout when \`git worktree add\`
-fires, so a fresh worktree is immediately safe for parallel testing.
-Run by hand to back-fill a worktree created before the hook landed.
+fires. Run by hand to back-fill a worktree created before the hook landed.
 
-Idempotent — safe to re-run; preserves any existing PLAY_SECRET and
-PLAY_TEST_PORT values.
+Idempotent — safe to re-run; leaves an existing certs/.env untouched.
 
 Example:
   ${INVOKE} init-worktree
@@ -646,7 +637,7 @@ Usage: ${INVOKE} init-worktree
 
 Not available in this distribution. The 'init-worktree' command is part
 of the developer flow (used by the post-checkout hook to prep fresh git
-worktrees for parallel test runs).
+worktrees).
 
 For the full list of commands in this distribution: ${INVOKE} help
 EOF
@@ -2398,78 +2389,7 @@ do_secret() {
     echo "      $0 ${dev_flag}restart"
 }
 
-# Per-worktree HTTP port for `./gradlew playAutotest`, derived deterministically
-# from this worktree's path. Parallel playAutotest runs across git
-# worktrees would otherwise collide on the conf default (%test.http.port
-# = 9100): PlayAutotestTask.runAutotest() HTTP-POSTs /@kill to whatever
-# is listening on its target port before spawning its own server, so two
-# worktrees sharing 9100 alternately murder each other's test JVMs
-# mid-run. The patched plugin reads PLAY_TEST_PORT from certs/.env, so
-# pinning a stable port per worktree here makes playAutotest safe
-# under parallelism without any per-invocation flag-juggling. Gradle's
-# test task, which ./jclaw.sh test runs, binds port 0 in each JVM instead.
-#
-# Idempotent: re-runs preserve any value already in certs/.env so the
-# operator can override the derived port by hand.
-ensure_play_test_port() {
-    local env_file="$SCRIPT_DIR/certs/.env"
-    if [[ ! -f "$env_file" ]]; then
-        echo "    Skipped: certs/.env missing (do_secret should have created it)."
-        return
-    fi
-    if grep -q "^PLAY_TEST_PORT=" "$env_file"; then
-        local existing
-        existing=$(grep "^PLAY_TEST_PORT=" "$env_file" | head -1 | cut -d= -f2)
-        echo "    PLAY_TEST_PORT already set to $existing — leaving it untouched."
-        return
-    fi
-    # cksum (POSIX) over the worktree's canonical path, modulo 800,
-    # offset to 9100-9899. 9000 is the dev server's default; 9100 is the
-    # conf default for %test.http.port; >=9900 leaves headroom for other
-    # local tooling. With N worktrees open, two derive the same port with
-    # odds of about N(N-1)/1600, 2-6% for the 6 to 10 this clone often
-    # has, and a shared port shows only as unrelated failures in both
-    # test runs (JF-395), so a taken value steps to the next free one.
-    local worktree_path
-    worktree_path=$(/usr/bin/git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$SCRIPT_DIR")
-    local taken=" " line other_port
-    while IFS= read -r line; do
-        [[ "$line" == "worktree "* && -f "${line#worktree }/certs/.env" ]] || continue
-        other_port=$(awk -F= '$1 == "PLAY_TEST_PORT" { print $2; exit }' "${line#worktree }/certs/.env")
-        if [[ -n "$other_port" ]]; then taken="$taken$other_port "; fi
-    done < <(/usr/bin/git -C "$SCRIPT_DIR" worktree list --porcelain 2>/dev/null || true)
-    local port tries=0
-    port=$(printf '%s' "$worktree_path" | cksum | awk '{print 9100 + ($1 % 800)}')
-    # 9527-9533 are the sidecars' default ports: a test server there stops the live instance starting that sidecar.
-    while (( port >= 9527 && port <= 9533 )) || [[ "$taken" == *" $port "* ]] \
-            || lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do
-        tries=$((tries + 1))
-        if (( tries >= 800 )); then
-            echo "    No free PLAY_TEST_PORT in 9100-9899: set one in $env_file by hand."
-            return 1
-        fi
-        port=$(( port == 9899 ? 9100 : port + 1 ))
-    done
-    {
-        echo ""
-        echo "# Per-worktree HTTP port for \`./gradlew playAutotest\`. Derived from this"
-        echo "# worktree's path so parallel test runs across git worktrees bind"
-        echo "# distinct ports and don't /@kill each other. Read by the patched"
-        echo "# play1 plugin (PlayAutotestTask) and forwarded into the test JVM."
-        echo "PLAY_TEST_PORT=$port"
-    } >> "$env_file"
-    echo "    PLAY_TEST_PORT=$port (derived from $worktree_path)"
-}
-
-# Slim worktree-state init: PLAY_SECRET + PLAY_TEST_PORT in certs/.env,
-# nothing else. Called by .githooks/post-checkout on `git worktree add`
-# so a fresh worktree can immediately run tests in parallel
-# with siblings, AND by do_setup as the first step of the full bootstrap.
-# Centralizing here means the secret-generation guard and the test-port
-# derivation live in exactly one place — neither caller can drift.
-#
-# Idempotent: preserves an existing PLAY_SECRET (rotate via `$0 secret`)
-# and an existing PLAY_TEST_PORT (override by editing certs/.env).
+# Shared by .githooks/post-checkout and do_setup, so the two cannot drift.
 do_init_worktree() {
     cd "$SCRIPT_DIR"
     if [[ -f "$SCRIPT_DIR/certs/.env" ]]; then
@@ -2478,7 +2398,6 @@ do_init_worktree() {
     else
         do_secret
     fi
-    ensure_play_test_port
 }
 
 # Locate the H2 jar shipped with the Play framework, falling back to a
@@ -2910,7 +2829,7 @@ do_setup() {
     echo "    core.hooksPath = $(/usr/bin/git config --local core.hooksPath)"
 
     echo ""
-    echo "==> Initializing worktree state (certs/.env, PLAY_TEST_PORT)..."
+    echo "==> Initializing worktree state (certs/.env)..."
     # Shared with .githooks/post-checkout — see do_init_worktree comment.
     do_init_worktree
 

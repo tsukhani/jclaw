@@ -86,23 +86,4 @@ class SidecarDefaultPortsConformanceTest extends UnitTest {
         return "scan found only " + ports + ". If a sidecar was removed, lower KNOWN_MANAGERS; otherwise DAEMON or "
                 + "DAEMON_CONFIG has stopped matching how a manager builds its LocalSidecarDaemon: fix the pattern";
     }
-
-    @Test
-    void worktreeTestServersNeverTakeASidecarDefaultPort() throws IOException {
-        var script = Files.readString(Path.of(Play.applicationPath.getAbsolutePath(), "jclaw.sh"));
-        var band = Pattern.compile("(?:if|while) \\(\\( port >= (\\d+) && port <= (\\d+) \\)\\)").matcher(script);
-        assertTrue(band.find(), "jclaw.sh's ensure_play_test_port no longer skips the sidecar ports: restore its "
-                + "`while (( port >= LO && port <= HI ))` skip, or update this test's pattern to the new form");
-        int lo = Integer.parseInt(band.group(1));
-        int hi = Integer.parseInt(band.group(2));
-        var ports = scan().ports();
-        assertTrue(ports.size() >= KNOWN_MANAGERS, () -> scanFoundOnly(ports));
-        // ensure_play_test_port picks from 9100-9899, so a sidecar port there must be inside the band it skips.
-        var exposed = ports.entrySet().stream()
-                .filter(e -> e.getValue() >= 9100 && e.getValue() <= 9899 && (e.getValue() < lo || e.getValue() > hi))
-                .map(Map.Entry::toString).toList();
-        assertEquals(List.of(), exposed,
-                () -> "a worktree's test server can take these sidecar ports; widen the band ensure_play_test_port skips ("
-                        + lo + "-" + hi + "): " + exposed);
-    }
 }

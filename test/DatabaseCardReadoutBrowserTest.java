@@ -89,8 +89,7 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
         Assumptions.assumeTrue(stale == null, stale);
 
         try (var context = browser.newContext(new Browser.NewContextOptions().setViewportSize(400, 900))) {
-            var base = "http://127.0.0.1:" + Play.configuration.getProperty("http.port",
-                    System.getenv().getOrDefault("PLAY_TEST_PORT", "9000"));
+            var base = "http://127.0.0.1:" + Play.configuration.getProperty("http.port");
             var login = context.request().post(base + "/api/auth/login",
                     RequestOptions.create().setData(Map.of("username", "admin", "password", PASSWORD)));
             assertEquals(200, login.status(), login.text());
