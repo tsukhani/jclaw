@@ -85,7 +85,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        inFreshTx(() -> {
+        SeparateTx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -105,7 +105,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
         releaseHeld.countDown();
         llmServer.stop(0);
         llmThreads.shutdownNow();
-        inFreshTx(() -> {
+        SeparateTx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -273,8 +273,8 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
         var conv = ConversationService.create(parent, "web", "u-turn-yield-" + mode);
         commitAndReopen();
 
-        var prior = inFreshTx(() -> ConfigService.get(SubagentSpawnTool.DEPTH_LIMIT_KEY));
-        inFreshTx(() -> {
+        var prior = SeparateTx.run(() -> ConfigService.get(SubagentSpawnTool.DEPTH_LIMIT_KEY));
+        SeparateTx.run(() -> {
             ConfigService.set(SubagentSpawnTool.DEPTH_LIMIT_KEY, "2");
             return null;
         });
@@ -282,7 +282,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
         try {
             spawned = spawnIn(parent.id, conv.id, Map.of("task", CHILD_TASK, "mode", mode));
         } finally {
-            inFreshTx(() -> {
+            SeparateTx.run(() -> {
                 if (prior == null) ConfigService.delete(SubagentSpawnTool.DEPTH_LIMIT_KEY);
                 else ConfigService.set(SubagentSpawnTool.DEPTH_LIMIT_KEY, prior);
                 return null;
@@ -404,7 +404,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
     private Message awaitAnnounce(Long conversationId) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
-            Message announce = inFreshTx(() -> Message.find("conversation.id = ?1 AND messageKind = ?2",
+            Message announce = SeparateTx.run(() -> Message.find("conversation.id = ?1 AND messageKind = ?2",
                     conversationId, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).first());
             if (announce != null) return announce;
             Thread.sleep(50);
@@ -497,25 +497,5 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
     private static void commitAndReopen() {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-    }
-
-    private static <T> T inFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

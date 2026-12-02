@@ -642,7 +642,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         return completion.toString();
     }
 
-    /** Runs {@code body} on a thread with no transaction, as a channel's inbound turn does. */
+    /** Runs {@code body} on a thread of its own, so a turn that never ends fails the test after 30 s. */
     private static void onFreshThread(Runnable body) throws InterruptedException {
         var error = new AtomicReference<Throwable>();
         var thread = Thread.ofVirtual().start(() -> {

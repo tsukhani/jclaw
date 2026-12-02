@@ -176,7 +176,10 @@ class TxTest extends UnitTest {
         assertEquals(false, connectedDuring.get(), "the after-commit action ran with the connection still checked out");
     }
 
-    /** As above, through {@link Tx#run} on a thread with no transaction: Play's {@code JPA.withTransaction}, as production commits. */
+    /**
+     * As above, through {@link Tx#run} on a plain thread, which holds no transaction whatever the runner holds: Play's
+     * {@code JPA.withTransaction}, as production commits.
+     */
     @Test
     void anAfterCommitActionOfATxRunHoldsNoConnection() throws Exception {
         var connectedBefore = new AtomicReference<Boolean>();

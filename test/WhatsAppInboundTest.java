@@ -12,8 +12,6 @@ import services.EventLogger;
 import services.Tx;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * Unit coverage for {@link WhatsAppInbound}'s pure routing helpers (JCLAW-446):
@@ -291,7 +289,7 @@ class WhatsAppInboundTest extends UnitTest {
 
     /** What dispatching {@code msg} logged, called outside a transaction as the webhook and the socket call it. */
     private static List<String> dispatched(WhatsAppBinding binding, WhatsAppInboundMessage msg) {
-        return outsideTx(() -> EventLogger.captureForTest(() -> WhatsAppInbound.dispatchMessage(binding, msg)))
+        return EventLogger.captureForTest(() -> WhatsAppInbound.dispatchMessage(binding, msg))
                 .stream().map(EventLogger.Captured::message).toList();
     }
 
@@ -345,31 +343,10 @@ class WhatsAppInboundTest extends UnitTest {
             web.ownerNumber = "15550004444";
             var senderless = cloudDm(id, null);
 
-            var thrown = assertThrows(RuntimeException.class, () -> dispatched(web, senderless));
-            assertInstanceOf(NullPointerException.class, thrown.getCause());
+            assertThrows(NullPointerException.class, () -> dispatched(web, senderless));
             assertFalse(isRecorded(id), "the claim commits with the hand-off, never ahead of it");
             assertEquals(List.of("Message received from 15550004444 in 15550004444"),
                     dispatched(binding, cloudDm(id, "15550004444")));
         });
-    }
-
-    private static <T> T outsideTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(block.get());
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

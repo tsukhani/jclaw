@@ -1216,13 +1216,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private record RunState(SubagentRun.Status status, String outcome) {}
 
-    private static RunState runState(Long runId) throws InterruptedException {
-        var state = new AtomicReference<RunState>();
-        onFreshThread(() -> state.set(Tx.run(() -> {
+    private static RunState runState(Long runId) {
+        return SeparateTx.run(() -> {
             SubagentRun run = SubagentRun.findById(runId);
             return new RunState(run.status, run.outcome);
-        })));
-        return state.get();
+        });
     }
 
     /** Runs a message in as a channel's inbound handler does, on a thread with no transaction of the test's. */
@@ -1354,13 +1352,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     /** The conversation's rows in order, each as its role and content, read in a transaction of their own. */
-    private static List<String> rows(Long conversationId) throws InterruptedException {
-        var rows = new AtomicReference<List<String>>();
-        onFreshThread(() -> rows.set(Tx.run(() -> {
+    private static List<String> rows(Long conversationId) {
+        return SeparateTx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return messages.stream().map(m -> m.role + " " + m.content).toList();
-        })));
-        return rows.get();
+        });
     }
 
     private static void awaitIdle(Long conversationId) throws InterruptedException {

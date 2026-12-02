@@ -863,11 +863,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     void aParallelBatchThatReadsOutsideTextWaitsOnNoLockTheTurnHolds() throws Exception {
         // The turn's own transaction holds the conversation row once it stores a message; each parallel call runs
         // on its own thread, outside that transaction.
-        var ids = new AtomicReference<long[]>();
-        var seeder = Thread.ofPlatform().start(() -> ids.set(seedAgentAndConversation("outside-lock-" + System.nanoTime())));
-        seeder.join();
-        Agent agent = Tx.run(() -> Agent.findById(ids.get()[0]));
-        Conversation conv = Tx.run(() -> ConversationService.findById(ids.get()[1]));
+        var ids = SeparateTx.run(() -> seedAgentAndConversation("outside-lock-" + System.nanoTime()));
+        Agent agent = Tx.run(() -> Agent.findById(ids[0]));
+        Conversation conv = Tx.run(() -> ConversationService.findById(ids[1]));
         conv.messageCount++;
         conv.save();
         JPA.em().flush();

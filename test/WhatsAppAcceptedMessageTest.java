@@ -12,7 +12,7 @@ import java.util.function.Supplier;
 
 /**
  * JCLAW-1520: {@link WhatsAppAcceptedMessage#claim} is the WhatsApp inbound dedup. Each claim runs
- * on its own thread in its own transaction, as two webhook deliveries do.
+ * in its own transaction, and two racing claims run on threads of their own, as two webhook deliveries do.
  */
 class WhatsAppAcceptedMessageTest extends UnitTest {
 
@@ -32,16 +32,12 @@ class WhatsAppAcceptedMessageTest extends UnitTest {
         return result;
     }
 
-    private static <T> T inFreshTx(Supplier<T> block) {
-        return fork(() -> Tx.run(block::get)).join();
-    }
-
     private static boolean claim(String id) {
-        return inFreshTx(() -> WhatsAppAcceptedMessage.claim(id, Instant.now()));
+        return Tx.run(() -> WhatsAppAcceptedMessage.claim(id, Instant.now()));
     }
 
     private static boolean isRecorded(String id) {
-        return inFreshTx(() -> WhatsAppAcceptedMessage.isRecorded(id));
+        return Tx.run(() -> WhatsAppAcceptedMessage.isRecorded(id));
     }
 
     @Test

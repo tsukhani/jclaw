@@ -21,7 +21,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -30,7 +29,7 @@ import java.util.function.Supplier;
  *
  * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates,
  * so no earlier class's rows reach an assertion. Setup and reads commit in a transaction of their own, as
- * the report runs on its own thread and sees only what has been committed.
+ * the report runs in transactions of its own and sees only what has been committed.
  */
 class TaskRunReportsTest extends UnitTest {
 
@@ -71,7 +70,7 @@ class TaskRunReportsTest extends UnitTest {
             r.deliveryStatus = TaskRun.DeliveryStatus.DELIVERED;
             r.deliveryTarget = "telegram:878224171";
         });
-        assertTrue(reportOnItsOwnThread(run, recorder));
+        assertTrue(TaskRunReports.report(run, recorder));
 
         var posted = messages(chat);
         assertEquals(1, posted.size(), posted.toString());
@@ -100,7 +99,7 @@ class TaskRunReportsTest extends UnitTest {
             r.deliveryError = "channel_not_found";
         });
 
-        assertTrue(reportOnItsOwnThread(run, recorder));
+        assertTrue(TaskRunReports.report(run, recorder));
 
         assertEquals("[task result] Task 'digest' (run %d) completed in 1.0 s. Its output was not delivered to slack: channel_not_found. Tell the user how the run ended, without fetching or repeating its output here."
                 .formatted(run), messages(chat).getFirst().content);
@@ -119,7 +118,7 @@ class TaskRunReportsTest extends UnitTest {
             r.durationMs = 1_000L;
         });
 
-        for (var run : List.of(noDelivery, byTool, byMessageTool, unrecorded)) reportOnItsOwnThread(run, recorder);
+        for (var run : List.of(noDelivery, byTool, byMessageTool, unrecorded)) TaskRunReports.report(run, recorder);
 
         assertEquals(List.of(
                 "[task result] Task 'no-delivery' (run %d) completed in 1.0 s. The task has no delivery set, so its output is only on the Tasks page. Tell the user how the run ended, without fetching or repeating its output here.".formatted(noDelivery),
@@ -139,7 +138,7 @@ class TaskRunReportsTest extends UnitTest {
             r.error = "Provider refused: 402";
         });
 
-        assertTrue(reportOnItsOwnThread(run, recorder));
+        assertTrue(TaskRunReports.report(run, recorder));
 
         assertEquals("[task result] Task 'nightly' (run %d) failed. The error was: Provider refused: 402. Tell the user how the run ended, without fetching or repeating its output here.".formatted(run),
                 messages(chat).getFirst().content);
@@ -161,8 +160,8 @@ class TaskRunReportsTest extends UnitTest {
             r.outputSummary = "Stopped after 30 minutes, the most a fire may run";
         });
 
-        reportOnItsOwnThread(byOperator, recorder);
-        reportOnItsOwnThread(byTimeLimit, recorder);
+        TaskRunReports.report(byOperator, recorder);
+        TaskRunReports.report(byTimeLimit, recorder);
 
         assertEquals(List.of(
                 "[task result] Task 'long-scan' (run %d) was canceled. Canceled by operator.%s".formatted(byOperator, DO_NOT_REPEAT),
@@ -192,7 +191,7 @@ class TaskRunReportsTest extends UnitTest {
         var failedInGroup = run(task, group, failed);
         var undeliveredInGroup = run(task, group, undelivered);
 
-        for (var run : List.of(failedInWeb, failedInGroup, undeliveredInGroup)) reportOnItsOwnThread(run, recorder);
+        for (var run : List.of(failedInWeb, failedInGroup, undeliveredInGroup)) TaskRunReports.report(run, recorder);
 
         assertEquals(List.of(("[task result] Task 'keyed-call' (run %d) failed. The error was: HTTP 400 from "
                         + "https://generativelanguage.googleapis.com/v1beta/models?key=[redacted].%s").formatted(failedInWeb, DO_NOT_REPEAT)),
@@ -210,8 +209,8 @@ class TaskRunReportsTest extends UnitTest {
         var chat = webChat(agent);
         var run = run(task(agent, "once", null), new TaskRunReports.Link(chat, true), r -> notRequested(r, null));
 
-        assertTrue(reportOnItsOwnThread(run, recorder));
-        assertFalse(reportOnItsOwnThread(run, recorder), "a second report of the same run");
+        assertTrue(TaskRunReports.report(run, recorder));
+        assertFalse(TaskRunReports.report(run, recorder), "a second report of the same run");
 
         assertEquals(1, messages(chat).size());
         assertEquals(1, turns.size());
@@ -225,8 +224,8 @@ class TaskRunReportsTest extends UnitTest {
         var unasked = run(task, null, r -> notRequested(r, null));
         var orphaned = run(task, new TaskRunReports.Link(999_999_999L, true), r -> notRequested(r, null));
 
-        assertFalse(reportOnItsOwnThread(unasked, recorder));
-        assertFalse(reportOnItsOwnThread(orphaned, recorder));
+        assertFalse(TaskRunReports.report(unasked, recorder));
+        assertFalse(TaskRunReports.report(orphaned, recorder));
 
         assertEquals(List.of(), messages(chat));
         assertEquals(List.of(), turns);
@@ -315,12 +314,9 @@ class TaskRunReportsTest extends UnitTest {
         try {
             var timedOutSink = new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(timedOut)));
             var shutDownSink = new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(shutDown)));
-            onItsOwnThread(() -> {
-                timedOutSink.onCancelled("Stopped after 30 minutes", true);
-                timedOutSink.onCancelled("Stopped after 30 minutes", true);
-                shutDownSink.onCancelled("Canceled by operator", false);
-                return null;
-            });
+            timedOutSink.onCancelled("Stopped after 30 minutes", true);
+            timedOutSink.onCancelled("Stopped after 30 minutes", true);
+            shutDownSink.onCancelled("Canceled by operator", false);
 
             assertEquals(List.of(TaskLifecycleEvents.BUS_RUN_CANCELLED + " " + timedOut), heard);
             assertEquals(TaskRun.Status.CANCELLED, Tx.run(() -> ((TaskRun) TaskRun.findById(shutDown)).status));
@@ -448,30 +444,5 @@ class TaskRunReportsTest extends UnitTest {
             if (Instant.now().isAfter(deadline)) fail("timed out waiting for the report");
             Thread.sleep(50);
         }
-    }
-
-    /** As the bus listener runs it: on a thread of its own. */
-    private boolean reportOnItsOwnThread(Long runId, TaskRunReports.CompletionTurn turn) {
-        return onItsOwnThread(() -> TaskRunReports.report(runId, turn));
-    }
-
-    private static <T> T onItsOwnThread(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(block.get());
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

@@ -31,7 +31,7 @@ class ApiScrapeProxyControllerTest extends FunctionalTest {
     /** A public literal, so the target check passes without a DNS lookup; the stub proxy answers for it. */
     private static final String ECHO = "http://93.184.215.14/";
 
-    private final ScrapeConfigGuard config = ScrapeConfigGuard.committing();
+    private final ScrapeConfigGuard config = new ScrapeConfigGuard();
     private MockWebServer proxy;
 
     @BeforeEach

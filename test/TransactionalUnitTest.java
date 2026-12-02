@@ -11,6 +11,9 @@ import play.test.UnitTest;
  *
  * <p>Another thread reads only what this transaction has committed, so a test that hands rows to one
  * commits them first with {@code JPA.em().getTransaction().commit()} and then {@code begin()}s again.
+ * A seed or read that must commit or look apart from this transaction, leaving its writes as they are,
+ * goes through {@link SeparateTx}. Code that runs on a thread of its own in production, a turn, a fire or
+ * a tool call, runs on one here too, or its {@code Tx.run} calls join this transaction.
  * A functional test opens none of these: its seeds go through {@code Tx.run}, which commits before
  * the request it sends.
  */

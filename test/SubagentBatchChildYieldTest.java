@@ -75,7 +75,7 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        inFreshTx(() -> {
+        SeparateTx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -94,7 +94,7 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
     void tearDown() {
         llmServer.stop(0);
         llmThreads.shutdownNow();
-        inFreshTx(() -> {
+        SeparateTx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -188,7 +188,7 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
     private static void awaitFinished(long runId) throws InterruptedException {
         var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
-            SubagentRun run = inFreshTx(() -> SubagentRun.findById(runId));
+            SubagentRun run = SeparateTx.run(() -> SubagentRun.findById(runId));
             if (run.status != SubagentRun.Status.RUNNING) return;
             Thread.sleep(20);
         }
@@ -331,25 +331,5 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
     private static void commitAndReopen() {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-    }
-
-    private static <T> T inFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

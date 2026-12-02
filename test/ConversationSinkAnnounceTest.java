@@ -10,7 +10,6 @@ import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
 import services.NotificationBus;
-import services.Tx;
 
 import java.util.List;
 import java.util.Map;
@@ -288,12 +287,12 @@ class ConversationSinkAnnounceTest extends TransactionalUnitTest {
 
     private static Conversation seed(String name) {
         var unique = name + "-" + UUID.randomUUID().toString().substring(0, 8);
-        return onItsOwnThread(() -> Tx.run(() -> ConversationService.create(
-                AgentService.create(unique, "announce-provider", "announce-model", null, null, false), "web", "admin")));
+        return SeparateTx.run(() -> ConversationService.create(
+                AgentService.create(unique, "announce-provider", "announce-model", null, null, false), "web", "admin"));
     }
 
     private static long rowsIn(Long conversationId) {
-        return onItsOwnThread(() -> Tx.run(() -> Message.count("conversation.id = ?1", conversationId)));
+        return SeparateTx.run(() -> Message.count("conversation.id = ?1", conversationId));
     }
 
     private static <T> T onItsOwnThread(Supplier<T> block) {

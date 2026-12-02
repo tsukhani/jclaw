@@ -19,7 +19,6 @@ import services.ConfigService;
 import services.ConversationService;
 import services.FetchSidecarManager;
 import services.StealthSidecarManager;
-import services.Tx;
 import services.scrape.BlockClassifier;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeReason;
@@ -42,8 +41,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -496,10 +493,10 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         routes.put("https://site.test/", page("Home", "/a"));
         routes.put("https://site.test/a", page("A"));
         var name = "scrapebg" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
             // Off the test's own transaction, as a tool call runs: the job starts once its row commits.
-            var result = onFreshThread(() -> new WebScrapeTool().executeRich(
+            var result = SeparateTx.run(() -> new WebScrapeTool().executeRich(
                     "{\"url\": \"https://site.test/\", \"maxDepth\": 1, \"background\": true}", agent));
 
             assertTrue(result.text().startsWith("Started background scrape job"), result.text());
@@ -509,16 +506,16 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             ScrapeJob.State state;
             do {
                 Thread.sleep(25);
-                state = onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
+                state = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
             } while (!state.terminal() && System.nanoTime() < deadline);
 
             assertEquals(ScrapeJob.State.SUCCEEDED, state);
-            assertEquals(2, (int) onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).pagesFetched));
+            assertEquals(2, (int) SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).pagesFetched));
             var folder = AgentService.workspacePath(name).resolve("scrapes/" + id);
             assertTrue(Files.readString(folder.resolve("0002.md")).contains("# A"));
             assertTrue(Files.readString(folder.resolve("combined.md")).contains("## https://site.test/a"));
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
@@ -529,20 +526,20 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     @Test
     void backgroundRefusesABadArgumentAsAnInlineCallDoesAndStartsNothing() {
         var name = "scrapebgbad" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
-            var badSelector = onFreshThread(() -> new WebScrapeTool().executeRich(
+            var badSelector = SeparateTx.run(() -> new WebScrapeTool().executeRich(
                     "{\"url\": \"https://site.test/\", \"background\": true, \"extract\": {\"x\": \"div[[\"}}", agent));
-            var badMinutes = onFreshThread(() -> new WebScrapeTool().executeRich(
+            var badMinutes = SeparateTx.run(() -> new WebScrapeTool().executeRich(
                     "{\"url\": \"https://site.test/\", \"background\": true, \"maxMinutes\": \"soon\"}", agent));
 
             assertEquals("web_bad_argument", errorCode(badSelector));
             assertEquals("web_bad_argument", errorCode(badMinutes));
             assertTrue(badMinutes.text().contains("maxMinutes"), badMinutes.text());
-            assertEquals(0L, (long) onFreshThread(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
+            assertEquals(0L, (long) SeparateTx.run(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
             assertTrue(routes.pageHits().isEmpty(), "nothing may be fetched for a refused call");
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
@@ -553,22 +550,22 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     void aPausedBackgroundCrawlResumesWithoutReadingAPageTwice() throws Exception {
         var held = twoLevelSite();
         var name = "scrapebgpause" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
             var id = startBackground(agent);
             assertTrue(held.arrived().await(10, TimeUnit.SECONDS), "the crawl reaches the held page");
-            assertEquals(ScrapeJobService.PauseResult.PAUSING, onFreshThread(() -> ScrapeJobService.pause(id)));
+            assertEquals(ScrapeJobService.PauseResult.PAUSING, SeparateTx.run(() -> ScrapeJobService.pause(id)));
             held.release().countDown();
 
             assertEquals(ScrapeJob.State.PAUSED, awaitJob(id, ScrapeJob.State.PAUSED));
-            int beforeResume = onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).pagesRead);
+            int beforeResume = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).pagesRead);
             assertTrue(beforeResume < 13, "the pause stopped it partway, after " + beforeResume + " pages");
 
-            assertEquals(ScrapeJobService.ResumeResult.RESUMED, onFreshThread(() -> ScrapeJobService.resume(id)));
+            assertEquals(ScrapeJobService.ResumeResult.RESUMED, SeparateTx.run(() -> ScrapeJobService.resume(id)));
             assertEquals(ScrapeJob.State.SUCCEEDED, awaitJob(id, ScrapeJob.State.SUCCEEDED));
             assertEveryPageReadOnce(id);
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
@@ -580,29 +577,29 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     void aBackgroundCrawlLeftRunningByAStoppedAppContinuesWithoutReadingAPageTwice() throws Exception {
         var held = twoLevelSite();
         var name = "scrapebgrestart" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
             var id = startBackground(agent);
             assertTrue(held.arrived().await(10, TimeUnit.SECONDS), "the crawl reaches the held page");
-            onFreshThread(() -> ScrapeJobService.pause(id));
+            SeparateTx.run(() -> ScrapeJobService.pause(id));
             held.release().countDown();
             awaitJob(id, ScrapeJob.State.PAUSED);
             // What a stopped app leaves behind: the row says RUNNING and no thread is running it.
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 ScrapeJob job = ScrapeJob.findById(id);
                 job.state = ScrapeJob.State.RUNNING;
                 job.save();
                 return null;
             });
 
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 ScrapeJobService.tickOnce();
                 return null;
             });
             assertEquals(ScrapeJob.State.SUCCEEDED, awaitJob(id, ScrapeJob.State.SUCCEEDED));
             assertEveryPageReadOnce(id);
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
@@ -623,7 +620,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     }
 
     private static Long startBackground(Agent agent) {
-        var result = onFreshThread(() -> new WebScrapeTool().executeRich(
+        var result = SeparateTx.run(() -> new WebScrapeTool().executeRich(
                 "{\"url\": \"https://site.test/\", \"maxDepth\": 2, \"background\": true}", agent));
         return JsonParser.parseString(Objects.requireNonNull(result.structuredJson(), result.text())).getAsJsonObject()
                 .getAsJsonObject("scrapeJob").get("id").getAsLong();
@@ -634,14 +631,14 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         ScrapeJob.State state;
         do {
             Thread.sleep(25);
-            state = onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
+            state = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
         } while (state != wanted && !state.terminal() && System.nanoTime() < deadline);
         return state;
     }
 
     /** Every page of the site recorded once and requested once, across both runs. */
     private void assertEveryPageReadOnce(Long id) {
-        List<String> requested = onFreshThread(() -> {
+        List<String> requested = SeparateTx.run(() -> {
             List<models.ScrapeJobPage> rows = models.ScrapeJobPage.find("job.id = ?1", id).fetch();
             return rows.stream().map(p -> p.requestedUrl).toList();
         });
@@ -670,7 +667,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     /** A tool call on its own thread, as a turn makes it, with the turn's sender and conversation bound. */
     private static ToolRegistry.ToolResult call(boolean ownerInitiated, @Nullable Long conversationId, String json,
                                                 @Nullable Agent agent) {
-        return onFreshThread(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated,
+        return SeparateTx.run(() -> DangerousActionGate.withOwnerInitiated(ownerInitiated,
                 () -> ToolContext.withConversation(conversationId, () -> new WebScrapeTool().executeRich(json, agent))));
     }
 
@@ -694,10 +691,10 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     void whoMayNameAPlanIsTheGatesAnswerNotTheArguments() {
         savePlans();
         var name = "scrapeplantrust" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
-            var telegram = onFreshThread(() -> ConversationService.create(agent, "telegram", "group-1").id);
-            var web = onFreshThread(() -> ConversationService.create(agent, "web", "u-" + name).id);
+            var telegram = SeparateTx.run(() -> ConversationService.create(agent, "telegram", "group-1").id);
+            var web = SeparateTx.run(() -> ConversationService.create(agent, "web", "u-" + name).id);
             var json = "{\"url\": \"https://site.test/\", \"background\": true, " + MOBILE + "}";
 
             for (var guest : List.of(call(false, telegram, json, agent), call(false, null, json, agent))) {
@@ -709,9 +706,9 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             for (var trusted : List.of(call(true, telegram, json, agent), call(false, web, json, agent))) {
                 assertTrue(trusted.text().contains("no DataImpulse plan has credentials saved"), trusted.text());
             }
-            assertEquals(0L, (long) onFreshThread(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
+            assertEquals(0L, (long) SeparateTx.run(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
@@ -723,7 +720,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         savePlans("mobile", "residential");
         config.delete(DataImpulsePlans.passwordKey("mobile"));
         var name = "scrapeplancreds" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
             var datacenter = call(true, null, "{\"url\": \"https://site.test/\", \"background\": true, "
                     + "\"proxy\": {\"provider\": \"dataimpulse\", \"plan\": \"datacenter\"}}", agent);
@@ -739,9 +736,9 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             assertTrue(mobile.text().contains("DataImpulse Mobile plan has no saved login and password"),
                     "a login alone is not enough: " + mobile.text());
             assertEquals("web_bad_argument", errorCode(manual));
-            assertEquals(0L, (long) onFreshThread(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
+            assertEquals(0L, (long) SeparateTx.run(() -> ScrapeJob.count("agent.id = ?1", agent.id)));
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
@@ -755,7 +752,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         config.delete(WebScrapeSettings.PROXY_URL);
         config.set(WebScrapeSettings.PROXY_ENABLED, "false");
         var name = "scrapeplanowner" + (System.nanoTime() % 1_000_000);
-        var agent = onFreshThread(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = SeparateTx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         try {
             var result = call(true, null,
                     "{\"url\": \"https://site.test/\", \"maxDepth\": 0, \"background\": true, " + MOBILE + "}", agent);
@@ -765,45 +762,25 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             var id = JsonParser.parseString(Objects.requireNonNull(result.structuredJson())).getAsJsonObject()
                     .getAsJsonObject("scrapeJob").get("id").getAsLong();
             assertEquals("mobile", ScrapeJobRequest.fromJson(
-                    onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).options)).proxyPlan());
+                    SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).options)).proxyPlan());
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             ScrapeJob.State state;
             do {
                 Thread.sleep(25);
-                state = onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
+                state = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
             } while (!state.terminal() && System.nanoTime() < deadline);
 
             assertEquals(ScrapeJob.State.SUCCEEDED, state);
             assertEquals(List.of(DataImpulsePlans.DEFAULT_GATEWAY + "#mobile"),
-                    onFreshThread(() -> ((ScrapeJob) ScrapeJob.findById(id)).egressRoutes()));
+                    SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).egressRoutes()));
             assertEquals("false", ConfigService.get(WebScrapeSettings.PROXY_ENABLED, ""));
         } finally {
-            onFreshThread(() -> {
+            SeparateTx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 return null;
             });
             deleteTree(AgentService.workspacePath(name));
         }
-    }
-
-    private static <T> T onFreshThread(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static void deleteTree(Path dir) throws IOException {

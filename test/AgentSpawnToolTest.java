@@ -50,7 +50,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JF-164: {@code agent_spawn} hands a task to another of the operator's agents, which runs as itself in a conversation
@@ -99,7 +98,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        inFreshTx(() -> {
+        SeparateTx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -117,7 +116,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
     void tearDown() {
         llmServer.stop(0);
         llmThreads.shutdownNow();
-        inFreshTx(() -> {
+        SeparateTx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -647,7 +646,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
     private static String awaitCloneOutcome(Long parentId) throws InterruptedException {
         var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
-            String outcome = inFreshTx(() -> {
+            String outcome = SeparateTx.run(() -> {
                 SubagentRun run = SubagentRun.find("parentAgent.id = ?1 AND status = ?2",
                         parentId, SubagentRun.Status.COMPLETED).first();
                 return run == null ? null : run.outcome;
@@ -739,15 +738,15 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
 
     /** {@code body} with config {@code key} at {@code value}, restored afterwards. */
     private static <T> T withConfig(String key, String value, ThrowingSupplier<T> body) throws Exception {
-        var prior = inFreshTx(() -> ConfigService.get(key));
-        inFreshTx(() -> {
+        var prior = SeparateTx.run(() -> ConfigService.get(key));
+        SeparateTx.run(() -> {
             ConfigService.set(key, value);
             return null;
         });
         try {
             return body.get();
         } finally {
-            inFreshTx(() -> {
+            SeparateTx.run(() -> {
                 if (prior == null) ConfigService.delete(key);
                 else ConfigService.set(key, prior);
                 return null;
@@ -975,25 +974,5 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
     private static void commitAndReopen() {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-    }
-
-    private static <T> T inFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

@@ -333,7 +333,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
         return conversation;
     }
 
-    /** Runs the production fire body, as db-scheduler does, on a thread with no transaction. */
+    /** Runs the production fire body as db-scheduler does, on a thread of its own, so a fire that never ends fails after 30 s. */
     private static void fire(long taskId) throws Exception {
         var instance = new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, Long.toString(taskId));
         var ctx = new ExecutionContext(null, new Execution(Instant.now(), instance), null, null);

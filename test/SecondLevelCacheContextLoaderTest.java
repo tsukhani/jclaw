@@ -60,13 +60,13 @@ class SecondLevelCacheContextLoaderTest extends UnitTest {
         assertSame(TableMode.CODE, copied, "the copy must hold the app's TableMode, not the system loader's");
     }
 
-    private static CacheManager cacheManager() throws Exception {
-        return onThread(null, () -> Tx.run(() -> ((JCacheRegionFactory) JPA.em().getEntityManagerFactory()
-                .unwrap(SessionFactoryImplementor.class).getCache().getRegionFactory()).getCacheManager()));
+    private static CacheManager cacheManager() {
+        return Tx.run(() -> ((JCacheRegionFactory) JPA.em().getEntityManagerFactory()
+                .unwrap(SessionFactoryImplementor.class).getCache().getRegionFactory()).getCacheManager());
     }
 
-    /** Runs {@code body} on a new platform thread, with {@code contextLoader} as its context loader when one is given. */
-    private static <T> T onThread(@Nullable ClassLoader contextLoader, Callable<T> body) throws Exception {
+    /** Runs {@code body} on a new platform thread whose context loader is {@code contextLoader}. */
+    private static <T> T onThread(ClassLoader contextLoader, Callable<T> body) throws Exception {
         var result = new AtomicReference<T>();
         var failure = new AtomicReference<Throwable>();
         var thread = Thread.ofPlatform().unstarted(() -> {
@@ -76,7 +76,7 @@ class SecondLevelCacheContextLoaderTest extends UnitTest {
                 failure.set(e);
             }
         });
-        if (contextLoader != null) thread.setContextClassLoader(contextLoader);
+        thread.setContextClassLoader(contextLoader);
         thread.start();
         thread.join();
         if (failure.get() != null) throw new AssertionError("the call failed: " + failure.get(), failure.get());

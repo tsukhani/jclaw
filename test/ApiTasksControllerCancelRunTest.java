@@ -120,6 +120,7 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
     }
 
     private static TaskRun.Status statusInAFreshTx(Long runId) {
+        // A listener runs on the publisher's thread: an event sent before the commit would let Tx.run there join it.
         var status = new AtomicReference<TaskRun.Status>();
         var t = Thread.ofPlatform().start(() -> status.set(services.Tx.run(() -> ((TaskRun) TaskRun.findById(runId)).status)));
         try {

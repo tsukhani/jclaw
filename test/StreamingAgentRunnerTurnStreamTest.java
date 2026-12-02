@@ -25,7 +25,6 @@ import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
 import services.SubagentRegistry;
-import services.Tx;
 import utils.AppClock;
 import utils.CircuitBreakers;
 
@@ -930,15 +929,11 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     }
 
     /** The conversation's rows in order, each as its role and content, read in a transaction of their own. */
-    private static List<String> rows(Long conversationId) throws InterruptedException {
-        var rows = new AtomicReference<List<String>>();
-        var reader = Thread.ofPlatform().start(() -> rows.set(Tx.run(() -> {
+    private static List<String> rows(Long conversationId) {
+        return SeparateTx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return messages.stream().map(m -> m.role + " " + m.content).toList();
-        })));
-        reader.join(10_000);
-        assertFalse(reader.isAlive(), "reading the rows never finished");
-        return rows.get();
+        });
     }
 
     private static final String FINAL_REPLY = """
