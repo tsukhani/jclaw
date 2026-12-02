@@ -74,7 +74,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
         DangerousActionGate.clearGrantsForTest();
         // A sibling class leaves offChannelPolicy=ask behind; pin the default so the
         // trust branch under test is what decides, not a stray config row.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "allow");
             return null;
         });
@@ -605,7 +605,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** {@link #persistTask(Agent, String, String)} with {@link Task#ownerReadsAlone} recorded as {@code mark}. */
     private Long persistTask(Agent agent, String name, String originChannel, Boolean mark) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent owner = Agent.findById(agent.id);
             var task = newTask(owner, name, originChannel);
             task.ownerReadsAlone = mark;
@@ -624,7 +624,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** A committed Task + TaskRun for a fresh agent; returns the TaskRun id. */
     private Long persistRun(String agentName, String originChannel) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create(agentName, "openrouter", "gpt-4.1");
             var run = new TaskRun();
             run.task = newTask(agent, agentName + "-task", originChannel);
@@ -647,7 +647,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** An agent with no Telegram binding, committed so the gate's own thread can read it. */
     private Agent unboundAgent(String name) {
-        return commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        return TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
     }
 
     /** {@code agent} re-read into the ambient transaction, where task_manager resolves the
@@ -658,7 +658,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** A committed conversation for {@code agent} on {@code channelType}. */
     private Long conversationId(Agent agent, String channelType, String peerId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent owner = Agent.findById(agent.id);
             return ConversationService.create(owner, channelType, peerId).id;
         });
@@ -671,21 +671,6 @@ class TaskFireOriginTrustTest extends FunctionalTest {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
-    }
-
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        join(t);
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static ToolRegistry.Tool stubTool() {

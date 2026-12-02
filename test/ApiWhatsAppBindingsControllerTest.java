@@ -8,9 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
-import services.Tx;
 
-import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for {@code ApiWhatsAppBindingsController} (JCLAW-444 +
@@ -47,28 +45,8 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -80,7 +58,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedDisabledAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -93,7 +71,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
 
     /** Seed a Cloud-API binding directly via the model. */
     private Long seedCloudBinding(Long agentId, String phoneNumberId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new WhatsAppBinding();
             b.agent = agent;
@@ -145,7 +123,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         login();
         var id = seedCloudBinding(seedAgent("wb-delivery-failure"), "phone-delivery-failure");
         var plain = seedCloudBinding(seedAgent("wb-delivery-none"), "phone-delivery-none");
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             WhatsAppBinding.recordDeliveryFailure(id, java.time.Instant.ofEpochSecond(1751142888L),
                     131042, "There was an error related to your payment method");
             return null;
@@ -253,7 +231,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     // ===== JCLAW-1408: WhatsApp-Web owner number =====
 
     private Long seedDisabledWebBinding(Long agentId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var b = new WhatsAppBinding();
             b.agent = Agent.findById(agentId);
             b.transport = WhatsAppTransport.WHATSAPP_WEB;
@@ -264,7 +242,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     }
 
     private static String storedOwnerNumber(Long id) {
-        return commitInFreshTx(() -> ((WhatsAppBinding) WhatsAppBinding.findById(id)).ownerNumber);
+        return TxFixture.commitInFreshTx(() -> ((WhatsAppBinding) WhatsAppBinding.findById(id)).ownerNumber);
     }
 
     @Test
@@ -290,7 +268,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
                 """.formatted(agentId));
         assertEquals(400, response.status.intValue());
         assertTrue(getContent(response).contains("E.164"), getContent(response));
-        assertEquals(0L, (long) commitInFreshTx(() -> WhatsAppBinding.count("agent.id = ?1", agentId)));
+        assertEquals(0L, (long) TxFixture.commitInFreshTx(() -> WhatsAppBinding.count("agent.id = ?1", agentId)));
     }
 
     @Test
@@ -486,7 +464,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         // Nothing persisted. (S1612: kept as a lambda — Play enhances each entity
         // with its own static count(); a method reference binds to the base
         // GenericModel.count() and fails with "annotate with @Entity" at runtime.)
-        long count = commitInFreshTx(() -> WhatsAppBinding.count());
+        long count = TxFixture.commitInFreshTx(() -> WhatsAppBinding.count());
         assertEquals(0, count, "a failed probe must not persist the binding");
     }
 

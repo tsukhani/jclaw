@@ -10,12 +10,10 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.ConfigService;
-import services.Tx;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -44,7 +42,7 @@ class ApiRouterModelListsTest extends FunctionalTest {
     void seed() {
         JevBreakerTestSync.acquire();
         provider = "rml-" + UUID.randomUUID().toString().substring(0, 8);
-        customAgentId = commitInFreshTx(() -> {
+        customAgentId = TxFixture.commitInFreshTx(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models", "[{\"id\":\"m1\",\"name\":\"M1\",\"contextWindow\":1000},"
@@ -63,7 +61,7 @@ class ApiRouterModelListsTest extends FunctionalTest {
         try {
             clearCookies();
             AuthFixture.clearAdminPassword();
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 for (var c : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(c));
                 for (var suffix : List.of(".baseUrl", ".apiKey", ".models")) ConfigService.delete("provider." + provider + suffix);
                 return null;
@@ -221,25 +219,5 @@ class ApiRouterModelListsTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

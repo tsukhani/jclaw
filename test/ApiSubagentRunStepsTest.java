@@ -13,11 +13,9 @@ import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
-import services.Tx;
 import tools.SubagentSpawnTool;
 
 import java.time.Instant;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-662 functional coverage for {@code GET /api/subagent-runs/{id}/steps}
@@ -55,7 +53,7 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
     @Test
     void stepsReturnsOrderedTranscriptForCodingRun() {
         login();
-        var runId = commitInFreshTx(() -> {
+        var runId = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("api-steps-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-steps-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -104,7 +102,7 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
         // Proves the messageKind filter narrows correctly rather than the
         // conversation merely being empty.
         login();
-        var runId = commitInFreshTx(() -> {
+        var runId = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("api-steps-empty-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-steps-empty-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -159,29 +157,5 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
         m.content = text;
         m.metadata = "{\"seq\":" + seq + ",\"kind\":\"step\"}";
         m.save();
-    }
-
-    /** Same as the sibling controller test: commit seed rows on a VT so the
-     *  in-process FunctionalTest HTTP handler can observe them before
-     *  responding. The shared FunctionalTest carrier is inside an ambient tx
-     *  that doesn't commit until the test returns. */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

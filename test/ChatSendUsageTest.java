@@ -9,14 +9,11 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
-import services.Tx;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /** A turn sent through {@code POST /api/chat/send} saves its usage record, as a streamed turn does (JF-149). */
 class ChatSendUsageTest extends FunctionalTest {
@@ -42,7 +39,7 @@ class ChatSendUsageTest extends FunctionalTest {
         });
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -56,7 +53,7 @@ class ChatSendUsageTest extends FunctionalTest {
     @AfterEach
     void tearDown() {
         llmServer.stop(0);
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -69,7 +66,7 @@ class ChatSendUsageTest extends FunctionalTest {
     @Test
     void aSentTurnSavesItsUsageAndAppearsInCost() {
         login();
-        var agentId = commitInFreshTx(() -> {
+        var agentId = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "send-usage-agent";
             agent.modelProvider = provider;
@@ -108,25 +105,5 @@ class ChatSendUsageTest extends FunctionalTest {
 
     private void login() {
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

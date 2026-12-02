@@ -31,7 +31,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -671,27 +670,9 @@ class McpClientTest extends UnitTest {
         };
     }
 
-    private static <T> T commitInFreshTx(Callable<T> block) {
-        var holder = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                holder.set(services.Tx.run(() -> {
-                    try { return block.call(); }
-                    catch (Exception e) { throw new RuntimeException(e); }
-                }));
-            } catch (Throwable e) {
-                err.set(e);
-            }
-        });
-        try { t.join(); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
-    }
-
     /** A top-level conversation on {@code channel} of a new agent. */
     private static long conversation(String channel) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = services.AgentService.create("mcp-elicit-" + UUID.randomUUID().toString().substring(0, 8),
                     "openrouter", "gpt-4.1");
             return services.ConversationService.create(agent, channel, "web".equals(channel) ? "admin" : "peer-1").id;

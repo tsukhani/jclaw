@@ -8,9 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
-import services.Tx;
 
-import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for the binding health-probe endpoint
@@ -67,28 +65,8 @@ class ApiTelegramBindingsProbeTest extends FunctionalTest {
         assertIsOk(POST("/api/auth/login", "application/json", body));
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -100,7 +78,7 @@ class ApiTelegramBindingsProbeTest extends FunctionalTest {
     }
 
     private Long seedBinding(Long agentId, String token, ChannelTransport transport) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new TelegramBinding();
             b.agent = agent;

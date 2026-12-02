@@ -9,14 +9,12 @@ import play.Play;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.SortedSet;
 import java.util.TreeSet;
-import java.util.function.Supplier;
 
 /**
  * Functional coverage for webhook controllers (JCLAW-16). The HMAC helpers
@@ -192,38 +190,8 @@ class WebhookControllerTest extends FunctionalTest {
 
     // ===== Helpers =====
 
-    /**
-     * Run a block on a virtual thread with no ambient transaction so
-     * {@link Tx#run(play.libs.F.Function0)} opens a fresh tx that commits on
-     * return. Direct {@code .save()} from the test thread isn't visible to
-     * the in-process HTTP request handler because the test's ambient tx
-     * hasn't committed yet. Existing functional tests work around this by
-     * seeding via the API (which commits); we can't use that for
-     * TelegramBinding (no public CRUD endpoint in this test scope) or
-     * ChannelConfig (ditto), so we commit explicitly.
-     */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedTelegramBinding(String secret, boolean enabled) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "binding-agent";
             agent.modelProvider = "openrouter";
@@ -244,7 +212,7 @@ class WebhookControllerTest extends FunctionalTest {
     }
 
     private Long seedSlackBinding(boolean enabled) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "slack-binding-agent-" + System.nanoTime();
             agent.modelProvider = "openrouter";

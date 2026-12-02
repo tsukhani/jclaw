@@ -62,7 +62,7 @@ class ApiAgentsControllerTest extends FunctionalTest {
      * Seed the singleton "main" agent directly via the model, bypassing the
      * controller's create-time reservation. Runs inside a separate virtual
      * thread so the inner {@link services.Tx#run} starts a fresh transaction
-     * and commits — mirrors {@code WebhookControllerTest.commitInFreshTx}.
+     * and commits — mirrors {@link TxFixture#commitInFreshTx}.
      * The FunctionalTest carrier thread already has a JPA transaction open,
      * so an inline {@code Tx.run} would just join that uncommitted transaction
      * and the subsequent HTTP request wouldn't see the row.

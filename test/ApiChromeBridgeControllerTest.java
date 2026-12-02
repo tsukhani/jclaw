@@ -4,41 +4,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
-import services.Tx;
 import utils.TokenHasher;
 
-import java.util.function.Supplier;
 
 class ApiChromeBridgeControllerTest extends FunctionalTest {
 
     private static final String PASSWORD = "testpass-chrome-bridge";
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private static void clearTokens() {
-        commitInFreshTx(() -> ChromeBridgeToken.deleteAll());
+        TxFixture.commitInFreshTx(() -> ChromeBridgeToken.deleteAll());
     }
 
     private static boolean tokenIsActive(String token) {
-        return commitInFreshTx(() -> ChromeBridgeToken.findActiveByPlaintext(token) != null);
+        return TxFixture.commitInFreshTx(() -> ChromeBridgeToken.findActiveByPlaintext(token) != null);
     }
 
     @BeforeEach
@@ -64,7 +42,7 @@ class ApiChromeBridgeControllerTest extends FunctionalTest {
     void anUnauthenticatedCallerIsRefusedAndNothingIsMinted() {
         assertStatus(401, POST("/api/chrome-bridge/pairing", "application/json", "{}"));
         assertStatus(401, GET("/api/chrome-bridge"));
-        assertFalse(commitInFreshTx(() -> ChromeBridgeToken.count() > 0));
+        assertFalse(TxFixture.commitInFreshTx(() -> ChromeBridgeToken.count() > 0));
     }
 
     @Test

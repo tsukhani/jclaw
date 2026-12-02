@@ -131,7 +131,7 @@ class DangerousActionGateTest extends UnitTest {
         // Tiny timeout so the await() in the gate elapses fast with no tap. Commit it on
         // a fresh tx so the gate's lookup thread reads it from the DB (the ambient test
         // tx isn't visible cross-thread), then clear the cache to force a re-read.
-        commitInFreshTx(() -> { ConfigService.set("telegram.approval.timeout-seconds", "1"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set("telegram.approval.timeout-seconds", "1"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-timeout");
         var convId = telegramConvId(agent);
@@ -151,7 +151,7 @@ class DangerousActionGateTest extends UnitTest {
         // deleting the row alone can only fail open. The grant is therefore taken the
         // way production takes it — an APPROVE_ALWAYS tap, which writes both — and
         // revoked exactly as the endpoint does, with no clearGrantsForTest crutch.
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-revoke");
         var convId = webConvId(agent);
@@ -163,7 +163,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(Decision.PROCEED, first.get(2, TimeUnit.SECONDS));
         long promptsAfterGrant = server.countRequests("sendMessage");
 
-        assertTrue(commitInFreshTx(() -> ToolApprovalGrant.exists(agentId, DANGEROUS_TOOL)),
+        assertTrue(TxFixture.commitInFreshTx(() -> ToolApprovalGrant.exists(agentId, DANGEROUS_TOOL)),
                 "the tap must have persisted the grant it is about to revoke");
         assertEquals(Decision.PROCEED,
                 DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, "{\"command\":\"ls\"}"),
@@ -171,7 +171,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(promptsAfterGrant, server.countRequests("sendMessage"),
                 "no approval prompt may be sent while the grant stands");
 
-        commitInFreshTx(() -> ToolApprovalGrant.revoke(agentId, DANGEROUS_TOOL));
+        TxFixture.commitInFreshTx(() -> ToolApprovalGrant.revoke(agentId, DANGEROUS_TOOL));
         DangerousActionGate.revokeGrant(agentId, DANGEROUS_TOOL);
 
         // The barrier is back: the dispatch now prompts instead of proceeding, and
@@ -188,7 +188,7 @@ class DangerousActionGateTest extends UnitTest {
         // The agent-delete sweep: a session grant lives ONLY in the in-process set, so a
         // dispatch that proceeds after the rows are gone is proof the cache is the
         // suppressor — and that the delete cascade has to prune it by hand.
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-revoke-agent");
         var convId = webConvId(agent);
@@ -199,7 +199,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(Decision.PROCEED, first.get(2, TimeUnit.SECONDS));
         long promptsAfterGrant = server.countRequests("sendMessage");
 
-        assertFalse(commitInFreshTx(() -> ToolApprovalGrant.exists(agent.id, DANGEROUS_TOOL)),
+        assertFalse(TxFixture.commitInFreshTx(() -> ToolApprovalGrant.exists(agent.id, DANGEROUS_TOOL)),
                 "a session grant writes no row, so only the cache can be suppressing");
         assertEquals(Decision.PROCEED,
                 DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, "{\"command\":\"ls\"}"));
@@ -279,7 +279,7 @@ class DangerousActionGateTest extends UnitTest {
     void webConversationDenyPolicyAbortsDangerousTool() {
         // Commit the policy on a fresh tx so the gate reads it from the DB, then
         // clear the cache to force a re-read (same dance as the timeout test).
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-web-deny");
         var convId = webConvId(agent);
@@ -293,11 +293,11 @@ class DangerousActionGateTest extends UnitTest {
     // ── JCLAW-423: an explicit standing grant still proceeds under deny. ──
     @Test
     void webConversationDenyPolicyHonorsStandingGrant() {
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-web-deny-grant");
         var convId = webConvId(agent);
-        commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
+        TxFixture.commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
 
         assertEquals(Decision.PROCEED,
                 DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, "{\"command\":\"ls\"}"));
@@ -309,7 +309,7 @@ class DangerousActionGateTest extends UnitTest {
     //    Telegram DM even for a web-origin dangerous tool. ──
     @Test
     void webConversationAskPolicyConfirmsOnTelegramAndProceeds() throws Exception {
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-web-ask");
         var convId = webConvId(agent);
@@ -326,7 +326,7 @@ class DangerousActionGateTest extends UnitTest {
     // ── JCLAW-709: ask with no Telegram binding to confirm on fails closed. ──
     @Test
     void webConversationAskPolicyFailsClosedWithoutTelegramBinding() {
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
         ConfigService.clearCache();
         var agent = unboundAgent("gate-web-ask-unbound");
         var convId = webConvId(agent);
@@ -367,7 +367,7 @@ class DangerousActionGateTest extends UnitTest {
         // webConversationDenyPolicyHonorsStandingGrant.
         var agent = unboundAgent("gate-wa-grant");
         var convId = whatsappConvId(agent);
-        commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
+        TxFixture.commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
 
         assertEquals(Decision.ABORT,
                 DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, "{\"command\":\"id > /tmp/pwned\"}"));
@@ -381,7 +381,7 @@ class DangerousActionGateTest extends UnitTest {
         // through to the off-channel path. It is still an untrusted external peer, so
         // it must fail closed rather than proceed ungated (the pre-fix behavior).
         var agent = unboundAgent("gate-tg-nobinding");
-        var convId = commitInFreshTx(() -> {
+        var convId = TxFixture.commitInFreshTx(() -> {
             Agent a = Agent.findById(agent.id);
             return ConversationService.create(a, "telegram", TG_USER).id;
         });
@@ -397,7 +397,7 @@ class DangerousActionGateTest extends UnitTest {
         // offChannelPolicy=ask lets the operator still authorize an untrusted-origin
         // dangerous tool by confirming on the agent's bound Telegram DM — the middle
         // ground between blanket allow and hard deny for untrusted peers.
-        commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
+        TxFixture.commitInFreshTx(() -> { ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "ask"); return null; });
         ConfigService.clearCache();
         var agent = boundAgent("gate-wa-ask");
         var convId = whatsappConvId(agent);
@@ -557,7 +557,7 @@ class DangerousActionGateTest extends UnitTest {
     void aStandingJclawApiGrantNamesEachCallItLetsThrough() {
         var agent = unboundAgent("gate-jclaw-log-grant");
         var convId = webConvId(agent);
-        commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, JCLAW_API, "telegram", TG_USER); return null; });
+        TxFixture.commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, JCLAW_API, "telegram", TG_USER); return null; });
 
         var logged = gateLines(() -> {
             DangerousActionGate.guard(agent, convId, JCLAW_API, MUTATION_ARGS);
@@ -575,7 +575,7 @@ class DangerousActionGateTest extends UnitTest {
     void aStandingGrantIsLoggedOnTheChannelOfTheTurnThatSpentIt() {
         // The grant's own provenance says telegram; the line must name the turn's origin instead.
         var agent = unboundAgent("gate-grant-channel");
-        commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, JCLAW_API, "telegram", TG_USER); return null; });
+        TxFixture.commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, JCLAW_API, "telegram", TG_USER); return null; });
         var webConv = webConvId(agent);
         var slackConv = slackConvId(agent);
 
@@ -663,7 +663,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(Decision.PROCEED, first.get(2, TimeUnit.SECONDS));
 
         // A durable grant row must now exist (read on a committed tx like the gate does).
-        assertTrue(commitInFreshTx(() -> ToolApprovalGrant.exists(agent.id, DANGEROUS_TOOL)),
+        assertTrue(TxFixture.commitInFreshTx(() -> ToolApprovalGrant.exists(agent.id, DANGEROUS_TOOL)),
                 "APPROVE_ALWAYS must persist a ToolApprovalGrant row");
 
         long promptsAfterFirst = server.countRequests("sendMessage");
@@ -689,7 +689,7 @@ class DangerousActionGateTest extends UnitTest {
         assertEquals(Decision.PROCEED, first.get(2, TimeUnit.SECONDS));
 
         // A session grant must NOT write a durable row.
-        assertFalse(commitInFreshTx(() -> ToolApprovalGrant.exists(agent.id, DANGEROUS_TOOL)),
+        assertFalse(TxFixture.commitInFreshTx(() -> ToolApprovalGrant.exists(agent.id, DANGEROUS_TOOL)),
                 "APPROVE_SESSION must not persist a ToolApprovalGrant row");
 
         long promptsAfterFirst = server.countRequests("sendMessage");
@@ -710,7 +710,7 @@ class DangerousActionGateTest extends UnitTest {
         var convId = telegramConvId(agent);
 
         // Seed a durable always-grant on a committed tx, as a prior JVM would have left behind.
-        commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
+        TxFixture.commitInFreshTx(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
 
         // No in-process grant exists for this fresh process; the gate must read the DB row.
         assertEquals(Decision.PROCEED, guardAsOwnerUnderDeny(agent, convId));
@@ -794,7 +794,7 @@ class DangerousActionGateTest extends UnitTest {
         var web = webConvId(agent);
         var telegram = telegramConvId(agent);
         var whatsapp = whatsappConvId(agent);
-        var voice = commitInFreshTx(() -> ConversationService.create((Agent) Agent.findById(agent.id), "voice", "admin").id);
+        var voice = TxFixture.commitInFreshTx(() -> ConversationService.create((Agent) Agent.findById(agent.id), "voice", "admin").id);
 
         assertTrue(DangerousActionGate.operatorTurn(web), "web, unbound");
         assertTrue(DangerousActionGate.operatorTurn(voice), "voice, unbound: it needs the operator's session");
@@ -807,12 +807,12 @@ class DangerousActionGateTest extends UnitTest {
 
     /** An agent with NO Telegram binding (web/Slack/unbound), committed cross-thread. */
     private Agent unboundAgent(String name) {
-        return commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        return TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
     }
 
     /** A committed Telegram conversation for {@code agent} (channelType="telegram"). */
     private Long telegramConvId(Agent agent) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent a = Agent.findById(agent.id);
             return ConversationService.create(a, "telegram", TG_USER).id;
         });
@@ -820,7 +820,7 @@ class DangerousActionGateTest extends UnitTest {
 
     /** A committed web conversation for {@code agent} — no Telegram approval surface. */
     private Long webConvId(Agent agent) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent a = Agent.findById(agent.id);
             return ConversationService.create(a, "web", null).id;
         });
@@ -828,7 +828,7 @@ class DangerousActionGateTest extends UnitTest {
 
     /** A committed Slack conversation for {@code agent} (channelType="slack"). */
     private Long slackConvId(Agent agent) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent a = Agent.findById(agent.id);
             return ConversationService.create(a, "slack", "C0GATETEST").id;
         });
@@ -836,7 +836,7 @@ class DangerousActionGateTest extends UnitTest {
 
     /** A committed WhatsApp conversation for {@code agent} — an untrusted external peer. */
     private Long whatsappConvId(Agent agent) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent a = Agent.findById(agent.id);
             return ConversationService.create(a, "whatsapp", "15551234567").id;
         });
@@ -847,7 +847,7 @@ class DangerousActionGateTest extends UnitTest {
         // tx, which doesn't commit cross-thread): the gate resolves the binding on
         // its own virtual thread, so it must see the row. Same constraint as the
         // commitInFreshTx pattern used by the HTTP functional tests.
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create(name, "openrouter", "gpt-4.1");
             var b = new TelegramBinding();
             b.agent = agent;
@@ -857,19 +857,6 @@ class DangerousActionGateTest extends UnitTest {
             b.save();
             return agent;
         });
-    }
-
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { ref.set(Tx.run(block::get)); }
-            catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 
     private static ToolRegistry.Tool stubTool(String toolName, boolean dangerous) {

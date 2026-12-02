@@ -26,7 +26,6 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -39,7 +38,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -104,28 +102,8 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         }
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedPollingBinding(String agentName, String token, String tgUserId, boolean enabled) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -145,7 +123,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     }
 
     private Long seedWebhookBinding(String agentName, String token, String tgUserId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -335,7 +313,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
         // Delete the row in a committed transaction so reconcile()'s read
         // sees it gone.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             if (b != null) b.delete();
             return null;
@@ -353,7 +331,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.enabled = false;
             b.save();
@@ -373,7 +351,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.botToken = tokenB;
             b.save();
@@ -671,7 +649,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     /** Seed a (chatId, threadId) override row mapping the topic to {@code overrideAgent}. */
     private void seedTopicOverride(Long bindingId, String chatId, Integer threadId, String overrideAgentName) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var overrideAgent = new Agent();
             overrideAgent.name = overrideAgentName;
             overrideAgent.modelProvider = "openrouter";
@@ -695,7 +673,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         Long bindingId = seedPollingBinding("poll-topic-default", token, "11", true);
         seedTopicOverride(bindingId, "-100377", 7, "poll-topic-override");
 
-        Agent defaultAgent = commitInFreshTx(() ->
+        Agent defaultAgent = TxFixture.commitInFreshTx(() ->
                 ((TelegramBinding) TelegramBinding.findById(bindingId)).agent);
         Agent resolved = invokeResolveTopicAgent(token, "-100377", 7, defaultAgent);
 
@@ -709,7 +687,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         Long bindingId = seedPollingBinding("poll-fallback-default", token, "12", true);
         seedTopicOverride(bindingId, "-100377", 7, "poll-fallback-override");
 
-        Agent defaultAgent = commitInFreshTx(() ->
+        Agent defaultAgent = TxFixture.commitInFreshTx(() ->
                 ((TelegramBinding) TelegramBinding.findById(bindingId)).agent);
 
         // Same chat, different (unmapped) topic → default.
@@ -727,7 +705,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     void resolveTopicAgentFallsBackToSuppliedDefaultWhenBindingMissing() {
         // If the binding was removed between receive and dispatch, the helper
         // must not NPE — it returns the agent the caller already has in scope.
-        Agent supplied = commitInFreshTx(() -> {
+        Agent supplied = TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = "poll-missing-binding-default";
             a.modelProvider = "openrouter";
@@ -870,7 +848,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         assertFalse(exec.isShutdown(), "executor is live while the binding is registered");
 
         // Disable the binding so the next reconcile unregisters it.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(bindingId);
             b.enabled = false;
             b.save();

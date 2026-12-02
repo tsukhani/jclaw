@@ -8,12 +8,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
-import services.Tx;
 
 import java.time.YearMonth;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * Functional tests for {@code WhatsAppUsageController} (JCLAW-1412): the monthly reply count
@@ -54,29 +52,9 @@ class WhatsAppUsageControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedBinding(WhatsAppTransport transport, String phoneNumberId, String accessToken,
                              String displayNumber) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "wa-usage-agent-" + SEQ.incrementAndGet();
             agent.modelProvider = "openrouter";

@@ -18,7 +18,6 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.EventLogger;
 import services.KeptSkillFiles;
-import services.Tx;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 import utils.CredentialCipher;
@@ -37,7 +36,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JF-323: a skill's secrets are stored sealed, listed without their values, refused to every agent, and gone with
@@ -54,7 +52,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void seed() throws Exception {
         AuthFixture.seedAdminPassword("changeme");
         agentName = "jf323-" + UUID.randomUUID().toString().substring(0, 8);
-        agentId = commitInFreshTx(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
+        agentId = TxFixture.commitInFreshTx(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
         // The in-memory database numbers agents from 1 again in every run, and the kept root under tmp/ outlives it.
         KeptSkillFiles.deleteForAgent(agentId);
         Files.createDirectories(AgentService.workspacePath(agentName).resolve("skills/demo"));
@@ -65,7 +63,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @AfterEach
     void cleanUp() throws Exception {
         clearCookies();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Agent agent = Agent.findById(agentId);
             if (agent != null) AgentService.delete(agent);
             return null;
@@ -101,13 +99,13 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     }
 
     private String stored(String name) {
-        return commitInFreshTx(() -> (String) JPA.em().createNativeQuery(
+        return TxFixture.commitInFreshTx(() -> (String) JPA.em().createNativeQuery(
                         "SELECT s.secret_value FROM skill_secret s WHERE s.agent_id = ?1 AND s.name = ?2")
                 .setParameter(1, agentId).setParameter(2, name).getResultList().stream().findFirst().orElse(null));
     }
 
     private long rows() {
-        return commitInFreshTx(() -> SkillSecret.count("agent.id = ?1", agentId));
+        return TxFixture.commitInFreshTx(() -> SkillSecret.count("agent.id = ?1", agentId));
     }
 
     @Test
@@ -248,7 +246,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     }
 
     private List<String> offeredSkills() {
-        return commitInFreshTx(() -> agents.SkillLoader.loadSkills(agentName).stream().map(s -> s.name()).sorted().toList());
+        return TxFixture.commitInFreshTx(() -> agents.SkillLoader.loadSkills(agentName).stream().map(s -> s.name()).sorted().toList());
     }
 
     private String missingOf(String skill) {
@@ -546,7 +544,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 body.getAsJsonArray("expected").get(1));
         assertEquals("[]", body.get("missing").toString());
         assertEquals(List.of("demo"), offeredSkills());
-        assertEquals(0L, (long) commitInFreshTx(() -> SkillSecret.count("agent.id = ?1 AND name = 'SESSION_KEY'", agentId)),
+        assertEquals(0L, (long) TxFixture.commitInFreshTx(() -> SkillSecret.count("agent.id = ?1 AND name = 'SESSION_KEY'", agentId)),
                 "a suggestion stores nothing");
     }
 
@@ -680,7 +678,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aChangedRuleClearsWhenTheValueWasLastRenewed() {
         seedPassword();
         assertIsOk(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":" + RULE + "}"));
-        assertTrue(commitInFreshTx(() -> services.SkillSecrets.storeCaptured(Agent.findById(agentId), "demo",
+        assertTrue(TxFixture.commitInFreshTx(() -> services.SkillSecrets.storeCaptured(Agent.findById(agentId), "demo",
                 "SESSION_KEY", services.SkillSecrets.Capture.of("POST", "/v1/sessions/current", "json", "session",
                         "DEMO_PASSWORD", "form password"), "fake-captured-session-jf374")));
         assertFalse(listedSecret("SESSION_KEY").get("renewedAt").isJsonNull());
@@ -704,7 +702,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertIsOk(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":" + RULE + "}"));
         var captured = java.time.Instant.parse("2026-11-13T09:00:00Z");
         var typed = java.time.Instant.parse("2026-11-13T10:00:00Z");
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Agent owner = Agent.findById(agentId);
             var rule = services.SkillSecrets.Capture.of("POST", "/v1/sessions/current", "json", "session", "DEMO_PASSWORD",
                     "form password");
@@ -840,7 +838,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     }
 
     private void switchToolOff(String tool) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var off = new models.AgentToolConfig();
             off.agent = Agent.findById(agentId);
             off.toolName = tool;
@@ -927,12 +925,12 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     }
 
     private Map<String, String> settingsGiven(String command) {
-        return commitInFreshTx(() -> SecretGrants.settingsFor(Agent.findById(agentId), command,
+        return TxFixture.commitInFreshTx(() -> SecretGrants.settingsFor(Agent.findById(agentId), command,
                 AgentService.workspacePath(agentName)));
     }
 
     private List<String> granted(String command) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             try (SecretGrant grant = SecretGrants.forCommand(Agent.findById(agentId), command,
                     AgentService.workspacePath(agentName), false)) {
                 return grant == null ? List.<String>of() : grant.names();
@@ -956,7 +954,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private static SecretGrant running(SecretProxyFixture stub, Long id, String name, String command, Runnable midScan) {
-        var grant = commitInFreshTx(() -> agents.SkillLoader.callWithScanHookForTest(midScan, () ->
+        var grant = TxFixture.commitInFreshTx(() -> agents.SkillLoader.callWithScanHookForTest(midScan, () ->
                 SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants.forCommand(
                         Agent.findById(id), command, AgentService.workspacePath(name), false))));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
@@ -1117,7 +1115,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void switchingASkillOffOnOneAgentLeavesAnotherAgentsRunningCommandItsSecret() throws Exception {
         var otherName = "jf390-other-" + UUID.randomUUID().toString().substring(0, 8);
-        Long otherId = commitInFreshTx(() -> AgentService.create(otherName, "openrouter", "gpt-4.1").id);
+        Long otherId = TxFixture.commitInFreshTx(() -> AgentService.create(otherName, "openrouter", "gpt-4.1").id);
         try (var stub = new SecretProxyFixture()) {
             declare("demo", "API_KEY=api.example.com   # The service's API key\n");
             var otherDemo = AgentService.workspacePath(otherName).resolve("skills/demo");
@@ -1134,7 +1132,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 assertSent(theirs, stub, "API_KEY", "fake-other-agent-value-jf390");
             }
         } finally {
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 Agent other = Agent.findById(otherId);
                 if (other != null) AgentService.delete(other);
                 return null;
@@ -1145,7 +1143,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     /** The write and the after-commit check the switch route makes, in a transaction of the test's own. */
     private void switchDemoOff(boolean rollBack) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Agent agent = Agent.findById(agentId);
             var config = new AgentSkillConfig();
             config.agent = agent;
@@ -1215,7 +1213,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertFalse(scan.isAlive(), "the scan must finish");
         assertNull(failure.get());
 
-        assertEquals(Set.of(), commitInFreshTx(() -> agents.SkillLoader.enabledSkillFolders(agentName)));
+        assertEquals(Set.of(), TxFixture.commitInFreshTx(() -> agents.SkillLoader.enabledSkillFolders(agentName)));
         assertEquals(List.of(), offeredSkills());
     }
 
@@ -1354,7 +1352,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
         assertIsOk(deleteDemo());
 
-        assertEquals(0L, (long) commitInFreshTx(() -> models.SkillSetting.count("agent.id = ?1", agentId)));
+        assertEquals(0L, (long) TxFixture.commitInFreshTx(() -> models.SkillSetting.count("agent.id = ?1", agentId)));
         assertEquals(false, Files.exists(state));
         assertEquals(true, Files.isDirectory(AgentService.workspacePath(agentName).resolve("skill-state/other")),
                 "another skill's saved state stays");
@@ -1444,11 +1442,11 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     @Test
     void deletingTheAgentDeletesItsSecrets() {
         assertIsOk(put("API_KEY", "{\"value\":\"v\",\"hosts\":[\"a.example.com\"]}"));
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             AgentService.delete(Agent.findById(agentId));
             return null;
         });
-        assertEquals(0L, (long) commitInFreshTx(() -> SkillSecret.count("agent.id = ?1", agentId)));
+        assertEquals(0L, (long) TxFixture.commitInFreshTx(() -> SkillSecret.count("agent.id = ?1", agentId)));
     }
 
     @Test
@@ -1474,7 +1472,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aValueThatWillNotOpenIsListedAmongTheUnreadableCredentials() {
         assertIsOk(put("LOST_KEY", "{\"value\":\"v\",\"hosts\":[\"a.example.com\"]}"));
         var other = CredentialCipher.of("fake-secret-of-another-install-0001", null);
-        commitInFreshTx(() -> JPA.em().createNativeQuery(
+        TxFixture.commitInFreshTx(() -> JPA.em().createNativeQuery(
                         "UPDATE skill_secret SET secret_value = ?1 WHERE agent_id = ?2 AND name = 'LOST_KEY'")
                 .setParameter(1, other.encrypt(SkillSecret.VALUE_FIELD, "v")).setParameter(2, agentId).executeUpdate());
         var unreadable = json(GET("/api/credentials/unreadable")).getAsJsonArray("unreadable");
@@ -1509,26 +1507,6 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         }
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     // ==================== a value from a kept file (JF-352) ====================
 
     /** Keep {@code path} of an old copy of demo holding {@code content}, as an update would, and return its id. */
@@ -1543,7 +1521,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
             Files.createDirectories(old.resolve(path).getParent());
             Files.write(old.resolve(path), content);
             if (!path.startsWith("credentials/")) Files.writeString(old.resolve(path + ".example"), "");
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 try {
                     return KeptSkillFiles.copyOut(Agent.findById(agentId), "demo", old, fresh);
                 } catch (IOException e) {
@@ -1918,7 +1896,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var id = keep("credentials/gamma-api-key.txt", VALUE + "\n");
         var skillDir = AgentService.workspacePath(agentName).resolve("skills/demo");
 
-        var thrown = assertThrows(RuntimeException.class, () -> commitInFreshTx(() -> {
+        var thrown = assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
             Agent owner = Agent.findById(agentId);
             try {
                 KeptSkillFiles.importSecret(owner, "demo", skillDir, KeptSkillFiles.find(owner, "demo", id),
@@ -2024,7 +2002,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aRolledBackAgentDeleteKeepsItsKeptFiles() throws Exception {
         keep("credentials/gamma-api-key.txt", VALUE + "\n");
 
-        var thrown = assertThrows(RuntimeException.class, () -> commitInFreshTx(() -> {
+        var thrown = assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
             AgentService.delete(Agent.findById(agentId));
             throw new IllegalStateException("rolled back after the delete");
         }));
@@ -2038,7 +2016,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         keep("credentials/gamma-api-key.txt", VALUE + "\n");
         assertTrue(Files.isDirectory(KeptSkillFiles.root().resolve(String.valueOf(agentId))));
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             AgentService.delete(Agent.findById(agentId));
             return null;
         });

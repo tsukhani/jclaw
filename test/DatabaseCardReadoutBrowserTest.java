@@ -23,8 +23,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * The database card's parts readout keeps one height in a narrow window, so the bar and the table stay under a
@@ -74,7 +72,7 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword(PASSWORD);
         var today = LocalDate.now(AppClock.clock());
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             // An operator past the first login: on a fresh install the tour's intro dialog covers the page.
             services.ConfigService.set(controllers.ApiOnboardingController.CONFIG_KEY, "1");
             seedSample(today.minusDays(1), 550 * MB, 420 * MB, 250 * MB);
@@ -155,25 +153,5 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
         table.bytes = messageBytes;
         table.rowCount = 75_000L;
         table.save();
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

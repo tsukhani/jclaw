@@ -10,10 +10,8 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConversationService;
-import services.Tx;
 
 import java.time.Instant;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-328: acceptance coverage for the {@code q:} keyword path on
@@ -68,7 +66,7 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
         // Three runs: keyword in label only, keyword in outcome only,
         // keyword in neither. SUBAGENT_RUN scope indexes label + space +
         // outcome as a single virtual doc, so rows 1 and 2 must match.
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("sub-search-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("sub-search-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -101,7 +99,7 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
         // appear in the result set. Proves the UNION resolves via
         // CONVERSATION_MESSAGE → distinct childConversation.id →
         // SubagentRun.id.
-        var data = commitInFreshTx(() -> {
+        var data = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("sub-union-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("sub-union-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -137,7 +135,7 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
         // Three matching runs: COMPLETED under agent 42, FAILED under
         // agent 42, COMPLETED under agent 99. q + status=COMPLETED +
         // parentAgentId=42 must intersect down to only the first.
-        var data = commitInFreshTx(() -> {
+        var data = TxFixture.commitInFreshTx(() -> {
             var p42 = AgentService.create("sub-intersect-p42", "openrouter", "gpt-4.1");
             var p99 = AgentService.create("sub-intersect-p99", "openrouter", "gpt-4.1");
             var c = AgentService.create("sub-intersect-c", "openrouter", "gpt-4.1");
@@ -171,7 +169,7 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
         // ftsSubagentRunIds yields an empty list and the controller
         // short-circuits to a zero-row response with X-Total-Count=0 rather than
         // falling through and listing the row.
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("sub-nomatch-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("sub-nomatch-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -208,23 +206,5 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
         }
         run.save();
         return run.id;
-    }
-
-    private static long[] commitInFreshTx(Supplier<long[]> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<long[]>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try { t.join(); } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(ie);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

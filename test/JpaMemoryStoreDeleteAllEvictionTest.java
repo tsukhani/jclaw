@@ -56,32 +56,10 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         return String.valueOf(a.id);
     }
 
-    /** Commit on a separate thread, as {@code CascadeLuceneCleanupTest} does — the eviction is
-     *  registered for after-completion (JCLAW-1014), so it only fires on a real commit. */
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     @Test
     void deleteAllEvictsTheAgentsMemoryDocsOnceCommitted() {
         var suffix = String.valueOf(System.nanoTime());
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var m = agentId("evict-mine-" + suffix);
             var o = agentId("evict-other-" + suffix);
             store.store(m, BERLIN, "fact", 0.6);
@@ -97,7 +75,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         assertFalse(store.search(other, NONSENSE_QUERY, 5).isEmpty(),
                 "precondition: the other agent's memory is recallable");
 
-        var deleted = commitInFreshTx(() -> store.deleteAll(mine));
+        var deleted = TxFixture.commitInFreshTx(() -> store.deleteAll(mine));
 
         assertEquals(1, deleted, "one Memory row removed for the target agent");
         // The contract is agent-isolated eviction: the deleted agent's MEMORY docs
@@ -118,7 +96,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         // threw after this point left the rows alive in the DB with their documents gone for
         // good — unreachable, because init() only backfills a scope whose docCount() is 0.
         var suffix = String.valueOf(System.nanoTime());
-        var mine = commitInFreshTx(() -> {
+        var mine = TxFixture.commitInFreshTx(() -> {
             var m = agentId("evict-rollback-" + suffix);
             store.store(m, BERLIN, "fact", 0.6);
             return m;
@@ -126,7 +104,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         assertFalse(store.search(mine, NONSENSE_QUERY, 5).isEmpty(),
                 "precondition: the agent's memory is recallable");
 
-        assertThrows(RuntimeException.class, () -> commitInFreshTx(() -> {
+        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
             store.deleteAll(mine);
             throw new IllegalStateException("cascade failed after the memory delete");
         }), "the seeded failure must roll the transaction back");

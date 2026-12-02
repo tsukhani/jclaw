@@ -30,7 +30,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JF-374: a renewed secret's value is taken by the secrets proxy from the sign-in answer the operator's capture rule
@@ -67,7 +66,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     void seed() throws Exception {
         AuthFixture.seedAdminPassword("changeme");
         agentName = "jf374-" + UUID.randomUUID().toString().substring(0, 8);
-        agentId = commitInFreshTx(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
+        agentId = TxFixture.commitInFreshTx(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
         var dir = AgentService.workspacePath(agentName).resolve("skills/backoffice");
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("SKILL.md"), SKILL_MD);
@@ -82,7 +81,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     void cleanUp() {
         stub.close();
         clearCookies();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Agent agent = Agent.findById(agentId);
             if (agent != null) AgentService.delete(agent);
             return null;
@@ -131,7 +130,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private SecretGrant running(String command) {
-        var grant = commitInFreshTx(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants
+        var grant = TxFixture.commitInFreshTx(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants
                 .forCommand(Agent.findById(agentId), command, AgentService.workspacePath(agentName), false)));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
         return grant;
@@ -141,7 +140,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private SecretGrant runningFor(Long id, String name, String command) {
-        var grant = commitInFreshTx(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants
+        var grant = TxFixture.commitInFreshTx(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants
                 .forCommand(Agent.findById(id), command, AgentService.workspacePath(name), false)));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
         return grant;
@@ -151,7 +150,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private SecretGrant running(String command, Runnable rulesRead, Runnable store) {
-        var grant = commitInFreshTx(() -> SecretGrants.callWithCaptureFaultsForTest(rulesRead, store, () -> SecretGrants
+        var grant = TxFixture.commitInFreshTx(() -> SecretGrants.callWithCaptureFaultsForTest(rulesRead, store, () -> SecretGrants
                 .callWithUpstreamForTest(stub.upstream(), () -> SecretGrants.forCommand(Agent.findById(agentId), command,
                         AgentService.workspacePath(agentName), false))));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
@@ -187,7 +186,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     }
 
     private String stored(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             SkillSecret row = SkillSecret.find("agent.id = ?1 AND name = ?2", agentId, name).first();
             return row == null ? null : row.value;
         });
@@ -206,7 +205,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private SecretGrant running(String command, Runnable chosen) {
-        var grant = commitInFreshTx(() -> SecretGrants.callWithChosenHookForTest(chosen, () -> SecretGrants
+        var grant = TxFixture.commitInFreshTx(() -> SecretGrants.callWithChosenHookForTest(chosen, () -> SecretGrants
                 .callWithUpstreamForTest(stub.upstream(), () -> SecretGrants.forCommand(Agent.findById(agentId), command,
                         AgentService.workspacePath(agentName), false))));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
@@ -1012,7 +1011,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
 
         saveRule(REFRESH, "POST", "/v1/refresh", "json", "refresh", PASSWORD_NAME, "form password");
         // The store refuses a rule whose credential has no value, so this one is written as a row could still hold it.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             SkillSecret row = SkillSecret.find("agent.id = ?1 AND name = ?2", agentId, NAME).first();
             row.captureCredential = REFRESH;
             row.captureCredentialIn = "form password";
@@ -1268,7 +1267,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
         try {
             Files.createDirectories(old.resolve(path).getParent());
             Files.writeString(old.resolve(path), content);
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 try {
                     return services.KeptSkillFiles.copyOut(Agent.findById(agentId), "backoffice", old, fresh);
                 } catch (java.io.IOException e) {
@@ -1317,7 +1316,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             row.captureFrom = "json";
             row.captureField = null;
         })) {
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 SkillSecret row = SkillSecret.find("agent.id = ?1 AND name = ?2", agentId, NAME).first();
                 broken.accept(row);
                 row.save();
@@ -1325,7 +1324,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             });
             var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
                 for (int i = 0; i < 3; i++) {
-                    assertEquals(List.of(), commitInFreshTx(() -> services.SkillSecrets.renewable(Agent.findById(agentId))));
+                    assertEquals(List.of(), TxFixture.commitInFreshTx(() -> services.SkillSecrets.renewable(Agent.findById(agentId))));
                 }
             });
             events.stream().map(EventLogger.Captured::message).filter(m -> m.contains("stored capture rule"))
@@ -1589,8 +1588,8 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     @Test
     void aGrantWithNoAgentBehindItCapturesNothing() throws Exception {
         // SecretGrants.openForTest names its owner "test": that name gets the rule, so only the grant's kind differs.
-        assertNull(commitInFreshTx(() -> Agent.findByName("test")), "an agent this test did not make holds the name");
-        Long testId = commitInFreshTx(() -> AgentService.create("test", "openrouter", "gpt-4.1").id);
+        assertNull(TxFixture.commitInFreshTx(() -> Agent.findByName("test")), "an agent this test did not make holds the name");
+        Long testId = TxFixture.commitInFreshTx(() -> AgentService.create("test", "openrouter", "gpt-4.1").id);
         try {
             var dir = AgentService.workspacePath("test").resolve("skills/backoffice");
             Files.createDirectories(dir);
@@ -1610,7 +1609,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                         signIn(grant), "the same sign-in from that agent's command");
             }
         } finally {
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 Agent test = Agent.findById(testId);
                 if (test != null) AgentService.delete(test);
                 return null;
@@ -1636,30 +1635,6 @@ class RenewedSecretCaptureTest extends FunctionalTest {
      * transaction keeps the rows it read, the stored key's old value among them.
      */
     private static String maskedOnAToolThread(String text) {
-        return commitInFreshTx(() -> CredentialMask.mask(text));
-    }
-
-    /**
-     * {@code block} committed on a thread of its own: the test body runs inside a transaction that commits only when
-     * it ends, and the proxy reads the rows on a thread of its own.
-     */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
+        return TxFixture.commitInFreshTx(() -> CredentialMask.mask(text));
     }
 }

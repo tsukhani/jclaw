@@ -207,7 +207,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     void growthComparesTheNewestSampleWithTheDayBefore() {
         login();
         var today = java.time.LocalDate.parse("2026-11-17");
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             seedSample(today.minusDays(1), 550_000_000L, 420_000_000L, 250_000_000L, 74_000L);
             seedSample(today, 564_826_112L, 432_430_871L, 259_326_923L, 75_226L);
             return null;
@@ -247,28 +247,6 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         table.bytes = messageBytes;
         table.rowCount = messageRows;
         table.save();
-    }
-
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) {
-            throw new IllegalStateException(err.get());
-        }
-        return ref.get();
     }
 
     @Test

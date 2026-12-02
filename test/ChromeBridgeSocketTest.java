@@ -7,7 +7,6 @@ import play.Play;
 import play.test.FunctionalTest;
 import services.ChromeBridge;
 import services.ChromeBridgePairing;
-import services.Tx;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -16,8 +15,6 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 import static com.google.gson.JsonParser.parseString;
 
@@ -29,26 +26,6 @@ import static com.google.gson.JsonParser.parseString;
 class ChromeBridgeSocketTest extends FunctionalTest {
 
     private static final String CLOSED = "<closed>";
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
 
     /** Collects every frame the server sends, and a marker when it closes the socket. */
     private static final class Frames implements WebSocket.Listener {
@@ -94,12 +71,12 @@ class ChromeBridgeSocketTest extends FunctionalTest {
     @BeforeEach
     @AfterEach
     void clear() {
-        commitInFreshTx(() -> ChromeBridgeToken.deleteAll());
+        TxFixture.commitInFreshTx(() -> ChromeBridgeToken.deleteAll());
     }
 
     @Test
     void aValidHelloGetsReadyAndThenAnswersARequestEndToEnd() throws Exception {
-        var token = commitInFreshTx(ChromeBridgePairing::mint);
+        var token = TxFixture.commitInFreshTx(ChromeBridgePairing::mint);
         ChromeBridgeSync.whileDisconnected(() -> {
             var frames = new Frames();
             frames.responder = msg -> "{\"id\":0,\"ok\":true,\"result\":{\"echo\":\"" + msg.get("action").getAsString() + "\"}}";
@@ -119,7 +96,7 @@ class ChromeBridgeSocketTest extends FunctionalTest {
 
     @Test
     void aWrongTokenIsRefusedAndTheSocketClosed() throws Exception {
-        commitInFreshTx(ChromeBridgePairing::mint);
+        TxFixture.commitInFreshTx(ChromeBridgePairing::mint);
         ChromeBridgeSync.whileDisconnected(() -> {
             var frames = new Frames();
             var ws = open("chrome-extension://abcdefghijklmnop", frames);
@@ -134,7 +111,7 @@ class ChromeBridgeSocketTest extends FunctionalTest {
 
     @Test
     void aWebPageOriginIsClosedWithoutAnyAnswer() throws Exception {
-        var token = commitInFreshTx(ChromeBridgePairing::mint);
+        var token = TxFixture.commitInFreshTx(ChromeBridgePairing::mint);
         ChromeBridgeSync.whileDisconnected(() -> {
             var frames = new Frames();
             var ws = open("https://evil.example", frames);

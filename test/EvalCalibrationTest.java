@@ -7,15 +7,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
-import services.Tx;
 import services.evals.EvalCapture;
 import services.evals.EvalCase;
 import services.evals.EvalCheck;
 import services.evals.EvalSuite;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * Per-suite calibration of the eval agent (JCLAW-883): a suite declares the tools
@@ -24,7 +21,7 @@ import java.util.function.Supplier;
  * <p>Without it a suite's pass rate depends on whatever the last sweep or the last
  * click in the agent editor left behind, which looks identical to a quality signal.
  *
- * <p>Everything here seeds and reads through {@link #commitInFreshTx} because
+ * <p>Everything here seeds and reads through {@link TxFixture#commitInFreshTx} because
  * {@code EvalCapture.calibrate} writes on its own committed transaction. Seeding
  * the agent in the ambient test transaction instead fails with a foreign-key
  * violation — the calibrating thread cannot see an uncommitted row. That is the
@@ -50,27 +47,6 @@ class EvalCalibrationTest extends UnitTest {
         ToolRegistrySync.release();
     }
 
-    /** Runs {@code block} in its own committed transaction — the established seeding idiom. */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
-    }
-
     private static EvalSuite suiteNeeding(String... tools) {
         return new EvalSuite("calibration-fixture", "fixture", List.of(tools),
                 List.of(new EvalCase("a-case", "hello", "a case",
@@ -78,18 +54,18 @@ class EvalCalibrationTest extends UnitTest {
     }
 
     private static Long seedAgent(String name) {
-        return commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
+        return TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
     }
 
     private static void calibrate(EvalSuite suite, Long agentId) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             EvalCapture.calibrate(suite, (Agent) Agent.findById(agentId));
             return null;
         });
     }
 
     private static List<String> grantedTo(Long agentId) {
-        return commitInFreshTx(() -> AgentToolConfig.findByAgent((Agent) Agent.findById(agentId)).stream()
+        return TxFixture.commitInFreshTx(() -> AgentToolConfig.findByAgent((Agent) Agent.findById(agentId)).stream()
                 .filter(c -> c.enabled)
                 .map(c -> c.handle())
                 .sorted()
@@ -97,7 +73,7 @@ class EvalCalibrationTest extends UnitTest {
     }
 
     private static List<String> offeredTo(Long agentId) {
-        return commitInFreshTx(() -> ToolRegistry.getToolDefsForAgent((Agent) Agent.findById(agentId)).stream()
+        return TxFixture.commitInFreshTx(() -> ToolRegistry.getToolDefsForAgent((Agent) Agent.findById(agentId)).stream()
                 .map(d -> d.function().name())
                 .sorted()
                 .toList());
@@ -105,7 +81,7 @@ class EvalCalibrationTest extends UnitTest {
 
     /** A task of the kind a previous sweep's task_manager call would have left behind. */
     private static void seedTask(Long agentId, String name) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var task = new Task();
             task.agent = (Agent) Agent.findById(agentId);
             task.name = name;
@@ -117,11 +93,11 @@ class EvalCalibrationTest extends UnitTest {
     }
 
     private static long taskCountFor(Long agentId) {
-        return commitInFreshTx(() -> Task.count("agent = ?1", (Agent) Agent.findById(agentId)));
+        return TxFixture.commitInFreshTx(() -> Task.count("agent = ?1", (Agent) Agent.findById(agentId)));
     }
 
     private static void drop(Long agentId) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             if (agent != null) {
                 AgentToolConfig.delete("agent = ?1", agent);
@@ -202,7 +178,7 @@ class EvalCalibrationTest extends UnitTest {
             // The property that was actually missing. Present-in-this-transaction was
             // always true; visible-from-another was not, and that is what calibrate
             // and every sweep thread need.
-            var visibleElsewhere = commitInFreshTx(
+            var visibleElsewhere = TxFixture.commitInFreshTx(
                     () -> Agent.findByName(Agent.EVALTEST_AGENT_NAME) != null);
             assertTrue(visibleElsewhere,
                     "a provisioned agent must be committed, not merely saved");

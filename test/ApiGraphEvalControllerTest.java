@@ -131,7 +131,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
             });
             server.start();
             var address = server.url("/").toString().replaceAll("/$", "");
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 ConfigService.set(OllamaDecision.BASE_URL_KEY, address);
                 return null;
             });
@@ -148,7 +148,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
                 assertEquals("decisionModels is required; the Ollama server at " + address + " runs no decision models",
                         message(none));
 
-                commitInFreshTx(() -> {
+                TxFixture.commitInFreshTx(() -> {
                     ConfigService.set(OllamaDecision.BASE_URL_KEY, "http://127.0.0.1:1");
                     return null;
                 });
@@ -157,7 +157,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
                 assertEquals("decisionModels is required; the Ollama server at http://127.0.0.1:1 could not be read: "
                         + "not reachable (ConnectException)", message(down));
             } finally {
-                commitInFreshTx(() -> {
+                TxFixture.commitInFreshTx(() -> {
                     ConfigService.delete(OllamaDecision.BASE_URL_KEY);
                     return null;
                 });
@@ -369,26 +369,6 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
 
     private static final String COVERAGE = "/api/graph/eval/heldout/coverage";
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
-    }
-
     /** Runs {@code body} with {@code content} at {@code path} (absent when null); the path is under the tests' own root. */
     private static void withFile(Path path, @Nullable String content, ThrowingRunnable body) throws Exception {
         try {
@@ -434,13 +414,13 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
         try (var _ = LuceneTestSync.closedLease()) {
             String memoryId = null;
             try {
-                memoryId = commitInFreshTx(() -> {
+                memoryId = TxFixture.commitInFreshTx(() -> {
                     var agent = AgentService.create("grapheval-coverage-" + UUID.randomUUID().toString().substring(0, 8),
                             "test-provider", "test-model");
                     return MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id), text, "fact", 0.5);
                 });
                 long id = Long.parseLong(memoryId);
-                Supplier<String> row = () -> commitInFreshTx(() -> {
+                Supplier<String> row = () -> TxFixture.commitInFreshTx(() -> {
                     Memory m = Memory.findById(id);
                     return m.text + "|" + m.updatedAt;
                 });
@@ -504,7 +484,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
             } finally {
                 var stored = memoryId;
                 if (stored != null) {
-                    commitInFreshTx(() -> {
+                    TxFixture.commitInFreshTx(() -> {
                         MemoryStoreFactory.get().delete(stored);
                         return null;
                     });

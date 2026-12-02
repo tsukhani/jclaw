@@ -10,10 +10,8 @@ import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
-import services.Tx;
 
 import java.time.Instant;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -54,7 +52,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listCapsPageToLimitButReportsFullTotalInHeader() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("pg-cap-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("pg-cap-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -76,7 +74,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listOffsetSkipsLeadingRows() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("pg-off-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("pg-off-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -98,7 +96,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listWithNegativeLimitAndOffsetFallsBackToDefaults() {
         login();
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("pg-neg-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("pg-neg-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -124,7 +122,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByIdAscAndDesc() {
         login();
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("srt-id-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("srt-id-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -146,7 +144,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByChildAgentNameServerSide() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("srt-child-p", "openrouter", "gpt-4.1");
             var cA = AgentService.create("aaa-child", "openrouter", "gpt-4.1");
             var cZ = AgentService.create("zzz-child", "openrouter", "gpt-4.1");
@@ -170,7 +168,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByStartedAtServerSide() {
         login();
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var p = AgentService.create("srt-started-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("srt-started-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -287,25 +285,5 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
             // unauthenticated DELETE surfaces as 401.
         }
         return makeRequest(req);
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

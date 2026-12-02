@@ -19,7 +19,6 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
-import services.Tx;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 
@@ -31,8 +30,6 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /** What {@code POST /api/apps/<slug>/invoke} answers when the app's turn calls {@code subagent_yield} (JF-166). */
 class ApiAppInvokeYieldTest extends FunctionalTest {
@@ -60,7 +57,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -74,7 +71,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
         }
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
 
-        agentId = commitInFreshTx(() -> {
+        agentId = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
             agent.enabled = true;
             agent.save();
@@ -93,7 +90,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
     void tearDown() throws IOException {
         try {
             if (llmServer != null) llmServer.stop(0);
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                     ConfigService.delete("provider." + provider + suffix);
                 }
@@ -124,7 +121,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
                 {"conversationId": %d, "response": "%s", "files": []}""".formatted(conversationId, APP_REPLY)),
                 JsonParser.parseString(raw), "the model read the refusal and replied");
         assertFalse(raw.contains(AgentRunner.YIELDED_RESPONSE), raw);
-        SubagentRun run = commitInFreshTx(() -> SubagentRun.findById(runId));
+        SubagentRun run = TxFixture.commitInFreshTx(() -> SubagentRun.findById(runId));
         assertFalse(run.yielded, "the web chat's run is not waited on");
     }
 
@@ -148,7 +145,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
     }
 
     private long seedRunningRunFromWebChat() {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent agent = Agent.findById(agentId);
             var webChat = ConversationService.create(agent, "web", "admin");
             var child = AgentService.create(provider + "-child", provider, MODEL);
@@ -169,7 +166,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
     }
 
     private long latestAppConversationId() {
-        Conversation latest = commitInFreshTx(() ->
+        Conversation latest = TxFixture.commitInFreshTx(() ->
                 Conversation.find("channelType = ?1 and peerId = ?2 order by id desc", "app", slug).first());
         return latest.id;
     }
@@ -228,25 +225,5 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
         completion.add("choices", choices);
         completion.add("usage", usage);
         return completion.toString();
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

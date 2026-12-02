@@ -10,12 +10,10 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 import tools.JClawApiTool;
 
 import java.util.HashSet;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -96,7 +94,7 @@ class ApiTasksControllerAgentReadTest extends FunctionalTest {
     @Test
     void anAgentsListRowForATaskWithANullDescriptionHasANullUnmarkedPreview() {
         var id = createTask("null-description", "set aside");
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Task task = Task.findById(id);
             task.description = null;
             task.save();
@@ -219,24 +217,6 @@ class ApiTasksControllerAgentReadTest extends FunctionalTest {
         row.remove("descriptionTruncated");
         row.addProperty("description", description);
         return row;
-    }
-
-    private static void commitInFreshTx(Runnable block) {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                Tx.run(block);
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
     }
 
     private void login() {

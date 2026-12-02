@@ -8,12 +8,10 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
-import services.Tx;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for {@code ApiAttachmentsController.download}
@@ -57,26 +55,6 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     /**
      * Seed an attachment with backing on-disk bytes. Returns the attachment's
      * UUID; the file lives at {@code workspace-test/{agentName}/attachments/{convId}/{uuid}.{ext}}.
@@ -85,7 +63,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
                                    String mimeType, String kind, byte[] bytes,
                                    boolean writeFile) throws Exception {
         // Materialise agent + conversation + message + attachment in one fresh tx.
-        var convId = commitInFreshTx(() -> {
+        var convId = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -308,7 +286,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         // storagePath that doesn't start with "<agent.name>/" trips the
         // prefix check before the workspace resolver runs.
         var uuid = java.util.UUID.randomUUID().toString();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "prefix-agent";
             agent.modelProvider = "openrouter";
@@ -354,7 +332,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         // segments that escape the workspace. The prefix check passes; the
         // workspace resolver then raises SecurityException → 403.
         var uuid = java.util.UUID.randomUUID().toString();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "traversal-agent";
             agent.modelProvider = "openrouter";
@@ -439,7 +417,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
         // The row is retained and flagged deleted (read in a fresh tx so the
         // HTTP-committed change is visible).
-        var deleted = commitInFreshTx(() -> {
+        var deleted = TxFixture.commitInFreshTx(() -> {
             var att = MessageAttachment.findByUuid(uuid);
             return att != null && att.deleted;
         });

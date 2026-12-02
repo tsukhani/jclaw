@@ -28,7 +28,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -137,7 +136,7 @@ class McpProtocolFallbackTest extends UnitTest {
     @Test
     void aServerFromBeforeTheSettingReadsAutomaticAndIsProbed() throws Exception {
         var server = seed("legacy", "", McpServer.Protocol.AUTOMATIC);
-        commitInFreshTx(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocol = NULL WHERE s.id = :id")
+        TxFixture.commitInFreshTx(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocol = NULL WHERE s.id = :id")
                 .setParameter("id", server.id).executeUpdate());
         var row = reload(server.id);
         assertNull(row.protocol, "precondition: the column is empty, as on a row from before it existed");
@@ -418,7 +417,7 @@ class McpProtocolFallbackTest extends UnitTest {
 
     private static McpServer seedRow(String name, McpServer.Transport transport, String cfgJson,
                                      McpServer.Protocol protocol) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var srv = new McpServer();
             srv.name = name;
             srv.enabled = true;
@@ -431,42 +430,15 @@ class McpProtocolFallbackTest extends UnitTest {
     }
 
     private static McpServer reload(Long id) {
-        return commitInFreshTx(() -> McpServer.<McpServer>findById(id));
+        return TxFixture.commitInFreshTx(() -> McpServer.<McpServer>findById(id));
     }
 
     /** One column read past the entity cache, which the manager's partial updates do not go through. */
     private static Object column(Long id, String field) {
-        var value = commitInFreshTx(() -> JPA.em()
+        var value = TxFixture.commitInFreshTx(() -> JPA.em()
                 .createQuery("SELECT s." + field + " FROM McpServer s WHERE s.id = :id")
                 .setParameter("id", id).getSingleResult());
         return value instanceof Enum<?> e ? e.name() : value;
-    }
-
-    /** Seeds and reads go through their own committed transaction, outside the test's, so the
-     *  manager's connect threads see the rows and the test sees what they wrote. */
-    private static <T> T commitInFreshTx(Callable<T> block) {
-        var holder = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                holder.set(Tx.run(() -> {
-                    try {
-                        return block.call();
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                    }
-                }));
-            } catch (Throwable e) {
-                err.set(e);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     private Path temp(String prefix, String suffix) throws IOException {

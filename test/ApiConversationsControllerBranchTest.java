@@ -9,10 +9,8 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConversationService;
-import services.Tx;
 
 import java.time.Instant;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -48,7 +46,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listFilteredByNameMatchesPreviewSubstringCaseInsensitively() {
         login();
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("name-filter-agent");
             var deploy = newConv(agent, "web", "u-a", "Deployment logs for prod", 0);
             var grocery = newConv(agent, "web", "u-b", "grocery shopping list", 0);
@@ -68,7 +66,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listFilteredByAgentIdExcludesOtherAgents() {
         login();
-        var data = commitInFreshTx(() -> {
+        var data = TxFixture.commitInFreshTx(() -> {
             var keep = newAgent("agentfilter-keep");
             var other = newAgent("agentfilter-other");
             var keepConv = newConv(keep, "web", "u-keep", "keep me", 0);
@@ -90,7 +88,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listCapsPageToLimitButReportsFullTotalInHeader() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("pg-cap-agent");
             newConv(agent, "web", "u1", "one", 0);
             newConv(agent, "web", "u2", "two", 0);
@@ -109,7 +107,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listOffsetSkipsLeadingRows() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("pg-off-agent");
             newConv(agent, "web", "u1", "one", 0);
             newConv(agent, "web", "u2", "two", 0);
@@ -127,7 +125,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listWithNegativeLimitAndOffsetFallsBackToDefaults() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("pg-neg-agent");
             newConv(agent, "web", "u1", "one", 0);
             newConv(agent, "web", "u2", "two", 0);
@@ -146,7 +144,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listSurfacesCompactionCountForConversationsWithCompactions() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("compaction-count-agent");
             var conv = ConversationService.create(agent, "web", "u-compact");
             seedCompaction(conv);
@@ -164,7 +162,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listAndSingleGetCountOnlyUserRowsAsPrompts() {
         login();
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("prompt-count-agent");
             var busy = ConversationService.create(agent, "web", "u-busy");
             ConversationService.appendUserMessage(busy, "first");
@@ -194,7 +192,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     void listAndSingleGetCarryNoCountOfTheMessagesASummaryNeeds() {
         // A summary needs tokens rather than messages (JF-416), so no count of messages can say when one is possible.
         login();
-        long id = commitInFreshTx(() -> {
+        long id = TxFixture.commitInFreshTx(() -> {
             var conv = ConversationService.create(newAgent("since-summary-agent"), "web", "u-summarized");
             ConversationService.appendUserMessage(conv, "q0");
             ConversationService.appendAssistantMessage(conv, "a1", null);
@@ -224,7 +222,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     void compactionsListEverySummaryInTheOrderWrittenWithWhetherThePromptStillCarriesIt() {
         login();
         var base = Instant.parse("2026-11-14T10:00:00Z");
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("audit-agent");
             var conv = ConversationService.create(agent, "web", "u-audit");
             var beforeReset = segment(conv, base, base.minusSeconds(60), base.minusSeconds(30), 4, "SET ASIDE");
@@ -268,7 +266,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void compactionsOfAConversationWithNoneIsAnEmptyListAndOfAMissingOneNotFound() {
         login();
-        var id = commitInFreshTx(() -> ConversationService.create(newAgent("no-summary-agent"), "web", "u-none").id);
+        var id = TxFixture.commitInFreshTx(() -> ConversationService.create(newAgent("no-summary-agent"), "web", "u-none").id);
 
         var none = GET("/api/conversations/" + id + "/compactions");
         assertIsOk(none);
@@ -295,7 +293,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void messageRowCountSeesRowsTheStoredCounterMissed() {
         login();
-        var id = commitInFreshTx(() -> {
+        var id = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("row-count-agent");
             var conv = ConversationService.create(agent, "web", "u-rows");
             ConversationService.appendUserMessage(conv, "go");
@@ -316,7 +314,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listAndSingleGetCarryAStoredChecklistAsAnArray() {
         login();
-        var id = commitInFreshTx(() -> {
+        var id = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("checklist-row-agent");
             var withList = ConversationService.create(agent, "web", "u-list");
             withList.checklist = "[{\"content\":\"A\",\"status\":\"pending\",\"activeForm\":\"Doing A\"}]";
@@ -336,7 +334,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByAgentNameServerSide() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var zeta = newAgent("zeta-agent");
             var alpha = newAgent("alpha-agent");
             newConv(zeta, "web", "u-z", "z", 0);
@@ -356,7 +354,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByMessageCountServerSide() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("msgcount-sort-agent");
             newConv(agent, "web", "u-low", "low count", 2);
             newConv(agent, "web", "u-high", "high count", 9);
@@ -377,7 +375,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void getMessagesReturnsPageAndFullTotalCount() {
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("msgs-page-agent");
             var conv = ConversationService.create(agent, "web", "u");
             appendUser(conv, "first");
@@ -397,7 +395,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void getMessagesWithNegativeLimitFallsBackToDefault() {
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("msgs-neg-agent");
             var conv = ConversationService.create(agent, "web", "u");
             appendUser(conv, "only message");
@@ -413,7 +411,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void getMessagesSurfacesOptionalRowFields() {
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("msgs-shape-agent");
             var conv = ConversationService.create(agent, "web", "u");
             var m = new Message();
@@ -450,7 +448,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void getMessagesSurfacesAttachmentsWithGenerationMetadata() {
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("msgs-attach-agent");
             var conv = ConversationService.create(agent, "web", "u");
             var m = new Message();
@@ -491,7 +489,7 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
     @Test
     void listConversationChannelsReturnsDistinctSortedChannels() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("channels-agent");
             ConversationService.create(agent, "web", "u1");
             ConversationService.create(agent, "telegram", "u2");
@@ -560,25 +558,5 @@ class ApiConversationsControllerBranchTest extends FunctionalTest {
         sc.summary = "test summary";
         sc.compactedAt = Instant.now();
         sc.save();
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

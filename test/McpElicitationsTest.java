@@ -22,12 +22,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -71,33 +69,15 @@ class McpElicitationsTest extends UnitTest {
 
     // ==================== fixtures ====================
 
-    private static <T> T commitInFreshTx(Callable<T> block) {
-        var holder = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                holder.set(services.Tx.run(() -> {
-                    try { return block.call(); }
-                    catch (Exception e) { throw new RuntimeException(e); }
-                }));
-            } catch (Throwable e) {
-                err.set(e);
-            }
-        });
-        try { t.join(); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
-    }
-
     private static long conversation(String channel) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("elicit-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
             return ConversationService.create(agent, channel, channel.equals("web") ? "admin" : "peer-1").id;
         });
     }
 
     private static long childOf(long parentId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Conversation parent = Conversation.findById(parentId);
             var child = ConversationService.create(parent.agent, "web", "admin");
             child.parentConversation = parent;
@@ -329,7 +309,7 @@ class McpElicitationsTest extends UnitTest {
     @Test
     void aDrainedWebTurnIsOfferedAndATurnNoPersonWatchesIsNot() throws Exception {
         var web = conversation("web");
-        var owner = commitInFreshTx(() -> ((Conversation) Conversation.findById(web)).agent);
+        var owner = TxFixture.commitInFreshTx(() -> ((Conversation) Conversation.findById(web)).agent);
         long gen = ConversationQueue.tryAcquireOwnership(web, new ConversationQueue.QueuedMessage("A", "web", "admin", owner),
                 null);
         try {

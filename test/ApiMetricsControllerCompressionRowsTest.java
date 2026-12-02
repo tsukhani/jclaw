@@ -46,23 +46,10 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    /** Commit seed data in a fresh transaction on a separate virtual thread so the
-     *  HTTP request (separate connection) can see it — the FunctionalTest carrier
-     *  thread is already inside an uncommitted JPA transaction. */
-    private static void commitInFreshTx(Runnable block) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { services.Tx.run(block); } catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-    }
-
     private static void seedCompression(CompressionMetric.Kind kind, String agentId, String channel,
                                         String contentType, String algorithm, int tokensBefore,
                                         int tokensAfter, Boolean ccrHit, Instant createdAt) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var m = new CompressionMetric();
             m.kind = kind;
             m.agentId = agentId;
@@ -79,7 +66,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
 
     /** Saves the rows in one transaction, in order, so their ids rise in the order given. */
     private static List<Long> seedAll(CompressionMetric... rows) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (var m : rows) m.save();
         });
         return Arrays.stream(rows).map(m -> m.id).toList();
@@ -511,7 +498,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     void clearLatencyRowsDeletesPersistedSamples() {
         login();
         var now = Instant.now();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (long v : new long[]{120, 340}) {
                 var m = new LatencyMetric();
                 m.agentId = "41";

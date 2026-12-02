@@ -8,9 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
-import services.Tx;
 
-import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for {@code ApiSlackBindingsController} (JCLAW-441).
@@ -44,28 +42,8 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -77,7 +55,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedDisabledAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -90,7 +68,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed a binding directly via the model (no controller probe). */
     private Long seedBinding(Long agentId, String token) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new SlackBinding();
             b.agent = agent;
@@ -408,7 +386,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed a SOCKET binding (app token, no signing secret) directly via the model. */
     private Long seedSocketBinding(Long agentId, String token) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new SlackBinding();
             b.agent = agent;
@@ -425,7 +403,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed an HTTP binding with no public base URL (effectiveRequestUrl must be null). */
     private Long seedBindingNoBaseUrl(Long agentId, String token) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new SlackBinding();
             b.agent = agent;
@@ -441,7 +419,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed the main agent + an owner-scoped HTTP binding; returns the binding id. */
     private Long seedMainAgentOwnerBinding() {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "main";
             agent.modelProvider = "openrouter";
@@ -545,7 +523,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         var obj = JsonParser.parseString(getContent(response)).getAsJsonObject();
         assertFalse(obj.get("enabled").getAsBoolean(),
                 "the sibling enabled toggle must still apply: " + obj);
-        var storedToken = commitInFreshTx(() ->
+        var storedToken = TxFixture.commitInFreshTx(() ->
                 ((SlackBinding) SlackBinding.findById(bindingId)).botToken);
         assertEquals("xoxb-real-stored-token", storedToken,
                 "a blank botToken update must PRESERVE the stored token, never null it");

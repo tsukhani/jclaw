@@ -22,18 +22,8 @@ class ApiLogsControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    private static void commitInFreshTx(Runnable block) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { services.Tx.run(block); } catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-    }
-
     /** Insert an EventLog row directly via JPA (must run inside a committed Tx,
-     *  e.g. {@link #commitInFreshTx}). Deliberately bypasses EventLogger, whose
+     *  e.g. {@link TxFixture#commitInFreshTx(Runnable)}). Deliberately bypasses EventLogger, whose
      *  process-global `pending` queue a concurrently-running test's clear()/flush()
      *  can drain mid-test — emptying our seeded rows and flaking this suite on CI.
      *  @PrePersist fills timestamp + createdAt. */
@@ -64,7 +54,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void listAppliesCategoryFilter() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             seedEvent("test-cat-A", "first entry");
             seedEvent("test-cat-B", "second entry");
         });
@@ -78,7 +68,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void listAppliesSearchFilterCaseInsensitively() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             seedEvent("search-cat", "Unique-Sentence-Marker-Alpha");
             seedEvent("search-cat", "different message");
         });
@@ -116,7 +106,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void categoriesAreDistinctAndSorted() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             seedEvent("llm-cat-test", "one");
             seedEvent("TASK_CAT_TEST", "two");
             seedEvent("CIRCUIT_CAT_TEST", "three");
@@ -136,7 +126,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void aCategoryFromTheListFiltersToItsEvents() {
         login();
-        commitInFreshTx(() -> seedEvent("MCP_CAT_FILTER_TEST", "mcp filter entry"));
+        TxFixture.commitInFreshTx(() -> seedEvent("MCP_CAT_FILTER_TEST", "mcp filter entry"));
         assertTrue(getContent(GET("/api/logs/categories")).contains("\"MCP_CAT_FILTER_TEST\""));
         var body = getContent(GET("/api/logs?category=MCP_CAT_FILTER_TEST"));
         assertTrue(body.contains("mcp filter entry"), "filtering by a listed category returns its events: " + body);

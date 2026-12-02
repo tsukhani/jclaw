@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.NotificationBus;
-import services.Tx;
 import services.decision.JevApi;
 
 import java.time.Instant;
@@ -23,8 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-1449: {@code GET /api/router/usage/ollama-cloud}. Only the refusals go over HTTP: a valid
@@ -47,26 +44,6 @@ class ApiRouterControllerTest extends FunctionalTest {
         AuthFixture.clearAdminPassword();
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
-    }
-
     private JsonElement statusAlert() {
         var response = GET("/api/router/status");
         assertIsOk(response);
@@ -77,7 +54,7 @@ class ApiRouterControllerTest extends FunctionalTest {
     @Test
     void theStatusCarriesTheClassifiersAlertOnlyOnceItHasFailedThreeTurnsInARow() {
         var classifier = "arc-" + UUID.randomUUID().toString().substring(0, 8);
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, classifier);
             ConfigService.set(RouterPolicy.CLASSIFIER_MODEL, "m");
             return null;
@@ -99,7 +76,7 @@ class ApiRouterControllerTest extends FunctionalTest {
             ClassifierHealth.succeeded(classifier + "/m");
             assertEquals(JsonNull.INSTANCE, statusAlert());
         } finally {
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 ConfigService.delete(RouterPolicy.CLASSIFIER_MODEL);
                 ConfigService.delete(RouterPolicy.CLASSIFIER_PROVIDER);
                 return null;
@@ -126,7 +103,7 @@ class ApiRouterControllerTest extends FunctionalTest {
             }
         } finally {
             off.run();
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 ConfigService.delete(RouterPolicy.CLASSIFIER_MODEL);
                 ConfigService.delete(RouterPolicy.CLASSIFIER_PROVIDER);
                 return null;

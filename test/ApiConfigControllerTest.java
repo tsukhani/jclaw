@@ -20,16 +20,6 @@ class ApiConfigControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    private static void commitInFreshTx(Runnable block) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { services.Tx.run(block); } catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-    }
-
     @Test
     void listRequiresAuth() {
         assertEquals(401, GET("/api/config").status.intValue());
@@ -55,7 +45,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void listReturnsJsonEntries() {
         login();
-        commitInFreshTx(() -> ConfigService.set("ui.theme", "dark"));
+        TxFixture.commitInFreshTx(() -> ConfigService.set("ui.theme", "dark"));
         var resp = GET("/api/config");
         assertIsOk(resp);
         assertContentType("application/json", resp);
@@ -74,7 +64,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void getReturnsEntryForExistingKey() {
         login();
-        commitInFreshTx(() -> ConfigService.set("ui.density", "compact"));
+        TxFixture.commitInFreshTx(() -> ConfigService.set("ui.density", "compact"));
         var resp = GET("/api/config/ui.density");
         assertIsOk(resp);
         var body = getContent(resp);
@@ -88,7 +78,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void getReportsTheValueTheApplicationConfCeilingEnforces() {
         login();
-        commitInFreshTx(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
+        TxFixture.commitInFreshTx(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
         var resp = GET("/api/config/" + PINNED_KEY);
         assertIsOk(resp);
         var body = getContent(resp);
@@ -99,7 +89,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void listReportsTheValueTheApplicationConfCeilingEnforces() {
         login();
-        commitInFreshTx(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
+        TxFixture.commitInFreshTx(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
         var resp = GET("/api/config");
         assertIsOk(resp);
         var body = getContent(resp);

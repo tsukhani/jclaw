@@ -13,7 +13,6 @@ import services.AgentService;
 import services.ConversationService;
 import services.TaskExecutor;
 import services.TaskWriteService;
-import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 
@@ -47,26 +46,6 @@ class CascadeLuceneCleanupTest extends UnitTest {
         LuceneTestSync.release();
     }
 
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private static Agent newAgent(String prefix) {
         var a = new Agent();
         a.name = prefix + "-" + System.nanoTime();
@@ -83,7 +62,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         var runToken = "subrunagentonlytoken";
         var taskToken = "taskagentonlytoken";
         var trmToken = "trmagentonlytoken";
-        long parentId = commitInFreshTx(() -> {
+        long parentId = TxFixture.commitInFreshTx(() -> {
             var parent = newAgent("cl-parent");
             parent.save();
             var child = newAgent("cl-child");
@@ -126,7 +105,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, trmToken, 10).size(),
                 "task-run transcript must be indexed before delete");
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             AgentService.delete(Agent.findById(parentId));
             return null;
         });
@@ -144,7 +123,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
     @Test
     void agentDeleteEvictsConversationMessageDocs() throws Exception {
         var msgToken = "convmsgagentonlytoken";
-        long agentId = commitInFreshTx(() -> {
+        long agentId = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cl-convmsg");
             agent.save();
             var convo = ConversationService.create(agent, "web", "c-" + System.nanoTime());
@@ -155,7 +134,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, msgToken, 10).size(),
                 "conversation message must be indexed before delete");
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             AgentService.delete(Agent.findById(agentId));
             return null;
         });
@@ -169,7 +148,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
     @Test
     void conversationDeleteEvictsSubagentRunDocs() throws Exception {
         var runToken = "subrunconvonlytoken";
-        long parentConvoId = commitInFreshTx(() -> {
+        long parentConvoId = TxFixture.commitInFreshTx(() -> {
             var parent = newAgent("cl-cparent");
             parent.save();
             var child = newAgent("cl-cchild");
@@ -197,7 +176,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, runToken, 10).size(),
                 "subagent run must be indexed before delete");
 
-        commitInFreshTx(() -> ConversationService.deleteByIds(List.of(parentConvoId)));
+        TxFixture.commitInFreshTx(() -> ConversationService.deleteByIds(List.of(parentConvoId)));
 
         assertTrue(repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, runToken, 10).isEmpty(),
                 "deleting the parent conversation must evict the swept SUBAGENT_RUN docs");
@@ -207,7 +186,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
 
     @Test
     void conversationDeleteRemovesTheSubagentsItCreated() {
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var parent = newAgent("cl-aparent");
             parent.save();
             var child = newAgent("cl-achild");
@@ -239,21 +218,21 @@ class CascadeLuceneCleanupTest extends UnitTest {
         // thread would seed its persistence context, and the post-delete lookup would
         // then be answered from that first-level cache instead of the database — the
         // row is gone but the assertion still sees the cached copy.
-        assertNotNull(commitInFreshTx(() -> Agent.<Agent>findById(childAgentId)),
+        assertNotNull(TxFixture.commitInFreshTx(() -> Agent.<Agent>findById(childAgentId)),
                 "child agent must exist before the delete");
 
-        commitInFreshTx(() -> ConversationService.deleteByIds(List.of(parentConvoId)));
+        TxFixture.commitInFreshTx(() -> ConversationService.deleteByIds(List.of(parentConvoId)));
 
-        assertNull(commitInFreshTx(() -> Agent.<Agent>findById(childAgentId)),
+        assertNull(TxFixture.commitInFreshTx(() -> Agent.<Agent>findById(childAgentId)),
                 "deleting the conversation must delete the subagent it spawned, not just its run row");
-        assertNotNull(commitInFreshTx(() -> Agent.<Agent>findById(parentAgentId)),
+        assertNotNull(TxFixture.commitInFreshTx(() -> Agent.<Agent>findById(parentAgentId)),
                 "the parent agent owns the conversation but must survive its deletion");
     }
 
     // A run that named agentId ran on an agent the operator made; deleting the chat used to delete it.
     @Test
     void conversationDeleteKeepsAnAgentARunOnlyReused() {
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var parent = newAgent("cl-rparent");
             parent.save();
             var reused = newAgent("cl-rreused");
@@ -271,10 +250,10 @@ class CascadeLuceneCleanupTest extends UnitTest {
             return List.of(chat.id, reused.id, inline.id);
         });
 
-        commitInFreshTx(() -> ConversationService.deleteByIds(List.of(ids.get(0))));
+        TxFixture.commitInFreshTx(() -> ConversationService.deleteByIds(List.of(ids.get(0))));
 
-        assertNull(commitInFreshTx(() -> SubagentRun.<SubagentRun>findById(ids.get(2))), "the run goes with its chat");
-        assertNotNull(commitInFreshTx(() -> Agent.<Agent>findById(ids.get(1))),
+        assertNull(TxFixture.commitInFreshTx(() -> SubagentRun.<SubagentRun>findById(ids.get(2))), "the run goes with its chat");
+        assertNotNull(TxFixture.commitInFreshTx(() -> Agent.<Agent>findById(ids.get(1))),
                 "an agent the run reused is the operator's, not the run's to delete");
     }
 
@@ -284,7 +263,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
     void pruneRunHistoryEvictsTaskRunMessageDocs() throws Exception {
         var prunedToken = "prunedtrmonlytoken";
         var keptToken = "kepttrmonlytoken";
-        long taskId = commitInFreshTx(() -> {
+        long taskId = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cl-tagent");
             agent.save();
             var task = new Task();
@@ -319,7 +298,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         // above is already committed)". Called bare, it would join this test's ambient
         // transaction, and the eviction is now ordered after that transaction's commit
         // (JCLAW-1042) rather than fired mid-cascade.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TaskExecutor.pruneRunHistory(taskId);
             return null;
         });
@@ -338,7 +317,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
     @Test
     void deleteWithHistoryEvictsTaskRunMessageDocs() throws Exception {
         var token = "deletewithhistorytrmtoken";
-        long taskId = commitInFreshTx(() -> {
+        long taskId = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cl-dwhagent");
             agent.save();
             var task = seedTask(agent, "delete-with-history-task");
@@ -349,7 +328,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, token, 10).size(),
                 "the transcript must be indexed before the delete");
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TaskWriteService.deleteWithHistory(Task.findById(taskId));
             return null;
         });
@@ -376,7 +355,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
     @Test
     void aRolledBackEvictionLeavesTheTranscriptDocIntact() throws Exception {
         var token = "rollbackevicttrmtoken";
-        long messageId = commitInFreshTx(() -> {
+        long messageId = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cl-rollback");
             agent.save();
             var task = new Task();
@@ -395,7 +374,7 @@ class CascadeLuceneCleanupTest extends UnitTest {
 
         // A cascade that evicts the doc and then fails, which is the shape every caller of
         // removeAll has: collect ids, delete rows, evict — with more work still to come.
-        assertThrows(RuntimeException.class, () -> commitInFreshTx(() -> {
+        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
             LuceneIndexer.removeAll(LuceneIndexer.Scope.TASK_RUN_MESSAGE, List.of(messageId));
             throw new IllegalStateException("cascade failed after the eviction");
         }));

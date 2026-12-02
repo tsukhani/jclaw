@@ -108,35 +108,9 @@ class ApiSkillsControllerTest extends FunctionalTest {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    /**
-     * Run a JPA mutation on a fresh platform thread (JCLAW-688: not a VT — carrier-pool starvation under load) so the write commits before
-     * the FunctionalTest carrier thread proceeds. Mirrors
-     * {@code WebhookControllerTest.commitInFreshTx}. Required whenever the
-     * row needs to be visible to a subsequent HTTP request — the carrier
-     * thread is already inside an uncommitted JPA transaction, so an inline
-     * {@code Tx.run} would just join that uncommitted transaction.
-     */
-    private static void commitInFreshTx(Runnable block) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                services.Tx.run(block);
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-    }
-
     private static <T> T fetchInFreshTx(java.util.function.Supplier<T> block) {
         var holder = new java.util.concurrent.atomic.AtomicReference<T>();
-        commitInFreshTx(() -> holder.set(block.get()));
+        TxFixture.commitInFreshTx(() -> holder.set(block.get()));
         return holder.get();
     }
 
@@ -494,7 +468,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
         // Disable via the config table on a fresh tx so the row is committed
         // and visible to the subsequent HTTP request handler.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
             cfg.skillName = "alpha";
@@ -712,7 +686,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         // observe it; without commitInFreshTx the test-side row would sit
         // uncommitted and the controller's bulk delete (in its own tx) would
         // be a no-op against an empty table.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = Agent.<Agent>findById(agentId);
             var row = new AgentSkillAllowedTool();
             row.agent = agent;
@@ -957,7 +931,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         seedGlobalSkill("widget-skill", "widget", "A widget");
 
         // Pre-seed a disabled config row. Fresh tx so the HTTP handler sees it.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
             cfg.skillName = "widget-skill";
@@ -1327,7 +1301,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         seedAgentWorkspaceSkill("toggle-reuse-config", "alpha", "alpha");
 
         // Pre-seed a disabled config row (committed so the handler sees it).
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
             cfg.skillName = "alpha";

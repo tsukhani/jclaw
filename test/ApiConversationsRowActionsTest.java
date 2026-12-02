@@ -7,9 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConversationService;
-import services.Tx;
 
-import java.util.function.Supplier;
 
 /**
  * Functional coverage for the conversation row actions — rename, star, pin —
@@ -39,7 +37,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void renameWritesThePreviewEveryDisplaySurfaceReads() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("rename-agent"), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("rename-agent"), "u-1", "Hi"));
 
         var resp = PUT("/api/conversations/" + id + "/name", "application/json",
                 "{\"name\": \"Invoice thread\"}");
@@ -54,7 +52,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void renameTrimsSurroundingWhitespace() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("rename-trim-agent"), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("rename-trim-agent"), "u-1", "Hi"));
 
         assertIsOk(PUT("/api/conversations/" + id + "/name", "application/json",
                 "{\"name\": \"  Padded  \"}"));
@@ -68,7 +66,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @ValueSource(strings = {"{\"name\": \"   \"}", "{}"})
     void renameRejectsAnEmptyName(String body) {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("rename-empty-" + body.length()), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("rename-empty-" + body.length()), "u-1", "Hi"));
 
         assertEquals(400, PUT("/api/conversations/" + id + "/name", "application/json", body)
                 .status.intValue());
@@ -84,7 +82,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void renameRejectsANameOverTheColumnCap() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("rename-long-agent"), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("rename-long-agent"), "u-1", "Hi"));
 
         var resp = PUT("/api/conversations/" + id + "/name", "application/json",
                 "{\"name\": \"" + "x".repeat(101) + "\"}");
@@ -108,7 +106,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void starDrivesTheStarredFilterAndIsIdempotent() {
         login();
-        long[] ids = commitInFreshTx(() -> {
+        long[] ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("star-agent");
             return new long[]{newConv(agent, "u-a", "keep"), newConv(agent, "u-b", "plain")};
         });
@@ -129,7 +127,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void unstarClearsTheMarker() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("unstar-agent"), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("unstar-agent"), "u-1", "Hi"));
 
         assertIsOk(PUT("/api/conversations/" + id + "/star", "application/json", ""));
         assertIsOk(DELETE("/api/conversations/" + id + "/star"));
@@ -144,7 +142,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void pinMovesTheRowOutOfTheDefaultPageIntoThePinnedSet() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("pin-agent"), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("pin-agent"), "u-1", "Hi"));
 
         assertIsOk(PUT("/api/conversations/" + id + "/pin", "application/json", ""));
 
@@ -169,7 +167,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void listWithoutThePinnedParamStillReturnsPinnedRows() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("pin-default-agent"), "u-1", "Hi"));
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("pin-default-agent"), "u-1", "Hi"));
 
         assertIsOk(PUT("/api/conversations/" + id + "/pin", "application/json", ""));
 
@@ -179,7 +177,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void pinningPastTheCapIs409AndLeavesTheConversationUnpinned() {
         login();
-        long[] ids = commitInFreshTx(() -> {
+        long[] ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("pin-cap-agent");
             var out = new long[ConversationService.MAX_PINNED + 1];
             for (int i = 0; i < out.length; i++) {
@@ -215,8 +213,8 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void annotatingAConversationDoesNotCountAsActivity() {
         login();
-        long id = commitInFreshTx(() -> newConv(newAgent("annotate-agent"), "u-1", "Hi"));
-        String before = commitInFreshTx(() -> {
+        long id = TxFixture.commitInFreshTx(() -> newConv(newAgent("annotate-agent"), "u-1", "Hi"));
+        String before = TxFixture.commitInFreshTx(() -> {
             Conversation c = Conversation.findById(id);
             return c.updatedAt.toString();
         });
@@ -226,7 +224,7 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
         assertIsOk(PUT("/api/conversations/" + id + "/name", "application/json",
                 "{\"name\": \"Renamed\"}"));
 
-        String after = commitInFreshTx(() -> {
+        String after = TxFixture.commitInFreshTx(() -> {
             Conversation c = Conversation.findById(id);
             return c.updatedAt.toString();
         });
@@ -244,38 +242,38 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
     @Test
     void deleteByFilterSkipsPinnedConversations() {
         login();
-        long[] ids = commitInFreshTx(() -> {
+        long[] ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("pin-delete-agent");
             return new long[]{newConv(agent, "u-keep", "keep"), newConv(agent, "u-drop", "drop")};
         });
 
         assertIsOk(PUT("/api/conversations/" + ids[0] + "/pin", "application/json", ""));
 
-        int deleted = commitInFreshTx(() ->
+        int deleted = TxFixture.commitInFreshTx(() ->
                 ConversationService.deleteByFilter(null, null, null, null, null, null));
         assertEquals(1, deleted, "only the unpinned conversation is in scope");
 
-        assertTrue(commitInFreshTx(() -> Conversation.findById(ids[0]) != null),
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(ids[0]) != null),
                 "a pinned conversation survives an unfiltered bulk delete");
-        assertTrue(commitInFreshTx(() -> Conversation.findById(ids[1]) == null));
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(ids[1]) == null));
     }
 
     @Test
     void deleteByFilterScopedToStarredLeavesTheRestAlone() {
         login();
-        long[] ids = commitInFreshTx(() -> {
+        long[] ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("star-delete-agent");
             return new long[]{newConv(agent, "u-star", "starred"), newConv(agent, "u-plain", "plain")};
         });
 
         assertIsOk(PUT("/api/conversations/" + ids[0] + "/star", "application/json", ""));
 
-        int deleted = commitInFreshTx(() ->
+        int deleted = TxFixture.commitInFreshTx(() ->
                 ConversationService.deleteByFilter(null, null, null, null, Boolean.TRUE, null));
         assertEquals(1, deleted);
 
-        assertTrue(commitInFreshTx(() -> Conversation.findById(ids[0]) == null));
-        assertTrue(commitInFreshTx(() -> Conversation.findById(ids[1]) != null));
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(ids[0]) == null));
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(ids[1]) != null));
     }
 
     // ── helpers ───────────────────────────────────────────────────────
@@ -295,27 +293,5 @@ class ApiConversationsRowActionsTest extends FunctionalTest {
         c.preview = preview;
         c.save();
         return c.id;
-    }
-
-    /** See {@code ApiConversationsControllerTest.commitInFreshTx} — the request
-     *  thread's transaction isn't visible to the HTTP calls under test. */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

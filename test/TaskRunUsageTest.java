@@ -17,7 +17,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.TaskExecutionHandler;
-import services.Tx;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
@@ -26,7 +25,6 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /** A scheduled task's run saves its usage record, and the Cost panel's endpoint counts it (JF-150). */
 class TaskRunUsageTest extends FunctionalTest {
@@ -60,7 +58,7 @@ class TaskRunUsageTest extends FunctionalTest {
         });
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -74,7 +72,7 @@ class TaskRunUsageTest extends FunctionalTest {
     @AfterEach
     void tearDown() {
         llmServer.stop(0);
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -124,7 +122,7 @@ class TaskRunUsageTest extends FunctionalTest {
 
     /** Agent and an immediate task, committed so the fire's own transactions see them; returns their ids. */
     private long[] seedAgentAndTask(String agentName) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = provider;
@@ -163,7 +161,7 @@ class TaskRunUsageTest extends FunctionalTest {
     }
 
     private static String finalReplyUsage(long taskId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             TaskRunMessage reply = TaskRunMessage.find(
                     "taskRun.task.id = ?1 AND role = ?2 ORDER BY id DESC", taskId, MessageRole.ASSISTANT).first();
             assertNotNull(reply, "the run saved a final reply");
@@ -178,25 +176,5 @@ class TaskRunUsageTest extends FunctionalTest {
 
     private void login() {
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

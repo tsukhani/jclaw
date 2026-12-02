@@ -687,7 +687,7 @@ class MemoryToolTest extends UnitTest {
      */
     @Test
     void everyActionWorksOnADispatchThreadWithNoAmbientTransaction() {
-        var dispatchAgent = commitInFreshTx(() -> {
+        var dispatchAgent = TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = "memtool-dispatch-agent";
             a.modelProvider = "openrouter";
@@ -717,27 +717,17 @@ class MemoryToolTest extends UnitTest {
     }
 
     private static long committedCount(String agentId) {
-        return commitInFreshTx(() -> models.Memory.count("agent.id = ?1", Long.valueOf(agentId)));
+        return TxFixture.commitInFreshTx(() -> models.Memory.count("agent.id = ?1", Long.valueOf(agentId)));
     }
 
     /** Runs {@code block} on a fresh platform thread that has no JPA context bound —
-     *  the dispatch-thread shape. Mirrors {@link #commitInFreshTx} without the {@code Tx}. */
+     *  the dispatch-thread shape. Mirrors {@link TxFixture#commitInFreshTx} without the {@code Tx}. */
     private static <T> T offDispatchThread(java.util.function.Supplier<T> block) {
-        return onOwnThread(block, false);
-    }
-
-    /** Seeds data visible to other threads: a fresh platform thread inside its own
-     *  committed transaction (same shape as {@code ApiAttachmentsControllerTest}). */
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        return onOwnThread(block, true);
-    }
-
-    private static <T> T onOwnThread(java.util.function.Supplier<T> block, boolean inTx) {
         var ref = new java.util.concurrent.atomic.AtomicReference<T>();
         var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         var t = Thread.ofPlatform().start(() -> {
             try {
-                ref.set(inTx ? services.Tx.run(block::get) : block.get());
+                ref.set(block.get());
             } catch (Throwable ex) {
                 err.set(ex);
             }

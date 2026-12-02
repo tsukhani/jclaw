@@ -10,10 +10,8 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 
 import java.nio.charset.StandardCharsets;
-import java.util.function.Supplier;
 
 /**
  * Happy-path and edge coverage for
@@ -67,28 +65,8 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         TelegramBotIdentityTestHooks.clear(BOT_TOKEN);
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedBinding(boolean enabled) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "tg-webhook-agent";
             agent.modelProvider = "openrouter";
@@ -437,7 +415,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     }
 
     private Long seedBindingWithNullSecret() {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "tg-null-secret-agent";
             agent.modelProvider = "openrouter";

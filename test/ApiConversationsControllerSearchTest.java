@@ -10,14 +10,12 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConversationService;
-import services.Tx;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-328: acceptance coverage for the {@code q:} keyword path on
@@ -69,7 +67,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         // message 3 of B, and message 5 of C. The legacy LIKE-on-preview
         // path would only find A (since preview = first message). FTS
         // walks every message in the conversation, so all three surface.
-        var convIds = commitInFreshTx(() -> {
+        var convIds = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("conv-search-agent", "openrouter", "gpt-4.1");
             var convA = seedConversationWithMessages(agent, "web", "u-a",
                     new String[]{"keywordmorningtoken in turn 1", "filler", "filler"});
@@ -95,7 +93,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         // one on web and one on telegram. q + channel=web returns only
         // the web row — proves AND-semantics rather than the q result
         // overriding the channel predicate.
-        var convIds = commitInFreshTx(() -> {
+        var convIds = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("conv-search-agent-2", "openrouter", "gpt-4.1");
             var webId = seedConversationWithMessages(agent, "web", "u-web",
                     new String[]{"contains intersecttoken plain prose"});
@@ -119,7 +117,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         // The CONVERSATION_MESSAGE scope returns empty, so ftsConversationIds
         // yields an empty list and the controller short-circuits to a zero-row
         // response with X-Total-Count=0.
-        var convIds = commitInFreshTx(() -> {
+        var convIds = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("conv-nomatch-agent", "openrouter", "gpt-4.1");
             var id = seedConversationWithMessages(agent, "web", "u-nomatch",
                     new String[]{"nothing relevant here", "still nothing"});
@@ -140,7 +138,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
 
     @Test
     void deleteAllWithAKeywordDeletesOnlyTheMatchingConversations() {
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("conv-qdel-agent", "openrouter", "gpt-4.1");
             var match = seedConversationWithMessages(agent, "web", "u-match",
                     new String[]{"filler", "carries deletetargettoken here"});
@@ -154,9 +152,9 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"deleted\":1"), getContent(resp));
 
-        assertTrue(commitInFreshTx(() -> Conversation.findById(ids[0]) == null),
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(ids[0]) == null),
                 "the keyword-matching conversation is deleted");
-        assertTrue(commitInFreshTx(() -> Conversation.findById(ids[1]) != null),
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(ids[1]) != null),
                 "a conversation the keyword never matched must survive");
     }
 
@@ -167,7 +165,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
      */
     @Test
     void deleteAllWithAKeywordThatMatchesNothingDeletesNothing() {
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("conv-qdel-none-agent", "openrouter", "gpt-4.1");
             var a = seedConversationWithMessages(agent, "web", "u-a", new String[]{"alpha"});
             var b = seedConversationWithMessages(agent, "web", "u-b", new String[]{"beta"});
@@ -180,7 +178,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"deleted\":0"), getContent(resp));
 
         for (var id : ids) {
-            assertTrue(commitInFreshTx(() -> Conversation.findById(id) != null),
+            assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(id) != null),
                     "conv id=" + id + " must survive a keyword that matched nothing");
         }
     }
@@ -192,7 +190,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
      */
     @Test
     void deleteAllRefusesWhenTheSearchIndexIsUnreachable() throws IOException {
-        long id = commitInFreshTx(() -> {
+        long id = TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create("conv-qdel-down-agent", "openrouter", "gpt-4.1");
             return seedConversationWithMessages(agent, "web", "u-down",
                     new String[]{"holds outagetoken somewhere"});
@@ -211,7 +209,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
             services.search.MessageSearch.init();
         }
 
-        assertTrue(commitInFreshTx(() -> Conversation.findById(id) != null),
+        assertTrue(TxFixture.commitInFreshTx(() -> Conversation.findById(id) != null),
                 "nothing is deleted when the delete's scope cannot be resolved");
     }
 
@@ -289,31 +287,5 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         // preview from the first message it's given, but here we wrote
         // messages directly so preview stays null/empty by default.
         return conv.id;
-    }
-
-    /**
-     * Commit on a VT-tx so the @PostUpdate hook's commit is visible to
-     * the inline FunctionalTest HTTP handler. The shared FunctionalTest
-     * carrier sits inside an ambient tx that doesn't commit until the
-     * test returns; without this, the seeded rows are uncommitted when
-     * the GET hits the index. Mirrors the existing helper in
-     * {@link ApiSubagentRunsControllerTest}.
-     */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try { t.join(); } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(ie);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

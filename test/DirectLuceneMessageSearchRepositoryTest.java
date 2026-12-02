@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConversationService;
-import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchTestHooks;
@@ -60,26 +59,8 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         LuceneTestSync.release();
     }
 
-    private static Long commitInFreshTx(java.util.function.Supplier<Long> block) {
-        var ref = new java.util.concurrent.atomic.AtomicLong(0);
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try { t.join(); } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedMessage(String content) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = "agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -113,7 +94,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     private Long makeAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
@@ -124,7 +105,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     private Long seedMemory(Long agentId, String text) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var m = new models.Memory();
             m.agent = Agent.findById(agentId);   // JCLAW-537: real FK
             m.text = text;
@@ -262,7 +243,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var beforeDelete = repo.search("uniquetoken12345", 10);
         assertEquals(1, beforeDelete.size(), "row must be findable before delete");
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TaskRunMessage.<TaskRunMessage>findById(id).delete();
             return 0L;
         });
@@ -352,7 +333,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
      * CONVERSATION_MESSAGE Lucene scope. Returns the assigned id.
      */
     private static Long seedConversationMessage(String content) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = "conv-agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -377,7 +358,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
      * TASK Lucene scope.
      */
     private static Long seedTaskRow(String name, String description) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = "task-agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -405,7 +386,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
      * all required (FK NOT NULL on the run row's relationships).
      */
     private static Long seedSubagentRunRow(String label, String outcome) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var p = new Agent();
             p.name = "sub-p-" + System.nanoTime();
             p.modelProvider = "test-provider";
@@ -552,15 +533,15 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
         // Delete each row in its own VT-tx so the @PostRemove hook fires
         // a commit visible to the next maybeRefresh on the searcher.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Message.<Message>findById(msgId).delete();
             return 0L;
         });
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Task.<Task>findById(taskId).delete();
             return 0L;
         });
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             SubagentRun.<SubagentRun>findById(runId).delete();
             return 0L;
         });

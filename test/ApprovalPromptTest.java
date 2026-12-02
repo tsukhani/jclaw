@@ -131,7 +131,7 @@ class ApprovalPromptTest extends UnitTest {
         ToolRegistrySync.canonicalForTest();
         ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL), new tools.JClawApiTool()));
         // A prompt nobody answers must not outlive its test. A refusal is read within two seconds, before this ends.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "3");
             return null;
         });
@@ -145,7 +145,7 @@ class ApprovalPromptTest extends UnitTest {
         if (server != null) server.close();
         TelegramChannel.clearForTest(BOT_TOKEN);
         slackTokens.forEach(SlackApprovalService::clearForTest);
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.delete(DangerousActionGate.APPROVAL_TIMEOUT_KEY);
             return null;
         });
@@ -796,7 +796,7 @@ class ApprovalPromptTest extends UnitTest {
     private Agent telegramAgent() {
         if (telegramAgent == null) {
             var name = "prompt-agent-" + ++agents;
-            telegramAgent = commitInFreshTx(() -> {
+            telegramAgent = TxFixture.commitInFreshTx(() -> {
                 var agent = AgentService.create(name, "openrouter", "gpt-4.1");
                 var binding = new TelegramBinding();
                 binding.agent = agent;
@@ -814,7 +814,7 @@ class ApprovalPromptTest extends UnitTest {
     private Agent slackAgent(List<List<LayoutBlock>> posts, IntPredicate taken) {
         var name = "prompt-agent-" + ++agents;
         var token = slackToken(posts, taken);
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create(name, "openrouter", "gpt-4.1");
             var binding = new SlackBinding();
             binding.agent = agent;
@@ -844,27 +844,7 @@ class ApprovalPromptTest extends UnitTest {
     }
 
     private static Long conversation(Agent agent, String channel, String peer) {
-        return commitInFreshTx(() -> ConversationService.create((Agent) Agent.findById(agent.id), channel, peer).id);
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
+        return TxFixture.commitInFreshTx(() -> ConversationService.create((Agent) Agent.findById(agent.id), channel, peer).id);
     }
 
     private static ToolRegistry.Tool stubTool(String toolName) {

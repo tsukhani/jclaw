@@ -12,9 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
-import services.Tx;
 
-import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for {@code ApiTelegramBindingsController} (JCLAW-313).
@@ -56,28 +54,8 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -89,7 +67,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedDisabledAgent(String name) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -101,7 +79,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedBinding(Long agentId, String token, String tgUserId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new TelegramBinding();
             b.agent = agent;
@@ -319,7 +297,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
                 "create response should surface notifierCooldownMs: " + content);
 
         // Persisted verbatim.
-        var persisted = commitInFreshTx(() -> TelegramBinding.findByBotToken("378:tok"));
+        var persisted = TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken("378:tok"));
         assertNotNull(persisted);
         assertEquals("all", persisted.replyToMode);
         assertEquals("silent", persisted.errorReplyPolicy);
@@ -336,7 +314,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         var response = POST("/api/channels/telegram/bindings",
                 "application/json", body);
         assertIsOk(response);
-        var persisted = commitInFreshTx(() -> TelegramBinding.findByBotToken("378b:tok"));
+        var persisted = TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken("378b:tok"));
         assertNotNull(persisted);
         assertNull(persisted.replyToMode, "omitted replyToMode must stay null (config fallback)");
         assertNull(persisted.errorReplyPolicy);
@@ -353,7 +331,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
                 "application/json",
                 "{\"enabled\": false, \"replyToMode\": \"first\", \"errorReplyPolicy\": \"silent\", \"notifierCooldownMs\": 5000}");
         assertIsOk(set);
-        var afterSet = commitInFreshTx(() -> TelegramBinding.findById(bindingId));
+        var afterSet = TxFixture.commitInFreshTx(() -> TelegramBinding.findById(bindingId));
         assertEquals("first", ((TelegramBinding) afterSet).replyToMode);
         assertEquals("silent", ((TelegramBinding) afterSet).errorReplyPolicy);
         assertEquals(Long.valueOf(5000L), ((TelegramBinding) afterSet).notifierCooldownMs);
@@ -363,7 +341,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
                 "application/json",
                 "{\"replyToMode\": null, \"errorReplyPolicy\": null, \"notifierCooldownMs\": null}");
         assertIsOk(clear);
-        var afterClear = commitInFreshTx(() -> TelegramBinding.findById(bindingId));
+        var afterClear = TxFixture.commitInFreshTx(() -> TelegramBinding.findById(bindingId));
         assertNull(((TelegramBinding) afterClear).replyToMode, "null replyToMode must clear the override");
         assertNull(((TelegramBinding) afterClear).errorReplyPolicy);
         assertNull(((TelegramBinding) afterClear).notifierCooldownMs);
@@ -588,7 +566,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         var token = "360e:tok";
         // Seed disabled so the boot-time pass wouldn't have covered it; the
         // PUT that flips enabled=true is what must trigger registration.
-        var bindingId = commitInFreshTx(() -> {
+        var bindingId = TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new TelegramBinding();
             b.agent = agent;
@@ -626,7 +604,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
             server.start();
             TelegramChannel.installForTest(token, server.telegramUrl());
             try {
-                var binding = commitInFreshTx(() -> (TelegramBinding) TelegramBinding.findById(bindingId));
+                var binding = TxFixture.commitInFreshTx(() -> (TelegramBinding) TelegramBinding.findById(bindingId));
                 TelegramCommandsRegistrationJob.registerOne(binding);
                 assertEquals(1, server.countRequests("setMyCommands"),
                         "registerOne should send exactly one setMyCommands for an enabled binding");
@@ -640,7 +618,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
     void registerOneSkipsDisabledBinding() throws Exception {
         var agentId = seedAgent("tg-agent");
         var token = "360d:tok";
-        var bindingId = commitInFreshTx(() -> {
+        var bindingId = TxFixture.commitInFreshTx(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new TelegramBinding();
             b.agent = agent;
@@ -655,7 +633,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
             server.start();
             TelegramChannel.installForTest(token, server.telegramUrl());
             try {
-                var binding = commitInFreshTx(() -> (TelegramBinding) TelegramBinding.findById(bindingId));
+                var binding = TxFixture.commitInFreshTx(() -> (TelegramBinding) TelegramBinding.findById(bindingId));
                 TelegramCommandsRegistrationJob.registerOne(binding);
                 assertEquals(0, server.countRequests("setMyCommands"),
                         "registerOne must not register commands for a disabled binding");

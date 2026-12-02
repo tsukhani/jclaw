@@ -8,7 +8,6 @@ import services.AgentService;
 import services.ConfigService;
 import services.CredentialMask;
 import services.SkillSecrets;
-import services.Tx;
 import tools.FileSystemTools;
 import tools.ShellExecTool;
 import utils.ToolErrorTemplates;
@@ -17,8 +16,6 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 
 /** JF-361: credential values JClaw holds are masked in tool results before the model or the transcript sees them. */
@@ -34,17 +31,17 @@ class CredentialMaskTest extends UnitTest {
     @BeforeEach
     void seed() throws Exception {
         var name = "jf361-" + UUID.randomUUID().toString().substring(0, 8);
-        agent = commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        agent = TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         var skill = AgentService.workspacePath(name).resolve("skills/demo");
         Files.createDirectories(skill);
         Files.writeString(skill.resolve("SKILL.md"), "---\nname: demo\ndescription: test skill\n---\n# demo\n");
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var owner = Agent.<Agent>findById(agent.id);
             SkillSecrets.put(owner, "demo", "DEMO_API_KEY", SECRET, List.of("api.example.com"));
             return SkillSecrets.put(owner, "demo", "DEMO_PIN", "1234567", List.of("api.example.com"));
         });
         providerKey = "provider.jf361-" + UUID.randomUUID().toString().substring(0, 8) + ".apiKey";
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set(providerKey, PROVIDER_KEY);
             return null;
         });
@@ -54,36 +51,12 @@ class CredentialMaskTest extends UnitTest {
 
     @AfterEach
     void cleanUp() {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.delete(providerKey);
             AgentService.delete(Agent.findById(agent.id));
             return null;
         });
         CredentialMask.invalidate();
-    }
-
-    /**
-     * {@code block} committed on a thread of its own: the test body runs inside a transaction that commits only when
-     * it ends, so a write there would fire no after-commit hook and stay unseen by the mask's background read.
-     */
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     @Test
@@ -104,10 +77,10 @@ class CredentialMaskTest extends UnitTest {
     void aSecretAddedOrDeletedIsMaskedOrUnmaskedAtOnce() {
         var fresh = "fake-fresh-secret-77aa31c0";
         assertEquals(fresh, CredentialMask.mask(fresh));
-        commitInFreshTx(() -> SkillSecrets.put(Agent.findById(agent.id), "demo", "FRESH_TOKEN", fresh,
+        TxFixture.commitInFreshTx(() -> SkillSecrets.put(Agent.findById(agent.id), "demo", "FRESH_TOKEN", fresh,
                 List.of("api.example.com")));
         assertEquals("[masked: FRESH_TOKEN]", CredentialMask.mask(fresh));
-        commitInFreshTx(() -> SkillSecrets.delete(Agent.findById(agent.id), "demo", "FRESH_TOKEN"));
+        TxFixture.commitInFreshTx(() -> SkillSecrets.delete(Agent.findById(agent.id), "demo", "FRESH_TOKEN"));
         assertEquals(fresh, CredentialMask.mask(fresh));
     }
 
@@ -159,7 +132,7 @@ class CredentialMaskTest extends UnitTest {
     void oldValuesKeepMaskingWhileABackgroundReadFetchesNewOnes() {
         var unannounced = "fake-unannounced-token-5e0b9c21";
         CredentialMask.mask("warm");
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var row = new models.SkillSecret();
             row.agent = Agent.findById(agent.id);
             row.skillName = "demo";
@@ -247,7 +220,7 @@ class CredentialMaskTest extends UnitTest {
     void keyShapesAreMaskedUnlessTurnedOff() {
         var shaped = "key sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 end";
         assertEquals("key [redacted] end", CredentialMask.mask(shaped));
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set(CredentialMask.SHAPES_KEY, "false");
             return null;
         });
@@ -255,7 +228,7 @@ class CredentialMaskTest extends UnitTest {
             assertEquals(shaped, CredentialMask.mask(shaped));
             assertEquals("[masked: DEMO_API_KEY]", CredentialMask.mask(SECRET), "exact values are masked regardless");
         } finally {
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 ConfigService.delete(CredentialMask.SHAPES_KEY);
                 return null;
             });

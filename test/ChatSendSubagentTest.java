@@ -16,7 +16,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
-import services.Tx;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 
@@ -30,8 +29,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** A turn sent through {@code POST /api/chat/send} that starts a subagent, in the foreground or the background, sees it run (JF-163). */
@@ -65,7 +62,7 @@ class ChatSendSubagentTest extends FunctionalTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -85,7 +82,7 @@ class ChatSendSubagentTest extends FunctionalTest {
         releaseChild.countDown();
         llmServer.stop(0);
         llmThreads.shutdownNow();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -111,7 +108,7 @@ class ChatSendSubagentTest extends FunctionalTest {
                 "a turn that does not yield answers its reply and nothing more");
         assertFalse(raw.contains(AgentRunner.YIELDED_RESPONSE), raw);
         assertTrue(childAsked.await(0, TimeUnit.SECONDS), "the child never reached the model");
-        SubagentRun run = commitInFreshTx(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
+        SubagentRun run = TxFixture.commitInFreshTx(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
         assertEquals(SubagentRun.Status.COMPLETED, run.status);
         assertEquals(CHILD_REPLY, run.outcome);
     }
@@ -126,7 +123,7 @@ class ChatSendSubagentTest extends FunctionalTest {
         assertTrue(childAsked.await(0, TimeUnit.SECONDS), "the child never reached the model before the parent yielded");
         var body = JsonParser.parseString(raw).getAsJsonObject();
         long conversationId = body.get("conversationId").getAsLong();
-        SubagentRun awaited = commitInFreshTx(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
+        SubagentRun awaited = TxFixture.commitInFreshTx(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
         assertEquals(JsonParser.parseString("""
                 {"conversationId": %d, "response": null, "agentId": %d, "agentName": "%s",
                  "status": "waiting", "waitingOnRunIds": [%d]}"""
@@ -138,12 +135,12 @@ class ChatSendSubagentTest extends FunctionalTest {
         var last = awaitLastMessage(conversationId, PARENT_FINAL, 30_000);
         assertEquals(MessageRole.ASSISTANT.value, last.role);
 
-        SubagentRun run = commitInFreshTx(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
+        SubagentRun run = TxFixture.commitInFreshTx(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
         assertEquals(SubagentRun.Status.COMPLETED, run.status);
         assertEquals(CHILD_REPLY, run.outcome);
         assertTrue(run.yielded, "the parent yielded on the run before the child answered");
 
-        List<Message> announces = commitInFreshTx(() -> Message.find("conversation.id = ?1 AND messageKind = ?2",
+        List<Message> announces = TxFixture.commitInFreshTx(() -> Message.find("conversation.id = ?1 AND messageKind = ?2",
                 conversationId, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch());
         assertEquals(1, announces.size());
         var announce = announces.getFirst();
@@ -156,7 +153,7 @@ class ChatSendSubagentTest extends FunctionalTest {
     }
 
     private Long seedAgent() {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = AgentService.create(agentName(), provider, MODEL);
             agent.enabled = true;
             agent.save();
@@ -270,7 +267,7 @@ class ChatSendSubagentTest extends FunctionalTest {
         var deadline = System.currentTimeMillis() + timeoutMillis;
         Message last = null;
         while (System.currentTimeMillis() < deadline) {
-            last = commitInFreshTx(() -> Message.find("conversation.id = ?1 ORDER BY id DESC", conversationId).first());
+            last = TxFixture.commitInFreshTx(() -> Message.find("conversation.id = ?1 ORDER BY id DESC", conversationId).first());
             if (last != null && content.equals(last.content)) return last;
             Thread.sleep(100);
         }
@@ -281,25 +278,5 @@ class ChatSendSubagentTest extends FunctionalTest {
 
     private void login() {
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

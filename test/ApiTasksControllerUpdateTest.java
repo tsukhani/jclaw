@@ -11,12 +11,9 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
 import services.TaskSteps;
-import services.Tx;
 
 import java.io.ByteArrayInputStream;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -336,7 +333,7 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
 
     /** Stands in for a task written before JCLAW-1407, when the API still stored these. */
     private static void seedUnbuiltValues(Long taskId) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Task t = Task.findById(taskId);
             t.repeatLimit = 7;
             t.preCheck = "exit 1";
@@ -344,26 +341,6 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
             t.save();
             return null;
         });
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 
     @Test
@@ -460,7 +437,7 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
 
     /** Every column a patch can write, as committed. */
     private static String storedRow(Long taskId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Task t = Task.findById(taskId);
             return String.join(" | ", t.name, t.description, String.valueOf(t.type), t.scheduleDisplay,
                     String.valueOf(t.cronExpression), String.valueOf(t.intervalSeconds), String.valueOf(t.scheduledAt),

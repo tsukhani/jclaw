@@ -395,19 +395,9 @@ class ApiMetricsControllerTest extends FunctionalTest {
     // Unique "verify*" channel/segment markers isolate these rows from any latency
     // samples a concurrent agent-turn test might persist into the shared table.
 
-    private static void commitInFreshTx(Runnable block) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { services.Tx.run(block); } catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-    }
-
     private static void seedLatency(String agentId, String channel, String segment,
                                     Instant createdAt, long... valuesMs) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (long v : valuesMs) {
                 var m = new LatencyMetric();
                 m.agentId = agentId;

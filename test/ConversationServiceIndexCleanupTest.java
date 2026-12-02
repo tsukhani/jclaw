@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConversationService;
-import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 
@@ -41,34 +40,11 @@ class ConversationServiceIndexCleanupTest extends UnitTest {
         LuceneTestSync.release();
     }
 
-    /** Run {@code block} in a committed transaction on a fresh VT so the JPA
-     *  lifecycle hooks fire and their Lucene writes are visible to the next
-     *  {@code maybeRefresh} — see DirectLuceneMessageSearchRepositoryTest. */
-    private static long commitInFreshTx(java.util.function.Supplier<Long> block) {
-        var ref = new java.util.concurrent.atomic.AtomicLong(0);
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     @Test
     void deleteByIdsEvictsConversationMessageDocs() throws Exception {
         var token = "convmsgcleanuptoken";
         var ids = new long[2];
-        long convoId = commitInFreshTx(() -> {
+        long convoId = TxFixture.commitInFreshTx(() -> {
             var a = new Agent();
             a.name = "idx-cleanup-agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -100,7 +76,7 @@ class ConversationServiceIndexCleanupTest extends UnitTest {
         assertEquals(2, before.size(), "both messages must be indexed before delete");
 
         // Delete the conversation via the service in a committed tx.
-        commitInFreshTx(() -> (long) ConversationService.deleteByIds(List.of(convoId)));
+        TxFixture.commitInFreshTx(() -> (long) ConversationService.deleteByIds(List.of(convoId)));
 
         var after = repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, token, 10);
         assertTrue(after.isEmpty(),

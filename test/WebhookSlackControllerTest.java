@@ -11,7 +11,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -22,7 +21,6 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 
 /**
  * Happy-path and edge coverage for {@link controllers.WebhookSlackController}
@@ -52,33 +50,13 @@ class WebhookSlackControllerTest extends FunctionalTest {
         WebhookIngressGate.resetForTest();
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     /** Seed an enabled binding (with a cached bot user id) and return its id. */
     private Long seedBinding() {
         return seedBinding(true, BOT_USER_ID);
     }
 
     private Long seedBinding(boolean enabled, String botUserId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "slack-agent-" + System.nanoTime();
             agent.modelProvider = "openrouter";
@@ -99,7 +77,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
 
     /** Seed a binding to the privileged "main" agent with the given owner (JCLAW-354). */
     private Long seedMainBinding(String ownerUserId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "main"; // Agent.isMain() → owner-locked binding
             agent.modelProvider = "openrouter";

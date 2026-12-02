@@ -17,14 +17,12 @@ import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
-import services.Tx;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Supplier;
 
 /**
  * Functional HTTP tests for ApiConversationsController CRUD and query endpoints.
@@ -268,7 +266,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // Pre-fix the page rendered every Conversation row including
         // children, with a "SUBAGENT" pill, which was redundant with
         // /subagents and made the bulk-delete dangerous.
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "subagent-filter-test";
             agent.modelProvider = "openrouter";
@@ -305,7 +303,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void sortsByChannelTypeServerSide() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "sort-conv-agent";
             agent.modelProvider = "openrouter";
@@ -328,7 +326,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void unknownSortColumnFallsBackToDefaultOrderNot400() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "sort-fallback-agent";
             agent.modelProvider = "openrouter";
@@ -352,7 +350,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // directly because Play 1.x's FunctionalTest.DELETE doesn't
         // expose a body-bearing overload, and the controller is a thin
         // pass-through to this service method.
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "subagent-deletefilter-test";
             agent.modelProvider = "openrouter";
@@ -380,16 +378,16 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // Filter picks up only the parent (peer matches both, but the
         // listing/filter exclusion drops the child). Returned count is
         // the number of top-level rows the filter resolved to — 1.
-        Integer deletedCount = commitInFreshTx(() ->
+        Integer deletedCount = TxFixture.commitInFreshTx(() ->
                 ConversationService.deleteByFilter(null, null, null, "delete-filter-test", null, null));
         assertEquals(Integer.valueOf(1), deletedCount,
                 "expected deletedCount=1 (parent only — child not directly matched by filter)");
 
         // The parent IS deleted, and the cascade walks down to the child
         // so no FK-violating orphan remains. Both rows are gone end-state.
-        Boolean parentDeleted = commitInFreshTx(() -> Conversation.findById(ids[0]) == null);
+        Boolean parentDeleted = TxFixture.commitInFreshTx(() -> Conversation.findById(ids[0]) == null);
         assertTrue(parentDeleted, "parent conversation should have been deleted by the filter");
-        Boolean childCascaded = commitInFreshTx(() -> Conversation.findById(ids[1]) == null);
+        Boolean childCascaded = TxFixture.commitInFreshTx(() -> Conversation.findById(ids[1]) == null);
         assertTrue(childCascaded,
                 "subagent child must be cascaded when its parent is deleted (FK integrity)");
     }
@@ -409,7 +407,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void getMessagesNormalizesPersistedToolCallsToArrayWithIcons() {
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "tool-call-test";
             agent.modelProvider = "openrouter";
@@ -470,7 +468,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void getMessagesBulkFetchesAttachmentsPerMessage() {
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "attach-bulk-test";
             agent.modelProvider = "openrouter";
@@ -519,7 +517,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void getConversationReturnsRequestedIdEvenWhenAnotherIsNewer() {
         login();
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "convo-detail-test";
             agent.modelProvider = "openrouter";
@@ -554,30 +552,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
         assertEquals(404, response.status.intValue());
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        // FunctionalTest's carrier thread runs inside an ambient JPA tx that
-        // doesn't commit until the test returns, so inline Tx.run writes are
-        // invisible to the in-process HTTP request handler. Spawn a virtual
-        // thread to open a fresh tx that commits before the GET fires.
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     /**
      * JCLAW-198: DELETE /api/conversations with a {@code filter} body deletes
      * every row matching the filter. Filter shape mirrors the listing endpoint
@@ -587,7 +561,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void deleteByFilterScopedToAgentDeletesOnlyMatchingRows() {
         login();
-        long[] ids = commitInFreshTx(() -> {
+        long[] ids = TxFixture.commitInFreshTx(() -> {
             var keep = new Agent();
             keep.name = "keep-agent";
             keep.modelProvider = "openrouter";
@@ -617,7 +591,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
                 "filter delete must report two purge-agent rows removed, got: " + getContent(resp));
 
         // Keep-agent's conversation must still be in the table; purge-agent's must be gone.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             assertEquals(0L, Conversation.count("agent.id = ?1", purgeAgentId),
                     "purge-agent rows must be deleted");
             assertEquals(1L, Conversation.count("agent.id = ?1", keepAgentId),
@@ -633,7 +607,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void deleteByEmptyFilterDeletesAllConversations() {
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "wipe-test";
             agent.modelProvider = "openrouter";
@@ -650,7 +624,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"deleted\":3"),
                 "empty-filter delete must report all three rows removed, got: " + getContent(resp));
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             assertEquals(0L, Conversation.count(), "table must be empty after wipe");
             return null;
         });
@@ -958,7 +932,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
     /** {@code modelProvider} names no configured provider for a turn the test must not send to a model. */
     private static Conversation seedConversation(String agentName, String channelType, String modelProvider) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = modelProvider;
@@ -1014,7 +988,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
     /** The conversation's USER rows' text, oldest first. */
     private static List<String> userRows(Long convId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id", convId,
                     MessageRole.USER.value).fetch();
             return rows.stream().map(m -> m.content).toList();
@@ -1028,7 +1002,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     }
 
     private static long stopMarkers(Long convId) {
-        return commitInFreshTx(() -> Message.count("conversation.id = ?1 AND messageKind = ?2",
+        return TxFixture.commitInFreshTx(() -> Message.count("conversation.id = ?1 AND messageKind = ?2",
                 convId, services.ConversationService.MESSAGE_KIND_STOP_MARKER));
     }
 
@@ -1036,7 +1010,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void stopTurnLeavesOneStopMarkerUnderTheRunningRequest() {
         login();
         var convo = seedConversation("jclaw1388-stop-marker", "web");
-        commitInFreshTx(() -> services.ConversationService.appendUserMessage(
+        TxFixture.commitInFreshTx(() -> services.ConversationService.appendUserMessage(
                 Conversation.findById(convo.id), "run the long command"));
         var msg = new services.ConversationQueue.QueuedMessage("running", "web", "gh12", convo.agent);
         services.ConversationQueue.tryAcquireOwnership(convo.id, msg, new java.util.concurrent.atomic.AtomicBoolean(false));
@@ -1054,7 +1028,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void stopTurnThatStopsNothingLeavesNoMarker() {
         login();
         var convo = seedConversation("jclaw1388-stop-idle", "web");
-        commitInFreshTx(() -> services.ConversationService.appendUserMessage(
+        TxFixture.commitInFreshTx(() -> services.ConversationService.appendUserMessage(
                 Conversation.findById(convo.id), "an unanswered request"));
         var response = POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}");
         assertIsOk(response);
@@ -1130,7 +1104,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             ConversationQueue.tryAcquire(convo.id, queued(convo, "C"));
             assertEquals("B", ConversationQueue.drain(convo.id, generation).getFirst().text(),
                     "test precondition: B takes the conversation from A");
-            commitInFreshTx(() -> ConversationService.appendUserMessage(Conversation.findById(convo.id), "B"));
+            TxFixture.commitInFreshTx(() -> ConversationService.appendUserMessage(Conversation.findById(convo.id), "B"));
             var running = ConversationQueue.ownerCancel(convo.id, generation);
 
             var response = POST("/api/conversations/" + convo.id + "/stop", "application/json",
@@ -1183,7 +1157,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         try {
             ConversationQueue.tryAcquire(convo.id, queued(convo, "B"));
             ConversationQueue.tryAcquire(convo.id, queued(convo, "C"));
-            commitInFreshTx(() -> ConversationService.appendUserMessage(Conversation.findById(convo.id), "A"));
+            TxFixture.commitInFreshTx(() -> ConversationService.appendUserMessage(Conversation.findById(convo.id), "A"));
 
             var response = POST("/api/conversations/" + convo.id + "/stop", "application/json",
                     "{\"turn\":" + ConversationQueue.ownerTurn(convo.id, generation) + "}");
@@ -1241,7 +1215,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void deleteMessageReturns400WhenMessageBelongsToDifferentConversation() {
         login();
-        Long[] ids = commitInFreshTx(() -> {
+        Long[] ids = TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "delete-msg-mismatch";
             agent.modelProvider = "openrouter";
@@ -1264,7 +1238,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     @Test
     void deleteMessageSucceedsForMatchingConversation() {
         login();
-        Long[] ids = commitInFreshTx(() -> {
+        Long[] ids = TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "delete-msg-ok";
             agent.modelProvider = "openrouter";
@@ -1282,7 +1256,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var resp = DELETE("/api/conversations/" + ids[0] + "/messages/" + ids[1]);
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"status\":\"deleted\""));
-        Boolean gone = commitInFreshTx(() -> Message.findById(ids[1]) == null);
+        Boolean gone = TxFixture.commitInFreshTx(() -> Message.findById(ids[1]) == null);
         assertTrue(gone, "message must be deleted from DB");
     }
 
@@ -1351,7 +1325,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var content = getContent(resp);
         assertTrue(content.contains("openrouter"));
         assertTrue(content.contains("gpt-4.1"));
-        Boolean persisted = commitInFreshTx(() -> {
+        Boolean persisted = TxFixture.commitInFreshTx(() -> {
             Conversation c = Conversation.findById(convoId);
             return "openrouter".equals(c.modelProviderOverride)
                     && "gpt-4.1".equals(c.modelIdOverride);
@@ -1400,18 +1374,18 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
         assertIsOk(PUT("/api/conversations/" + convoId + "/thinking-override", "application/json",
                 "{\"thinkingMode\":\"high\"}"));
-        assertEquals("high", commitInFreshTx(() -> ((Conversation) Conversation.findById(convoId)).thinkingModeOverride));
+        assertEquals("high", TxFixture.commitInFreshTx(() -> ((Conversation) Conversation.findById(convoId)).thinkingModeOverride));
 
         assertIsOk(PUT("/api/conversations/" + convoId + "/thinking-override", "application/json",
                 "{\"thinkingMode\":\"off\"}"));
-        assertEquals("off", commitInFreshTx(() -> ((Conversation) Conversation.findById(convoId)).thinkingModeOverride));
+        assertEquals("off", TxFixture.commitInFreshTx(() -> ((Conversation) Conversation.findById(convoId)).thinkingModeOverride));
 
         assertIsOk(DELETE("/api/conversations/" + convoId + "/thinking-override"));
-        assertNull(commitInFreshTx(() -> ((Conversation) Conversation.findById(convoId)).thinkingModeOverride));
+        assertNull(TxFixture.commitInFreshTx(() -> ((Conversation) Conversation.findById(convoId)).thinkingModeOverride));
     }
 
     private void seedOpenRouterProvider(String modelsJson) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             // Port 1 refuses, so a turn that reaches this provider fails at once instead of calling openrouter.ai.
             services.ConfigService.set("provider.openrouter.baseUrl", "http://127.0.0.1:1/v1");
             services.ConfigService.set("provider.openrouter.apiKey", "sk-test");
@@ -1434,7 +1408,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
     /** A conversation's id followed by the ids of its {@code count} messages, oldest first; every third has usage. */
     private static List<Long> seedMessages(String agentName, int count) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -1502,7 +1476,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // covers the alternate isJsonArray branch (some legacy rows persist
         // as ["..."]) plus the "function is not an object" continue arm.
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "tool-call-array-shape";
             agent.modelProvider = "openrouter";
@@ -1534,7 +1508,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // The Exception catch returns null — the row should still serialize
         // without breaking the endpoint.
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "tool-call-malformed";
             agent.modelProvider = "openrouter";
@@ -1561,7 +1535,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // enrichToolCallsWithIcons's "neither array nor object" branch:
         // persisted value is a JSON primitive (number/bool/string).
         login();
-        var cid = commitInFreshTx(() -> {
+        var cid = TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "tool-call-primitive";
             agent.modelProvider = "openrouter";
@@ -1598,7 +1572,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // treats those fields as not-specified. With ALL filter fields blank,
         // it's effectively an empty-filter delete (wipe everything).
         login();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "blank-fields-agent";
             agent.modelProvider = "openrouter";
@@ -1622,7 +1596,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // service-level "any agent". Combined with a channel filter to scope
         // the wipe.
         login();
-        Long convoId = commitInFreshTx(() -> {
+        Long convoId = TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = "long-field-null";
             agent.modelProvider = "openrouter";
@@ -1636,7 +1610,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var resp = deleteWithJsonBody("/api/conversations",
                 "{\"filter\":{\"channel\":\"slack\"}}");
         assertIsOk(resp);
-        Boolean slackGone = commitInFreshTx(() -> Conversation.findById(convoId) == null);
+        Boolean slackGone = TxFixture.commitInFreshTx(() -> Conversation.findById(convoId) == null);
         assertTrue(slackGone, "slack conversation should have been deleted");
     }
 
@@ -1650,7 +1624,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         var resp = DELETE("/api/conversations/" + convoId + "/model-override");
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"status\":\"cleared\""));
-        Boolean cleared = commitInFreshTx(() -> {
+        Boolean cleared = TxFixture.commitInFreshTx(() -> {
             Conversation c = Conversation.findById(convoId);
             return c.modelProviderOverride == null && c.modelIdOverride == null;
         });
@@ -1658,7 +1632,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     }
 
     private Long createConversationForOverride(String agentName) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             Agent agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";

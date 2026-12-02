@@ -9,14 +9,11 @@ import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
-import services.Tx;
 import services.UnreadableCredentials;
 import services.UnreadableCredentials.Item;
 import utils.CredentialCipher;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-1455: what Settings lists for re-entry when a stored credential does not decrypt under this installation's
@@ -32,7 +29,7 @@ class UnreadableCredentialsTest extends UnitTest {
 
     @AfterEach
     void deleteOwnRows() {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.delete(UNREADABLE_KEY);
             ConfigService.delete(READABLE_KEY);
             McpServer.delete("name = ?1", SERVER);
@@ -45,7 +42,7 @@ class UnreadableCredentialsTest extends UnitTest {
 
     @Test
     void eachCredentialThatDoesNotDecryptIsNamedWithThePageThatTakesItAgain() {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Config.upsert(UNREADABLE_KEY, ELSEWHERE.encrypt("config." + UNREADABLE_KEY, "fake-key-from-elsewhere"));
             ConfigService.set(READABLE_KEY, "fake-key-from-here");
 
@@ -72,7 +69,7 @@ class UnreadableCredentialsTest extends UnitTest {
         });
         ConfigService.clearCache();
 
-        List<Item> own = commitInFreshTx(() -> UnreadableCredentials.list().stream()
+        List<Item> own = TxFixture.commitInFreshTx(() -> UnreadableCredentials.list().stream()
                 .filter(i -> i.owner().startsWith("jclaw1455")).toList());
 
         assertEquals(List.of(
@@ -80,25 +77,5 @@ class UnreadableCredentialsTest extends UnitTest {
                 new Item("slack", AGENT, "signing secret", "/channels/slack"),
                 new Item("mcp", SERVER, "headers.Authorization", "/mcp-servers")), own,
                 "every value that does not decrypt, and none that does");
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new AssertionError(err.get());
-        return ref.get();
     }
 }

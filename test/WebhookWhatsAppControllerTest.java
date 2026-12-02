@@ -8,14 +8,12 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
-import java.util.function.Supplier;
 
 /**
  * Coverage for the per-binding-routed Cloud-API webhook
@@ -49,26 +47,6 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         WebhookIngressGate.resetForTest();
     }
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     /** Seed an enabled Cloud-API binding with full inbound credentials and no access token, so a reply stops before calling graph.facebook.com. */
     private Long seedBinding(String appSecret) {
         return seedBinding(PHONE_NUMBER_ID, appSecret, VERIFY_TOKEN, true, WhatsAppTransport.CLOUD_API);
@@ -81,7 +59,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
     private Long seedBinding(String phoneNumberId, String appSecret, String verifyToken, boolean enabled,
                              WhatsAppTransport transport) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "wa-webhook-agent-" + System.nanoTime();
             agent.modelProvider = "openrouter";
@@ -219,7 +197,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var response = postWithSig(body, sign(body));
         assertIsOk(response);
         // JCLAW-447: a parsed inbound opens the 24h window for (binding, sender).
-        boolean within = commitInFreshTx(() ->
+        boolean within = TxFixture.commitInFreshTx(() ->
                 WhatsAppConversationWindow.isWithinWindow(bindingId, "15551234567", java.time.Instant.now()));
         assertTrue(within, "a parsed inbound must open the 24h customer-service window");
     }
@@ -263,14 +241,14 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static String agentIdOf(Long bindingId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             WhatsAppBinding b = WhatsAppBinding.findById(bindingId);
             return String.valueOf(b.agent.id);
         });
     }
 
     private static WhatsAppBinding reload(Long bindingId) {
-        return commitInFreshTx(() -> WhatsAppBinding.<WhatsAppBinding>findById(bindingId));
+        return TxFixture.commitInFreshTx(() -> WhatsAppBinding.<WhatsAppBinding>findById(bindingId));
     }
 
     /** Every event logged for {@code agentId} while {@code post} ran. */
@@ -579,11 +557,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static void recordAccepted(String wamid) {
-        commitInFreshTx(() -> models.WhatsAppAcceptedMessage.claim(wamid, java.time.Instant.now()));
+        TxFixture.commitInFreshTx(() -> models.WhatsAppAcceptedMessage.claim(wamid, java.time.Instant.now()));
     }
 
     private static boolean isRecorded(String wamid) {
-        return commitInFreshTx(() -> models.WhatsAppAcceptedMessage.isRecorded(wamid));
+        return TxFixture.commitInFreshTx(() -> models.WhatsAppAcceptedMessage.isRecorded(wamid));
     }
 
     @Test
@@ -726,11 +704,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static java.time.Instant windowStart(Long bindingId, String from) {
-        return commitInFreshTx(() -> WhatsAppConversationWindow.findRow(bindingId, from).lastUserMessageAt);
+        return TxFixture.commitInFreshTx(() -> WhatsAppConversationWindow.findRow(bindingId, from).lastUserMessageAt);
     }
 
     private static boolean windowOpen(Long bindingId, String from) {
-        return commitInFreshTx(() -> WhatsAppConversationWindow.isWithinWindow(bindingId, from, java.time.Instant.now()));
+        return TxFixture.commitInFreshTx(() -> WhatsAppConversationWindow.isWithinWindow(bindingId, from, java.time.Instant.now()));
     }
 
     @Test
@@ -808,14 +786,14 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static boolean hasWindowRow(Long bindingId, String from) {
-        return commitInFreshTx(() -> WhatsAppConversationWindow.findRow(bindingId, from) != null);
+        return TxFixture.commitInFreshTx(() -> WhatsAppConversationWindow.findRow(bindingId, from) != null);
     }
 
     /** The bindings whose agent holds a WhatsApp conversation with {@code peer}, polled: the dispatch thread opens it. */
     private static java.util.List<Long> bindingsConversingWith(String peer) {
         var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
         while (true) {
-            java.util.List<Long> ids = commitInFreshTx(() -> {
+            java.util.List<Long> ids = TxFixture.commitInFreshTx(() -> {
                 java.util.List<models.Conversation> rows =
                         models.Conversation.find("channelType = ?1 and peerId = ?2", "whatsapp", peer).fetch();
                 var out = new java.util.ArrayList<Long>();

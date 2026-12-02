@@ -47,7 +47,7 @@ Reject anything else with a clear message; do not guess. Never *lower* an alread
 9. Every test must **assert observable behavior** — return values, state changes, emitted events, thrown exceptions. A test that merely executes lines without meaningful assertions is forbidden, even though it would move the number.
 10. Cover the **edge cases** of each target, not just the happy path: null/blank/absent inputs, boundary values, error and fallback branches, dialect/config splits (H2 vs Postgres, vector on/off), and concurrency contracts where the class documents one.
 11. Follow the house test idioms — violating these produces flaky false-reds:
-    - Backend: JUnit 6 extending Play's `UnitTest`/`FunctionalTest`; seed HTTP-visible data via `commitInFreshTx` (+ `awaitCommitted` where reads race); Lucene-touching tests use `LuceneTestSync` (`openForTest`/`closedForTest`/`release`); never flip process-global statics (unit + functional lanes run concurrently); no `Thread.interrupt` on DB-touching threads.
+    - Backend: JUnit 6 extending Play's `UnitTest`/`FunctionalTest`; seed HTTP-visible data via `TxFixture.commitInFreshTx` (+ `awaitCommitted` where reads race); Lucene-touching tests use `LuceneTestSync` (`openForTest`/`closedForTest`/`release`); never flip process-global statics (unit + functional lanes run concurrently); no `Thread.interrupt` on DB-touching threads.
     - Frontend: Vitest + jsdom; `clearNuxtData()` in `beforeEach` when varying endpoints across mounts; match existing `frontend/test/` structure and naming.
 12. Fast feedback loop: compile new backend tests with `./gradlew compileTestJava` before paying for a full `play autotest`.
 13. **Hard prohibitions** — any of these invalidates the run:

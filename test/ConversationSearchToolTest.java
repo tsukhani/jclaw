@@ -13,7 +13,6 @@ import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.TimezoneResolver;
-import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 import tools.ConversationSearchTool;
@@ -52,26 +51,6 @@ class ConversationSearchToolTest extends UnitTest {
         LuceneTestSync.release();
     }
 
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private static Agent newAgent(String prefix, Agent parent) {
         var a = new Agent();
         a.name = prefix + "-" + System.nanoTime();
@@ -90,7 +69,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void findsAMessageInTheCallersOwnConversation() {
         var token = "convsearchowntoken";
-        long agentId = commitInFreshTx(() -> {
+        long agentId = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-own", null);
             var convo = ConversationService.create(agent, "web", "c-" + System.nanoTime());
             ConversationService.appendUserMessage(convo, BODY + " " + token);
@@ -105,7 +84,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void aSecondAgentCannotSeeTheFirstAgentsConversation() {
         var token = "convsearchprivatetoken";
-        long otherId = commitInFreshTx(() -> {
+        long otherId = TxFixture.commitInFreshTx(() -> {
             var owner = newAgent("cs-owner", null);
             var convo = ConversationService.create(owner, "web", "c-" + System.nanoTime());
             ConversationService.appendUserMessage(convo, BODY + " " + token);
@@ -123,7 +102,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void aParentCanFindItsSubagentsConversation() {
         var token = "convsearchchildtoken";
-        long parentId = commitInFreshTx(() -> {
+        long parentId = TxFixture.commitInFreshTx(() -> {
             var parent = newAgent("cs-parent", null);
             var child = newAgent("cs-child", parent);
             var pc = ConversationService.create(parent, "web", "p-" + System.nanoTime());
@@ -153,7 +132,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void aSubagentCannotSeeItsParentsConversation() {
         var token = "convsearchparenttoken";
-        long childId = commitInFreshTx(() -> {
+        long childId = TxFixture.commitInFreshTx(() -> {
             var parent = newAgent("cs-pparent", null);
             var child = newAgent("cs-pchild", parent);
             var pc = ConversationService.create(parent, "web", "p-" + System.nanoTime());
@@ -183,7 +162,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void reachesAGrandchildSubagentsConversation() {
         var token = "convsearchgrandchildtoken";
-        long rootId = commitInFreshTx(() -> {
+        long rootId = TxFixture.commitInFreshTx(() -> {
             var root = newAgent("cs-root", null);
             var mid = newAgent("cs-mid", root);
             var leaf = newAgent("cs-leaf", mid);
@@ -205,7 +184,7 @@ class ConversationSearchToolTest extends UnitTest {
         // tool runs, so without the exclusion "which conversation discussed X" answers
         // "the one you are in".
         var token = "convsearchcurrenttoken";
-        var ids = commitInFreshTx(() -> {
+        var ids = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-cur", null);
             var older = ConversationService.create(agent, "web", "old-" + System.nanoTime());
             ConversationService.appendUserMessage(older, BODY + " " + token);
@@ -260,7 +239,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void findsTheCurrentConversationsMessagesFromBeforeItsCompactionFloorAndNoneAfter() {
         var token = "convsearchfloortoken";
-        var rows = commitInFreshTx(() -> {
+        var rows = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-floor", null);
             var current = ConversationService.create(agent, "web", "cur-" + System.nanoTime());
             var summarized = writtenAt(current, 0, "summarized " + token);
@@ -278,7 +257,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void aResetAfterTheCompactionFloorMovesTheLineToTheReset() {
         var token = "convsearchresettoken";
-        var rows = commitInFreshTx(() -> {
+        var rows = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-reset", null);
             var current = ConversationService.create(agent, "web", "cur-" + System.nanoTime());
             var summarized = writtenAt(current, 0, "summarized " + token);
@@ -299,7 +278,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void aMessageAtTheFloorIsStillInViewAndNotReturned() {
         var token = "convsearchedgetoken";
-        var rows = commitInFreshTx(() -> {
+        var rows = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-edge", null);
             var current = ConversationService.create(agent, "web", "cur-" + System.nanoTime());
             var before = writtenAt(current, 9, "a minute before " + token);
@@ -317,7 +296,7 @@ class ConversationSearchToolTest extends UnitTest {
         CompactionTriggerSync.acquire();
         try {
             var token = "convsearchlimittoken";
-            var rows = commitInFreshTx(() -> {
+            var rows = TxFixture.commitInFreshTx(() -> {
                 var agent = newAgent("cs-limit", null);
                 var current = ConversationService.create(agent, "web", "cur-" + System.nanoTime());
                 var oldest = writtenAt(current, 0, "oldest " + token);
@@ -341,7 +320,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void includeCurrentSearchesTheWholeConversationYouAreInButNoOtherAgents() {
         var token = "convsearchincludetoken";
-        var rows = commitInFreshTx(() -> {
+        var rows = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-include", null);
             var current = ConversationService.create(agent, "web", "cur-" + System.nanoTime());
             var inView = writtenAt(current, 0, "still in view " + token);
@@ -359,7 +338,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void anIncludeCurrentThatIsNoBooleanSearchesAsIfLeftOut() {
         var token = "convsearchmalformedtoken";
-        var rows = commitInFreshTx(() -> {
+        var rows = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-malformed", null);
             var current = ConversationService.create(agent, "web", "cur-" + System.nanoTime());
             writtenAt(current, 0, "still in view " + token);
@@ -373,7 +352,7 @@ class ConversationSearchToolTest extends UnitTest {
     @Test
     void rendersTimestampsInTheOperatorsZoneNotUtc() {
         var token = "convsearchclocktoken";
-        long agentId = commitInFreshTx(() -> {
+        long agentId = TxFixture.commitInFreshTx(() -> {
             var agent = newAgent("cs-clock", null);
             var convo = ConversationService.create(agent, "web", "c-" + System.nanoTime());
             ConversationService.appendUserMessage(convo, BODY + " " + token);
@@ -394,7 +373,7 @@ class ConversationSearchToolTest extends UnitTest {
 
     @Test
     void isOptInForNonMainAgents() {
-        long agentId = commitInFreshTx(() -> newAgent("cs-optin", null).id);
+        long agentId = TxFixture.commitInFreshTx(() -> newAgent("cs-optin", null).id);
         ToolRegistry.clearDisabledToolsCache();
 
         assertTrue(ToolRegistry.loadDisabledTools(Agent.findById(agentId))

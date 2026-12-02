@@ -12,15 +12,12 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.KeptSkillFiles;
 import services.SkillSecrets;
-import services.Tx;
 import utils.CredentialCipher;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JF-356: deleting an agent's skill that holds secrets, settings or saved state needs the plan its removal preview
@@ -38,7 +35,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
     void seed() throws Exception {
         AuthFixture.seedAdminPassword("changeme");
         agentName = "jf356-" + UUID.randomUUID().toString().substring(0, 8);
-        agentId = commitInFreshTx(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
+        agentId = TxFixture.commitInFreshTx(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
         KeptSkillFiles.deleteForAgent(agentId);
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
     }
@@ -46,7 +43,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
     @AfterEach
     void cleanUp() throws Exception {
         clearCookies();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             Agent agent = Agent.findById(agentId);
             if (agent != null) AgentService.delete(agent);
             return null;
@@ -66,7 +63,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
     }
 
     private void switchOff(String skill) {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var config = new AgentSkillConfig();
             config.agent = Agent.findById(agentId);
             config.skillName = skill;
@@ -122,7 +119,7 @@ class ApiSkillRemovalTest extends FunctionalTest {
 
     /** Each of the agent's secrets and settings as {@code kind skill NAME}, in order. */
     private List<String> held() {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var out = new java.util.ArrayList<String>();
             for (Object o : SkillSecret.find("agent.id = ?1 ORDER BY skillName, name", agentId).fetch()) {
                 var row = (SkillSecret) o;
@@ -171,19 +168,19 @@ class ApiSkillRemovalTest extends FunctionalTest {
         assertIsOk(delete("radarr", plan("radarr")));
 
         assertEquals(List.of("secret radarr-library RADARR_API_KEY", "setting sonarr TRANSMISSION_URL"), held());
-        var moved = commitInFreshTx(() -> (SkillSecret) SkillSecret.find("agent.id = ?1 AND name = ?2", agentId,
+        var moved = TxFixture.commitInFreshTx(() -> (SkillSecret) SkillSecret.find("agent.id = ?1 AND name = ?2", agentId,
                 "RADARR_API_KEY").first());
         assertEquals(KEY, CredentialCipher.current().open(SkillSecret.VALUE_FIELD, rawValue("RADARR_API_KEY")).plaintext());
         assertEquals("radarr.example.com", moved.hosts);
-        assertEquals(List.of(), commitInFreshTx(() -> SkillSecrets.provided(Agent.findById(agentId))
+        assertEquals(List.of(), TxFixture.commitInFreshTx(() -> SkillSecrets.provided(Agent.findById(agentId))
                 .missing(AgentService.workspacePath(agentName).resolve("skills/sonarr"))), "sonarr keeps its setting");
-        assertEquals(List.of(), commitInFreshTx(() -> SkillSecrets.provided(Agent.findById(agentId))
+        assertEquals(List.of(), TxFixture.commitInFreshTx(() -> SkillSecrets.provided(Agent.findById(agentId))
                 .missing(AgentService.workspacePath(agentName).resolve("skills/radarr-library"))), "and radarr-library its key");
         assertFalse(Files.exists(AgentService.workspacePath(agentName).resolve("skills/radarr")));
     }
 
     private String rawValue(String name) {
-        return commitInFreshTx(() -> (String) play.db.jpa.JPA.em().createNativeQuery(
+        return TxFixture.commitInFreshTx(() -> (String) play.db.jpa.JPA.em().createNativeQuery(
                         "SELECT s.secret_value FROM skill_secret s WHERE s.agent_id = ?1 AND s.name = ?2")
                 .setParameter(1, agentId).setParameter(2, name).getResultList().stream().findFirst().orElse(null));
     }
@@ -318,27 +315,5 @@ class ApiSkillRemovalTest extends FunctionalTest {
 
         assertEquals("{\"name\":\"demo\",\"enabled\":false,\"status\":\"ok\",\"stops\":[]}",
                 getContent(PUT(base("demo"), "application/json", "{\"enabled\":false}")));
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() instanceof RuntimeException re) throw re;
-        if (err.get() instanceof Error er) throw er;
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

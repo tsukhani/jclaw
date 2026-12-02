@@ -20,7 +20,6 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
-import services.Tx;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -97,28 +96,8 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
 
     // ===== helpers (mirroring TelegramPollingRunnerTest) =====
 
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long seedPollingBinding(String agentName, String token, String tgUserId, boolean enabled) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -309,7 +288,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             if (b != null) b.delete();
             return null;
@@ -337,7 +316,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
 
         // Disable AFTER registration: the live consumer must re-read the binding
         // per update and drop, not serve, the stale session.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.enabled = false;
             b.save();
@@ -357,7 +336,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
                 "the offset still advances for a dropped update (it was consumed)");
 
         // Delete the row entirely: same drop path via the null-Ctx branch.
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             if (b != null) b.delete();
             return null;

@@ -97,7 +97,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         withViewServer(server -> {
             // The connect writes its status in the background; read once it has, so both reads see one row.
             var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-            while (commitInFreshTx(() -> McpServer.findByName(server).status) != McpServer.Status.CONNECTED) {
+            while (TxFixture.commitInFreshTx(() -> McpServer.findByName(server).status) != McpServer.Status.CONNECTED) {
                 if (System.nanoTime() > deadline) fail("the CONNECTED status was never stored");
                 Thread.sleep(20);
             }
@@ -252,7 +252,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         // Seed a stray allowlist row in a fresh VT so it actually commits
         // (FunctionalTest carrier thread holds an uncommitted Tx; an inline
         // Tx.run would join it and the HTTP DELETE wouldn't see the row).
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             var agent = new models.Agent();
             agent.name = "clean-agent";
             agent.modelProvider = "openrouter";
@@ -456,7 +456,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertTrue(viewToolsEverywhere(on), on.toString());
         var id = on.get("id").getAsLong();
         assertTrue(viewToolsEverywhere(JsonParser.parseString(getContent(GET("/api/mcp-servers/" + id)))));
-        assertTrue(commitInFreshTx(() -> McpServer.<McpServer>findById(id).offerViewToolsEverywhere), "the column holds it");
+        assertTrue(TxFixture.commitInFreshTx(() -> McpServer.<McpServer>findById(id).offerViewToolsEverywhere), "the column holds it");
 
         var listed = new java.util.HashMap<String, Boolean>();
         JsonParser.parseString(getContent(GET("/api/mcp-servers"))).getAsJsonArray().forEach(row ->
@@ -478,7 +478,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         login();
         withViewServer(server -> {
             assertFalse(McpConnectionManager.offersViewToolsEverywhere(server));
-            var id = commitInFreshTx(() -> McpServer.findByName(server).id);
+            var id = TxFixture.commitInFreshTx(() -> McpServer.findByName(server).id);
             assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"offerViewToolsEverywhere\":true}"));
             assertTrue(McpConnectionManager.offersViewToolsEverywhere(server));
         });
@@ -506,8 +506,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertEquals(403, create.status.intValue());
         assertEquals(refused, JsonParser.parseString(getContent(create)).getAsJsonObject().get("message").getAsString());
         clearCookies();
-        assertFalse(commitInFreshTx(() -> McpServer.<McpServer>findById(Long.valueOf(id)).offerViewToolsEverywhere));
-        assertNull(commitInFreshTx(() -> McpServer.findByName("agentmade")));
+        assertFalse(TxFixture.commitInFreshTx(() -> McpServer.<McpServer>findById(Long.valueOf(id)).offerViewToolsEverywhere));
+        assertNull(TxFixture.commitInFreshTx(() -> McpServer.findByName("agentmade")));
 
         login();
         assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"offerViewToolsEverywhere\":true}"));
@@ -533,7 +533,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     @Test
     void aServerThatExistedAtTheUpgradeReadsOnAndANewOneOff() {
         // The column's DDL default is what the ALTER backfills onto every row already in mcp_server.
-        var columnDefault = commitInFreshTx(() -> String.valueOf(play.db.jpa.JPA.em().createNativeQuery(
+        var columnDefault = TxFixture.commitInFreshTx(() -> String.valueOf(play.db.jpa.JPA.em().createNativeQuery(
                 "SELECT COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'MCP_SERVER'"
                         + " AND COLUMN_NAME = 'OFFER_VIEW_TOOLS_EVERYWHERE'").getSingleResult()));
         assertEquals("TRUE", columnDefault);
@@ -577,7 +577,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var id = created("""
                 {"name":"proto-note","enabled":false,"transport":"HTTP","url":"http://127.0.0.1:1/mcp"}
                 """).get("id").getAsLong();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             models.McpServer row = models.McpServer.findById(id);
             row.protocol = models.McpServer.Protocol.HANDSHAKE;
             row.protocolSwitchedAt = java.time.Instant.parse("2026-10-11T08:00:00Z");
@@ -702,7 +702,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             http.start();
             var cfg = new JsonObject();
             cfg.addProperty("url", http.url("/mcp").toString());
-            var row = commitInFreshTx(() -> {
+            var row = TxFixture.commitInFreshTx(() -> {
                 var srv = new McpServer();
                 srv.name = name;
                 srv.enabled = true;
@@ -922,7 +922,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** As {@link #webConversation(String)}, with {@code server} switched on for the agent, as a non-main agent needs. */
     private static long webConversation(String agentName, @org.jspecify.annotations.Nullable String server) {
-        var id = commitInFreshTx(() -> {
+        var id = TxFixture.commitInFreshTx(() -> {
             var agent = services.AgentService.create(agentName, "openrouter", "gpt-4.1");
             if (server != null) {
                 var on = mcp.McpGrants.newRow(agent, McpServer.toolName(server, ""));
@@ -950,7 +950,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** Each MCP_TOOL_INVOKE row for {@code server}, oldest first, as {@code level message details}. */
     private static List<String> invokeAudit(String server) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             List<models.EventLog> rows = models.EventLog.find("category = ?1 and message like ?2 order by id",
                     "MCP_TOOL_INVOKE", server + "/%").fetch();
             return rows.stream().map(e -> e.level + " " + e.message + " " + e.details).toList();
@@ -1028,7 +1028,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var calls = new CopyOnWriteArrayList<ToolCall>();
         withViewServer(false, false, calls, server -> {
             webConversation("viewer", server);
-            var telegram = commitInFreshTx(() -> services.ConversationService.create(
+            var telegram = TxFixture.commitInFreshTx(() -> services.ConversationService.create(
                     services.AgentService.findByName("viewer"), "telegram", "12345").id);
             var response = viewCall(telegram, server, "refresh", "{}");
             assertIsOk(response);
@@ -1072,7 +1072,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var calls = new CopyOnWriteArrayList<ToolCall>();
         withViewServer(false, false, calls, server -> {
             var conversation = webConversation("viewer", server);
-            commitInFreshTx(() -> AgentSkillAllowedTool.delete("skillName = ?1 and toolName = ?2", "mcp:" + server, "refresh"));
+            TxFixture.commitInFreshTx(() -> AgentSkillAllowedTool.delete("skillName = ?1 and toolName = ?2", "mcp:" + server, "refresh"));
             var response = viewCall(conversation, server, "refresh", "{\"page\":2}");
             assertIsOk(response);
             assertEquals("{\"error\":\"The conversation's agent is not allowed to call this tool.\"}", getContent(response));
@@ -1211,7 +1211,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             http.start();
             var cfg = new JsonObject();
             cfg.addProperty("url", http.url("/mcp").toString());
-            var row = commitInFreshTx(() -> {
+            var row = TxFixture.commitInFreshTx(() -> {
                 var srv = new McpServer();
                 srv.name = name;
                 srv.enabled = true;
@@ -1347,7 +1347,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var calls = new CopyOnWriteArrayList<JsonObject>();
         withAskingServer(calls, server -> {
             webConversation("asker", server);
-            var telegram = commitInFreshTx(() -> services.ConversationService.create(
+            var telegram = TxFixture.commitInFreshTx(() -> services.ConversationService.create(
                     services.AgentService.findByName("asker"), "telegram", "12345").id);
             var asked = new CopyOnWriteArrayList<String>();
             var unsubscribe = services.NotificationBus.subscribe(e -> {
@@ -1519,7 +1519,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertEquals(400, response.status.intValue(), body);
             assertEquals(refused, messageOf(response), body);
         });
-        var stored = commitInFreshTx(() -> McpServer.<McpServer>findById(id));
+        var stored = TxFixture.commitInFreshTx(() -> McpServer.<McpServer>findById(id));
         assertEquals("false null", stored.runUnfenced + " " + stored.fenceReadable, "nothing refused was stored");
     }
 
@@ -1531,7 +1531,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 "{\"name\":\"remote\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\",\"runUnfenced\":true}");
         assertEquals(400, create.status.intValue());
         assertEquals(refused, messageOf(create));
-        assertNull(commitInFreshTx(() -> McpServer.findByName("remote")));
+        assertNull(TxFixture.commitInFreshTx(() -> McpServer.findByName("remote")));
         var id = createHttpServer("remote", "http://127.0.0.1:1/mcp", false);
         var update = PUT("/api/mcp-servers/" + id, "application/json", "{\"runUnfenced\":false,\"fenceReadable\":[]}");
         assertIsOk(update);
@@ -1571,9 +1571,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** The row's stored config once a fresh Tx sees the update that renamed it to {@code name}. */
     private static String storedConfig(long id, String name) {
-        awaitCommitted(() -> name.equals(commitInFreshTx(() -> models.McpServer.<models.McpServer>findById(id).name)),
+        awaitCommitted(() -> name.equals(TxFixture.commitInFreshTx(() -> models.McpServer.<models.McpServer>findById(id).name)),
                 "the update never became visible to a fresh Tx");
-        return commitInFreshTx(() -> models.McpServer.<models.McpServer>findById(id).configJson);
+        return TxFixture.commitInFreshTx(() -> models.McpServer.<models.McpServer>findById(id).configJson);
     }
 
     private String createHttpServer(String name, String url, boolean enabled) {
@@ -1583,27 +1583,6 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertIsOk(resp);
         var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(getContent(resp));
         return matcher.find() ? matcher.group(1) : null;
-    }
-
-    /** Run {@code block} in a fresh platform thread + Tx (JCLAW-688:
-     *  a platform thread, NOT a virtual thread — under heavy suite load the VT
-     *  carrier pool starves (JDK-8373224) and the fresh-VT commit is delayed past
-     *  awaitCommitted's deadline, flaking the barrier) so the commit lands
-     *  before the calling thread proceeds. Required for HTTP-visible seed
-     *  data per the FunctionalTest Tx isolation memory. */
-    private static <T> T commitInFreshTx(java.util.concurrent.Callable<T> block) {
-        var holder = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { holder.set(services.Tx.run(() -> {
-                try { return block.call(); }
-                catch (Exception e) { throw new RuntimeException(e); }
-            })); }
-            catch (Throwable e) { err.set(e); }
-        });
-        try { t.join(); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     /** Spin until {@code cond}, evaluated in a fresh committed Tx, holds — up to
@@ -1622,7 +1601,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         // when timing is healthy — but 2s expired on a heavily loaded box.
         var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
-            if (Boolean.TRUE.equals(commitInFreshTx(cond))) return;
+            if (Boolean.TRUE.equals(TxFixture.commitInFreshTx(cond))) return;
             try { Thread.sleep(10); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
         }
         org.junit.jupiter.api.Assertions.fail(msg.get());
@@ -1633,7 +1612,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     private static String cleanupDiagnostics() {
         services.EventLogger.flush();
         boolean latchSet = services.EventLogger.isShuttingDown();
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             // clearAllowlistAndAudit saves its audit row directly, bypassing EventLogger, so only the table holds it.
             java.util.List<models.EventLog> events = models.EventLog.find("category = ?1 and message like ?2",
                     "MCP_TOOL_UNREGISTER", "%'clean'%").fetch();

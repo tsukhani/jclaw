@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.TimezoneResolver;
-import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
@@ -20,7 +19,6 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /** JCLAW-1361: the anchor resolver's rows, read from the memory, message and derivation tables. */
@@ -54,7 +52,7 @@ class AnchorResolverJpaLookupTest extends UnitTest {
     }
 
     private static Seeded seed() {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var agent = new Agent();
             agent.name = "anchor-" + UUID.randomUUID();
             agent.modelProvider = "openrouter";
@@ -155,25 +153,5 @@ class AnchorResolverJpaLookupTest extends UnitTest {
         var seeded = seed();
         var resolver = new AnchorResolver(lookup);
         assertEquals(List.of(day(SENT)), resolver.base(seeded.memory(), "last year").stream().toList());
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

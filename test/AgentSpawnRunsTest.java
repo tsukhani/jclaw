@@ -35,7 +35,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 
 /**
  * JF-164: what the operator sees of an {@code agent_spawn} hand-off over HTTP — its row on the run list, the file the
@@ -67,7 +66,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -88,7 +87,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
         releaseHeld.countDown();
         llmServer.stop(0);
         llmThreads.shutdownNow();
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -139,15 +138,15 @@ class AgentSpawnRunsTest extends FunctionalTest {
 
         assertEquals("KILLED", result.get("status").getAsString(), result.toString());
         assertIsOk(DELETE("/api/subagent-runs/" + runId));
-        assertEquals(Boolean.TRUE, commitInFreshTx(() -> Agent.findById(ids.callee()) != null),
+        assertEquals(Boolean.TRUE, TxFixture.commitInFreshTx(() -> Agent.findById(ids.callee()) != null),
                 "the callee is the operator's agent, never the run's to delete");
-        assertEquals(Boolean.TRUE, commitInFreshTx(() -> SubagentRun.findById(runId) == null));
+        assertEquals(Boolean.TRUE, TxFixture.commitInFreshTx(() -> SubagentRun.findById(runId) == null));
     }
 
     private record Ids(Long main, Long conversation, Long callee, String calleeName) {}
 
     private Ids seed(String calleeName) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var main = AgentService.create("main", provider, MODEL);
             var callee = AgentService.create(calleeName, provider, MODEL);
             var conv = ConversationService.create(main, "web", "u-runs");
@@ -173,7 +172,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
     private static Long awaitRunningRun(Long calleeId) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
-            Long id = commitInFreshTx(() -> {
+            Long id = TxFixture.commitInFreshTx(() -> {
                 SubagentRun run = SubagentRun.find("childAgent.id = ?1 AND status = ?2",
                         calleeId, SubagentRun.Status.RUNNING).first();
                 return run == null ? null : run.id;
@@ -247,25 +246,5 @@ class AgentSpawnRunsTest extends FunctionalTest {
         completion.add("choices", choices);
         completion.add("usage", usage);
         return completion.toString();
-    }
-
-    private static <T> T commitInFreshTx(Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

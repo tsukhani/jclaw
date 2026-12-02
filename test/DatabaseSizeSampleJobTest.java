@@ -75,7 +75,7 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
 
     @Test
     void theRealQueryReadsEveryTableInTheSchemaWithItsRowCount() {
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             ConfigService.set("jf496.sample.marker", "x");
             return null;
         });
@@ -128,27 +128,5 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
                 () -> new DatabaseSizeSampleJob().doJob());
         assertEquals(List.of(DAY), DatabaseFileSample.<DatabaseFileSample>findAll().stream().map(f -> f.sampledOn).toList(),
                 "04:30 on the 17th in Singapore, still the 16th in UTC");
-    }
-
-    private static <T> T commitInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) {
-            throw new IllegalStateException(err.get());
-        }
-        return ref.get();
     }
 }

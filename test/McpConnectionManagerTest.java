@@ -441,7 +441,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void connectWritesAllowlistRowsForExistingAgents() throws Exception {
-        var agentId = commitInFreshTx(() -> seedAgent("alpha").id);
+        var agentId = TxFixture.commitInFreshTx(() -> seedAgent("alpha").id);
         var server = seedStdioServer("fixture", FIXTURE_SCRIPT);
 
         McpConnectionManager.connect(server);
@@ -459,7 +459,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void stopClearsAllowlistAndEmitsMcpToolUnregisterEvent() throws Exception {
-        commitInFreshTx(() -> { seedAgent("alpha"); return null; });
+        TxFixture.commitInFreshTx(() -> { seedAgent("alpha"); return null; });
         var server = seedStdioServer("fixture", FIXTURE_SCRIPT);
         McpConnectionManager.connect(server);
         awaitState("fixture", McpServer.Status.CONNECTED, 10);
@@ -498,7 +498,7 @@ class McpConnectionManagerTest extends UnitTest {
                 "with zero agents at connect time, no rows are written"));
 
         // 2. Now create a new agent the canonical way (AgentService.create).
-        var agentId = commitInFreshTx(() -> services.AgentService.create(
+        var agentId = TxFixture.commitInFreshTx(() -> services.AgentService.create(
                 "fresh", "openrouter", "gpt-4.1").id);
 
         // 3. Backfill should have written one row for this agent.
@@ -515,7 +515,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void invokeViaToolRegistrySucceedsWhenAgentIsAllowed() throws Exception {
-        var agentId = commitInFreshTx(() -> seedAgent("alpha").id);
+        var agentId = TxFixture.commitInFreshTx(() -> seedAgent("alpha").id);
         var server = seedStdioServer("fixture", FIXTURE_SCRIPT);
         McpConnectionManager.connect(server);
         awaitState("fixture", McpServer.Status.CONNECTED, 10);
@@ -543,14 +543,14 @@ class McpConnectionManagerTest extends UnitTest {
     void invokeViaToolRegistryDeniesWhenAllowlistRowMissing() throws Exception {
         // Seed agent BEFORE connect so connect's broadcast grants it,
         // then DELETE the row to simulate an admin-denied scenario.
-        var agentId = commitInFreshTx(() -> seedAgent("alpha").id);
+        var agentId = TxFixture.commitInFreshTx(() -> seedAgent("alpha").id);
         var server = seedStdioServer("fixture", FIXTURE_SCRIPT);
         McpConnectionManager.connect(server);
         awaitState("fixture", McpServer.Status.CONNECTED, 10);
 
         // Strip the broadcast grant for THIS agent (mimics what JCLAW-33
         // admin UI would do for per-agent revocation).
-        commitInFreshTx(() -> {
+        TxFixture.commitInFreshTx(() -> {
             AgentSkillAllowedTool.delete(
                     "agent.id = ?1 AND skillName = ?2", agentId, "mcp:fixture");
             return null;
@@ -1132,7 +1132,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aResourceServerListsItsResourcesBesideItsActionsAndReadsOneWholeWithAnAuditRow() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, seen, serpapiResources())) {
@@ -1167,14 +1167,14 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aReadWithoutAGrantIsRefusedAsAnActionIsAndSendsNoRequest() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("granted"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("granted"));
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, seen, serpapiResources())) {
             name = connectHttp("grants", http);
             awaitState(name, McpServer.Status.CONNECTED, 10);
             // Seeded after the connect broadcast, so it holds no row, as a subagent spawned before it would not.
-            var stranger = commitInFreshTx(() -> seedAgent("stranger"));
+            var stranger = TxFixture.commitInFreshTx(() -> seedAgent("stranger"));
             var tool = new McpServerTool(name);
 
             var refused = new String[1];
@@ -1195,7 +1195,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void anUnknownUriNamesItAndPointsAtTheListingWithoutTrippingTheBreaker() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, seen, serpapiResources())) {
@@ -1217,7 +1217,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aReadThatAsksForInputGivesTheModelTheQuestionAndLeavesTheBreakerClosed() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, seen, r -> r.method().equals("resources/read")
@@ -1246,7 +1246,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aReadRefusalAndEmptyContentsReachTheModelInJClawsOwnWords() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, new CopyOnWriteArrayList<>(), serpapiResources())) {
             name = connectHttp("refusing", http);
@@ -1265,7 +1265,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aReadTheServerDiesOnIsAConnectionFailure() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var name = "diesonread-" + UUID.randomUUID().toString().substring(0, 8);
         try {
             McpConnectionManager.connect(seedStdioServer(name, DIES_ON_READ_SCRIPT));
@@ -1287,7 +1287,7 @@ class McpConnectionManagerTest extends UnitTest {
             first = connectHttp("first", firstHttp);
             awaitState(first, McpServer.Status.CONNECTED, 10);
             // Seeded between the two connects, so only the second's broadcast grants it a row.
-            var stranger = commitInFreshTx(() -> seedAgent("stranger"));
+            var stranger = TxFixture.commitInFreshTx(() -> seedAgent("stranger"));
             second = connectHttp("second", secondHttp);
             awaitState(second, McpServer.Status.CONNECTED, 10);
 
@@ -1302,7 +1302,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void failingReadsCountAgainstTheBreakerAsCallsDo() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, seen, serpapiResources())) {
@@ -1325,7 +1325,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aUriWithALineBreakIsAuditedQuotedOnOneLine() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         String name = null;
         try (var http = capableHttp(RESOURCE_CAPS, new CopyOnWriteArrayList<>(), serpapiResources())) {
             name = connectHttp("forged", http);
@@ -1427,7 +1427,7 @@ class McpConnectionManagerTest extends UnitTest {
     }
 
     private static Long conversation(Agent agent, String channel, @Nullable Long parentId) {
-        return commitInFreshTx(() -> {
+        return TxFixture.commitInFreshTx(() -> {
             var c = services.ConversationService.create(Agent.findById(agent.id), channel, null);
             if (parentId != null) {
                 c.parentConversation = models.Conversation.findById(parentId);
@@ -1478,7 +1478,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void onATopLevelWebChatTurnAViewToolIsOfferedAndItsCallCarriesTheView() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var web = conversation(reader, "web", null);
         String name = null;
         try (var http = viewHttp(new CopyOnWriteArrayList<>())) {
@@ -1504,7 +1504,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void offAWebChatTurnAViewToolIsAbsentAndItsCallRefusedWithoutARequest() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var web = conversation(reader, "web", null);
         var telegram = conversation(reader, "telegram", null);
         var child = conversation(reader, "web", web);
@@ -1544,7 +1544,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void withViewToolsOfferedOnEveryChannelAViewToolIsOfferedOnEveryTurn() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var telegram = conversation(reader, "telegram", null);
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
@@ -1575,7 +1575,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aServerWhoseActionsAllLinkAViewSaysTheyAreForWebChatOffIt() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var telegram = conversation(reader, "telegram", null);
         var web = conversation(reader, "web", null);
         String name = null;
@@ -1601,7 +1601,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void theModelCannotReadAViewPageByItsUriOrUnderAnyOther() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var web = conversation(reader, "web", null);
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
@@ -1625,7 +1625,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aServerWhoseActionsAreAllForItsViewSaysItOffersTheModelNone() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var web = conversation(reader, "web", null);
         String name = null;
         try (var http = viewHttp(new CopyOnWriteArrayList<>(), "{\"tools\":{}}", "{\"tools\":[{\"name\":\"refresh\","
@@ -1643,7 +1643,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void anUpperCaseUiSchemeLinksAViewEndToEnd() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var web = conversation(reader, "web", null);
         var telegram = conversation(reader, "telegram", null);
         String name = null;
@@ -1667,7 +1667,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void anEmptyActionListBesideResourcesSaysTheViewToolsAreForWebChat() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var telegram = conversation(reader, "telegram", null);
         String name = null;
         try (var http = viewHttp(new CopyOnWriteArrayList<>(), RESOURCE_CAPS, "{\"tools\":[{\"name\":\"search_table\","
@@ -1687,7 +1687,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aViewToolsResultStandsWhenTellingTheTurnFails() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
         try (var http = viewHttp(seen)) {
@@ -1708,14 +1708,14 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void thePromptBreakdownForWebCountsViewTools() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         String name = null;
         try (var http = viewHttp(new CopyOnWriteArrayList<>())) {
             name = connectViews("breakdown", http, false);
             awaitState(name, McpServer.Status.CONNECTED, 10);
             final var server = name;
             // The breakdown reads the agent's own tool switches, and a non-main agent starts with MCP off.
-            commitInFreshTx(() -> {
+            TxFixture.commitInFreshTx(() -> {
                 var granted = mcp.McpGrants.newRow(Agent.findById(reader.id), McpServer.toolName(server, ""));
                 granted.enabled = true;
                 granted.save();
@@ -1738,7 +1738,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void aPlainToolAnsweringOnlyStructuredContentGivesTheModelThatJsonOnEveryChannelAndTheChatNoView() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var telegram = conversation(reader, "telegram", null);
         String name = null;
         try (var http = viewHttp(new CopyOnWriteArrayList<>())) {
@@ -1755,7 +1755,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void anAppOnlyToolAndAViewPageNeverReachTheModelWhereverViewToolsAreOffered() throws Exception {
-        var reader = commitInFreshTx(() -> seedAgent("reader"));
+        var reader = TxFixture.commitInFreshTx(() -> seedAgent("reader"));
         var web = conversation(reader, "web", null);
         var seen = new CopyOnWriteArrayList<JsonRpc.Request>();
         String name = null;
@@ -1803,7 +1803,7 @@ class McpConnectionManagerTest extends UnitTest {
             var tool = new McpServerTool(name);
             assertEquals("{\"server\":\"" + name + "\",\"actions\":[]," + SERPAPI_RESOURCES + "}", tool.execute("{}", new Agent()));
             // No tools means no grant rows for anyone; the handle being offered is the switch.
-            var switchedOn = commitInFreshTx(() -> seedAgent("switched-on"));
+            var switchedOn = TxFixture.commitInFreshTx(() -> seedAgent("switched-on"));
             assertEquals("{\"departure_id\":\"airport code\"}", tool.execute(readOf(FLIGHTS), switchedOn));
         } finally {
             stopHttp(name);
@@ -1972,26 +1972,6 @@ class McpConnectionManagerTest extends UnitTest {
         a.enabled = true;
         a.save();
         return a;
-    }
-
-    /** Run {@code block} in a fresh platform thread + Tx (JCLAW-688: platform, not VT — the VT carrier pool starves under suite load, JDK-8373224) so the commit lands
-     *  before the calling thread proceeds — needed when seed data must be
-     *  visible to a subsequent connector VT (mirrors WebhookControllerTest's
-     *  pattern, since UnitTest's outer carrier tx otherwise holds writes
-     *  uncommitted from peer threads' POV). */
-    private static <T> T commitInFreshTx(java.util.concurrent.Callable<T> block) {
-        var holder = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try { holder.set(Tx.run(() -> {
-                try { return block.call(); }
-                catch (Exception e) { throw new RuntimeException(e); }
-            })); }
-            catch (Throwable e) { err.set(e); }
-        });
-        try { t.join(); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     private void awaitState(String name, McpServer.Status target, long maxSeconds) throws InterruptedException {

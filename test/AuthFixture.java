@@ -13,9 +13,7 @@ import utils.TokenHasher;
  * the HTTP request under test runs; FunctionalTest's carrier thread is
  * already inside a JPA transaction and an inline {@code ConfigService.set}
  * would otherwise sit uncommitted until after the test returns, invisible
- * to the in-process HTTP handler (see WebhookControllerTest.commitInFreshTx
- * for the canonical prior art and the JPA-isolation memory note for the
- * reasoning).
+ * to the in-process HTTP handler (see {@link TxFixture#commitInFreshTx}).
  */
 public final class AuthFixture {
 
