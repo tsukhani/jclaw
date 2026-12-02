@@ -21,9 +21,8 @@ import java.util.Map;
  * <p>The "registered but dead" cases seed a bare (never-connected) session
  * directly into the runner's registry via reflection, keyed on synthetic binding
  * ids no other test uses, and remove exactly those keys afterwards — the
- * registry itself is never cleared or reconciled here (per the Slack rule in
- * {@code WhatsAppCobaltSessionTest}: don't race the concurrent lanes on the
- * global set). The connected-session send paths (Jid parsing, media message
+ * registry itself is never cleared or reconciled here (as in
+ * {@code WhatsAppCobaltSessionTest}). The connected-session send paths (Jid parsing, media message
  * building) need a live paired {@code it.auties.whatsapp.api.Whatsapp} socket
  * and are out of unit-test reach — see the shim link test in
  * {@code WhatsAppCobaltMediaShimTest} for the media-build dependency.

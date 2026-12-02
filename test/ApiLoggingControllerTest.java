@@ -7,8 +7,8 @@ import play.test.FunctionalTest;
  * Functional coverage for {@link controllers.ApiLoggingController}.
  *
  * <p>The round-trip test drives a UNIQUE dummy logger so the live
- * {@code Configurator.setLevel} side effect can't perturb the concurrent
- * functional-test lane.
+ * {@code Configurator.setLevel} side effect can't change the level of a logger
+ * the classes after it in the JVM write to.
  */
 class ApiLoggingControllerTest extends FunctionalTest {
 

@@ -108,7 +108,7 @@ class VideoGenerationClientTest extends UnitTest {
     @Test
     void routerSelectsClientByProvider() {
         // ConfigService's static cache outlives Fixtures.deleteDatabase(), so clear the one key this
-        // test owns to stay hermetic across the concurrent unit/functional lanes (see ImageGenerationClientTest).
+        // test owns to stay hermetic whatever ran before (see ImageGenerationClientTest).
         ConfigService.delete("videogen.provider");
         assertTrue(VideoGenerationRouter.configuredService().isEmpty(), "no videogen.provider → empty (off)");
 

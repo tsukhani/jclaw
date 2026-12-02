@@ -59,19 +59,19 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     }
 
     private static JsonObject shot(byte[] bytes, String url) {
-        return ChromeBridgeSync.ok(parseString("{\"url\":\"" + url + "\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes) + "\"}"));
+        return ChromeBridgeFixture.ok(parseString("{\"url\":\"" + url + "\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes) + "\"}"));
     }
 
     /** An extension that answers everything, and screenshots through {@code onShot}. */
-    private static ChromeBridgeSync.Fake extension(Function<JsonObject, JsonObject> onShot) {
-        return new ChromeBridgeSync.Fake(msg -> switch (msg.get("action").getAsString()) {
-            case "tab_info" -> ChromeBridgeSync.ok(parseString("{\"url\":\"" + ALLOWED + "\"}"));
+    private static ChromeBridgeFixture.Fake extension(Function<JsonObject, JsonObject> onShot) {
+        return new ChromeBridgeFixture.Fake(msg -> switch (msg.get("action").getAsString()) {
+            case "tab_info" -> ChromeBridgeFixture.ok(parseString("{\"url\":\"" + ALLOWED + "\"}"));
             case "screenshot" -> onShot.apply(msg);
-            default -> ChromeBridgeSync.ok(parseString("{\"done\":\"ok\"}"));
+            default -> ChromeBridgeFixture.ok(parseString("{\"done\":\"ok\"}"));
         });
     }
 
-    private static ChromeBridgeSync.Fake plainExtension() {
+    private static ChromeBridgeFixture.Fake plainExtension() {
         try {
             var gif = png(24, 16, 0x336699);
             return extension(msg -> msg.get("format").getAsString().equals("webp")
@@ -100,14 +100,14 @@ class ChromeRecordingTest extends TransactionalUnitTest {
         return n;
     }
 
-    private long screenshots(ChromeBridgeSync.Fake fake) {
+    private long screenshots(ChromeBridgeFixture.Fake fake) {
         return fake.actions().stream().filter(a -> a.equals("screenshot")).count();
     }
 
     @Test
     void aWebpRecordingOfTwoClicksHoldsAFrameForTheStartEachClickAndTheEnd() throws Exception {
         var fake = plainExtension();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Recording tab 7 as webp: up to 30 frames, 700 ms each, 800 px wide at most. A frame is added after "
                     + "each click, key, typing, scroll, form change, drag and navigation. Stop it with record_stop.",
                     run(call("record_start", "")));
@@ -130,7 +130,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void aGifRecordingAsksForPngFramesAndSavesADecodableGif() throws Exception {
         var fake = plainExtension();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", "\"format\":\"gif\",\"frameMs\":500"));
             run(call("click", "\"ref\":\"e1\""));
 
@@ -149,7 +149,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void bothFormatsSaveBothFilesAndCaptureEachFrameTwice() throws Exception {
         var fake = plainExtension();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", "\"format\":\"both\""));
             run(call("click", "\"ref\":\"e1\""));
 
@@ -163,7 +163,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void theFrameLimitStopsCaptureAndSaysSo() throws Exception {
         var fake = plainExtension();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", "\"maxFrames\":3"));
             for (var i = 0; i < 5; i++) run(call("click", "\"ref\":\"e1\""));
 
@@ -176,7 +176,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
 
     @Test
     void theRequestedLimitsAreClamped() throws Exception {
-        ChromeBridgeSync.with(plainExtension(), () -> {
+        ChromeBridgeFixture.with(plainExtension(), () -> {
             assertTrue(run(call("record_start", "\"maxFrames\":500,\"frameMs\":10")).startsWith("Recording tab 7 as webp: up to 100 frames, 100 ms each,"));
             run(call("close", ""));
             assertTrue(run(call("record_start", "\"maxFrames\":1,\"frameMs\":99999")).startsWith("Recording tab 7 as webp: up to 2 frames, 5000 ms each,"));
@@ -188,7 +188,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     void aFrameFromAPageOffTheAllowlistIsLeftOut() throws Exception {
         var calls = new AtomicInteger();
         var fake = extension(msg -> shot(AnimatedImagesTest.A, calls.incrementAndGet() == 2 ? "https://evil.com/" : ALLOWED));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", ""));
             run(call("click", "\"ref\":\"e1\""));
 
@@ -202,7 +202,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     void aFrameOfAnotherSizeIsLeftOut() throws Exception {
         var calls = new AtomicInteger();
         var fake = extension(msg -> shot(calls.incrementAndGet() == 2 ? AnimatedImagesTest.E : AnimatedImagesTest.A, ALLOWED));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", ""));
             run(call("click", "\"ref\":\"e1\""));
 
@@ -215,8 +215,8 @@ class ChromeRecordingTest extends TransactionalUnitTest {
     @Test
     void aRecordingOfOneFrameHasNothingToAnimate() throws Exception {
         var calls = new AtomicInteger();
-        var fake = extension(msg -> calls.incrementAndGet() == 1 ? shot(AnimatedImagesTest.A, ALLOWED) : ChromeBridgeSync.error("tab gone"));
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = extension(msg -> calls.incrementAndGet() == 1 ? shot(AnimatedImagesTest.A, ALLOWED) : ChromeBridgeFixture.error("tab gone"));
+        ChromeBridgeFixture.with(fake, () -> {
             run(call("record_start", ""));
 
             assertEquals("Error: recorded only 1 frame; there is nothing to animate.", run(call("record_stop", "")));
@@ -225,19 +225,19 @@ class ChromeRecordingTest extends TransactionalUnitTest {
 
     @Test
     void aFailedFirstFrameStartsNothing() throws Exception {
-        var failing = extension(_ -> ChromeBridgeSync.error("boom"));
-        ChromeBridgeSync.with(failing, () -> {
+        var failing = extension(_ -> ChromeBridgeFixture.error("boom"));
+        ChromeBridgeFixture.with(failing, () -> {
             assertEquals("Error: boom", run(call("record_start", "")));
             assertEquals("Error: no recording is running on that tab.", run(call("record_stop", "")));
         });
         var offList = extension(_ -> shot(AnimatedImagesTest.A, "https://evil.com/"));
-        ChromeBridgeSync.with(offList, () ->
+        ChromeBridgeFixture.with(offList, () ->
                 assertEquals("Error: the first frame could not be captured.", run(call("record_start", ""))));
     }
 
     @Test
     void misuseIsNamed() throws Exception {
-        ChromeBridgeSync.with(plainExtension(), () -> {
+        ChromeBridgeFixture.with(plainExtension(), () -> {
             assertEquals("Error: no recording is running on that tab.", run(call("record_stop", "")));
             assertEquals("Error: format must be webp, gif or both.", run(call("record_start", "\"format\":\"mp4\"")));
             assertEquals("Error: record_start needs a tabId.", run("{\"action\":\"record_start\"}"));
@@ -250,7 +250,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
 
     @Test
     void closingATabDiscardsItsRecording() throws Exception {
-        ChromeBridgeSync.with(plainExtension(), () -> {
+        ChromeBridgeFixture.with(plainExtension(), () -> {
             run(call("record_start", ""));
             run(call("close", ""));
 
@@ -260,8 +260,8 @@ class ChromeRecordingTest extends TransactionalUnitTest {
 
     @Test
     void aTabOffTheAllowlistCannotBeRecorded() throws Exception {
-        var fake = new ChromeBridgeSync.Fake(_ -> ChromeBridgeSync.ok(parseString("{\"url\":\"https://evil.com/\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = new ChromeBridgeFixture.Fake(_ -> ChromeBridgeFixture.ok(parseString("{\"url\":\"https://evil.com/\"}")));
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Error: site not on the allowlist: evil.com", run(call("record_start", "")));
             assertEquals(List.of("tab_info"), fake.actions());
         });
@@ -269,7 +269,7 @@ class ChromeRecordingTest extends TransactionalUnitTest {
 
     @Test
     void onlyAFewRecordingsRunAtOnce() throws Exception {
-        ChromeBridgeSync.with(plainExtension(), () -> {
+        ChromeBridgeFixture.with(plainExtension(), () -> {
             for (var tab = 1; tab <= 4; tab++) run("{\"action\":\"record_start\",\"tabId\":" + tab + "}");
             try {
                 assertEquals("Error: too many recordings are running; stop one first.", run("{\"action\":\"record_start\",\"tabId\":5}"));

@@ -47,7 +47,7 @@ class ApiControllerWorkspaceStatsTest extends FunctionalTest {
         // and not a hardcoded 0.
         assertTrue(json.get("bytes").getAsLong() > 0,
                 "workspace/ exists with content, so bytes must be positive: " + json);
-        // Whether a recount is running depends on what other classes did to the shared gauge;
+        // Whether a recount is running depends on what earlier tests did to the shared gauge;
         // WorkspaceSizeGaugeTest pins its meaning, this pins that the page receives it.
         assertTrue(json.get("counting").getAsJsonPrimitive().isBoolean(), "counting must be a boolean: " + json);
     }

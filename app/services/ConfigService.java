@@ -246,8 +246,7 @@ public class ConfigService {
      * transaction that evicts {@code key} from the cache iff the transaction rolls
      * back; on commit the eagerly-cached value stands. One synchronization per
      * {@code set()}-in-a-transaction — config writes are rarely batched, so this is
-     * simpler and more robust than deduping through thread-local state (which would
-     * be fragile under the concurrent test runner). Visible (public) for
+     * simpler and more robust than deduping through thread-local state. Visible (public) for
      * {@code ConfigServiceTest} in the default package, which exercises it against a
      * fresh EntityManager without disturbing the UnitTest harness's ambient JPA context.
      */

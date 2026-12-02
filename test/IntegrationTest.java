@@ -34,9 +34,8 @@ class IntegrationTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // JCLAW-428: memoryRecalledDuringPromptAssembly drives memory recall
-        // through the DB-LIKE fallback, so force the Lucene index closed (and
-        // serialize against the search-mode tests via the shared global lock).
-        LuceneTestSync.closedForTest();
+        // through the DB-LIKE fallback, so force the Lucene index closed.
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         cleanupTestAgents();
         ConfigService.clearCache();
@@ -45,7 +44,7 @@ class IntegrationTest extends TransactionalUnitTest {
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     @AfterAll

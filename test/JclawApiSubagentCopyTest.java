@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * one agent, and a copy is made by that agent's own {@code subagent_spawn}. Read off the copy {@code subagent_spawn}
  * creates and the request its turn sends the model, for a fresh copy and for one that inherits its parent's tools.
  *
- * <p>Holds {@link ToolRegistrySync}: what is checked is what the native registry offers.
+ * <p>Starts from the canonical registry through {@link ToolRegistryFixture}: what is checked is what the native
+ * registry offers.
  */
 class JclawApiSubagentCopyTest extends TransactionalUnitTest {
 
@@ -68,12 +69,12 @@ class JclawApiSubagentCopyTest extends TransactionalUnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"agent-model\",\"name\":\"Agent\",\"contextWindow\":100000,\"maxTokens\":4096}]");
         ProviderRegistry.refresh();
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
     void teardown() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         llmServer.stop(0);
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
         for (var suffix : new String[] {"baseUrl", "apiKey", "models"}) {

@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * dispatch is counted wherever it is issued from, and it is counted exactly once.
  *
  * <p>Every test uses a UNIQUE channel name. {@link LatencyStats} is a JVM-global
- * singleton shared with the concurrently-running latency tests, so a shared
- * channel — or a {@code reset()} — would make these assertions race.
+ * singleton that keeps the samples earlier tests recorded, so a shared channel
+ * would mix them into these assertions.
  */
 class LlmCallCountTest extends UnitTest {
 

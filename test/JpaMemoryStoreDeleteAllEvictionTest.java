@@ -14,7 +14,7 @@ import java.util.Map;
  * JCLAW-820: {@code deleteAll} evicts the agent's MEMORY-scope Lucene docs. The
  * bulk JPQL DELETE bypasses {@code @PostRemove}, so without the explicit
  * {@link LuceneIndexer#removeByAgent} pass the agent's FTS + HNSW vector docs
- * orphan. Runs on the real Lucene index (LuceneTestSync-serialized, JCLAW-428)
+ * orphan. Runs on the real Lucene index (opened and wiped through LuceneTestIndex, JCLAW-428)
  * with vector memory on and canned embeddings, mirroring
  * {@code JpaMemoryStoreVectorTest}.
  */
@@ -35,7 +35,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
         store = new JpaMemoryStore(true, false);
@@ -44,7 +44,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
     @AfterEach
     void teardown() {
         JpaMemoryStore.setEmbedderForTest(null);
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     /** Create a real agent (memories carry a real FK, JCLAW-537). */

@@ -253,9 +253,9 @@ public final class HttpFactories {
     private HttpFactories() { }
 
     /**
-     * Test-installed transport. A {@link ScopedValue} rather than a static field
-     * because play1 runs test classes concurrently: a binding is unreachable once
-     * its body returns, so no class can leak a transport into another.
+     * Test-installed transport. A {@link ScopedValue} rather than a static field:
+     * a binding is unreachable once its body returns, so no test can leak a
+     * transport into the ones after it.
      */
     private static final ScopedValue<OkHttpClient> TRANSPORT = ScopedValue.newInstance();
 

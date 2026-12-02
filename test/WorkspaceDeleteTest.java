@@ -14,7 +14,7 @@ import java.util.stream.Stream;
 
 /**
  * JCLAW-1249: {@link WorkspaceFiles#deleteWorkspaceEntry}. Runs against its own uniquely named
- * agent directory under {@code workspace-test} so concurrent test classes cannot collide.
+ * agent directory under {@code workspace-test}, which earlier classes in the JVM fill too.
  */
 class WorkspaceDeleteTest extends UnitTest {
 

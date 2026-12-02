@@ -121,13 +121,13 @@ class GenAiSpansTest extends UnitTest {
 
     @BeforeEach
     void lock() {
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         OtelRuntime.init();
     }
 
     @AfterEach
     void unlock() {
-        TelemetryTestSync.release();
+        TelemetryDefaults.reset();
     }
 
     private static OpenAiProvider provider(String baseUrl) {

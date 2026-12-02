@@ -28,8 +28,8 @@ import java.util.function.Supplier;
  *
  * <p>The three-argument overload is deliberate — the two-argument entry consults
  * {@code WhatsAppCloudApiProbe}'s static test override, which
- * {@code ApiWhatsAppBindingsControllerTest} installs while this class may be
- * running beside it.
+ * {@code ApiWhatsAppBindingsControllerTest} installs and an earlier class may have
+ * left set.
  */
 class WhatsAppCloudApiProbeTest extends UnitTest {
 

@@ -26,7 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * JCLAW-1449: {@code GET /api/router/usage/ollama-cloud}. Only the refusals go over HTTP: a valid
- * range reads ollama.com with whatever {@code ollama-cloud} key another class has set, and a Play
+ * range reads ollama.com with whatever {@code ollama-cloud} key is set, and a Play
  * request thread is out of reach of a canned transport. {@code SubscriptionUsageTest} covers the read.
  */
 class ApiRouterControllerTest extends FunctionalTest {

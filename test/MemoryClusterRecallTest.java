@@ -58,7 +58,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void aHitOnOneAddendumInjectsTheWholeClusterInIdOrder() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-limit-one");
             var r = store(agent, "The user's evening routine is to lock the doors and set the alarm", 0.5);
@@ -77,7 +77,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void theClusterTakesTheRankPositionOfTheMemberThatPulledItIn() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-rank");
             var r = store(agent, "The user's evening routine is to lock the doors and set the alarm", 0.2);
@@ -94,7 +94,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void twoRankedMembersOfOneClusterAreInjectedOnceAtTheHigherRank() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-two-ranked");
             var r = store(agent, "The user's zebrafinch routine is to refill water and seed", 0.2);
@@ -110,7 +110,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void aClusterMemberBelowTheLimitIsInjectedAndMarkedSelected() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-below-limit");
             var r = store(agent, "The user's zebrafinch routine is to refill water and seed", 0.1);
@@ -129,7 +129,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void anAddendumOfAReplacedRoutineReachesTheReplacementNotTheOriginal() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-replaced");
             var r = store(agent, "The user's evening routine is to lock the doors", 0.5);
@@ -162,7 +162,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void aClusterOfExactlyClusterMaxIsInjectedWhole() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             ConfigService.set("memory.recall.clusterMax", "4");
             try {
@@ -178,7 +178,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void aClusterOverClusterMaxKeepsTheSelectedMemberThenTheOldest() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             ConfigService.set("memory.recall.clusterMax", "4");
             try {
@@ -195,7 +195,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void retiredGuestAndAlreadyShownMembersAreNotInjected() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-hidden");
             var r = store(agent, "The user's evening routine starts with locking the doors", 0.5);
@@ -219,7 +219,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void aRoutineCapturedOverSeveralTurnsIsRecalledAndRenderedWhole() {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             reset();
             var agent = newAgent("cluster-captured");
             var key = String.valueOf(agent.id);
@@ -258,7 +258,7 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     @Test
     void aRoutineIsFoundByTheCasualPhraseItsQuestionsCarry() throws Exception {
-        try (var _ = LuceneTestSync.openLease()) {
+        try (var _ = LuceneTestIndex.openLease()) {
             reset();
             JpaMemoryStore.setEmbedderForTest(_ -> new float[] {1f, 0f, 0f, 0f});
             try {

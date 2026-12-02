@@ -64,7 +64,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     }
 
     private static Fixture seed() throws Exception {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             var f = Tx.run(() -> {
                 var agent = AgentService.create("graph-life-" + System.nanoTime(), "openrouter", "gpt-4.1");
                 var first = memory(agent, "The user works at Acme");
@@ -94,7 +94,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     @Test
     void deleteWithLineageWithdrawsOnceCommitted() throws Exception {
         var f = seed();
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> {
                 Memory.<Memory>findById(f.first()).deleteWithLineage();
                 return null;
@@ -104,7 +104,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     }
 
     private static void supersede(long memoryId, long by) {
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> {
                 Memory.<Memory>findById(memoryId).supersede(by);
                 return null;
@@ -152,7 +152,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     @Test
     void supersedeAndDeleteInOneTransactionWithdraws() throws Exception {
         var f = seed();
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> {
                 Memory m = Memory.findById(f.first());
                 m.supersede(f.second());
@@ -184,7 +184,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         assertTrue(GraphStore.get().recordLineage(f.agentId(), Map.of(f.first(),
                 new LineageDecision(Lineage.UPDATE, LocalDate.parse("2026-10-01"), rowRetirement(f.first())))));
         assertEquals(Lineage.UPDATE, evidence(f.agentId(), "eA").lineage());
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> {
                 Memory.<Memory>findById(f.second()).deleteWithLineage();
                 return null;
@@ -205,7 +205,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void aSecondSupersessionKeepsTheFirstLineage() throws Exception {
         var f = seed();
         long third;
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             third = Tx.run(() -> memory(Agent.findById(f.agentId()), "Ada works at Initech").id);
         }
         supersede(f.first(), f.second());
@@ -241,7 +241,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     @Test
     void deleteAllWithdrawsEveryMemorySourceOnceCommitted() throws Exception {
         var f = seed();
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> new JpaMemoryStore(false, false).deleteAll(String.valueOf(f.agentId())));
         }
         assertEquals(Set.of(), ids(f.agentId()));
@@ -254,7 +254,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void aRolledBackDeleteLeavesTheGraphUnchanged() throws Exception {
         var f = seed();
         var before = Files.readString(GraphStore.get().agentDir(f.agentId()).resolve("evidence.jsonl"));
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             assertThrows(RuntimeException.class, () -> Tx.run(() -> {
                 Memory.<Memory>findById(f.first()).deleteWithLineage();
                 throw new IllegalStateException("roll the delete back");
@@ -269,7 +269,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         var root = GraphStore.get().root();
         Files.createDirectories(root.resolve(f.agentId() + ".staging"));
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> {
                 AgentService.delete(Agent.findById(f.agentId()));
                 return null;
@@ -286,7 +286,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         var expected = new HashSet<>(GraphWithdrawal.withdraw(graph(f),
                 Set.of(GraphStore.memorySource(f.first()))).survivors());
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             // Bulk JPQL skips deleteWithLineage, as a crash between commit and hook would.
             Tx.run(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
                     .setParameter("id", f.first()).executeUpdate());
@@ -302,7 +302,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     @Test
     void reconcileRetiresAMemorySupersededWithNoHookFiring() throws Exception {
         var f = seed();
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> JPA.em().createQuery("UPDATE Memory m SET m.supersededAt = :at WHERE m.id = :id")
                     .setParameter("at", Instant.parse("2026-10-01T00:00:00Z"))
                     .setParameter("id", f.first()).executeUpdate());
@@ -321,7 +321,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void aRolledBackSupersedeLeavesTheGraphUnchanged() throws Exception {
         var f = seed();
         var before = files(f.agentId());
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             assertThrows(RuntimeException.class, () -> Tx.run(() -> {
                 Memory.<Memory>findById(f.first()).supersede(f.second());
                 throw new IllegalStateException("roll the supersede back");
@@ -334,7 +334,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void aRowNoLongerSupersededAtReadBackWritesNothing() throws Exception {
         var f = seed();
         var before = files(f.agentId());
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> {
                 Memory m = Memory.findById(f.first());
                 m.supersede(f.second());
@@ -353,7 +353,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         supersede(f.first(), f.second());
         GraphStore.get().recordLineage(f.agentId(), Map.of(f.first(),
                 new LineageDecision(Lineage.UPDATE, LocalDate.parse("2026-10-01"), rowRetirement(f.first()))));
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> JPA.em().createQuery(
                             "UPDATE Memory m SET m.supersededAt = NULL, m.supersededById = NULL WHERE m.id = :id")
                     .setParameter("id", f.first()).executeUpdate());
@@ -394,7 +394,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var records = new ArrayList<>(graph(f));
         records.set(0, future);
         GraphStore.get().write(a, records);
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             // Bulk JPQL, so no hook fires for either change.
             Tx.run(() -> JPA.em().createQuery("UPDATE Memory m SET m.supersededAt = :at WHERE m.id = :id")
                     .setParameter("at", Instant.parse("2026-10-01T00:00:00Z"))
@@ -427,7 +427,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var broken = seed();
         var f = seed();
         Files.writeString(GraphStore.get().agentDir(broken.agentId()).resolve("evidence.jsonl"), "not json\n");
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             Tx.run(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
                     .setParameter("id", f.first()).executeUpdate());
         }

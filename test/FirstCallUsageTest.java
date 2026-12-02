@@ -44,7 +44,7 @@ class FirstCallUsageTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         provider = "first-call-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         // The reply is chosen by how many tool results the request carries, so a stray call cannot shift the sequence.
@@ -77,7 +77,7 @@ class FirstCallUsageTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

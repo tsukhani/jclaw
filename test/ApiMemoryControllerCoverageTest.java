@@ -33,7 +33,7 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         MemoryStoreFactory.reset();
@@ -41,7 +41,7 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void login() {
@@ -69,7 +69,7 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
     @Test
     void importanceThresholdComparatorArms() {
         // Three rows under one agent so every GET is scoped away from any
-        // concurrently-running suite's rows via the agent filter.
+        // earlier class's rows via the agent filter.
         var agent = "impfilter707";
         seedMemory(agent, "imp-high", "fact", 0.9);
         seedMemory(agent, "imp-mid", "fact", 0.5);

@@ -53,7 +53,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
@@ -80,7 +80,7 @@ class CompactionGateTest extends TransactionalUnitTest {
             ConfigService.set("chat.compactionReserveTokens", "15000");
             ConfigService.set("chat.compactionReserveTokensFloor", "9000");
         } finally {
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 
@@ -475,7 +475,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     @Test
     void tokensReservedForTheTurnsRecallCountTowardTheTrigger() throws Exception {
-        // The 150,000-token cap fires here, not the window rule: no reserve another class sets brings it near on a
+        // The 150,000-token cap fires here, not the window rule: no reserve an earlier class leaves brings it near on a
         // 1,000,000-token window.
         ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, "150000");
         startLlmServer(simpleResponse(SummaryFixture.asSummaryInJson("RESERVE SUMMARY")));
@@ -728,7 +728,7 @@ class CompactionGateTest extends TransactionalUnitTest {
 
     /**
      * Points {@link #agent} at a provider no other class names, with one model, {@code gate-model}, and the token
-     * multiplier pinned at 1.0, which another class's global setting cannot reach. Undo with {@link #removeProvider}.
+     * multiplier pinned at 1.0, which a global setting an earlier class left cannot reach. Undo with {@link #removeProvider}.
      */
     private String ownProvider(int contextWindow) {
         var provider = "gate-" + UUID.randomUUID().toString().substring(0, 8);

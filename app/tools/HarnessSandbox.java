@@ -755,7 +755,7 @@ public final class HarnessSandbox {
         }
     }
 
-    /** Test seam: ShellSandboxSync sets it while it holds its lock and resets it to {@link CustomAgentOverride#NONE}. */
+    /** Test seam: ShellSandboxDefaults sets it and resets it to {@link CustomAgentOverride#NONE}. */
     public static void setCustomAgentOverrideForTest(CustomAgentOverride override) {
         CUSTOM_AGENT_OVERRIDE.set(override);
     }

@@ -696,7 +696,7 @@ class CapabilityRulesTest extends UnitTest {
      * Most seams here bind a {@code ScopedValue} for the dynamic extent of a call: an IP-literal
      * origin the SSRF guard would otherwise refuse ({@code SsrfGuard}), the frozen-page bound
      * ({@code JevPage}, both JCLAW-1277), a canned transport ({@code HttpFactories}) or a fixed clock
-     * ({@code AppClock}, JCLAW-1282). A test cannot leak one into a concurrently running class, but a
+     * ({@code AppClock}, JCLAW-1282). A test cannot leak one past the call it wraps, but a
      * production caller would hand its binding to everything that runs inside it — every URL screened,
      * every request sent, every time read.
      *
@@ -736,7 +736,7 @@ class CapabilityRulesTest extends UnitTest {
      * the way this predicate reads them, the seam rule would match nothing and this fails instead.
      *
      * <p>Deliberately not over the compiled test tree, which is where the real callers are: measured
-     * 2026-09-23, {@code playAutotest} does not refresh {@code build/classes/java/test} and pre-push
+     * 2026-09-23, {@code playAutotest}, the runner then, did not refresh {@code build/classes/java/test} and pre-push
      * runs {@code compileJava} alone, so that tree is stale, empty or absent exactly when it would
      * have to carry a seam this commit adds.
      */

@@ -23,9 +23,8 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // Seeding a memory triggers Memory @PostPersist Lucene indexing; force the
-        // index closed (LIKE-fallback recall) and serialize against the other
-        // Lucene tests, mirroring MemoryStoreTest.
-        LuceneTestSync.closedForTest();
+        // index closed (LIKE-fallback recall), as MemoryStoreTest does.
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         memory.MemoryStoreFactory.reset();
@@ -33,7 +32,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private Agent newAgent(String name) {

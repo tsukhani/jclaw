@@ -100,7 +100,7 @@ class ApiOcrControllerTest extends FunctionalTest {
         // refresh() does NOT hand that sentinel back -- it can only avoid doing so by
         // actually invoking the probe.
         //
-        // One-directional on purpose: if a concurrent test pins a result mid-flight,
+        // One-directional on purpose: if another thread pins a result mid-flight,
         // refresh() returns that pin and this still passes. Only the real defect
         // (reading the cache) can turn it red, so the shared cache cannot flake it.
         var saved = OcrHealthProbe.lastResult();

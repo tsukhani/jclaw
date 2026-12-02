@@ -35,7 +35,7 @@ class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         embedCalls.set(0);
@@ -50,7 +50,7 @@ class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
     void teardown() {
         JpaMemoryStore.setEmbedderForTest(null);
         MemoryStoreFactory.reset();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private String seedAgentWithMemory() {

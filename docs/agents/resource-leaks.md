@@ -27,10 +27,11 @@ resource on that path is the `Response`, which belongs to whoever executes the c
 to completion rather than returning a live stream handle, so neither returns anything a caller
 could leak.
 
-**The Lucene test lock.** `LuceneTestSync` guards a JVM-global index behind one
-`ReentrantLock`; an acquire with no matching `release()` does not fail — it hangs every later
-Lucene test on that lock, which surfaces as a suite-wide timeout with no pointer to the cause.
-`LuceneTestSync.openLease()` / `closedLease()` return an `@MustBeClosed` `Lease`, so a window
+**The Lucene test window.** `LuceneTestIndex` opens a JVM-global index for a test; an open
+with no matching `release()` does not fail — it leaves the index open for every later test in the
+JVM, where a turn's memory recall leaves the LIKE path the test-mode JVM starts on, and the
+failure surfaces in some other class with no pointer to the cause.
+`LuceneTestIndex.openLease()` / `closedLease()` return an `@MustBeClosed` `Lease`, so a window
 that lives inside one method body is compiler-enforced. Windows that span JUnit lifecycle hooks
 keep the older `openForTest()` / `release()` pair, because `@MustBeClosed` accepts only a
 resource variable or a return and a `@BeforeEach`/`@AfterEach` pair is neither; those callers

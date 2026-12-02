@@ -47,9 +47,8 @@ class ArchitectureTest extends UnitTest {
     static final JavaClasses APP_CLASSES = importAppClasses();
 
     /**
-     * Import ONLY the Gradle main-source output — {@code build/classes/java/main} — which the
-     * {@code org.playframework.play1} {@code :playAutotest} task refreshes via its {@code :compileJava}
-     * dependency (and {@code ./gradlew test} likewise). This is deliberately a fixed, app-only path
+     * Import ONLY the Gradle main-source output — {@code build/classes/java/main} — which Gradle's
+     * {@code :test} task refreshes via its {@code :compileJava} dependency. This is deliberately a fixed, app-only path
      * rather than the running JVM's {@code CodeSource}: under Play's FirePhoque test harness the app
      * classes are loaded from a broad, stale precompiled/framework location, so resolving via
      * {@code CodeSource} would scan the wrong bytecode entirely. Reading the Gradle output keeps the
@@ -59,8 +58,8 @@ class ArchitectureTest extends UnitTest {
         Path mainClasses = Paths.get("build/classes/java/main");
         if (!Files.isDirectory(mainClasses)) {
             throw new IllegalStateException("ArchitectureTest: " + mainClasses.toAbsolutePath()
-                    + " not found — it is populated by :compileJava (a :playAutotest dependency); "
-                    + "run the rules via `play autotest` or `./gradlew test`.");
+                    + " not found — it is populated by :compileJava (a :test dependency); "
+                    + "run the rules via `./gradlew test`.");
         }
         return new ClassFileImporter().importPath(mainClasses);
     }
@@ -92,8 +91,8 @@ class ArchitectureTest extends UnitTest {
      * "agent-stream" virtual thread while it blocks on the SSE read, and OkHttp delivers tokens
      * on its own dispatcher thread, so no callback ever runs on the pinned thread — a probe
      * there reads false whether or not the defect is present (verified by wrapping
-     * streamLlmLoop in a Tx.run: the probe still passed). A pool gauge is process-global and
-     * play1 runs test classes concurrently, so it would read other tests' connections. Removing
+     * streamLlmLoop in a Tx.run: the probe still passed). A pool gauge is process-global, so it
+     * would read every other thread's connections too. Removing
      * the annotation is the regression that actually recurs, and this catches it.
      */
     @Test

@@ -31,7 +31,7 @@ class AgentModelChoiceTest extends FunctionalTest {
     private Long conversationId;
     private Long taskId;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and every row here is this class's.
+    // No Fixtures.deleteDatabase(): every row here is this class's, so no earlier class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");

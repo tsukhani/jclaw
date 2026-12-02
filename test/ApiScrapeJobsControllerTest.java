@@ -38,8 +38,7 @@ import java.util.function.Supplier;
  * own jobs.
  *
  * <p>The jobs the access cases read are seeded already finished, so no scheduler starts them. No
- * {@code Fixtures.deleteDatabase}: play1 runs test classes concurrently, and every row here belongs
- * to an agent this class names.
+ * {@code Fixtures.deleteDatabase}: every row here belongs to an agent this class names.
  */
 class ApiScrapeJobsControllerTest extends FunctionalTest {
 

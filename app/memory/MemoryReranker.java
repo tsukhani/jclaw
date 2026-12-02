@@ -28,9 +28,7 @@ import java.util.List;
  *
  * <p>Functional seam ({@link RankCall} + {@link #setRankCallForTest}) mirrors
  * {@code MemoryAutoCapture.Extractor}: tests inject a canned index-array
- * response, no provider needed. The static override is only safe under the
- * {@code LuceneTestSync} lock — the store tests that exercise recall already
- * hold it.
+ * response, no provider needed.
  */
 public final class MemoryReranker {
 

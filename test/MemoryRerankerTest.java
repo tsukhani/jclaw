@@ -6,12 +6,8 @@ import java.util.List;
 
 /**
  * JCLAW-527: the cross-encoder rerank's pure logic — output parsing/repair and
- * the fail-open contract. Deliberately does NOT install the static
- * {@code setRankCallForTest} override: this class runs concurrently with the
- * store tests (play1 unit + functional lanes), and an installed override makes
- * {@code MemoryReranker.active()} true process-wide. The override-driven
- * end-to-end pass lives in {@code JpaMemoryStoreRerankTest}, which serializes
- * under the LuceneTestSync lock.
+ * the fail-open contract, with no {@code setRankCallForTest} override installed.
+ * The override-driven end-to-end pass lives in {@code JpaMemoryStoreRerankTest}.
  */
 class MemoryRerankerTest extends UnitTest {
 

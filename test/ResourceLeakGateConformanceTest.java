@@ -19,9 +19,9 @@ import java.util.stream.Stream;
  * The build-time resource-leak gate's own guard rail (JCLAW-1156).
  *
  * <p>Error Prone's {@code MustBeClosedChecker} runs on the Gradle {@code compileJava} and
- * {@code compileTestJava}. {@code play autotest} depends on the first, so a leak in {@code app/}
- * does fail the suite — but nothing in it would notice the gate being switched off, downgraded
- * to a warning, or left behind by a newly added {@code AutoCloseable}. These assertions read
+ * {@code compileTestJava}. Gradle's test task depends on both, so a leak does fail the suite —
+ * but nothing in it would notice the gate being switched off, downgraded to a warning, or left
+ * behind by a newly added {@code AutoCloseable}. These assertions read
  * {@code build.gradle.kts} and the sources directly, which is the only way to make those
  * regressions fail a test run rather than a later push.
  */
@@ -32,8 +32,8 @@ class ResourceLeakGateConformanceTest extends UnitTest {
 
     /** A release inside a teardown hook or a finally block — one that runs whether or not the body finished. */
     private static final Pattern RELEASE_IN_TEARDOWN = Pattern.compile(
-            "@After(?:Each|All)\\b(?:(?!@Test)[\\s\\S])*?LuceneTestSync\\.release\\("
-                    + "|finally\\s*\\{[^}]*LuceneTestSync\\.release\\(");
+            "@After(?:Each|All)\\b(?:(?!@Test)[\\s\\S])*?LuceneTestIndex\\.release\\("
+                    + "|finally\\s*\\{[^}]*LuceneTestIndex\\.release\\(");
 
     private static Path repo(String... parts) {
         var path = Path.of(Play.applicationPath.getAbsolutePath());
@@ -66,7 +66,7 @@ class ResourceLeakGateConformanceTest extends UnitTest {
                 "MustBeClosed must fail the app/ compile, not warn — a warning nobody reads is not a gate. Restore "
                         + MUST_BE_CLOSED_AT_ERROR + " in the shared Error Prone block");
         assertTrue(script.indexOf(MUST_BE_CLOSED_AT_ERROR, testBlock) >= 0,
-                "test/ enforcement is what reaches LuceneTestSync's lock; app/-only cannot. Restore "
+                "test/ enforcement is what reaches LuceneTestIndex's lease; app/-only cannot. Restore "
                         + MUST_BE_CLOSED_AT_ERROR + " in the compileTestJava block");
         // Any of these leaves every token above intact while the checker checks nothing.
         for (var off : List.of("enabled.set(false)", "excludedPaths", "disable(\"MustBeClosed\")")) {
@@ -111,36 +111,36 @@ class ResourceLeakGateConformanceTest extends UnitTest {
     }
 
     @Test
-    void everyLegacyLuceneLockAcquisitionIsPairedWithARelease() throws Exception {
+    void everyLuceneWindowOpenedInAHookIsReleasedInATeardown() throws Exception {
         // The lease API is compiler-enforced; the ~40 classes that hold the index across
         // JUnit lifecycle hooks cannot be, because @MustBeClosed accepts only a resource
-        // variable or a return, never a field. An unpaired acquire hangs every later
-        // Lucene test on the global lock, which reads as a suite-wide timeout.
+        // variable or a return, never a field. An unpaired open leaves the index open for
+        // every later test in the JVM, where a turn's memory recall leaves its LIKE path.
         var offenders = new ArrayList<String>();
         var acquirers = 0;
         try (Stream<Path> tree = Files.list(repo("test"))) {
             for (var file : tree.filter(f -> f.toString().endsWith(".java")).toList()) {
                 var name = file.getFileName().toString();
-                if (name.equals("LuceneTestSync.java") || name.equals("ResourceLeakGateConformanceTest.java")) {
+                if (name.equals("LuceneTestIndex.java") || name.equals("ResourceLeakGateConformanceTest.java")) {
                     continue;
                 }
                 var source = withoutComments(Files.readString(file));
-                if (!source.contains("LuceneTestSync.openForTest(")
-                        && !source.contains("LuceneTestSync.closedForTest(")) continue;
+                if (!source.contains("LuceneTestIndex.openForTest(")
+                        && !source.contains("LuceneTestIndex.closedForTest(")) continue;
                 acquirers++;
                 // A release at the end of a test body is skipped by the failing assertion above
-                // it — the exact starvation mode — so only a teardown hook or a finally counts.
+                // it, so only a teardown hook or a finally counts.
                 if (!RELEASE_IN_TEARDOWN.matcher(source).find()) {
                     offenders.add(name);
                 }
             }
         }
         assertEquals(List.of(), offenders,
-                "test classes that take the Lucene lock without releasing it in a teardown hook or finally: call "
-                        + "LuceneTestSync.release() from an @AfterEach or @AfterAll or a finally, or hold "
-                        + "LuceneTestSync.openLease() in a try-with-resources instead");
+                "test classes that open a Lucene window without releasing it in a teardown hook or finally: call "
+                        + "LuceneTestIndex.release() from an @AfterEach or @AfterAll or a finally, or hold "
+                        + "LuceneTestIndex.openLease() in a try-with-resources instead");
         assertTrue(acquirers >= 20, "the scan must still see the hook-pair callers, saw " + acquirers
                 + ". If callers moved to openLease(), lower the floor to the count found; otherwise the scan has "
-                + "stopped matching LuceneTestSync.openForTest( and closedForTest(");
+                + "stopped matching LuceneTestIndex.openForTest( and closedForTest(");
     }
 }

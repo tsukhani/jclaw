@@ -20,9 +20,9 @@ import services.search.MessageSearch;
  * fetch stage's fail-fast validations ({@code invalid source} / {@code missing
  * skill id}) — a successful import requires GitHub and is covered elsewhere.
  *
- * <p>{@code loadForTest} indexes into the JVM-global Lucene index, so the whole
- * class is serialized behind {@link LuceneTestSync} (JCLAW-428), mirroring
- * {@code StaticDumpCatalogTest}.
+ * <p>{@code loadForTest} indexes into the JVM-global Lucene index, which each test
+ * opens clean and closes through {@link LuceneTestIndex} (JCLAW-428), as
+ * {@code StaticDumpCatalogTest} does.
  */
 class ApiSkillsControllerCatalogTest extends FunctionalTest {
 
@@ -42,7 +42,7 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
     void setup() throws Exception {
         play.test.Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         MessageSearch.init();
         CatalogRegistry.MASTRA.loadForTest(FIXTURE);
     }
@@ -50,7 +50,7 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
     @AfterEach
     void teardown() {
         CatalogRegistry.MASTRA.resetForTest();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void login() {

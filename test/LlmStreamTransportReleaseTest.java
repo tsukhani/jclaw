@@ -111,8 +111,8 @@ class LlmStreamTransportReleaseTest extends UnitTest {
         CircuitBreakers.get(LlmResilience.breakerName(name),
                 CircuitBreaker.Config.of(10, 0.5, 5, 60_000L).withSlowCalls(500L, 0.5));
         // The abort budget is read from the config table at dispatch; one second is the
-        // smallest it goes, and the first five-second sweep is past it. The config table is
-        // shared and play1 runs test classes concurrently, so the window is one call.
+        // smallest it goes, and the first five-second sweep is past it. The config table
+        // outlives the class, so the window is one call.
         ConfigService.set("llm.breaker.stall-abort-seconds", "1");
         try {
             // One chunk arms the inter-chunk budget; everything after it is keepalive comments.

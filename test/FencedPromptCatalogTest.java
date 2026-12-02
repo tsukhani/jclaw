@@ -51,7 +51,8 @@ import java.util.regex.Pattern;
  * follow {@code agent_spawn} (JF-164) and {@code jclaw_api}, both of which a custom agent has only once the operator
  * grants them (JF-288, JF-293): the fixture's agent is granted the first in setup and the second by each case.
  *
- * <p>Holds {@link ToolRegistrySync}: what is checked is what the native registry offers.
+ * <p>Starts from the canonical registry through {@link ToolRegistryFixture}: what is checked is what the native
+ * registry offers.
  */
 class FencedPromptCatalogTest extends TransactionalUnitTest {
 
@@ -100,7 +101,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"agent-model\",\"name\":\"Agent\",\"contextWindow\":100000,\"maxTokens\":4096}]");
         ProviderRegistry.refresh();
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
 
         var agent = AgentService.create(provider + "-agent", provider, "agent-model");
         agent.enabled = true;
@@ -155,7 +156,7 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         llmServer.stop(0);
         CircuitBreakers.remove(provider);
         for (var suffix : new String[] {"baseUrl", "apiKey", "models"}) {

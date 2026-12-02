@@ -39,8 +39,7 @@ class RouterPolicyTest extends UnitTest {
 
     @BeforeEach
     void seedProvider() {
-        // The classifier keys and the Ollama address this class stores are read by ModelRouterTurnTest's turns.
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         provider = "rp-" + UUID.randomUUID().toString().substring(0, 8);
         ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
@@ -56,7 +55,7 @@ class RouterPolicyTest extends UnitTest {
                 ConfigService.delete("provider." + provider + suffix);
             }
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 
@@ -226,7 +225,7 @@ class RouterPolicyTest extends UnitTest {
 
     @Test
     void anOllamaClassifierModelIsADecisionModelTheServerListsWithNothingTicked() {
-        // JF-135. Only one classifier half is stored, and the address under the lock, as ModelRouterTurnTest reads both.
+        // JF-135.
         assertNull(RouterPolicy.rejectionFor(RouterPolicy.CLASSIFIER_PROVIDER, OllamaDecision.PROVIDER),
                 "ollama-decision is not a registered provider, and needs none");
         ConfigService.set(OllamaDecision.BASE_URL_KEY, OLLAMA);

@@ -15,8 +15,7 @@ import java.util.Set;
  * JCLAW-526: retrieval time decay. The factor is a pure function (clock and
  * parameters passed in), so the maths is pinned deterministically; the blend
  * integration goes through the decay-aware {@code rankRecall} overload with an
- * explicit decay function — no config flips (the play1 engine runs test lanes
- * concurrently). {@code touchAccessed} is verified against real rows: it must
+ * explicit decay function — no config flips. {@code touchAccessed} is verified against real rows: it must
  * move the decay anchor without bumping {@code updatedAt} (content-change
  * semantics) — the "recently-accessed memories decay more slowly" AC.
  */

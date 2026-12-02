@@ -310,8 +310,8 @@ public final class OtelRuntime {
 
     /**
      * Test seam: routes every span started while {@code body} runs into memory and
-     * returns them, with the sampler forced on. Process-global, so a test that uses it
-     * holds {@code TelemetryTestSync}; the leaves are restored from the Config DB on exit.
+     * returns them, with the sampler forced on. The leaves are restored from the Config DB
+     * on exit.
      */
     public static List<SpanData> captureForTest(Runnable body) {
         var s = sdk;

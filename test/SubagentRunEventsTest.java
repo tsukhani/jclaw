@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * JCLAW-1206: every SubagentRun insert and terminal write announces itself on the
  * {@link NotificationBus}, and only once its transaction has committed. The bus is
- * process-global and test classes run concurrently, so assertions match this class's run ids.
+ * process-global and carries every thread's events, so assertions match this class's run ids.
  */
 class SubagentRunEventsTest extends TransactionalUnitTest {
 
@@ -127,7 +127,7 @@ class SubagentRunEventsTest extends TransactionalUnitTest {
     @Test
     void orphanSweepAnnouncesFailedOnCommit() {
         var seed = seed("orphan");
-        // Left uncommitted until the sweep has run, so a concurrent class's sweep cannot claim it first.
+        // Left uncommitted until the sweep has run, whose announcement waits for its own commit.
         long runId = Tx.run(() -> {
             var run = new SubagentRun();
             run.parentAgent = Agent.findById(seed.parentAgentId());

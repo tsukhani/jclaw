@@ -52,8 +52,8 @@ class RetentionDaysTest extends UnitTest {
 
     @Test
     void fromConfigReadsTheKeyAndKeepsTheJobDefaultWhenUnset() {
-        // Scoped to a key no other test class writes: play1 runs test classes concurrently
-        // against one Config table.
+        // Scoped to a key no other test class writes, so nothing an earlier class left in
+        // the Config table answers for it.
         ConfigService.delete(KEY);
         assertEquals(21, RetentionDays.fromConfig(KEY, 21, 3650, CATEGORY));
         ConfigService.set(KEY, "3");

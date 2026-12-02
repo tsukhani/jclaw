@@ -21,9 +21,8 @@ class MemoryAgentIdentityTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // Storing a memory triggers Memory @PostPersist Lucene indexing; force the
-        // index closed (LIKE-fallback recall) and serialize against the other
-        // Lucene tests, mirroring SystemPromptCoreMemoryTest.
-        LuceneTestSync.closedForTest();
+        // index closed (LIKE-fallback recall), as SystemPromptCoreMemoryTest does.
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         MemoryStoreFactory.reset();
@@ -31,7 +30,7 @@ class MemoryAgentIdentityTest extends TransactionalUnitTest {
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void storeCore(Agent agent, String text) {

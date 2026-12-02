@@ -22,7 +22,7 @@ import java.util.function.Supplier;
  * <p>Each route is paired with the operator's answer on it, since a broken header would 403 every
  * caller; the routes whose operator path reaches the network or restarts this JVM are left to
  * their own controller tests. {@code main}'s half is in {@code RequestPrincipalPolicyTest}: every route here asks
- * {@code isOperatorOrMain}, and {@code main} is provisioned at boot, where a sibling's
+ * {@code isOperatorOrMain}, and {@code main} is provisioned at boot, where an earlier class's
  * {@code Fixtures.deleteDatabase} can remove it mid-suite.
  */
 class MainOnlyRoutesTest extends FunctionalTest {
@@ -89,8 +89,8 @@ class MainOnlyRoutesTest extends FunctionalTest {
 
     private Long customAgentId;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and the one row here is this
-    // class's by its unique name.
+    // No Fixtures.deleteDatabase(): the one row here is this class's by its unique name, so no earlier
+    // class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");

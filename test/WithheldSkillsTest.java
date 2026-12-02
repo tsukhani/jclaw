@@ -37,7 +37,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * to set them, in each turn's trailing message, and never in the system prompt, whose cache a new value must not
  * break while the skill stays withheld.
  *
- * <p>Holds {@link ToolRegistrySync}: whether a skill's tool is available is read off the native registry.
+ * <p>Starts from the canonical registry through {@link ToolRegistryFixture}: whether a skill's tool is available
+ * is read off the native registry.
  */
 class WithheldSkillsTest extends TransactionalUnitTest {
 
@@ -55,7 +56,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             var body = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
@@ -84,7 +85,7 @@ class WithheldSkillsTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
             Tx.run(() -> AgentService.delete(Agent.findById(agent.id)));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

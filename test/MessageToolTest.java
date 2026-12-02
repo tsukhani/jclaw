@@ -104,8 +104,8 @@ class MessageToolTest extends TransactionalUnitTest {
         assertEquals(MessageTool.TOOL_NAME, new MessageTool().name());
         assertEquals("System", new MessageTool().category());
         // Only the registration is a registry fact, and reading it needs the
-        // registry in a known state — concurrent classes republish it (JCLAW-894).
-        ToolRegistrySync.withCanonicalTools(() ->
+        // registry in a known state — an earlier class in this JVM may have stubbed it (JCLAW-894).
+        ToolRegistryFixture.withCanonicalTools(() ->
                 assertNotNull(ToolRegistry.lookupTool(MessageTool.TOOL_NAME), "message must be registered by ToolRegistrationJob"));
     }
 

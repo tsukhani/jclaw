@@ -38,7 +38,7 @@ import java.util.function.Supplier;
  * JCLAW-1300: TypeSafe's JEV as the router's classifier. One request carrying only the truncated
  * prompt and the two questions; JEV's class and effort when it is sure, and the keyword rules —
  * never a failed turn — when it is unsure, wrong, unreachable, has no key, or its breaker is open. The key
- * is passed in, because {@code decision.jev.apiKey} is flipped by other classes running concurrently.
+ * is passed in, so no test here writes {@code decision.jev.apiKey}.
  */
 class JevRouterClassifierTest extends UnitTest {
 
@@ -53,14 +53,14 @@ class JevRouterClassifierTest extends UnitTest {
 
     @BeforeEach
     void reset() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         requests.clear();
         bodies.clear();
     }
 
     @AfterEach
     void releaseBreaker() {
-        JevBreakerTestSync.release();
+        DecisionBreakers.reset();
     }
 
     @FunctionalInterface
@@ -362,7 +362,7 @@ class JevRouterClassifierTest extends UnitTest {
 
     @Test
     void theRegisteredBreakerReportsItsTransitions() {
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         try {
             OtelRuntime.init();
             var metrics = OtelRuntime.captureMetricsForTest(this::failThreeTimes);
@@ -375,7 +375,7 @@ class JevRouterClassifierTest extends UnitTest {
             assertEquals(List.of("OPEN/CONSECUTIVE_FAILURES"), opened,
                     "BreakerAlarms logs the transition, which is why a routed turn warns about nothing");
         } finally {
-            TelemetryTestSync.release();
+            TelemetryDefaults.reset();
         }
     }
 

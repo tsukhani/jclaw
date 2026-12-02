@@ -29,7 +29,7 @@ AGENTS.md's Topic guides name a guide for each subsystem and when it applies. Be
 - `./gradlew spotlessApply` after any change that moves imports.
 - `./jclaw.sh check --backend-only` runs the wildcard-import, import-order and compile checks the harness runs before the tests.
 - Git prints `error: Unable to create '…/packed-refs.lock': Read-only file system` after commits and branch switches. That is expected: the repository's shared metadata is read-only in this sandbox, and the commit or switch still succeeded (`git log -1` shows it).
-- Do NOT run the full suite (`./gradlew test` or `play autotest` with no filter, `./jclaw.sh test`, `./jclaw.sh diagnostics --tests`). After you finish, the harness runs the test classes your change reaches, and the rule checks, and hands you any failures; Jenkins runs the full suite once the work is pushed.
+- Do NOT run the full suite (`./gradlew test` with no `--tests`, `./jclaw.sh test`, `./jclaw.sh diagnostics --tests`). After you finish, the harness runs the test classes your change reaches, and the rule checks, and hands you any failures; Jenkins runs the full suite once the work is pushed.
 
 # COMMIT
 

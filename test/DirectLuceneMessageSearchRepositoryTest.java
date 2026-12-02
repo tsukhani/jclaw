@@ -44,11 +44,10 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        // JCLAW-428: serialize against other Lucene tests and open a clean index
-        // at the %test path (data/jclaw-lucene-test/<test JVM>). The boot job skips Lucene
-        // init in test mode, so openForTest() opens it; wipeForTest() clears
-        // leftover docs so a different test class can't contaminate this one.
-        LuceneTestSync.openForTest();
+        // JCLAW-428: open a clean index at the %test path (data/jclaw-lucene-test/<test JVM>).
+        // The boot job skips Lucene init in test mode, so openForTest() opens it, and its
+        // wipe clears the docs an earlier test or class in this JVM left.
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         repo = new DirectLuceneMessageSearchRepository();
         MessageSearchTestHooks.setRepository(repo);
@@ -57,7 +56,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     @AfterEach
     void teardown() {
         MessageSearchTestHooks.setRepository(null);
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private Long seedMessage(String content) {
@@ -271,10 +270,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var runId = seedSubagentRunRow("run-label", "backfillruntoken");
         var trmId = seedMessage("backfilltrmtoken brown fox");
 
-        // Drop the seeded rows from the index — JPA rows survive. Assert the
-        // wipe by seeded token rather than global docCount so a concurrent test
-        // lane's incidental doc (a different token) can't fail this pre-backfill
-        // check (JCLAW-737: the shared-index write residual).
+        // Drop the seeded rows from the index — JPA rows survive.
         LuceneIndexer.wipeForTest();
         assertTrue(repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "backfillconvtoken", 10).isEmpty(),
                 "CONVERSATION_MESSAGE must be wiped before backfill");

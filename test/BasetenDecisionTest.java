@@ -46,8 +46,6 @@ import java.util.regex.Pattern;
  * JF-133: a Baseten model as the router's classifier. The JEV request goes to Baseten's endpoint with the stored key,
  * naming the model's ID, under the {@code decision:baseten} breaker, and every failure leaves the keyword rules to
  * answer.
- *
- * <p>Only this class writes {@code decision.baseten.apiKey}, under {@link JevBreakerTestSync}.
  */
 class BasetenDecisionTest extends UnitTest {
 
@@ -64,7 +62,7 @@ class BasetenDecisionTest extends UnitTest {
 
     @BeforeEach
     void reset() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         requests.clear();
         bodies.clear();
     }
@@ -74,7 +72,7 @@ class BasetenDecisionTest extends UnitTest {
         try {
             ConfigService.delete(BasetenDecision.API_KEY);
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

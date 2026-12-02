@@ -233,7 +233,7 @@ class McpCircuitBreakerTest extends UnitTest {
 
     @Test
     void oneServersBreakerLeavesEveryOtherServerAlone() throws Exception {
-        // play1 runs test classes concurrently in one JVM — own these names, then drop them.
+        // The registry outlives the class — own these names, then drop them.
         var broken = "McpCircuitBreakerTest-broken";
         var healthy = "McpCircuitBreakerTest-healthy";
         try {

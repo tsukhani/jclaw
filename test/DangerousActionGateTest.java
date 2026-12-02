@@ -76,10 +76,9 @@ class DangerousActionGateTest extends UnitTest {
         server = new MockTelegramServer();
         server.start();
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
-        // JCLAW-894: lock the registry and install the canonical native set, so this
-        // class starts from a known baseline rather than whatever a concurrently
-        // running class last published.
-        ToolRegistrySync.canonicalForTest();
+        // JCLAW-894: install the canonical native set, so this class starts from a known
+        // baseline rather than whatever an earlier class in this JVM last published.
+        ToolRegistryFixture.canonicalForTest();
         ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL, true), stubTool(SAFE_TOOL, false),
                 new tools.JClawApiTool(), new tools.ChromeControlTool(), new tools.ChromeUploadTool(),
                 new tools.ChromeScriptTool()));
@@ -87,7 +86,7 @@ class DangerousActionGateTest extends UnitTest {
 
     @AfterEach
     void teardown() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         TelegramApprovalService.clearAll();
         DangerousActionGate.clearGrantsForTest();
         if (server != null) server.close();

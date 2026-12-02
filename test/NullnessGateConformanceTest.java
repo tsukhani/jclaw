@@ -15,8 +15,8 @@ import java.util.stream.Stream;
 /**
  * The build-time nullness gate's own guard rail (JCLAW-1149).
  *
- * <p>NullAway runs on the Gradle {@code compileJava}. The play CLI's autotest task depends on
- * it, so a violation does fail {@code play autotest} — but nothing in the suite would notice
+ * <p>NullAway runs on the Gradle {@code compileJava}. Gradle's test task depends on it, so a
+ * violation does fail {@code ./gradlew test} — but nothing in the suite would notice
  * the gate being switched off, downgraded to a warning, or left behind by a new subpackage.
  * These assertions read
  * {@code build.gradle.kts} and the {@code package-info.java} files directly, which is the

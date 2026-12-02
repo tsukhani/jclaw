@@ -43,8 +43,8 @@ import java.util.function.BooleanSupplier;
  * Background scrape jobs (JCLAW-1272), driven through {@link ScrapeJobService} with a crawler each
  * test supplies, so no page is fetched and no model is called.
  *
- * <p>No {@code Fixtures.deleteDatabase()}: play1 runs test classes concurrently, and every row here
- * belongs to an agent this class creates. Setup and reads commit in a transaction of their own,
+ * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates,
+ * so no earlier class's rows reach an assertion. Setup and reads commit in a transaction of their own,
  * because a job runs on its own thread and sees only what has been committed.
  */
 class ScrapeJobServiceTest extends UnitTest {
@@ -345,7 +345,6 @@ class ScrapeJobServiceTest extends UnitTest {
         var liveId = submit(agent, null, live, NO_TURN);
         assertTrue(live.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
 
-        // Another class's reconcile may reach the row first; either way it ends up the same.
         Tx.run(ScrapeJobService::reconcile);
         Tx.run(() -> {
             ScrapeJobService.dispatch();
@@ -370,7 +369,6 @@ class ScrapeJobServiceTest extends UnitTest {
         awaitState(id, ScrapeJob.State.PAUSED);
         leftRunning(id, ScrapeJobService.MAX_INTERRUPTIONS - 1);
 
-        // Another class's reconcile may reach the row first; either way it ends up the same.
         Tx.run(ScrapeJobService::reconcile);
 
         var interrupted = state(id);

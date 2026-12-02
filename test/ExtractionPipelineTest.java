@@ -630,7 +630,7 @@ class ExtractionPipelineTest extends UnitTest {
     @Test
     void theOllamaDeciderHalvesOnARealHttp400() {
         var base = "http://192.168.1.20:11434";
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         try {
             var sizes = new CopyOnWriteArrayList<Integer>();
             Interceptor ollama = chain -> {
@@ -670,14 +670,14 @@ class ExtractionPipelineTest extends UnitTest {
             assertEquals(ExtractionPipeline.MAX_QUESTIONS_PER_REQUEST, terms.size());
             terms.forEach(d -> assertEquals("Person", d.choice(), d.toString()));
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 
     @Test
     void theOllamaDeciderSendsKeepAliveAndPinsAfterATimeout() throws Exception {
         var base = "http://192.168.1.20:11434";
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         try {
             var sent = new CopyOnWriteArrayList<Request>();
             var bodies = new CopyOnWriteArrayList<JsonObject>();
@@ -739,18 +739,18 @@ class ExtractionPipelineTest extends UnitTest {
                 Thread.sleep(20);
             }
             assertTrue(sent.stream().anyMatch(r -> r.url().encodedPath().equals("/api/generate")), "the timeout pinned tev1");
-            // Let the pin finish so it cannot answer for another class's pin of the same model.
+            // Let the pin finish so it cannot answer for a later test's pin of the same model.
             HttpFactories.callWith(client, () -> OllamaDecision.pin(base, "tev1"))
                     .get(10, TimeUnit.SECONDS);
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 
     @Test
     void theOllamaDeciderLoadsTheModelAndAsksAgainAfterATimeout() {
         var base = "http://192.168.1.20:11434";
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         try {
             var paths = new CopyOnWriteArrayList<String>();
             var asked = new AtomicInteger();
@@ -791,7 +791,7 @@ class ExtractionPipelineTest extends UnitTest {
             assertEquals(2, asked.get(), "asked once, timed out, asked again");
             assertEquals(1, paths.stream().filter("/api/generate"::equals).count(), "the model loaded between the two");
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

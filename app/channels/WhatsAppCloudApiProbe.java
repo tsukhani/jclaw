@@ -98,8 +98,8 @@ public final class WhatsAppCloudApiProbe {
     /**
      * Overload exposing the API base URL. Production callers use
      * {@link #probe(String, String)}; tests call this one to bypass the
-     * {@link #installForTest} field, which a concurrently running test class may
-     * have set. Public because jclaw tests live in the default package and can't
+     * {@link #installForTest} field, which an earlier test class may have left
+     * set. Public because jclaw tests live in the default package and can't
      * see package-private channel methods.
      */
     public static Result probe(String phoneNumberId, String accessToken, String apiBase) {

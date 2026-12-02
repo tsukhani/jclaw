@@ -31,7 +31,7 @@ class LuceneIndexerTest extends UnitTest {
 
     @Test
     void upsertedDocIsSearchableAfterRefreshWithoutPerWriteCommit() throws Exception {
-        try (var _ = LuceneTestSync.openLease()) {
+        try (var _ = LuceneTestIndex.openLease()) {
             var repo = new DirectLuceneMessageSearchRepository();
             // No commit() between upsert and search. searchIds() calls
             // maybeRefresh internally; the writer-NRT SearcherManager surfaces
@@ -46,7 +46,7 @@ class LuceneIndexerTest extends UnitTest {
 
     @Test
     void removeMakesDocNonSearchableAfterRefresh() throws Exception {
-        try (var _ = LuceneTestSync.openLease()) {
+        try (var _ = LuceneTestIndex.openLease()) {
             var repo = new DirectLuceneMessageSearchRepository();
             LuceneIndexer.upsert(SCOPE, 7L, "uniquetoken12345 payload");
             assertEquals(1, repo.searchIds(SCOPE, "uniquetoken12345", 10).size(),
@@ -63,7 +63,7 @@ class LuceneIndexerTest extends UnitTest {
 
     @Test
     void upsertOverwritesPriorContentForSameId() throws Exception {
-        try (var _ = LuceneTestSync.openLease()) {
+        try (var _ = LuceneTestIndex.openLease()) {
             var repo = new DirectLuceneMessageSearchRepository();
             // updateDocument keys on the id Term, so a second upsert for the
             // same id replaces — not duplicates — the doc. Verifies the
@@ -78,8 +78,6 @@ class LuceneIndexerTest extends UnitTest {
             var hits = repo.searchIds(SCOPE, "replacementcontenttoken", 10);
             // Exactly one hit proves the id was overwritten, not duplicated — a
             // second copy of id 99 would surface as a second hit for this token.
-            // Token-scoped (not a global docCount) so a concurrent test lane's
-            // incidental doc can't perturb it (JCLAW-737: the shared-index residual).
             assertEquals(1, hits.size(), "new content must match the same id exactly once, not duplicated");
             assertEquals(Long.valueOf(99L), hits.getFirst());
         }
@@ -87,7 +85,7 @@ class LuceneIndexerTest extends UnitTest {
 
     @Test
     void closeStopsTheCommitSchedulerAndKeepsUncommittedWritesDurable() throws Exception {
-        try (var _ = LuceneTestSync.openLease()) {
+        try (var _ = LuceneTestIndex.openLease()) {
             var repo = new DirectLuceneMessageSearchRepository();
             // JCLAW-752: close() now shuts the periodic-commit daemon down and waits
             // for an in-flight commit instead of interrupting it mid-fsync. The

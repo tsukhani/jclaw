@@ -18,9 +18,7 @@ import java.util.regex.Pattern;
  * {@code <component :is="null">} renders nothing, so {@code memory}
  * ({@code brain}) and {@code printer} showed as empty boxes with no error.
  *
- * <p>Scans source rather than enumerating {@code ToolRegistry} on purpose: the
- * registry is a process-global that concurrent play1 test lanes fight over, and
- * taking its lock here reshuffles the whole suite's scheduling. Source also
+ * <p>Scans source rather than enumerating {@code ToolRegistry} on purpose: source
  * covers keys no native registration reaches — the {@code Tool} interface
  * default, and the MCP adapters that only register once a server connects.
  */

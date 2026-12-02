@@ -73,7 +73,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         toolRounds = 1;
         responder = this::toolRoundsThenReply;
         provider = "turn-stream-" + UUID.randomUUID().toString().substring(0, 8);
@@ -106,7 +106,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

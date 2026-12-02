@@ -248,7 +248,7 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
         return t;
     }
 
-    /** The task listener is process-wide, so keep only this task's alerts from what concurrent classes decide. */
+    /** The task listener is process-wide, so keep only this task's alerts from what other tasks in the JVM decide. */
     private static List<String> alertsFor(String taskName, Runnable body) {
         return OperatorAlerts.captureTaskAlertsForTest(body).stream()
                 .filter(a -> a.contains("task '" + taskName + "'"))

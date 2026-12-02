@@ -469,10 +469,10 @@ class ControllerApiTest extends FunctionalTest {
     void toolsMetaReturnsRichShape() throws Exception {
         // Publish a known tool set so this test is independent of whatever
         // the DefaultConfigJob did (or didn't) register in the test JVM.
-        // JCLAW-894: publish under the registry lock and let the helper restore —
+        // JCLAW-894: publish through the helper and let it restore —
         // the old idiom snapshotted listTools() (the MERGED map) and republished it
         // as natives, promoting any MCP tool into a slot nothing unpublishes.
-        ToolRegistrySync.withTools(java.util.List.of(
+        ToolRegistryFixture.withTools(java.util.List.of(
                 new tools.ShellExecTool(),
                 new tools.FileSystemTools(),
                 new tools.WebFetchTool(),

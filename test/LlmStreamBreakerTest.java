@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * budget before the first chunk, which is what bounds a stream that never starts.
  *
  * <p>The wire-level tests mint their own provider name so the breaker is their own registry
- * entry — play1 runs test classes concurrently — and remove it afterwards. The stall tests
+ * entry, which no earlier test's outcomes reach, and remove it afterwards. The stall tests
  * drive a {@link LlmResilience.StreamGuard} over a caller-supplied monotonic source instead,
  * because a real stall is thirty seconds long and a test is not.
  */
@@ -377,7 +377,7 @@ class LlmStreamBreakerTest extends UnitTest {
     @Test
     void theBreakerLeavesTheSpanNestingIntact() throws Exception {
         var name = "jclaw1169-spans";
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         try (var server = openServer()) {
             OtelRuntime.init();
             server.enqueue(new MockResponse.Builder()
@@ -406,7 +406,7 @@ class LlmStreamBreakerTest extends UnitTest {
                     "the guard runs on the dispatching thread and the stream still inherits the wrap");
             assertEquals(1, LlmResilience.breakerFor(name).stats().samples());
         } finally {
-            TelemetryTestSync.release();
+            TelemetryDefaults.reset();
             forget(name);
         }
     }

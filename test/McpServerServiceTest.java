@@ -68,10 +68,10 @@ class McpServerServiceTest extends TransactionalUnitTest {
         Assumptions.assumeTrue(nodeAvailable(), "node not on PATH; skipping");
         // Real stdio servers, fenced on a host with a sandbox and refused on one without (JF-396): the fence is
         // McpServerFenceTest's to test, these the MCP machinery's.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         EventLogger.clear();
-        ToolRegistrySync.publishForTest(List.of());  // JCLAW-894: under the registry lock
+        ToolRegistryFixture.publishForTest(List.of());
         // Same fast-backoff window the manager test uses, so failure-path
         // tests don't spend real seconds in the watchdog's reconnect loop.
         McpConnectionManager.setBackoff(50, 200);
@@ -82,7 +82,7 @@ class McpServerServiceTest extends TransactionalUnitTest {
 
     @AfterEach
     void releaseSandbox() {
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterEach
@@ -92,7 +92,7 @@ class McpServerServiceTest extends TransactionalUnitTest {
         McpConnectionManager.setBackoff(1_000, 30_000);
         McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(120));
         if (fixturePath != null) Files.deleteIfExists(fixturePath);
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     @Test

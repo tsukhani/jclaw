@@ -21,13 +21,13 @@ class MemoryImportanceClampTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
     }
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private Memory persistWithImportance(double importance) {

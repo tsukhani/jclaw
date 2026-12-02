@@ -7,8 +7,8 @@ default is `Clock.systemUTC()`.
 
 A test overrides it for the duration of a call with `AppClock.runWith(clock, body)` or
 `AppClock.callWith(clock, body)`, which bind a `ScopedValue` (final in JDK 25, JEP 506). The binding
-is deliberately **not** a static setter: the play1 fork runs test classes concurrently, so a
-process-global flip would leak a frozen clock into whatever else happens to be running.
+is deliberately **not** a static setter: a binding ends with its call, where a process-global
+flip a test failed to undo would leak a frozen clock into every later test in its JVM.
 
 The seam itself is guarded: see **Test-only seams** in [capabilities.md](capabilities.md).
 
@@ -47,8 +47,8 @@ interval measurement in `utils.LatencyStats`.
 `freeze.store.default.allowStoreUpdate=false`, so a run can neither mint a fresh baseline nor
 rewrite the committed one. That cuts both ways: a new read fails, and a listed read that migrates
 to `AppClock` also fails, naming the line to delete from the store by hand. To regenerate
-deliberately, flip both lines for a single run and flip them back — neither Gradle's `test` task nor
-`playAutotest` forwards `-D` to the Play JVMs, so the properties file is the only lever. The store key is the rule's
+deliberately, flip both lines for a single run and flip them back — Gradle's `test` task does not
+forward `-D` to the Play JVMs, so the properties file is the only lever. The store key is the rule's
 description, so editing the rule's `because(...)` text fails the next run loudly, naming that run,
 rather than orphaning the baseline silently.
 

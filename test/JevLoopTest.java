@@ -60,7 +60,7 @@ class JevLoopTest extends UnitTest {
 
     @BeforeEach
     void reset() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         site = new FakePage();
         bodies.clear();
         typedFor.clear();
@@ -68,7 +68,7 @@ class JevLoopTest extends UnitTest {
 
     @AfterEach
     void releaseBreaker() {
-        JevBreakerTestSync.release();
+        DecisionBreakers.reset();
     }
 
     // --- the stand-in for Jev ----------------------------------------------------------------

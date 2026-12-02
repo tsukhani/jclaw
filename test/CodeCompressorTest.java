@@ -604,7 +604,7 @@ class CodeCompressorTest extends UnitTest {
             capture.stop();
         }
 
-        // Other classes log to "play" concurrently, and this handle is unique to this input.
+        // Other threads log to "play" meanwhile, and this handle is unique to this input.
         var warning = "[compress] Java parse failed for content " + ContentHash.handle(broken)
                 + " — using the regex fallback";
         var mine = logged.stream()

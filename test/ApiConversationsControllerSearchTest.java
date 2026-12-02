@@ -40,10 +40,8 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
 
     @BeforeEach
     void setup() throws Exception {
-        // JCLAW-428: serialize against other Lucene tests and open a clean
-        // index at the %test path (data/jclaw-lucene-test/<test JVM>). openForTest()
-        // replaces the old close + MessageSearch.init + wipeIndex dance.
-        LuceneTestSync.openForTest();
+        // JCLAW-428: open a clean index at the %test path (data/jclaw-lucene-test/<test JVM>).
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         login();
@@ -52,7 +50,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void login() {
@@ -203,9 +201,8 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
                     "{\"filter\": {\"q\": \"outagetoken\"}}");
             assertEquals(503, resp.status.intValue(), getContent(resp));
         } finally {
-            // The repository reference is process-global; this class holds the
-            // Lucene lock for its lifecycle, but leaving a throwing backend
-            // installed would break every later test in the window.
+            // The repository reference is process-global: a throwing backend left
+            // installed would break every later search test in the JVM.
             MessageSearchTestHooks.setRepository(null);
             services.search.MessageSearch.init();
         }

@@ -1402,7 +1402,7 @@ class ApiChatControllerTest extends FunctionalTest {
     void anApiSendsToolIsOfferedNoFormAndADrainedWebTurnsToolIs() throws Exception {
         login();
         var offered = new CopyOnWriteArrayList<Boolean>();
-        ToolRegistrySync.publishForTest(List.of(formProbe(offered)));
+        ToolRegistryFixture.publishForTest(List.of(formProbe(offered)));
         try (var model = HeldModel.replying(request -> lastRole(request).equals("tool")
                 ? HeldModel.replyCompletion() : FORM_PROBE_CALL)) {
             var chat = seedWebChat(model);
@@ -1418,7 +1418,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             assertEquals(List.of(false, true), offered, "the API send's tool, then the drained turn's");
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -2142,7 +2142,7 @@ class ApiChatControllerTest extends FunctionalTest {
         for (int i = 0; i < 3; i++) script.append("printf '%s\\n' '").append(nonce).append('-').append(i).append("'\n");
         Files.writeString(harness, script.toString());
         assertTrue(harness.toFile().setExecutable(true, false));
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         try (var model = HeldModel.replying(ApiChatControllerTest::spawnACodingRunThenReply)) {
             Tx.run(() -> {
                 ConfigService.set(tools.SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
@@ -2167,7 +2167,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 unsubscribe.run();
             }
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
             Tx.run(() -> {
                 for (var key : new String[] {tools.SubagentSpawnTool.ACP_COMMAND_KEY,
                         tools.SubagentSpawnTool.ACP_HARNESS_KEY, tools.SubagentSpawnTool.ACP_MODE_KEY}) {

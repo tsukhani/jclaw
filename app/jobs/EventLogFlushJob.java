@@ -13,8 +13,7 @@ import services.EventLogger;
  * sit in memory — invisible in the DB — until the batch trips. This @Every
  * job bounds that staleness to ~30s.
  *
- * <p>Skipped in test mode: TestEngine runs unit and functional tests
- * concurrently, so a background drain here would race a functional test
+ * <p>Skipped in test mode: a background drain here would race a test
  * mid-populating the same process-global queue (see EventLoggerTest's
  * JCLAW-334 note). Tests call {@code EventLogger.flush()} explicitly anyway.
  */

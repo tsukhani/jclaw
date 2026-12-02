@@ -323,7 +323,7 @@ class CompressionPipelineTest extends UnitTest {
 
     @Test
     void neverCompressesAResultItsToolDeclaresVerbatim() {
-        ToolRegistrySync.publishForTest(List.of(new CatalogStub()));
+        ToolRegistryFixture.publishForTest(List.of(new CatalogStub()));
         try {
             var catalog = ChatMessage.toolResult("c1", "catalog_stub", mediumJsonArray());
             var data = ChatMessage.toolResult("c2", "catalog_stub", mediumJsonArray());
@@ -334,7 +334,7 @@ class CompressionPipelineTest extends UnitTest {
             assertSame(catalog, out.get(1), "a catalog stays whole in every round, seen or not");
             assertNotSame(data, out.get(3), "the same tool's other calls are still compressed once seen");
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -359,7 +359,7 @@ class CompressionPipelineTest extends UnitTest {
                 skill, call("c2", "filesystem", "{\"action\":\"readFile\",\"path\":\"notes/guide.md\"}"), notes,
                 ChatMessage.assistant("done"));
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var out = CompressionPipeline.compressMessages(msgs, MODEL, 250, FIRST_VIEW_CAP);
             assertSame(skill, out.get(1), "a skill's instructions are sent whole in every round");
             assertNotSame(notes, out.get(3), "any other file read is compressed once seen");

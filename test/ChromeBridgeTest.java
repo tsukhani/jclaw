@@ -25,8 +25,8 @@ class ChromeBridgeTest extends UnitTest {
 
     @Test
     void aCallSendsTheActionAndArgumentsWithAnIdAndReturnsTheResult() throws Exception {
-        var fake = new ChromeBridgeSync.Fake(_ -> ChromeBridgeSync.ok(parseString("{\"tabId\":7}")));
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = new ChromeBridgeFixture.Fake(_ -> ChromeBridgeFixture.ok(parseString("{\"tabId\":7}")));
+        ChromeBridgeFixture.with(fake, () -> {
             var result = ChromeBridge.call("navigate", args("{\"url\":\"https://example.com\"}"));
 
             assertEquals("{\"tabId\":7}", result.toString());
@@ -40,8 +40,8 @@ class ChromeBridgeTest extends UnitTest {
 
     @Test
     void everyCallGetsItsOwnId() throws Exception {
-        var fake = new ChromeBridgeSync.Fake(_ -> ChromeBridgeSync.ok(parseString("{}")));
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = new ChromeBridgeFixture.Fake(_ -> ChromeBridgeFixture.ok(parseString("{}")));
+        ChromeBridgeFixture.with(fake, () -> {
             ChromeBridge.call("tabs_list", new JsonObject());
             ChromeBridge.call("tabs_list", new JsonObject());
 
@@ -51,31 +51,29 @@ class ChromeBridgeTest extends UnitTest {
 
     @Test
     void anErrorReplyBecomesAnExceptionCarryingItsMessage() throws Exception {
-        var fake = new ChromeBridgeSync.Fake(_ -> ChromeBridgeSync.error("stale or unknown ref e3"));
-        ChromeBridgeSync.with(fake, () ->
+        var fake = new ChromeBridgeFixture.Fake(_ -> ChromeBridgeFixture.error("stale or unknown ref e3"));
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals("stale or unknown ref e3", message(() -> ChromeBridge.call("click", new JsonObject()))));
     }
 
     @Test
     void withNoExtensionAttachedACallSaysSo() throws Exception {
-        ChromeBridgeSync.whileDisconnected(() -> {
-            assertFalse(ChromeBridge.isConnected());
-            assertEquals("The Chrome extension is not connected.",
-                    message(() -> ChromeBridge.call("tabs_list", new JsonObject())));
-        });
+        assertFalse(ChromeBridge.isConnected());
+        assertEquals("The Chrome extension is not connected.",
+                message(() -> ChromeBridge.call("tabs_list", new JsonObject())));
     }
 
     @Test
     void aSilentExtensionTimesTheCallOut() throws Exception {
-        ChromeBridgeSync.with(ChromeBridgeSync.Fake.silent(), () ->
+        ChromeBridgeFixture.with(ChromeBridgeFixture.Fake.silent(), () ->
                 assertEquals("The Chrome extension did not answer in time.",
                         message(() -> ChromeBridge.call("tabs_list", new JsonObject(), 100))));
     }
 
     @Test
     void disconnectingFailsACallThatIsWaiting() throws Exception {
-        var fake = ChromeBridgeSync.Fake.silent();
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = ChromeBridgeFixture.Fake.silent();
+        ChromeBridgeFixture.with(fake, () -> {
             var outcome = new AtomicReference<String>();
             var done = new CountDownLatch(1);
             Thread.ofPlatform().start(() -> {
@@ -94,9 +92,9 @@ class ChromeBridgeTest extends UnitTest {
 
     @Test
     void aSecondExtensionReplacesTheFirstAndClosesIt() throws Exception {
-        var first = ChromeBridgeSync.Fake.silent();
-        var second = new ChromeBridgeSync.Fake(_ -> ChromeBridgeSync.ok(parseString("{\"from\":\"second\"}")));
-        ChromeBridgeSync.with(first, () -> {
+        var first = ChromeBridgeFixture.Fake.silent();
+        var second = new ChromeBridgeFixture.Fake(_ -> ChromeBridgeFixture.ok(parseString("{\"from\":\"second\"}")));
+        ChromeBridgeFixture.with(first, () -> {
             ChromeBridge.attach(second);
             try {
                 assertTrue(first.closed);
@@ -110,9 +108,9 @@ class ChromeBridgeTest extends UnitTest {
 
     @Test
     void aReplyFromAConnectionThatIsNotTheLiveOneIsIgnored() throws Exception {
-        var live = ChromeBridgeSync.Fake.silent();
-        var stranger = ChromeBridgeSync.Fake.silent();
-        ChromeBridgeSync.with(live, () -> {
+        var live = ChromeBridgeFixture.Fake.silent();
+        var stranger = ChromeBridgeFixture.Fake.silent();
+        ChromeBridgeFixture.with(live, () -> {
             var outcome = new AtomicReference<String>();
             var done = new CountDownLatch(1);
             Thread.ofPlatform().start(() -> {

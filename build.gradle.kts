@@ -13,7 +13,7 @@ plugins {
 // JCLAW-1149: nullness enforcement. Play's own javac compile inside the fork loads no javac
 // plugin (-proc:none, an empty processor path), so the checker rides the Gradle compileJava —
 // which Sonar, pre-push, Gradle's test task and, via the play CLI's task graph,
-// `play run`/`play autotest` all pass through first.
+// `play run` all pass through first.
 tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
         // compileTestJava stays out of this block: test/ is 500+ default-package classes with
@@ -37,9 +37,9 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 // JCLAW-1156: MustBeClosed also runs on test/, which the block above deliberately excludes.
-// LuceneTestSync's lock is the leak that actually hurts here — a missing release starves
-// every later Lucene test — and it is held only by test code, so an enforcement that stops
-// at app/ cannot reach it. NullAway stays off: test/ is the default package, outside its
+// LuceneTestIndex's lease is the leak that hurts here — a window never closed leaves the index
+// open for every later test in the JVM — and only test code takes it, so an enforcement that
+// stops at app/ cannot reach it. NullAway stays off: test/ is the default package, outside its
 // AnnotatedPackages scope, so switching it on would check nothing and only add risk.
 tasks.named<JavaCompile>("compileTestJava") {
     options.errorprone {
@@ -143,6 +143,18 @@ tasks.named<Test>("test") {
     // An environment variable is no input of the task, so a run that only turned the
     // live-browser classes on or off would be skipped as up to date.
     inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
+}
+
+// JF-556: playAutotest, which `play autotest` runs, runs up to 16 test classes at once in one JVM, and the tests
+// hold no lock on the process-globals those classes would share. Refused before any task runs, its
+// dependencies' compile included.
+gradle.taskGraph.whenReady {
+    if (hasTask(":playAutotest")) {
+        throw GradleException(
+            "playAutotest (and `play autotest`) no longer runs the suite: it runs up to 16 classes at once in one " +
+                "JVM, and the tests hold no lock on the process-globals they share there (JF-556). Run " +
+                "./gradlew test --rerun, or ./gradlew test --rerun --tests <Class> for one class.")
+    }
 }
 
 sonar {

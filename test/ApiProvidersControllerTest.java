@@ -817,7 +817,7 @@ class ApiProvidersControllerTest extends FunctionalTest {
         //
         // JCLAW-1102: the loopback address is not what admits it — a cloud API behind a local
         // proxy has one too. Its own provider name, so the sibling refusal test cannot see
-        // this declaration; the suite runs tests concurrently against shared config rows.
+        // this declaration in the config rows the tests share.
         login();
         ConfigService.set("provider.test-provider-declared.baseUrl", "http://127.0.0.1:1/v1");
         ConfigService.set("provider.test-provider-declared.local", "true");

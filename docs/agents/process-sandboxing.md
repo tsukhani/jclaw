@@ -440,15 +440,16 @@ Confining the browser means confining the whole JVM (a container, firejail), whi
 operator-side mitigation `ShellExecTool`'s security-posture Javadoc already names.
 
 **Testing note.** `shell.sandbox` is process-global Config-DB state read on every
-`ShellExecTool.execute`, and play1 runs test classes concurrently. Any test that flips it, or
-runs `exec`, must take `ShellSandboxSync.acquire()` / `release()`, the sibling of `LuceneTestSync` and
-`LoadTestHarnessSync`. A class whose subject is how `exec` behaves rather than confinement takes
-`acquireUnconfined()`, which sets `HarnessSandbox.setCustomAgentOverrideForTest(CustomAgentOverride.PASSTHROUGH)`
+`ShellExecTool.execute`, and it outlives a test class, so the next class in the JVM would run
+`exec` under whatever a test left set. Any test that flips it, or runs `exec`, calls
+`ShellSandboxDefaults.reset()` in `@BeforeEach` and `@AfterEach`. A class whose subject is how `exec`
+behaves rather than confinement calls `resetUnconfined()` instead before each test, which sets
+`HarnessSandbox.setCustomAgentOverrideForTest(CustomAgentOverride.PASSTHROUGH)`
 so a custom agent's run is not refused on a host without a working sandbox;
-`CustomAgentOverride.unavailable(reason)` stands in for a failed readiness probe, and `release()`
-resets it to `CustomAgentOverride.NONE`. The override is read only by
+`CustomAgentOverride.unavailable(reason)` stands in for a failed readiness probe, and `reset()`
+puts it back to `CustomAgentOverride.NONE`. The override is read only by
 `wrapCustomAgentShell`, `wrapMainFence` and `wrapScript` (after its folder check), never by a run `shell.sandbox`
-confines or a coding harness's. A test that starts a script holds the same lock. A real confined run needs
+confines or a coding harness's. A test that starts a script resets them the same way. A real confined run needs
 `@EnabledOnOs(OS.MAC)`, or Linux with `assumeTrue(HarnessSandbox.availability().available())`, and
 must target a genuinely-denied path under `$HOME` — **not** the temp tree, which the profile grants
 for `TMPDIR`. Tests that need `main` use an unsaved `Agent` named `main`, never a seeded row.

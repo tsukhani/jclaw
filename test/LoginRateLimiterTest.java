@@ -3,10 +3,11 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 /**
- * JCLAW-741: unit coverage for the failed-login throttle. Runs safely under the
- * concurrent unit+functional lanes by keying every case on a distinctive,
- * test-private IP string and never touching global state it does not own — no
- * clear(), no assertion on another key's count (mirrors SubagentRegistryStateTest).
+ * JCLAW-741: unit coverage for the failed-login throttle. The throttle is
+ * process-global and keeps what earlier tests in the JVM recorded, so every case
+ * keys on a distinctive, test-private IP string and never touches global state it
+ * does not own — no clear(), no assertion on another key's count (mirrors
+ * SubagentRegistryStateTest).
  */
 class LoginRateLimiterTest extends UnitTest {
 

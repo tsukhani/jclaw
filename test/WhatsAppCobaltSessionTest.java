@@ -11,10 +11,9 @@ import play.test.UnitTest;
 
 /**
  * Unit coverage for the pure, side-effect-free seams of the Cobalt session +
- * runner (JCLAW-448/449). Per the Slack rule, {@code WhatsAppCobaltRunner.reconcile()}
- * is NOT tested here — it mutates a process-global registry that races the
- * concurrent play1 test lanes. Only deterministic helpers and read-only lookups
- * (which never mutate the live set) are exercised.
+ * runner (JCLAW-448/449). As with Slack, {@code WhatsAppCobaltRunner.reconcile()}
+ * is NOT tested here — it starts a session for every enabled WhatsApp Web binding it finds. Only deterministic helpers
+ * and read-only lookups (which never mutate the live set) are exercised.
  */
 class WhatsAppCobaltSessionTest extends UnitTest {
 

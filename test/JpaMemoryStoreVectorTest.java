@@ -10,11 +10,10 @@ import java.util.Map;
 /**
  * JCLAW-555: store-then-recall through the Lucene HNSW vector backend — the
  * dialect the bundled H2 (all dev/test, default prod) routes to. Uses the real
- * Lucene index (LuceneTestSync-serialized, JCLAW-428) and canned embeddings via
- * the {@link JpaMemoryStore#setEmbedderForTest} seam, so no LLM provider is
- * needed. The store is constructed directly with {@code (vectorEnabled=true,
- * isPostgres=false)} instead of flipping process-global config — the play1 test
- * engine runs unit + functional lanes concurrently.
+ * Lucene index (opened and wiped through LuceneTestIndex, JCLAW-428) and canned
+ * embeddings via the {@link JpaMemoryStore#setEmbedderForTest} seam, so no LLM
+ * provider is needed. The store is constructed directly with {@code (vectorEnabled=true,
+ * isPostgres=false)} instead of flipping process-global config.
  */
 class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
 
@@ -56,7 +55,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
         store = new JpaMemoryStore(true, false);
@@ -65,7 +64,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() {
         JpaMemoryStore.setEmbedderForTest(null);
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     /** Create a real agent (memories carry a real FK, JCLAW-537). */

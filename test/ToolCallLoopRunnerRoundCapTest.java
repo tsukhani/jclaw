@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * A turn that uses every tool round: one more call, offered no tools, asks the model what it did,
  * what is left and what needs a decision, and its answer is the reply with a fixed line after it.
  * The cap is passed to the loop rather than set through {@code chat.maxToolRounds}, which every
- * concurrently running class reads.
+ * class after this one in the JVM reads.
  */
 class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
 

@@ -27,7 +27,7 @@ import java.util.List;
  * @PostPersist round-trip, performs the parent delete that must clean it, and
  * asserts the doc is gone from search.
  *
- * <p>Uses {@code LuceneTestSync} to serialize against the JVM-global index and
+ * <p>Opens a clean JVM-global index through {@code LuceneTestIndex} and searches
  * distinctive concatenated tokens (immune to StandardTokenizer word-boundary
  * splitting) so one scope's assertions can't be muddied by another's docs.
  */
@@ -37,14 +37,14 @@ class CascadeLuceneCleanupTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         repo = new DirectLuceneMessageSearchRepository();
     }
 
     @AfterEach
     void teardown() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private static Agent newAgent(String prefix) {

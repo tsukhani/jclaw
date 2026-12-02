@@ -17,8 +17,8 @@ import java.util.List;
 
 /**
  * JCLAW-1520: {@link WhatsAppAcceptedMessageCleanupJob} prunes accepted WhatsApp message ids, never
- * inside Meta's 7-day redelivery window. The job runs at the real time, so the rows other classes
- * claim meanwhile are younger than any cutoff here.
+ * inside Meta's 7-day redelivery window. The job runs at the real time, so the rows earlier classes
+ * claimed are younger than any cutoff here.
  */
 class WhatsAppAcceptedMessageCleanupJobTest extends UnitTest {
 

@@ -54,9 +54,6 @@ import java.util.concurrent.atomic.AtomicReference;
  * class, mid-chat and through {@code /compact}, failing over to that class's next candidate, while an agent or a
  * conversation on a fixed model keeps its own. Three stub providers: {@code a} serves the chat and coding classes,
  * {@code b} then {@code c} the summarize class.
- *
- * <p>Writes the process-global {@code router.*} model lists, so it holds {@link JevBreakerTestSync} as
- * {@code ModelRouterTurnTest} does, then {@link CompactionTriggerSync} for the trigger and history-limit keys.
  */
 class CompactionSummaryModelTest extends TransactionalUnitTest {
 
@@ -71,8 +68,8 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        JevBreakerTestSync.acquire();
-        CompactionTriggerSync.acquire();
+        DecisionBreakers.reset();
+        CompactionDefaults.reset();
         // The seeded turns are a few tokens each, so a summary here needs only a few of them.
         ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "10");
         ConfigService.set(SessionCompactor.FORCED_MIN_SUMMARY_TOKENS_KEY, "10");
@@ -114,9 +111,9 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
         } finally {
             try {
-                CompactionTriggerSync.release();
+                CompactionDefaults.reset();
             } finally {
-                JevBreakerTestSync.release();
+                DecisionBreakers.reset();
             }
         }
     }

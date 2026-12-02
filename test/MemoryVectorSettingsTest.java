@@ -10,17 +10,11 @@ import services.ConfigService;
 /**
  * JCLAW-930: the vector settings come from the config store, and changing one rebuilds
  * the memory-store singleton.
- *
- * <p>Serialized on {@code LuceneTestSync} because it mutates two process-global things —
- * the config rows behind {@link MemoryVectorSettings} and the {@link MemoryStoreFactory}
- * singleton — which the sibling memory tests also read. The play1 engine runs unit and
- * functional lanes concurrently, so an unserialized flip here would leak into them.
  */
 class MemoryVectorSettingsTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
         clearKeys();
         MemoryStoreFactory.reset();
     }
@@ -29,7 +23,6 @@ class MemoryVectorSettingsTest extends UnitTest {
     void teardown() {
         clearKeys();
         MemoryStoreFactory.reset();
-        LuceneTestSync.release();
     }
 
     private static void clearKeys() {

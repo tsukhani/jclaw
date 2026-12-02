@@ -14,7 +14,7 @@ import java.nio.file.Path;
 /**
  * Gradle's test task runs the suite in several JVMs over one checkout, so each path a test writes ends in this JVM's
  * number: a path two JVMs shared failed {@code BackgroundProcessesTest} in 2 of 3 runs at 8 JVMs (JF-12). Under
- * {@code play autotest}, which sets no number, the paths end in 0.
+ * {@code play test}, which sets no number, the paths end in 0.
  */
 class TestJvmPathsTest extends UnitTest {
 
@@ -29,7 +29,7 @@ class TestJvmPathsTest extends UnitTest {
         var n = TestJvm.number();
         assertEquals("workspace-test/" + n, Play.configuration.getProperty("jclaw.workspace.path"));
         assertEquals("data/jclaw-lucene-test/" + n, Play.configuration.getProperty("jclaw.search.lucenePath"));
-        assertEquals("tmp/test-skills/" + n, SkillsPathSync.configured());
+        assertEquals("tmp/test-skills/" + n, Play.configuration.getProperty("jclaw.skills.path"));
         assertEquals("tmp/test-skill-kept/" + n, Play.configuration.getProperty("jclaw.skills.keptPath"));
         assertEquals("tmp/test-graph-eval/" + n, Play.configuration.getProperty("grapheval.root"));
     }

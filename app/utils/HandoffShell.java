@@ -49,9 +49,8 @@ public final class HandoffShell {
     }
 
     /**
-     * Visible for testing: {@code os.name} and the environment are process-global, and
-     * the suite runs tests concurrently, so the platform branches have to be reachable
-     * without setting either.
+     * Visible for testing: {@code os.name} and the environment are process-global, so the
+     * platform branches have to be reachable without setting either.
      */
     public static @Nullable String locate(String osName, UnaryOperator<String> env,
                                           Predicate<String> executable) {

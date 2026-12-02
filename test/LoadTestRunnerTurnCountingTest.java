@@ -4,7 +4,6 @@ import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.LoadTestHarness;
@@ -27,15 +26,9 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
     private static final String FAILED = INIT
             + "data: {\"type\":\"error\",\"content\":\"The provider refused the request.\"}\n\n";
 
-    // The runner rebinds the shared __loadtest__ agent, as the other loadtest classes do.
-    @BeforeEach
-    void lock() {
-        LoadTestHarnessSync.acquire();
-    }
-
     @AfterEach
-    void unlock() {
-        LoadTestHarnessSync.release();
+    void stopHarness() {
+        LoadTestHarness.stop();
     }
 
     private static LoadTestRunner.Result run(String sse) {

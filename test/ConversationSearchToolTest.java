@@ -37,7 +37,7 @@ class ConversationSearchToolTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         // MessageSearch returns an empty list until a repository is installed, and test
         // mode never initializes one — without this every search silently finds nothing
@@ -49,7 +49,7 @@ class ConversationSearchToolTest extends UnitTest {
     @AfterEach
     void teardown() {
         MessageSearchTestHooks.setRepository(null);
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private static Agent newAgent(String prefix, Agent parent) {
@@ -294,7 +294,7 @@ class ConversationSearchToolTest extends UnitTest {
 
     @Test
     void findsTheCurrentConversationsMessagesOlderThanTheHistoryLimitLoads() {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         try {
             var token = "convsearchlimittoken";
             var rows = Tx.run(() -> {
@@ -314,7 +314,7 @@ class ConversationSearchToolTest extends UnitTest {
             ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
             assertEquals(rows.expected().getFirst(), searchIn(rows, query), "a limit of two leaves the oldest out");
         } finally {
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 

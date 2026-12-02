@@ -83,10 +83,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
     void toolRegistrationPublishesBaseTools() throws Exception {
         // The always-on tools must land in the registry after registerAll.
         // This is the smoke test for the job's primary contract.
-        // JCLAW-894: publishes AND reads back the registry, so both halves have to
-        // sit inside one lock window — otherwise a concurrent class can republish
-        // between the doJob() and the listTools().
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             new jobs.ToolRegistrationJob().doJob();
 
             var names = ToolRegistry.listTools().stream()
@@ -106,10 +103,9 @@ class JobLifecycleTest extends TransactionalUnitTest {
         // on the Tools page (AgentToolConfig) only. Both tools must register
         // every time {@link jobs.ToolRegistrationJob#registerAll} runs,
         // regardless of any config-DB state.
-        // JCLAW-894: same lock window for the register and the read-back. The
-        // config values are set INSIDE it too — the point of the test is that
-        // registerAll ignores them, so they must be in place before it runs.
-        ToolRegistrySync.withCanonicalTools(() -> {
+        // The config values are set before registerAll runs: the point of the test
+        // is that it ignores them.
+        ToolRegistryFixture.withCanonicalTools(() -> {
             ConfigService.set("shell.enabled", "false");
             ConfigService.set("playwright.enabled", "false");
             jobs.ToolRegistrationJob.registerAll();
@@ -137,7 +133,7 @@ class JobLifecycleTest extends TransactionalUnitTest {
     }
 
     // ShutdownJob is deliberately not run (JCLAW-1454): doJob() sets EventLogger's process-global
-    // shutdown latch, and until something clears it every concurrent class's MCP allowlist revoke
+    // shutdown latch, and until something clears it every later class's MCP allowlist revoke
     // is skipped and its events stay out of event_log.
 
     // === TelegramStreamingRecoveryJob (JCLAW-95) ===

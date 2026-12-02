@@ -20,10 +20,9 @@ import java.util.function.Supplier;
  * tools can I run unchallenged" — reconnaissance against the exact boundary the prompt
  * holds. Both read and write are refused to the agent principal per JCLAW-1023/1058.
  *
- * <p>No {@code Fixtures.deleteDatabase()}: play1 runs test classes concurrently, so every
- * assertion here is scoped to agents this class created. The roll-up assertions deliberately
- * check for this class's own agents rather than global totals, which a sibling class writing
- * a grant would otherwise make flaky.
+ * <p>No {@code Fixtures.deleteDatabase()}: every assertion here is scoped to agents this class
+ * created. The roll-up assertions deliberately check for this class's own agents rather than
+ * global totals, which the grants an earlier class in the JVM wrote would otherwise inflate.
  */
 class ApiToolApprovalsControllerTest extends FunctionalTest {
 
@@ -149,8 +148,8 @@ class ApiToolApprovalsControllerTest extends FunctionalTest {
     // ==================== helpers ====================
 
     private void login() {
-        // FunctionalTest.savedCookies is JVM-global; a bearer response left by a
-        // concurrent class would otherwise carry the agent principal into this session.
+        // FunctionalTest.savedCookies is JVM-global; a bearer response left by an
+        // earlier class would otherwise carry the agent principal into this session.
         clearCookies();
         var response = POST("/api/auth/login", "application/json",
                 "{\"username\": \"admin\", \"password\": \"changeme\"}");

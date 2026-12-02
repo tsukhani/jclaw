@@ -53,7 +53,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         provider = "jf420-" + UUID.randomUUID().toString().substring(0, 8);
@@ -67,7 +67,7 @@ class PromptAnchorTest extends TransactionalUnitTest {
             ConfigService.delete(multiplierKey(UNMATCHED));
             ConfigService.delete(multiplierKey(OTHER));
         } finally {
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 

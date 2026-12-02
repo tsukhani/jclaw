@@ -295,9 +295,8 @@ public class DbSchedulerBootstrapJob extends Job<Void> {
 
     /**
      * The id-set overload exists for tests. The no-arg form cancels every run registered in
-     * this JVM, and play1 runs test classes concurrently against the one registry, so a test
-     * calling it would flip the cancel flag of whatever fire another test class had in
-     * flight. Tests pass their own sentinel ids instead.
+     * this JVM, a fire an earlier test left in flight included. Tests pass their own sentinel
+     * ids instead.
      */
     public static int cancelInFlightRuns(Set<Long> runIds) {
         int asked = 0;

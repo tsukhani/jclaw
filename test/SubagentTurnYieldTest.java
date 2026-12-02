@@ -75,7 +75,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         Fixtures.deleteDatabase();
         provider = "turn-yield-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -92,7 +92,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
                     "[{\"id\":\"" + MODEL + "\",\"name\":\"Turn\",\"contextWindow\":100000,\"maxTokens\":4096}]");
             return null;
         });
-        // refresh() returns at once while another class's refresh runs, and that one may predate this commit.
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
             ProviderRegistry.refresh();
             if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
@@ -113,7 +113,7 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
         });
         ProviderRegistry.refresh();
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     @Test

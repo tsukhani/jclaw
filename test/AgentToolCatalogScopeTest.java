@@ -27,10 +27,11 @@ import java.util.function.Supplier;
  * and its actions say what that service does.
  *
  * <p>Each case reads the operator's answer beside the agent's, so the built-in catalog is shown unchanged and a
- * broken header cannot pass for a filter. {@code main} is provisioned at boot, where a sibling's
+ * broken header cannot pass for a filter. {@code main} is provisioned at boot, where an earlier class's
  * {@code Fixtures.deleteDatabase} can remove it mid-suite, so its half is the policy call at the end.
  *
- * <p>Holds {@link ToolRegistrySync}: the two servers here are published into the process-wide registry.
+ * <p>Restores the registry through {@link ToolRegistryFixture}: the two servers here are published into the
+ * process-wide registry.
  */
 class AgentToolCatalogScopeTest extends FunctionalTest {
 
@@ -67,15 +68,15 @@ class AgentToolCatalogScopeTest extends FunctionalTest {
     private String granted;
     private String withheld;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and the rows here are this
-    // class's by its agent's unique name.
+    // No Fixtures.deleteDatabase(): the rows here are this class's by its agent's unique name, so no
+    // earlier class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
         var suffix = UUID.randomUUID().toString().substring(0, 8);
         granted = "jf293-on-" + suffix;
         withheld = "jf293-off-" + suffix;
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         publishServer(granted);
         publishServer(withheld);
         agentId = Tx.run(() -> {
@@ -99,7 +100,7 @@ class AgentToolCatalogScopeTest extends FunctionalTest {
     void release() {
         ToolRegistry.unpublishExternal(granted);
         ToolRegistry.unpublishExternal(withheld);
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         clearCookies();
     }
 

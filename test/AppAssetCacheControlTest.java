@@ -22,8 +22,8 @@ import java.util.UUID;
  * instead of being pinned for an hour by Play's {@code http.cacheControl} — the
  * caching bug this replaced the {@code staticDir} route to fix.
  *
- * <p>Each test creates a uniquely-named app dir (safe under play1's concurrent
- * test engine) and removes only its own in {@link #cleanup()}. Dirs carry no
+ * <p>Each test creates a uniquely-named app dir (public/apps is the checkout's,
+ * which every test JVM shares) and removes only its own in {@link #cleanup()}. Dirs carry no
  * {@code app.json}, so the {@code /api/apps} registry never counts them.
  */
 class AppAssetCacheControlTest extends FunctionalTest {

@@ -20,8 +20,9 @@ import java.util.function.Supplier;
  * {@code POST /api/scrape/proxy/test} (JCLAW-1323): the saved proxy answers with the egress IP or
  * with its own refusal, nothing is dialed when there is no proxy, and an agent is refused.
  *
- * <p>The {@code web_scrape.proxy.*} keys are process-wide and read by other scraping classes, so
- * each test commits them only around its one request, under {@link ScrapeConfigGuard}.
+ * <p>The {@code web_scrape.proxy.*} keys are process-wide and read by the scraping classes that run
+ * after this one in the JVM, so each test commits them only around its one request, under
+ * {@link ScrapeConfigGuard}.
  */
 class ApiScrapeProxyControllerTest extends FunctionalTest {
 
@@ -136,7 +137,6 @@ class ApiScrapeProxyControllerTest extends FunctionalTest {
         JsonObject result;
         try {
             config.set(DataImpulsePlans.loginKey("residential"), "res");
-            // After the first write, which takes the scrape config lock that other users of the override hold too.
             // The stub stands in for gw.dataimpulse.com, which the plans are keyed on.
             DataImpulsePlans.setGatewayHostForTest("127.0.0.1");
             config.set(DataImpulsePlans.passwordKey("residential"), "res-pass");
@@ -268,7 +268,7 @@ class ApiScrapeProxyControllerTest extends FunctionalTest {
                     () -> POST(request, ROUTE, "application/json", "{}"));
         } finally {
             // The bearer branch answers with the agent principal's session cookie, which play1's
-            // JVM-global cookie jar would carry into a concurrent class's requests.
+            // JVM-global cookie jar would carry into the requests of the tests after this one.
             clearCookies();
         }
 

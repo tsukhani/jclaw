@@ -364,7 +364,7 @@ class BootConsistencyCheckTest extends TransactionalUnitTest {
         assertEquals(List.of(OperatorAlerts.cutOffAlert(name, agent.name)), alertsNaming(alerts, name));
     }
 
-    /** Concurrent test classes may raise task alerts too, so each test reads only its own task's. */
+    /** Other tasks, an earlier test's among them, may raise alerts too, so each test reads only its own task's. */
     private static List<String> alertsNaming(List<String> alerts, String taskName) {
         return alerts.stream().filter(a -> a.contains("'" + taskName + "'")).toList();
     }

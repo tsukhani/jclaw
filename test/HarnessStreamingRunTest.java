@@ -45,7 +45,7 @@ import java.util.function.Consumer;
  *
  * <p>Each test uses a unique {@code nonce} embedded in every harness line so the
  * process-global {@link NotificationBus} assertions isolate this run's events
- * from any cross-talk the concurrent test lane publishes.
+ * from what other runs in the JVM, an earlier test's among them, publish.
  */
 class HarnessStreamingRunTest extends TransactionalUnitTest {
 

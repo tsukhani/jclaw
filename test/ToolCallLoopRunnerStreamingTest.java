@@ -70,10 +70,9 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
         SubagentRegistry.clear();
-        // JCLAW-894: lock the registry and start from the canonical native set, so
-        // this snapshot is a known baseline rather than whatever a concurrently
-        // running class last published.
-        ToolRegistrySync.canonicalForTest();
+        // JCLAW-894: start from the canonical native set, so this snapshot is a known
+        // baseline rather than whatever an earlier class in this JVM last published.
+        ToolRegistryFixture.canonicalForTest();
         originalTools = ToolRegistry.listTools();
     }
 
@@ -87,7 +86,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             streamingServer.close();
             streamingServer = null;
         }
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         SubagentRegistry.clear();
     }
 

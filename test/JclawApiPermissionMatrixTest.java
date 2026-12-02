@@ -32,7 +32,7 @@ import java.util.function.Supplier;
  *
  * <p>The operator's and the custom agent's columns are driven over HTTP: the custom agent with the
  * bearer and agent header {@code jclaw_api} sends. The Main Agent's column is read off the example
- * route's {@link AgentAccess} level, since {@code main} is provisioned at boot and a sibling's
+ * route's {@link AgentAccess} level, since {@code main} is provisioned at boot and an earlier class's
  * {@code Fixtures.deleteDatabase} can remove it mid-suite: a cell of {@code No} is exactly an
  * {@code OPERATOR_ONLY} route. Every example route is one the operator can call with no effect, a
  * read or an id that names nothing, because the operator's half really runs. The restart is the one
@@ -109,8 +109,8 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
     private Long customAgentId;
     private final List<RestartService.Plan> spawned = new ArrayList<>();
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and the one row here is this
-    // class's by its unique name.
+    // No Fixtures.deleteDatabase(): the one row here is this class's by its unique name, so no earlier
+    // class's rows reach an assertion.
     @BeforeEach
     void seed() {
         RestartService.spawnerForTest = spawned::add;

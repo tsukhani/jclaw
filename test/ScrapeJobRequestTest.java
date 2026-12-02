@@ -12,7 +12,7 @@ import tools.scrape.WebScrapeSettings;
  * ceilings, the operator's own are not, and what is stored reads back unchanged.
  *
  * <p>Ceilings are read from Settings at the start of each test rather than assumed, since the keys are
- * process-wide and another class may be changing one.
+ * process-wide and an earlier class may have left one changed.
  */
 class ScrapeJobRequestTest extends UnitTest {
 

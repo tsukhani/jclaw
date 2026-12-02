@@ -24,8 +24,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     }
 
     /** Insert an EventLog row directly via JPA, inside {@code Tx.run}. Deliberately bypasses EventLogger, whose
-     *  process-global `pending` queue a concurrently-running test's clear()/flush()
-     *  can drain mid-test — emptying our seeded rows and flaking this suite on CI.
+     *  process-global `pending` queue reaches the table only when a flush writes its batch.
      *  @PrePersist fills timestamp + createdAt. */
     private static void seedEvent(String category, String message) {
         var e = new EventLog();

@@ -20,7 +20,7 @@ import java.time.Instant;
  * through foreign keys, so their rows cannot outlive what they describe.
  *
  * <p>Asserts against the schema Hibernate builds from the entities ({@code jpa.ddl=create} in
- * the test lane), which is what makes these cascades a property of the mapping rather than of
+ * test mode), which is what makes these cascades a property of the mapping rather than of
  * the boot migration — {@code OrphanFkMigratorTest} covers the migration path for a database
  * that predates them.
  */

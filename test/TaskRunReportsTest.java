@@ -28,8 +28,8 @@ import java.util.function.Supplier;
 /**
  * A task run an agent started from a chat reports its result back to that chat and resumes the agent.
  *
- * <p>No {@code Fixtures.deleteDatabase()}: play1 runs test classes concurrently, and every row here
- * belongs to an agent this class creates. Setup and reads commit in a transaction of their own, as
+ * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates,
+ * so no earlier class's rows reach an assertion. Setup and reads commit in a transaction of their own, as
  * the report runs on its own thread and sees only what has been committed.
  */
 class TaskRunReportsTest extends UnitTest {

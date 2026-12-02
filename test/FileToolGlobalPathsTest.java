@@ -38,7 +38,7 @@ class FileToolGlobalPathsTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         main = new Agent();
         main.name = "main";
         outside = remember(SandboxHiddenRoots.canonical(Files.createTempDirectory("jf394-outside-")));
@@ -52,7 +52,7 @@ class FileToolGlobalPathsTest extends UnitTest {
             ConfigService.delete("agent." + CUSTOM + ".shell.allowGlobalPaths");
             for (var p : cleanup) deleteTree(p);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

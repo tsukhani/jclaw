@@ -25,7 +25,7 @@ positive frozen-page bound, in place of the 30 s default), `McpElicitations.call
 `callWith` (a canned transport), `AppClock.runWith` / `callWith` (a fixed clock),
 `PlaywrightBrowserTool.callWithFailingScreenForTest` (every `BrowserScreenProxy` it opens fails to
 start, the browser tool's and a stealth render's, JCLAW-1288), `EventLogger.captureForTest`
-(the events the thread records, which concurrent classes' `clear()` and table wipes cannot reach)
+(the events the thread records, which a `clear()` or a table wipe cannot reach)
 `EventLogger.captureMatchingForTest` (events any thread records that the caller's predicate
 matches, for a background-thread logger; listener-based, not a `ScopedValue`) and
 `OperatorAlerts.captureMcpAlertsForTest`, `capturePersonaAlertsForTest` and `captureTaskAlertsForTest`

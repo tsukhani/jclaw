@@ -100,8 +100,8 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
 
     @Test
     void aRunThatNamesNoDecisionModelIs400NamingTheModelsTheServerLists() throws Exception {
-        // JF-135: no Settings selection supplies a default. ModelRouterTurnTest reads the address under this lock.
-        JevBreakerTestSync.acquire();
+        // JF-135: no Settings selection supplies a default.
+        DecisionBreakers.reset();
         var completion = "{\"name\":\"llama3.2:latest\",\"capabilities\":[\"completion\"]}";
         var tags = new AtomicReference<>("{\"models\":[{\"name\":\"tev1:latest\",\"capabilities\":[\"decision\"]},"
                 + completion + ",{\"name\":\"clef:cloud\",\"capabilities\":[\"decision\"],"
@@ -149,7 +149,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
                 });
             }
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 
@@ -397,7 +397,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
     @Test
     void theCoverageReportCountsLabelsWithoutAModelOrAMemoryRead() throws Exception {
         var text = "The user works at Harborlight Analytics and keeps port 8443 open for it.";
-        try (var _ = LuceneTestSync.closedLease()) {
+        try (var _ = LuceneTestIndex.closedLease()) {
             String memoryId = null;
             try {
                 memoryId = Tx.run(() -> {

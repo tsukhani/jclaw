@@ -23,8 +23,8 @@ import java.util.concurrent.TimeUnit;
  * What the crawler asks for and what it keeps — markdown preference (JCLAW-1101) and
  * locale de-duplication (JCLAW-1100).
  *
- * <p>Own host, like the sibling scrape suites: {@link RobotsCache} is a process-global
- * cache and play1 runs test classes concurrently.
+ * <p>Own host, like the other scrape suites: {@link RobotsCache} is a process-global
+ * cache that outlives a class.
  */
 class ScrapeContentPreferencesTest extends UnitTest {
 

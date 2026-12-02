@@ -47,7 +47,7 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         // 200ms gap so a prior test's lingering virtual-thread writes settle before the wipe —
         // same guard AgentRunnerCompactionTest uses.
         Thread.sleep(200);
@@ -67,7 +67,7 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
             ConfigService.set("chat.compactionReserveTokensFloor", "9000");
             ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
         } finally {
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 

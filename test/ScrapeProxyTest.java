@@ -17,8 +17,8 @@ import java.util.Map;
  * through it, and that the SSRF check still runs on the target when the proxy does the lookup.
  *
  * <p>Built through {@link ScrapeProxy#parse} and {@link ScrapeProxy#apply} rather than the
- * {@code web_scrape.proxy.*} keys: those are process-wide, and play1 runs other scraping test
- * classes at the same time.
+ * {@code web_scrape.proxy.*} keys: those are process-wide, so a test that set them would have to
+ * put them back for the classes after it.
  */
 class ScrapeProxyTest extends UnitTest {
 

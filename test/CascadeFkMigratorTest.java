@@ -15,14 +15,13 @@ import java.util.List;
  * <p>Runs against a dedicated, throwaway in-memory H2 (its own db name per
  * test) in {@code MODE=MYSQL} — the same H2 build and mode the app's test DB
  * uses — rather than the shared play test database. That keeps the DDL fully
- * self-contained: it can't be seen by, or interfere with, the concurrent
- * unit + functional test lanes (which run agent-delete cascade tests against
- * the real schema).
+ * self-contained: it can't be seen by, or interfere with, the agent-delete
+ * cascade tests that run against the real schema.
  */
 class CascadeFkMigratorTest extends UnitTest {
 
     private static Connection freshH2() throws Exception {
-        // Unique db name so no two test methods (or lanes) share an in-memory DB.
+        // Unique db name so no two test methods share an in-memory DB.
         var url = "jdbc:h2:mem:migtest_" + System.nanoTime() + ";MODE=MYSQL";
         var conn = DriverManager.getConnection(url);
         conn.setAutoCommit(true);

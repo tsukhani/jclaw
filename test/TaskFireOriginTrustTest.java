@@ -56,7 +56,7 @@ import java.util.regex.Pattern;
  * the HTTP boundary, where an agent's {@code jclaw_api} bearer call is distinguishable from
  * the operator's session and nowhere else.
  *
- * <p>Holds the {@link ToolRegistrySync} lock: the gate consults the process-global tool
+ * <p>Holds the {@link ToolRegistryFixture} lock: the gate consults the process-global tool
  * registry to decide whether a tool is dangerous.
  */
 class TaskFireOriginTrustTest extends FunctionalTest {
@@ -70,9 +70,9 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     @BeforeEach
     void setup() {
-        ToolRegistrySync.publishForTest(List.of(stubTool()));
+        ToolRegistryFixture.publishForTest(List.of(stubTool()));
         DangerousActionGate.clearGrantsForTest();
-        // A sibling class leaves offChannelPolicy=ask behind; pin the default so the
+        // An earlier class may leave offChannelPolicy=ask behind; pin the default so the
         // trust branch under test is what decides, not a stray config row.
         Tx.run(() -> {
             ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "allow");
@@ -84,7 +84,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
     @AfterEach
     void teardown() {
         DangerousActionGate.clearGrantsForTest();
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     // ── The classifier ──────────────────────────────────────────────────

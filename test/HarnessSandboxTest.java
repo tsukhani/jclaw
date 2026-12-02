@@ -179,7 +179,7 @@ class HarnessSandboxTest extends UnitTest {
         var a = HarnessSandbox.availability();
         org.junit.jupiter.api.Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
                 "no working bwrap here: " + a);
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             var argv = List.of("/bin/sh", "-c", "true");
             var root = session.toFile();
@@ -223,7 +223,7 @@ class HarnessSandboxTest extends UnitTest {
                         "network=" + network);
             }
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -443,7 +443,7 @@ class HarnessSandboxTest extends UnitTest {
     void macACustomAgentsWrapHidesEveryWorkspaceAndTheSharedSkillsFolder() throws Exception {
         var writeRoot = WorkspaceFiles.workspaceRoot().resolve("jf391-" + java.util.UUID.randomUUID()).toFile();
         var temp = HarnessSandbox.customAgentTempDir(writeRoot);
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             var profile = HarnessSandbox.wrapCustomAgentShell(List.of("true"), writeRoot).argv().get(2);
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
@@ -457,7 +457,7 @@ class HarnessSandboxTest extends UnitTest {
             assertTrue(reopenOwn > hideWorkspaces && reopenOwn > hideSkills, "its own workspace comes back after: " + profile);
         } finally {
             Files.deleteIfExists(temp);
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -511,7 +511,7 @@ class HarnessSandboxTest extends UnitTest {
     void macACustomAgentsWrapKeepsItsBuiltInSkillsReadOnly() throws Exception {
         var writeRoot = WorkspaceFiles.workspaceRoot().resolve("jf392-" + java.util.UUID.randomUUID()).toFile();
         var temp = HarnessSandbox.customAgentTempDir(writeRoot);
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             var profile = HarnessSandbox.wrapCustomAgentShell(List.of("true"), writeRoot).argv().get(2);
             var root = SandboxHiddenRoots.canonical(writeRoot.toPath());
@@ -525,7 +525,7 @@ class HarnessSandboxTest extends UnitTest {
             assertTrue(profile.contains("(deny file-write-unlink (literal \"" + root + "\"))\n"), profile);
         } finally {
             Files.deleteIfExists(temp);
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -731,9 +731,8 @@ class HarnessSandboxTest extends UnitTest {
     @EnabledOnOs(OS.MAC)
     void macOnlyACustomAgentsRunCarriesTheLocalServiceSignalAndJvmAttachDenies() throws Exception {
         var temp = HarnessSandbox.customAgentTempDir(session.toFile());
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
-            // Set right before the wraps: another class's table wipe can clear a key.
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             var mainProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(),
@@ -777,19 +776,19 @@ class HarnessSandboxTest extends UnitTest {
                     customProfile);
         } finally {
             Files.deleteIfExists(temp);
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
     /** With the override in place of the sandbox, the argv comes back unwrapped and no variable is set. */
     @Test
     void theCustomAgentPassthroughOverrideSetsNoVariable() {
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         try {
             assertEquals(new HarnessSandbox.ConfinedShell(List.of("true"), Map.of()),
                     HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile()));
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -957,7 +956,7 @@ class HarnessSandboxTest extends UnitTest {
      */
     @Test
     void linuxUnsharesTheNetworkOnlyForANativeToolRunUnderDeny() {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             var command = List.of("/bin/sh", "-c", "true");
             var root = session.toFile();
@@ -978,7 +977,7 @@ class HarnessSandboxTest extends UnitTest {
                     "a coding harness keeps the network under deny");
         } finally {
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "");
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -1416,7 +1415,6 @@ class HarnessSandboxTest extends UnitTest {
             assertTrue(control.contains(secret), "unconfined, the sentinels must be readable or the test proves nothing: " + control);
             Files.delete(folder.resolve("note.txt"));
 
-            // Set right before the wrap: another class's table wipe can clear the key.
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             var wrapped = HarnessSandbox.wrap(command, folder.toFile(), new ClaudeAdapter(), false);
             assertEquals("sandbox-exec", wrapped.get(0));
@@ -1530,11 +1528,10 @@ class HarnessSandboxTest extends UnitTest {
     void macAWrappedRunBeneathDataCanMakeFoldersUnderEitherKey() throws Exception {
         var data = Files.createDirectories(Play.applicationPath.toPath().resolve("data"));
         var mine = Files.createDirectory(data.resolve("jf598-sbx-" + java.util.UUID.randomUUID()));
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, HarnessSandbox.SHELL_SANDBOX_KEY)) {
                 var writeRoot = Files.createDirectory(mine.resolve(key));
-                // Set right before the wrap: another class's table wipe can clear the key.
                 ConfigService.set(key, "true");
                 var wrapped = HarnessSandbox.wrap(List.of("/bin/sh", "-c",
                                 "mkdir -p '%s' && echo MKDIR-P-OWN".formatted(writeRoot.resolve("a/b/c"))),
@@ -1543,7 +1540,7 @@ class HarnessSandboxTest extends UnitTest {
                 assertEquals("MKDIR-P-OWN\n", run(wrapped, writeRoot), key);
             }
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
             deleteTree(mine);
         }
     }
@@ -1559,9 +1556,8 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void macDeniesTheNetworkToANativeToolRunButNotToAHarness() {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
-            // Set right before the wraps: another class's table wipe can clear a key.
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
@@ -1572,7 +1568,7 @@ class HarnessSandboxTest extends UnitTest {
             assertFalse(harnessProfile.contains("(deny network*)"), harnessProfile);
         } finally {
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "");
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -1842,7 +1838,7 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     void wrapScriptRefusesAFolderThatHoldsWhatItHidesEvenWithTheSandboxReplaced() throws Exception {
         var interpreter = Files.createDirectory(session.resolve("node"));
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         try {
             var home = SandboxHiddenRoots.canonical(System.getProperty("user.home"));
             var e = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
@@ -1854,7 +1850,7 @@ class HarnessSandboxTest extends UnitTest {
             assertEquals("the interpreter folder " + data + " holds " + data + ", which a script never reads", e.getMessage());
             assertEquals(List.of("node"), HarnessSandbox.wrapScript(List.of("node"), session, interpreter));
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -1868,7 +1864,7 @@ class HarnessSandboxTest extends UnitTest {
         var scratch = Files.createDirectory(session.resolve("scratch"));
         var interpreter = Files.createDirectory(session.resolve("node"));
         var argv = List.of("/usr/bin/true");
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             var ready = HarnessSandbox.availability();
             List<String> first = null;
@@ -1899,7 +1895,7 @@ class HarnessSandboxTest extends UnitTest {
                 assertEquals(argv, first.subList(first.size() - 1, first.size()), "argv=" + first);
             }
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

@@ -38,7 +38,7 @@ import java.util.function.Supplier;
  * answering differently for two principals, which a blanket failure cannot fake.
  *
  * <p>The {@code main} half of the asymmetry is <em>not</em> here. {@code main} is provisioned at
- * boot, not per test, and a sibling's {@code Fixtures.deleteDatabase} removes it mid-suite — this
+ * boot, not per test, and an earlier class's {@code Fixtures.deleteDatabase} removes it mid-suite — this
  * class passed alone and failed in the full run for exactly that reason. Seeding one is forbidden
  * (AGENTS.md), so the policy matrix lives in {@code RequestPrincipalPolicyTest} instead, against
  * the request-free overloads.
@@ -54,8 +54,8 @@ class AgentScopedAccessTest extends FunctionalTest {
     private Long ownRunId;
     private Long alienRunId;
 
-    // No Fixtures.deleteDatabase(): play1 runs test classes concurrently and these rows are
-    // scoped to this class by name. Wiping the shared H2 would only break the siblings.
+    // No Fixtures.deleteDatabase(): these rows are scoped to this class by name, so no earlier
+    // class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
@@ -498,8 +498,8 @@ class AgentScopedAccessTest extends FunctionalTest {
     }
 
     /** AuthCheck answers a bearer call with a Set-Cookie carrying the agent principal, and
-     *  FunctionalTest.savedCookies is a JVM-global folded into every later request — from any
-     *  class, since play1 runs test classes concurrently. Left behind, it 403s a sibling. */
+     *  FunctionalTest.savedCookies is a JVM-global folded into every later request, the later
+     *  classes' in the JVM included. Left behind, it 403s them. */
     private Http.Response asAgent(Supplier<Http.Response> call) {
         try {
             return call.get();

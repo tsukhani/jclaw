@@ -33,7 +33,7 @@ class MemoryForgetRequestCaptureTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         MemoryForgetLog.clearForTest();
@@ -52,7 +52,7 @@ class MemoryForgetRequestCaptureTest extends TransactionalUnitTest {
         JpaMemoryStore.setEmbedderForTest(null);
         MemoryStoreFactory.reset();
         MemoryForgetLog.clearForTest();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private CircuitBreaker freshBreaker() {

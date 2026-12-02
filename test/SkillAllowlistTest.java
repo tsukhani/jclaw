@@ -44,7 +44,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         // Point the global skills registry at a fresh temp dir so we're not
         // contaminated by the repo's shipped skills/.
         globalSkillsDir = Files.createTempDirectory("skill-allowlist-test-global-");
-        SkillsPathSync.point(globalSkillsDir);
+        SkillsPathFixture.point(globalSkillsDir);
         SkillLoader.clearCache();
     }
 
@@ -53,7 +53,7 @@ class SkillAllowlistTest extends TransactionalUnitTest {
         if (globalSkillsDir != null && Files.exists(globalSkillsDir)) {
             SkillPromotionService.deleteRecursive(globalSkillsDir);
         }
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         deleteDir(AgentService.workspacePath("allowlist-agent"));
     }
 

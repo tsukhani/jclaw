@@ -468,7 +468,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
     @Test
     void theActionSetFollowsTheBrowserEngine() {
         var tool = new PlaywrightBrowserTool();
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         try {
             ConfigService.delete(JevSettings.ENGINE);
             ConfigService.delete(DecisionSettings.API_KEY);
@@ -520,7 +520,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         } finally {
             ConfigService.delete(JevSettings.ENGINE);
             ConfigService.delete(DecisionSettings.API_KEY);
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 
@@ -1551,9 +1551,9 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         return HttpFactories.callWith(jev, () -> executeAt(tool, origin, args));
     }
 
-    /** Holds {@link JevBreakerTestSync} until {@link #usePlaywright()}, which every caller runs in a {@code finally}. */
+    /** Undone by {@link #usePlaywright()}, which every caller runs in a {@code finally}. */
     private static void useJev() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         ConfigService.set(JevSettings.ENGINE, JevSettings.JEV);
         ConfigService.set(DecisionSettings.API_KEY, "ts-test-key");
     }
@@ -1563,7 +1563,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
             ConfigService.delete(JevSettings.ENGINE);
             ConfigService.delete(DecisionSettings.API_KEY);
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

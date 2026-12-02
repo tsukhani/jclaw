@@ -17,8 +17,8 @@ import java.util.Map;
  *
  * <p>Canned embeddings via {@link JpaMemoryStore#setEmbedderForTest} and a directly
  * constructed {@code (vectorEnabled=true, isPostgres=false)} store, matching
- * {@code JpaMemoryStoreVectorTest} — no provider call, and no flipping of
- * process-global config that the concurrent test lanes would see.
+ * {@code JpaMemoryStoreVectorTest} — no provider call, and no process-global config
+ * to set and put back.
  */
 class MemorySemanticDedupTest extends TransactionalUnitTest {
 
@@ -43,7 +43,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
@@ -54,7 +54,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
     void teardown() {
         JpaMemoryStore.setEmbedderForTest(null);
         MemoryStoreFactory.reset();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private String agentId() {

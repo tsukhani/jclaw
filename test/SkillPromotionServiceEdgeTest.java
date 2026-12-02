@@ -66,7 +66,7 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
     void setup() throws Exception {
         Fixtures.deleteDatabase();
         globalSkillsDir = Files.createTempDirectory("skill-promotion-edge-");
-        SkillsPathSync.point(globalSkillsDir);
+        SkillsPathFixture.point(globalSkillsDir);
         SkillLoader.clearCache();
     }
 
@@ -77,7 +77,7 @@ class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
             Files.setPosixFilePermissions(globalSkillsDir, PosixFilePermissions.fromString("rwxr-xr-x"));
             SkillPromotionService.deleteRecursive(globalSkillsDir);
         }
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         SkillLoader.clearCache();
         for (var name : seededAgentNames) {
             try {

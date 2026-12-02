@@ -15,8 +15,8 @@ import java.util.stream.Stream;
 
 /**
  * SPEC-apps CAP-4: the /api/apps enumeration endpoint scans public/apps/<slug>/
- * for app.json + index.html. Each test creates uniquely-named app dirs (safe
- * under play1's concurrent test engine) and cleans up only its own.
+ * for app.json + index.html. Each test creates uniquely-named app dirs (public/apps
+ * is the checkout's, which every test JVM shares) and cleans up only its own.
  */
 class ApiAppsControllerTest extends FunctionalTest {
 

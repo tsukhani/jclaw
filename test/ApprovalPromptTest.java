@@ -128,7 +128,7 @@ class ApprovalPromptTest extends UnitTest {
         server = new MockTelegramServer();
         server.start();
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         ToolRegistry.publish(List.of(stubTool(DANGEROUS_TOOL), new tools.JClawApiTool()));
         // A prompt nobody answers must not outlive its test. A refusal is read within two seconds, before this ends.
         Tx.run(() -> {
@@ -140,7 +140,7 @@ class ApprovalPromptTest extends UnitTest {
 
     @AfterEach
     void teardown() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         DangerousActionGate.clearGrantsForTest();
         if (server != null) server.close();
         TelegramChannel.clearForTest(BOT_TOKEN);

@@ -18,7 +18,7 @@ import java.util.List;
 
 /**
  * JCLAW-1455: what Settings lists for re-entry when a stored credential does not decrypt under this installation's
- * secret. The rows are this class's own, since other classes share the tables, and each step commits on its own.
+ * secret. The rows are this class's own, since earlier classes' rows share the tables, and each step commits on its own.
  */
 class UnreadableCredentialsTest extends UnitTest {
 

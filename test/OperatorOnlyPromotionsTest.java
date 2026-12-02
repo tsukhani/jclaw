@@ -33,8 +33,7 @@ class OperatorOnlyPromotionsTest extends FunctionalTest {
     private static final String NO_SUCH_BACKUP = "definitely-not-a-backup-id";
     private static final String NO_SUCH_ROW = "999999999";
 
-    // No Fixtures.deleteDatabase(): nothing here writes a row, and play1 runs test classes
-    // concurrently — wiping the shared H2 would only put this class in the way of its siblings.
+    // No Fixtures.deleteDatabase(): nothing here writes a row.
     @BeforeEach
     void setup() {
         AuthFixture.seedAdminPassword("changeme");
@@ -196,7 +195,7 @@ class OperatorOnlyPromotionsTest extends FunctionalTest {
 
     private void login() {
         // FunctionalTest.savedCookies is JVM-global and login() does not clear what it inherits,
-        // so a bearer response left in the jar by a concurrent class would carry the agent
+        // so a bearer response an earlier test or class left in the jar would carry the agent
         // principal straight into this operator session and 403 the positive control.
         clearCookies();
         var response = POST("/api/auth/login", "application/json",
@@ -206,8 +205,8 @@ class OperatorOnlyPromotionsTest extends FunctionalTest {
 
     /** Run an agent-principal request and wipe the shared cookie jar afterwards: AuthCheck's
      *  bearer branch answers with a Set-Cookie carrying the agent principal, and
-     *  FunctionalTest.savedCookies is a private static folded into every later request — from
-     *  any class, since play1 runs test classes concurrently. Left behind it 403s a sibling. */
+     *  FunctionalTest.savedCookies is a private static folded into every later request, the later
+     *  classes' in the JVM included. Left behind it 403s them. */
     private Http.Response asAgent(Supplier<Http.Response> call) {
         try {
             return call.get();

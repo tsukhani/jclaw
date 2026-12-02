@@ -27,7 +27,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         agent = new Agent();
@@ -39,7 +39,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void seed(String text) {

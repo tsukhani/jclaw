@@ -7,10 +7,10 @@ import play.test.UnitTest;
  * The whole agent-scoping matrix, as a table (JCLAW-1270).
  *
  * <p>{@code AgentScopedAccessTest} drives the wire — header in, 403 or 200 out — but it cannot
- * cover the {@code main} row: {@code main} is provisioned at boot rather than per test, a
- * sibling's {@code Fixtures.deleteDatabase} removes it mid-suite, and AGENTS.md forbids seeding
+ * cover the {@code main} row: {@code main} is provisioned at boot rather than per test, an
+ * earlier class's {@code Fixtures.deleteDatabase} removes it mid-suite, and AGENTS.md forbids seeding
  * one. So the policy is tested here against the request-free overloads, where every combination
- * is reachable and none of it depends on what else the fork is running.
+ * is reachable and none of it depends on what ran before.
  *
  * <p>No rows are persisted: {@code isMain} is a name comparison and the ownership test is an id
  * comparison, so a detached entity exercises both.

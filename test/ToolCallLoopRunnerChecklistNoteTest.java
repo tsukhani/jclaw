@@ -54,7 +54,7 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
@@ -70,7 +70,7 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
             }
             if (agentName != null) deleteDir(AgentService.workspacePath(agentName));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

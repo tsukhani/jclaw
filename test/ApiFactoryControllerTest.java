@@ -35,7 +35,6 @@ class ApiFactoryControllerTest extends FunctionalTest {
 
     @BeforeEach
     void setup() {
-        FactoryRunnerSync.acquire();
         AuthFixture.seedAdminPassword("changeme");
         FactoryHome.setHomeForTest(home);
         FactoryProcess.setRunnerForTest(runner);
@@ -48,7 +47,6 @@ class ApiFactoryControllerTest extends FunctionalTest {
         FactoryHome.setHomeForTest(null);
         FactoryProcess.setRunnerForTest(null);
         clearCookies();
-        FactoryRunnerSync.release();
     }
 
     /** Records every command and working directory; replies by the longest matching prefix. */

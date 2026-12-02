@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.LoadTestHarness;
 import services.telemetry.GenAiAttributes;
 import services.telemetry.OtelRuntime;
 import utils.LatencyTrace;
@@ -30,8 +31,7 @@ class StreamingTurnSpanTest extends FunctionalTest {
 
     @BeforeEach
     void lock() {
-        LoadTestHarnessSync.acquire();
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         OtelRuntime.init();
         // The workers authenticate with a minted session cookie, which AuthCheck refuses
         // (401 password_unset) until an admin password exists.
@@ -41,8 +41,8 @@ class StreamingTurnSpanTest extends FunctionalTest {
     @AfterEach
     void unlock() {
         AuthFixture.clearAdminPassword();
-        TelemetryTestSync.release();
-        LoadTestHarnessSync.release();
+        TelemetryDefaults.reset();
+        LoadTestHarness.stop();
     }
 
     private Http.Request authedLoadtestRequest() {

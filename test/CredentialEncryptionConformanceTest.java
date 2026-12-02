@@ -108,7 +108,7 @@ class CredentialEncryptionConformanceTest extends TransactionalUnitTest {
     private static final Set<String> NOT_CREDENTIALS = Set.of(
             "ApiToken.secretHash", "ChromeBridgeToken.secretHash", "Config.key", "Memory.retrievalKey");
 
-    /** The Config keys that hold third-party credentials today. Only asked, never written: other classes read them. */
+    /** The Config keys that hold third-party credentials today. Only asked, never written: later classes read them. */
     private static final List<String> CREDENTIAL_KEYS = List.of(
             "provider.openai.apiKey", "search.exa.apiKey", "scanner.virustotal.apiKey", "scanner.malwarebazaar.authKey",
             "imagegen.local.hfToken", "web_scrape.stealth.hfToken", WebScrapeSettings.PROXY_PASSWORD,

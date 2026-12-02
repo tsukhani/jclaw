@@ -34,13 +34,13 @@ class TaskCreatorSkillTest extends TransactionalUnitTest {
     void emptyRegistry() throws IOException {
         var registry = Files.createTempDirectory("jf379-registry-");
         created.add(registry);
-        SkillsPathSync.point(registry);
+        SkillsPathFixture.point(registry);
         SkillLoader.clearCache();
     }
 
     @AfterEach
     void removeCopies() throws IOException {
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         SkillLoader.clearCache();
         for (var dir : created.reversed()) deleteTree(dir);
     }
@@ -79,7 +79,7 @@ class TaskCreatorSkillTest extends TransactionalUnitTest {
         var body = Files.readString(BUNDLED.resolve("SKILL.md"));
         var declared = SkillLoader.parseSkillFile(BUNDLED.resolve("SKILL.md")).tools();
         var unregistered = new ArrayList<String>();
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             for (var tool : declared) if (ToolRegistry.lookupTool(tool) == null) unregistered.add(tool);
         });
         assertEquals(List.of(), unregistered);

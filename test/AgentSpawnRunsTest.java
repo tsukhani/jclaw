@@ -54,7 +54,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         Fixtures.deleteDatabase();
         SubagentRegistry.clear();
         EventLogger.clear();
@@ -97,7 +97,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
         SubagentRegistry.clear();
         EventLogger.clear();
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     @Test

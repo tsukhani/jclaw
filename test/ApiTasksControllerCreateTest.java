@@ -285,7 +285,7 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         // The 409 body surfaces a conflicting task's id so operators can target it.
         // Assert an id is reported (the controller returns the oldest match via
         // findRecurringConflicts' ORDER BY id) rather than a specific value — the
-        // shared concurrent test DB can't guarantee this agent sees only our own task.
+        // JVM's test DB, which keeps earlier classes' rows, can't guarantee this agent sees only our own task.
         var body = getContent(second);
         // Assert on the PARSED envelope message, not the raw body: ApiResponses
         // serializes through Gson, which HTML-escapes '=' to =, so a raw

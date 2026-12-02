@@ -57,5 +57,5 @@ those. Verified with agent 2.31.1 beside the framework's enhancer agent on Netty
 **Test seams.** `OtelRuntime.captureForTest(Runnable)` routes every span into an
 `InMemorySpanExporter` with the sampler forced on; `captureMetricsForTest` does the same for
 metrics; `agentAttachedForTest` flags agent mode without an agent. The runtime is
-process-global, so a test using any of them holds `TelemetryTestSync`. The closeables above are
+process-global, so a test that sets the `otel.*` keys puts them back with `TelemetryDefaults`. The closeables above are
 covered by `ResourceLeakGateConformanceTest`.

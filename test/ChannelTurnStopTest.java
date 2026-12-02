@@ -80,7 +80,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         first = exchange -> LlmReplyFixture.send(exchange, FINAL_REPLY);
         provider = "channel-stop-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -113,7 +113,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

@@ -7,8 +7,8 @@ any dereference, return, assignment or argument that contradicts that.
 
 **Where it runs.** On the Gradle `compileJava` task, which `.githooks/pre-push` invokes before
 the test suite and which Sonar already depends on. The `play` CLI is a Gradle wrapper whose
-`playRun` and `playAutotest` tasks depend on `compileJava`, as Gradle's `test` task does, so a violation
-fails `play run`, `./gradlew test` and `play autotest` as well — before Play's own compile starts. What the checker cannot see is that
+`playRun` task depends on `compileJava`, as Gradle's `test` task does, so a violation
+fails `play run` and `./gradlew test` as well — before Play's own compile starts. What the checker cannot see is that
 second compile: Play 1.x recompiles `app/` with the JDK's javac inside the fork for dev-mode
 reload and for the test runner, with `-proc:none` and an empty processor path, so no javac plugin
 loads there. That split is structural, not a gap to

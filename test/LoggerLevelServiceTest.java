@@ -11,10 +11,9 @@ import services.LoggerLevelService;
  * Unit coverage for {@link LoggerLevelService}.
  *
  * <p>Every test that actually flips a log level targets a UNIQUE dummy logger
- * that no other code references, so it cannot affect (or be affected by) the
- * concurrently-running functional-test lane. We never apply an override to the
- * ROOT logger here — root level is genuinely process-global and would race the
- * other lane's logging.
+ * that no other code references, so it cannot change the logging of the classes
+ * after it in the JVM. We never apply an override to the ROOT logger here — root
+ * level is genuinely process-global.
  */
 class LoggerLevelServiceTest extends UnitTest {
 

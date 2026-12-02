@@ -25,7 +25,7 @@ import java.util.List;
  * stands aside while a provider's breaker is probing so the user's turn is the probe.
  *
  * <p>Provider names are unique to this class: the breaker registry is process-global and
- * play1 runs test classes concurrently.
+ * outlives the class.
  */
 class MemoryAutoCaptureFallbackTest extends UnitTest {
 

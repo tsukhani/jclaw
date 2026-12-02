@@ -26,11 +26,12 @@ import java.util.List;
  * injected {@link Uploader} (swapped via the package-private {@code IMPL} seam by
  * reflection, mirroring {@code SlackFileDownloaderTest}) so nothing hits the network.
  *
- * <p>Because the DM open is now {@code SlackWebApi}'s single seam rather than the
- * uploader's own, this class shares it with {@code SlackWebApiResolveTest} and holds
- * {@link SlackWebApiTestSync} for the duration of each test. Targets use realistic Slack
- * ids: {@code resolveChannel} requires 7+ characters to read a value as a literal id, so
- * the old {@code C123} / {@code U999} fixtures would now resolve as channel names.
+ * <p>The DM open is {@code SlackWebApi}'s single seam rather than the uploader's own, so
+ * this class swaps it as {@code SlackWebApiResolveTest} does and puts it back after each
+ * test. Each test uses a bot token of its own, since the resolution cache is process-wide
+ * and keyed by token and target. Targets use realistic Slack ids: {@code resolveChannel}
+ * requires 7+ characters to read a value as a literal id, so the old {@code C123} /
+ * {@code U999} fixtures would now resolve as channel names.
  */
 class SlackFileUploaderTest extends UnitTest {
 
@@ -84,7 +85,6 @@ class SlackFileUploaderTest extends UnitTest {
 
     @BeforeEach
     void setup() throws Exception {
-        SlackWebApiTestSync.acquire();
         originalImpl = IMPL_FIELD.get(null);
         originalDmOpener = DM_OPENER_FIELD.get(null);
         originalLister = LISTER_FIELD.get(null);
@@ -114,7 +114,6 @@ class SlackFileUploaderTest extends UnitTest {
         if (tmp != null) {
             Files.deleteIfExists(tmp.toPath());
         }
-        SlackWebApiTestSync.release();
     }
 
     @Test

@@ -18,7 +18,7 @@ import java.util.Set;
  * they are package-private statics).
  *
  * <p>None of these touch the Lucene index or the database, so no
- * {@code LuceneTestSync} / {@code Fixtures} plumbing is needed.
+ * {@code LuceneTestIndex} / {@code Fixtures} plumbing is needed.
  */
 class MemoryAutoCaptureParsingTest extends UnitTest {
 

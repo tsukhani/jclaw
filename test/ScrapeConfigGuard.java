@@ -3,9 +3,7 @@ import services.Tx;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Capture-and-restore for the runtime config keys the scrape suites move.
@@ -15,19 +13,15 @@ import java.util.concurrent.locks.ReentrantLock;
  * the install had. Every scrape key reads a compiled-in default when absent, so restoring
  * a key that was absent means deleting it, not writing today's default back.
  *
- * <p>Guards hold a process-wide lock from their first write until {@link #restore()}.
- * These keys are global and several suites move the same two, so overlapping windows
- * would let one guard capture another's temporary value as the "prior" and restore that
- * — leaving a rung disabled in the developer's config table for good. The old hardcoded
- * restore was wrong in principle but self-healing; capture-and-restore is not.
+ * <p>Capture-and-restore is right only while no other guard moves the same key between this
+ * one's capture and its restore, which would leave this one restoring the other's temporary
+ * value: the old hardcoded restore was wrong in principle but self-healing, and this is not.
+ * One guard per test, restored in its {@code @AfterEach}, keeps the windows apart.
  */
 final class ScrapeConfigGuard {
 
-    private static final ReentrantLock CONFIG_LOCK = new ReentrantLock();
-
     private final Map<String, String> prior = new LinkedHashMap<>();
     private final boolean committing;
-    private boolean held;
 
     ScrapeConfigGuard() {
         this(false);
@@ -39,15 +33,13 @@ final class ScrapeConfigGuard {
 
     /**
      * A guard whose writes and restores commit in their own transaction, for a FunctionalTest whose
-     * request thread reads the keys: the test body's transaction is invisible to it, and the cache
-     * set() seeds is cleared by every AuthFixture seed a concurrent class runs.
+     * request thread reads the keys and must find them committed.
      */
     static ScrapeConfigGuard committing() {
         return new ScrapeConfigGuard(true);
     }
 
     void set(String key, String value) {
-        acquire();
         remember(key);
         // No clearCache: set() seeds the cache so a crawl's own threads see the value before this
         // test's transaction commits, and clearing it hands them the uncommitted database instead.
@@ -55,7 +47,6 @@ final class ScrapeConfigGuard {
     }
 
     void delete(String key) {
-        acquire();
         remember(key);
         write(() -> ConfigService.delete(key));
     }
@@ -72,27 +63,7 @@ final class ScrapeConfigGuard {
             });
         } finally {
             prior.clear();
-            if (held) {
-                held = false;
-                CONFIG_LOCK.unlock();
-            }
         }
-    }
-
-    /** Bounded rather than blocking: a suite that deadlocked here would look like a hang,
-     *  and the only way to reach the timeout is a guard that never restored. */
-    private void acquire() {
-        if (held) return;
-        try {
-            if (!CONFIG_LOCK.tryLock(60, TimeUnit.SECONDS)) {
-                throw new IllegalStateException(
-                        "another scrape suite still holds the config guard — one did not restore()");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("interrupted waiting for the config guard", e);
-        }
-        held = true;
     }
 
     private void write(Runnable change) {

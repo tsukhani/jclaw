@@ -44,14 +44,13 @@ class JpaMemoryStoreTest extends UnitTest {
 
     @BeforeEach
     void luceneClosed() {
-        // JCLAW-428: serialize against the search-mode Lucene tests via the
-        // shared global lock, forcing the index closed for this class.
-        LuceneTestSync.closedForTest();
+        // JCLAW-428: the store's search takes the DB-LIKE fallback only while the index is closed.
+        LuceneTestIndex.closedForTest();
     }
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private static Method hashText() throws Exception {
@@ -161,7 +160,7 @@ class JpaMemoryStoreTest extends UnitTest {
     }
 
     /** A globally-unique cache key so this test never collides with a real-model
-     *  entry or a concurrent test lane on the JVM-global embedding cache. */
+     *  entry or an earlier test's on the JVM-global embedding cache. */
     private static Object uniqueKey() throws Exception {
         return key("test-model-" + UUID.randomUUID(), "cache-flow-" + UUID.randomUUID());
     }

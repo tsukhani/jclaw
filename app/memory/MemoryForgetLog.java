@@ -119,7 +119,7 @@ public final class MemoryForgetLog {
                         probe, MemorySimilarity.Tokens.of(f.text()), 0.85, 0.82, 0.5));
     }
 
-    /** play1 runs tests concurrently in one JVM, so a test that records must reset. */
+    /** The log is process-global and outlives a test, so a test that records must reset. */
     public static void clearForTest() {
         FORGOTTEN.invalidateAll();
     }

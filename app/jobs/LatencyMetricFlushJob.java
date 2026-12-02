@@ -11,9 +11,8 @@ import services.LatencyMetricRecorder;
  * to the Chat Performance dashboard — until the next batch. This bounds that
  * staleness to ~30s.
  *
- * <p>Skipped in test mode: the TestEngine runs unit and functional tests
- * concurrently, so a background drain here would race a test populating the same
- * process-global queue. Tests call {@code LatencyMetricRecorder.flush()} explicitly.
+ * <p>Skipped in test mode: a background drain here would race a test populating the
+ * same process-global queue. Tests call {@code LatencyMetricRecorder.flush()} explicitly.
  */
 @Every("30s")
 public class LatencyMetricFlushJob extends PeriodicJob {

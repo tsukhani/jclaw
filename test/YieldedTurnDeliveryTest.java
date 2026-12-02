@@ -62,7 +62,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         Fixtures.deleteDatabase();
         provider = "deliver-yield-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -76,7 +76,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
                     "[{\"id\":\"" + MODEL + "\",\"name\":\"Deliver\",\"contextWindow\":100000,\"maxTokens\":4096}]");
             return null;
         });
-        // refresh() returns at once while another class's refresh runs, and that one may predate this commit.
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
             ProviderRegistry.refresh();
             if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
@@ -103,7 +103,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
             ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

@@ -81,8 +81,8 @@ public final class ScrapeJobService {
 
     /**
      * Chosen when a job is submitted and kept until it ends, so however often it is paused and resumed
-     * it runs with the same ones. That is what lets a test drive its own jobs while another test class
-     * submits real ones in the same JVM. A process that restarts has none, and uses {@link #PRODUCTION}.
+     * it runs with the same ones. That is what lets a test drive its own jobs while real ones an earlier
+     * test class submitted still run in the same JVM. A process that restarts has none, and uses {@link #PRODUCTION}.
      */
     private static final Map<Long, Collaborators> COLLABORATORS = new ConcurrentHashMap<>();
 

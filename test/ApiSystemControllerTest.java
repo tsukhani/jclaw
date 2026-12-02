@@ -417,7 +417,7 @@ class ApiSystemControllerTest extends FunctionalTest {
                 [{"id":"stop","label":"Stopping JClaw","state":"done","seconds":5},
                  {"id":"java","label":"Installing Java 25.0.5","state":"done","seconds":7},
                  {"id":"start","label":"Starting JClaw (connecting channels)","state":"done","seconds":20}]"""), body.get("steps"));
-        // Other classes share the database, so its counts are theirs too; the shape is this route's.
+        // Earlier classes in this JVM leave rows in the database, so its counts are theirs too; the shape is this route's.
         var services = body.getAsJsonObject("services");
         assertEquals(Set.of("channels", "mcpConnected", "mcpConfigured", "settled"), services.keySet());
         assertTrue(services.get("channels").isJsonArray());

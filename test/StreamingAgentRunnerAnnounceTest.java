@@ -44,7 +44,7 @@ class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         provider = "announce-stream-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         // One tool round, then the reply: chosen by whether the request carries a tool result yet.
@@ -77,7 +77,7 @@ class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
             ProviderRegistry.refresh();
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

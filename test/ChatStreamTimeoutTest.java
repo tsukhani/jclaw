@@ -11,8 +11,8 @@ import java.time.Duration;
  * abandonment a silent stream ends with reaches the browser instead of a client disconnect
  * that landed a few seconds earlier.
  *
- * <p>The config table is shared and play1 runs test classes concurrently, so each
- * override here lives for one read and is removed in a finally block.
+ * <p>The config table outlives the class, so each override here lives for one read
+ * and is removed in a finally block.
  */
 class ChatStreamTimeoutTest extends UnitTest {
 

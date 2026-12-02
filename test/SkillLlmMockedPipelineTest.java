@@ -133,7 +133,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
             SkillPromotionService.deleteRecursive(stagedDir);
         }
         if (promotedGlobal != null) {
-            SkillsPathSync.restore();
+            SkillsPathFixture.restore();
             SkillRegistryTool.deleteBySkill("weather");
             SkillPromotionService.deleteRecursive(promotedGlobal);
             SkillLoader.clearCache();
@@ -430,7 +430,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
     /** Promotes {@code skillMd} through a reviewer that answers {@code reviewed}; returns the promoted SKILL.md's body. */
     private String promotedBody(String skillMd, String reviewed) throws Exception {
         promotedGlobal = Files.createTempDirectory("skill-llm-mock-global-");
-        SkillsPathSync.point(promotedGlobal);
+        SkillsPathFixture.point(promotedGlobal);
         SkillLoader.clearCache();
         Files.writeString(stagedDir.resolve("SKILL.md"), skillMd);
         var answer = new JsonObject();

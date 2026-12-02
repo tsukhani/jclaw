@@ -77,8 +77,8 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         assertEquals(SubagentYieldTool.TOOL_NAME, new SubagentYieldTool().name());
         assertEquals("System", new SubagentYieldTool().category());
         // Only the registration is a registry fact, and reading it needs the
-        // registry in a known state — concurrent classes republish it (JCLAW-894).
-        ToolRegistrySync.withCanonicalTools(() ->
+        // registry in a known state — an earlier class in this JVM may have stubbed it (JCLAW-894).
+        ToolRegistryFixture.withCanonicalTools(() ->
                 assertNotNull(ToolRegistry.lookupTool(SubagentYieldTool.TOOL_NAME), "subagent_yield must be registered by ToolRegistrationJob"));
     }
 

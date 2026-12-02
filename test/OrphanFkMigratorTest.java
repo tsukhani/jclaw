@@ -15,8 +15,8 @@ import java.util.List;
  *
  * <p>Runs against a dedicated throwaway in-memory H2 per test, in {@code MODE=MYSQL} — the
  * same H2 build and mode the app's test DB uses — rather than the shared play test database.
- * The DDL is real, so keeping it self-contained is what stops it being seen by the concurrent
- * unit and functional lanes (mirrors {@code CascadeFkMigratorTest}).
+ * The DDL is real, so keeping it self-contained is what keeps it out of the schema the later
+ * classes in the JVM use (mirrors {@code CascadeFkMigratorTest}).
  */
 class OrphanFkMigratorTest extends UnitTest {
 

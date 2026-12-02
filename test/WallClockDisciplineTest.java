@@ -50,8 +50,8 @@ class WallClockDisciplineTest extends UnitTest {
         Path mainClasses = Paths.get("build/classes/java/main");
         if (!Files.isDirectory(mainClasses)) {
             throw new IllegalStateException("WallClockDisciplineTest: " + mainClasses.toAbsolutePath()
-                    + " not found — it is populated by :compileJava (a :playAutotest dependency); "
-                    + "run the rules via `play autotest` or `./gradlew test`.");
+                    + " not found — it is populated by :compileJava (a :test dependency); "
+                    + "run the rules via `./gradlew test`.");
         }
         return new ClassFileImporter().importPath(mainClasses);
     }
@@ -115,7 +115,7 @@ class WallClockDisciplineTest extends UnitTest {
         assertTrue(readsTheAppClock,
                 "no call to utils.AppClock found in the imported classes — the scan is looking at "
                         + "the wrong bytecode and every rule below would pass vacuously. Run it through "
-                        + "playAutotest, whose compileJava refreshes build/classes/java/main");
+                        + "./gradlew test, whose compileJava refreshes build/classes/java/main");
 
         // The floor guards the deliberate regeneration run, when the store switches are on: a
         // predicate that had stopped matching would then prune the baseline to empty and pass.
@@ -148,7 +148,7 @@ class WallClockDisciplineTest extends UnitTest {
     void aBoundClockIsVisibleToNowAndUnbindsAfterTheScope() {
         AppClock.runWith(FIXED, () -> assertEquals(FIXED.instant(), AppClock.now()));
         assertNotEquals(FIXED.instant(), AppClock.now(),
-                "the binding must not outlive its scope — the fork runs test classes concurrently");
+                "the binding must not outlive its scope — a later test in the JVM would read the frozen clock");
     }
 
     /**

@@ -634,7 +634,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         var server = "jf390-" + UUID.randomUUID().toString().substring(0, 8);
         var name = "jf390-server-" + UUID.randomUUID().toString().substring(0, 8);
         Long id = null;
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         try (var http = new MockWebServer(); var stub = new SecretProxyFixture()) {
             http.setDispatcher(new Dispatcher() {
                 @Override
@@ -675,7 +675,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         } finally {
             McpConnectionManager.stop(server);
             CircuitBreakers.remove("mcp:" + server);
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
             if (id != null) deleteAgent(id);
         }
     }
@@ -716,16 +716,16 @@ class ApiToolsControllerTest extends FunctionalTest {
     /** Every group published here, unpublished by {@link #withExternalGroups}. */
     private final List<String> published = new ArrayList<>();
 
-    /** Runs {@code body} on the canonical natives plus each external group {@code publish} adds, holding the registry lock. */
-    private void withExternalGroups(ToolRegistrySync.ThrowingBody publish, ToolRegistrySync.ThrowingBody body) throws Exception {
-        ToolRegistrySync.canonicalForTest();
+    /** Runs {@code body} on the canonical natives plus each external group {@code publish} adds. */
+    private void withExternalGroups(ToolRegistryFixture.ThrowingBody publish, ToolRegistryFixture.ThrowingBody body) throws Exception {
+        ToolRegistryFixture.canonicalForTest();
         try {
             publish.run();
             body.run();
         } finally {
             published.forEach(ToolRegistry::unpublishExternal);
             published.clear();
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -770,7 +770,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     @Test
     void aCatalogRowIsTheNameGroupEnabledStateAndOneLineSummary() throws Exception {
         login();
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var datetime = ToolRegistry.lookupTool("datetime");
             assertNotNull(datetime);
             var expected = new JsonObject();
@@ -786,7 +786,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     @Test
     void aMetaRowKeepsTheCardFieldsAndCountsTheActionsInPlaceOfListingThem() throws Exception {
         login();
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var filesystem = ToolRegistry.lookupTool("filesystem");
             assertNotNull(filesystem);
             var expected = new JsonObject();
@@ -808,7 +808,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     void anAgentRowIsTheNameGroupItsOwnEnabledStateAndOneLineSummary() throws Exception {
         login();
         var id = createAgent("tools-row-shape-agent");
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var rows = readArray("/api/agents/" + id + "/tools");
             for (var pair : List.of(List.of("datetime", "true"), List.of("printer", "false"))) {
                 var tool = ToolRegistry.lookupTool(pair.get(0));
@@ -848,7 +848,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     @Test
     void theSingleReadReturnsOneToolsFullDescriptionAndActions() throws Exception {
         login();
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var filesystem = ToolRegistry.lookupTool("filesystem");
             assertNotNull(filesystem);
             var resp = GET("/api/tools/filesystem");

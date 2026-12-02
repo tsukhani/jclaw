@@ -2,7 +2,7 @@
 <!-- Test-mode log config (play.id=test): writes to a dedicated
      logs/application-test-<JVM>.log so test runs never share or clobber the
      dev/prod application.log. <JVM> is the play.test.jvm number Gradle's test
-     task gives each of its JVMs (0 under play autotest): JVMs sharing one file
+     task gives each of its JVMs (0 under play test): JVMs sharing one file
      each rolled it over on their own count of its size. Wired via
      %test.application.log.path in conf/application.conf; mirrors log4j2.xml
      otherwise (Console + RollingFile, synchronous + immediateFlush,

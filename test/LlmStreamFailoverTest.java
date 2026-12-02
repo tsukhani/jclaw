@@ -24,8 +24,8 @@ import java.util.List;
  * token exists, so the switch is invisible; a stream the breaker admitted owns its own outcome
  * however it ends, because re-answering would duplicate what the user already saw.
  *
- * <p>Each test mints its own provider names so the breakers are its own registry entries — play1
- * runs test classes concurrently — and removes them afterwards.
+ * <p>Each test mints its own provider names so the breakers are its own registry entries, which no
+ * earlier test's outcomes reach, and removes them afterwards.
  */
 class LlmStreamFailoverTest extends UnitTest {
 

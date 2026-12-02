@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * decision must never read back as the subsystem failing by itself.
  *
  * <p>Every test mints its own breaker name and removes it afterwards — the registry is
- * process-global and {@code play1} runs test classes concurrently.
+ * process-global and outlives the test.
  */
 class BreakerObservabilityTest extends UnitTest {
 
@@ -113,7 +113,7 @@ class BreakerObservabilityTest extends UnitTest {
         var name = "jclaw1170-metric-" + System.nanoTime();
         var breaker = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 0L));
         breaker.setTransitionListener(BreakerAlarms.listener(name, "LLM provider 'acme'"));
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         try {
             OtelRuntime.init();
             var metrics = OtelRuntime.captureMetricsForTest(() -> {
@@ -128,7 +128,7 @@ class BreakerObservabilityTest extends UnitTest {
                     transitionAttributes(metrics, name),
                     "each state change is its own series, so an alarm can key on OPEN alone");
         } finally {
-            TelemetryTestSync.release();
+            TelemetryDefaults.reset();
         }
     }
 
@@ -137,14 +137,14 @@ class BreakerObservabilityTest extends UnitTest {
         var name = "jclaw1170-metric-off-" + System.nanoTime();
         var breaker = new CircuitBreaker(CircuitBreaker.Config.of(4, 0.5, 1, 60_000L));
         breaker.setTransitionListener(BreakerAlarms.listener(name, "LLM provider 'acme'"));
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         try {
             OtelRuntime.init();
             breaker.trip();
             assertTrue(transitionAttributes(OtelRuntime.captureMetricsForTest(() -> { }), name).isEmpty(),
                     "the disabled cost must stay one volatile read");
         } finally {
-            TelemetryTestSync.release();
+            TelemetryDefaults.reset();
         }
     }
 

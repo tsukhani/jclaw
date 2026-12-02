@@ -26,13 +26,8 @@ import java.util.HashMap;
  */
 class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
 
-    // JCLAW-890: a mock-mode loadtest reaches LoadTestRunner's setScenario and so
-    // mutates the same JVM-global harness LoadTestHarnessTest asserts against.
-    // The two classes run in different play1 lanes, which is why JUnit's own
-    // @Isolated cannot serialize them. See LoadTestHarnessSync.
     @BeforeEach
     void setup() {
-        LoadTestHarnessSync.acquire();
         Fixtures.deleteDatabase();
         // The workers' minted session cookie is refused (401 password_unset) until an
         // admin password exists.
@@ -42,7 +37,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
     @AfterEach
     void releaseHarness() {
         AuthFixture.clearAdminPassword();
-        LoadTestHarnessSync.release();
+        LoadTestHarness.stop();
     }
 
     /** Loopback origin + X-Loadtest-Auth carrying application.secret — the

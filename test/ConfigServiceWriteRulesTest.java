@@ -48,8 +48,8 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         assertRefused(owner, key, value);
     }
 
-    /** Validated without a write: these keys are read live, and a floor value stored for a moment
-     *  would reach whatever concurrent class reads them (a retention of 1 empties its fixture). */
+    /** Validated without a write: these keys are read live, and a floor value left stored would
+     *  reach the classes after this one in the JVM (a retention of 1 empties their fixtures). */
     private static void assertAccepted(String key, String value) {
         assertNull(ConfigService.rejectionFor(key, value), () -> key + "=" + value);
     }

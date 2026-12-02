@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Exercises the capture pipeline's plan → judge → apply phases via canned
  * {@code Extractor}/{@code Consolidator} seams (no LLM), plus the recall
  * exclusion contract of {@code Memory.supersede}. Same harness stance as
- * {@code MemoryAutoCaptureTest}: index forced closed (LuceneTestSync), recall
+ * {@code MemoryAutoCaptureTest}: index forced closed (LuceneTestIndex), recall
  * assertions ride the deterministic agent-bounded LIKE fallback.
  */
 class MemoryConsolidationTest extends TransactionalUnitTest {
@@ -40,14 +40,14 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
     }
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private CircuitBreaker freshBreaker() {

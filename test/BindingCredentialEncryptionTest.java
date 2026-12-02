@@ -35,7 +35,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * JCLAW-1455: the channel-binding credentials as the application sees them once they are stored encrypted. The rows
- * are this class's own, each binding with an agent of its own, since other classes share the tables. Each step
+ * are this class's own, each binding with an agent of its own, since earlier classes' rows share the tables. Each step
  * commits in a transaction of its own, so a refused insert rolls back only itself.
  */
 class BindingCredentialEncryptionTest extends UnitTest {

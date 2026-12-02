@@ -18,8 +18,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>Drives {@link MemoryAutoCapture#capture} through a real vector-enabled
  * {@link JpaMemoryStore} on the Lucene HNSW backend with a counting/failing embedder, the
- * same seam {@code MemoryAutoCaptureDeferredEmbeddingTest} uses. LuceneTestSync-serialized
- * (JCLAW-428) because it pins a store behind {@link MemoryStoreFactory}.
+ * same seam {@code MemoryAutoCaptureDeferredEmbeddingTest} uses, and resets the store it
+ * pins behind {@link MemoryStoreFactory} after each test.
  */
 class MemoryCaptureBoundsTest extends TransactionalUnitTest {
 
@@ -39,7 +39,7 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         embedCalls.set(0);
@@ -73,7 +73,7 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
         JpaMemoryStore.setEmbedderForTest(null);
         MemoryStoreFactory.reset();
         ConfigService.delete("memory.autocapture.lockWaitSeconds");
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private CircuitBreaker freshBreaker() {

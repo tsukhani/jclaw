@@ -315,7 +315,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
         agents.ToolRegistry.invalidateDisabledToolsCache(agent);
         agents.SkillLoader.clearCache();
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             runOnVirtualThread(agent, app, "What's next?");
             runOnVirtualThread(agent, web, "What's next?");
         });

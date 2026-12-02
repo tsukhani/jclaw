@@ -21,14 +21,14 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
     }
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private CircuitBreaker freshBreaker() {

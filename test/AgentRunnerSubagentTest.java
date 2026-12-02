@@ -418,7 +418,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
     @Test
     void aResumedTurnAnnouncesEachCommittedRoundAndItsReplyThenGoesIdle() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         var provider = "resume-announce-" + java.util.UUID.randomUUID().toString().substring(0, 8);
         try {
             // The reply is chosen by how many tool results the request carries: one datetime round, then the answer.
@@ -477,7 +477,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             ConfigService.delete("provider." + provider + ".models");
             llm.ProviderRegistry.refresh();
             utils.CircuitBreakers.remove(llm.LlmResilience.breakerName(provider));
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

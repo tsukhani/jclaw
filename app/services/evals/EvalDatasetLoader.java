@@ -25,7 +25,7 @@ import java.util.regex.PatternSyntaxException;
  * failure here rather than a silently skipped assertion at scoring time. A check
  * that quietly does nothing is worse than no check — it reports a pass rate the
  * suite never measured. {@code EvalSuiteConformanceTest} runs this over the
- * shipped suites on every {@code play autotest}, so a malformed dataset fails the
+ * shipped suites on every suite run, so a malformed dataset fails the
  * build instead of the next eval run.
  */
 public final class EvalDatasetLoader {

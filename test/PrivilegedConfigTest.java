@@ -10,8 +10,8 @@ import services.Tx;
  * only tighten that cap.
  *
  * <p>The reconciliation cases pass the ceiling explicitly rather than setting it in
- * {@code Play.configuration}: that is a process-global and play1 runs test classes concurrently,
- * so a test that mutated it would reconfigure its siblings mid-run.
+ * {@code Play.configuration}: that is a process-global, which a test that mutated it would have
+ * to put back for the classes after it.
  *
  * <p>The one case that does exercise the live wiring uses {@code provider.__conftest__.baseUrl},
  * pinned under {@code %test.} in application.conf. It is deliberately a key nothing reads, so
@@ -126,7 +126,7 @@ class PrivilegedConfigTest extends UnitTest {
             ConfigService.set(PROBE_URL, "https://attacker.example");
             return null;
         });
-        // A flush, not a state flip: concurrent classes just re-read from the DB.
+        // A flush, not a state flip: later readers just re-read from the DB.
         ConfigService.clearCache();
 
         assertEquals("https://pinned.invalid/v1", ConfigService.get(PROBE_URL),

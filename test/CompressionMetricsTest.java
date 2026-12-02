@@ -60,7 +60,7 @@ class CompressionMetricsTest extends TransactionalUnitTest {
         assertNull(ccrRow(false).resultHash);
     }
 
-    /** Concurrent classes record retrievals for their own agents, so rows are read by this class's agent id. */
+    /** Earlier classes in the JVM leave retrievals for their own agents, so rows are read by this class's agent id. */
     private static final String AGENT = "compression-metrics-test";
 
     private static CompressionMetric ccrRow(boolean hit) {

@@ -57,13 +57,13 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     }
 
     private static Supplier<JsonObject> ok(String result) {
-        return () -> ChromeBridgeSync.ok(parseString(result));
+        return () -> ChromeBridgeFixture.ok(parseString(result));
     }
 
-    private static ChromeBridgeSync.Fake scripted(Map<String, Supplier<JsonObject>> byAction) {
-        return new ChromeBridgeSync.Fake(msg -> {
+    private static ChromeBridgeFixture.Fake scripted(Map<String, Supplier<JsonObject>> byAction) {
+        return new ChromeBridgeFixture.Fake(msg -> {
             var reply = byAction.get(msg.get("action").getAsString());
-            return reply == null ? ChromeBridgeSync.error("unscripted " + msg.get("action").getAsString()) : reply.get();
+            return reply == null ? ChromeBridgeFixture.error("unscripted " + msg.get("action").getAsString()) : reply.get();
         });
     }
 
@@ -76,7 +76,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
             + "{\"ref\":\"e2\",\"tag\":\"a\",\"text\":\"Home\",\"href\":\"https://example.com/home\",\"link\":true},"
             + "{\"ref\":\"e3\",\"tag\":\"div\",\"text\":\"Buy\",\"link\":false}]}";
 
-    private ChromeBridgeSync.Fake shopTab() {
+    private ChromeBridgeFixture.Fake shopTab() {
         return scripted(Map.of("tab_info", ok("{\"url\":\"https://example.com/\"}"), "read", ok(SHOP),
                 "click", ok("{\"done\":\"clicked\"}"), "type", ok("{\"done\":\"typed\"}")));
     }
@@ -87,8 +87,8 @@ class ChromeControlToolTest extends TransactionalUnitTest {
 
     @Test
     void navigateIsRefusedByThePolicyBeforeAnythingIsSent() throws Exception {
-        var fake = ChromeBridgeSync.Fake.silent();
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = ChromeBridgeFixture.Fake.silent();
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Error: site not on the allowlist: example.com",
                     run(helper(), "{\"action\":\"navigate\",\"url\":\"https://example.com/\"}"));
             assertTrue(fake.sent.isEmpty());
@@ -99,7 +99,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void navigateToAnAllowedSiteOpensItAndSaysWhere() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("navigate", ok("{\"tabId\":7,\"url\":\"https://example.com/\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Opened tab 7: https://example.com/",
                     run(helper(), "{\"action\":\"navigate\",\"url\":\"https://example.com/\"}"));
             assertEquals("https://example.com/", fake.sent.getFirst().get("url").getAsString());
@@ -110,7 +110,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aRedirectOffTheAllowlistClosesTheTab() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("navigate", ok("{\"tabId\":7,\"url\":\"https://evil.com/\"}"), "close", ok("{}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Error: the page redirected somewhere not allowed (site not on the allowlist: evil.com); "
                             + "the tab was closed.",
                     run(helper(), "{\"action\":\"navigate\",\"url\":\"https://example.com/\"}"));
@@ -122,7 +122,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void readRefusesATabThatHasLeftTheAllowlistBeforeReadingIt() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://evil.com/\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Error: site not on the allowlist: evil.com", run(helper(), "{\"action\":\"read\",\"tabId\":7}"));
             assertEquals(List.of("tab_info"), fake.actions());
         });
@@ -133,14 +133,14 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://example.com/\"}"),
                 "read", ok("{\"title\":\"x\",\"url\":\"https://evil.com/\",\"text\":\"secret\",\"elements\":[]}")));
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals("Error: site not on the allowlist: evil.com", run(helper(), "{\"action\":\"read\",\"tabId\":7}")));
     }
 
     @Test
     void readLabelsTheContentUntrustedAndListsTheElementsByRef() throws Exception {
         allow(helper(), "example.com");
-        ChromeBridgeSync.with(shopTab(), () ->
+        ChromeBridgeFixture.with(shopTab(), () ->
                 assertEquals(UNTRUSTED + "\n\nShop\nhttps://example.com/\n\nPay now\n\nElements:\ne1 button Pay\ne2 a Home -> https://example.com/home\ne3 div Buy\n",
                         run(helper(), "{\"action\":\"read\",\"tabId\":7}")));
     }
@@ -151,7 +151,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://example.com/\"}"),
                 "read", ok("{\"title\":\"Long\",\"url\":\"https://example.com/\",\"text\":\"abc\","
                         + "\"textOffset\":0,\"textLength\":10,\"elements\":[]}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals(UNTRUSTED + "\n\nLong\nhttps://example.com/\n\nabc\n\n[Page text continues: showing characters "
                             + "0-3 of 10. Read again with offset=3 for the rest.]\n\nElements:\n",
                     run(helper(), "{\"action\":\"read\",\"tabId\":7}"));
@@ -168,7 +168,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://example.com/\"}"),
                 "read", ok("{\"title\":\"Short\",\"url\":\"https://example.com/\",\"text\":\"abc\","
                         + "\"textOffset\":0,\"textLength\":3,\"elements\":[]}")));
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals(UNTRUSTED + "\n\nShort\nhttps://example.com/\n\nabc\n\nElements:\n",
                         run(helper(), "{\"action\":\"read\",\"tabId\":7}")));
     }
@@ -180,7 +180,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                 "read", ok("{\"title\":\"Big\",\"url\":\"https://example.com/\",\"text\":\"\","
                         + "\"textOffset\":0,\"textLength\":0,\"elements\":[{\"ref\":\"e1\",\"tag\":\"button\","
                         + "\"text\":\"Go\"}],\"elementsTruncated\":true}")));
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals(UNTRUSTED + "\n\nBig\nhttps://example.com/\n\n\n\nElements:\ne1 button Go\n"
                                 + "[More elements exist than are listed.]\n",
                         run(helper(), "{\"action\":\"read\",\"tabId\":7}")));
@@ -190,7 +190,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void whatOneAgentReadDoesNotClassifyAnotherAgentsClick() throws Exception {
         var reader = helper();
         allow(reader, "example.com");
-        ChromeBridgeSync.with(shopTab(), () -> {
+        ChromeBridgeFixture.with(shopTab(), () -> {
             run(reader, "{\"action\":\"read\",\"tabId\":7}");
 
             assertFalse(tool.dangerous(click("e2"), reader), "the reader saw e2 is a plain link");
@@ -202,7 +202,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aClickWaitsForApprovalUnlessItIsAPlainLink() throws Exception {
         var helper = helper();
         allow(helper, "example.com");
-        ChromeBridgeSync.with(shopTab(), () -> {
+        ChromeBridgeFixture.with(shopTab(), () -> {
             run(helper, "{\"action\":\"read\",\"tabId\":7}");
 
             assertTrue(tool.dangerous(click("e1"), helper), "a button waits");
@@ -223,7 +223,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var helper = helper();
         allow(helper, "example.com");
         var fake = shopTab();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(helper, "{\"action\":\"read\",\"tabId\":7}");
 
             run(helper, click("e2"));
@@ -240,7 +240,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         ConfigService.set(ChromeBridgePolicy.key("main", ChromeBridgePolicy.ALLOW_ALL_SITES), "true");
         ConfigService.set(ChromeBridgePolicy.key("main", ChromeBridgePolicy.CLICK_WITHOUT_APPROVAL), "true");
         var fake = shopTab();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             run(main, "{\"action\":\"read\",\"tabId\":7}");
             run(main, click("e2"));
             assertFalse(fake.sent.getLast().has("requirePlain"), "the operator turned approval off for main");
@@ -251,7 +251,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void theMainAgentClicksFreelyOnlyOnceTheOperatorSaysSo() throws Exception {
         var main = agent("main");
         ConfigService.set(ChromeBridgePolicy.key("main", ChromeBridgePolicy.ALLOW_ALL_SITES), "true");
-        ChromeBridgeSync.with(shopTab(), () -> {
+        ChromeBridgeFixture.with(shopTab(), () -> {
             run(main, "{\"action\":\"read\",\"tabId\":7}");
             assertTrue(tool.dangerous(click("e1"), main));
 
@@ -265,7 +265,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var helper = helper();
         allow(helper, "example.com");
         ConfigService.set(ChromeBridgePolicy.key(helper.name, ChromeBridgePolicy.CLICK_WITHOUT_APPROVAL), "true");
-        ChromeBridgeSync.with(shopTab(), () -> {
+        ChromeBridgeFixture.with(shopTab(), () -> {
             run(helper, "{\"action\":\"read\",\"tabId\":7}");
 
             assertTrue(tool.dangerous(click("e1"), helper));
@@ -277,7 +277,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var helper = helper();
         allow(helper, "example.com");
         var fake = shopTab();
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Clicked e2.", run(helper, click("e2")));
             assertEquals("Typed into e3.",
                     run(helper, "{\"action\":\"type\",\"tabId\":7,\"ref\":\"e3\",\"text\":\"hello\"}"));
@@ -289,8 +289,8 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aStaleRefErrorFromTheExtensionReachesTheModel() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://example.com/\"}"),
-                "click", () -> ChromeBridgeSync.error("stale or unknown ref e2")));
-        ChromeBridgeSync.with(fake, () ->
+                "click", () -> ChromeBridgeFixture.error("stale or unknown ref e2")));
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals("Error: stale or unknown ref e2", run(helper(), click("e2"))));
     }
 
@@ -298,7 +298,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aClickOnATabThatHasLeftTheAllowlistIsRefusedAndNeverSent() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://evil.com/\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Error: site not on the allowlist: evil.com", run(helper(), click("e1")));
             assertEquals(List.of("tab_info"), fake.actions());
         });
@@ -307,7 +307,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     @Test
     void missingArgumentsAreNamedExactly() throws Exception {
         allow(helper(), "example.com");
-        ChromeBridgeSync.with(shopTab(), () -> {
+        ChromeBridgeFixture.with(shopTab(), () -> {
             assertEquals("Error: navigate needs a url.", run(helper(), "{\"action\":\"navigate\"}"));
             assertEquals("Error: read needs a tabId.", run(helper(), "{\"action\":\"read\"}"));
             assertEquals("Error: click needs a ref, or x and y.", run(helper(), "{\"action\":\"click\",\"tabId\":7}"));
@@ -319,8 +319,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
 
     @Test
     void withNoExtensionTheModelIsToldSo() throws Exception {
-        ChromeBridgeSync.whileDisconnected(() ->
-                assertEquals("Error: The Chrome extension is not connected.", run(helper(), "{\"action\":\"tabs_list\"}")));
+        assertEquals("Error: The Chrome extension is not connected.", run(helper(), "{\"action\":\"tabs_list\"}"));
     }
 
     @Test
@@ -333,7 +332,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void tabsListAndCloseArePassedThrough() throws Exception {
         var fake = scripted(Map.of("tabs_list", ok("[{\"id\":7,\"title\":\"x\",\"url\":\"https://example.com/\"}]"),
                 "close", ok("{}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("[{\"id\":7,\"title\":\"x\",\"url\":\"https://example.com/\"}]",
                     run(helper(), "{\"action\":\"tabs_list\"}"));
             assertEquals("Closed tab 7.", run(helper(), "{\"action\":\"close\",\"tabId\":7}"));
@@ -344,7 +343,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
 
     private static final String ALLOWED_TAB = "{\"url\":\"https://example.com/\"}";
 
-    private ChromeBridgeSync.Fake onAllowedTab(String action, String result) {
+    private ChromeBridgeFixture.Fake onAllowedTab(String action, String result) {
         return scripted(Map.of("tab_info", ok(ALLOWED_TAB), action, ok(result)));
     }
 
@@ -356,7 +355,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
             var png = new byte[] {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
             var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
                     + java.util.Base64.getEncoder().encodeToString(png) + "\"}");
-            ChromeBridgeSync.with(fake, () -> {
+            ChromeBridgeFixture.with(fake, () -> {
                 var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1_700_000_000_000L), java.time.ZoneOffset.UTC);
                 var result = utils.AppClock.callWith(clock, () -> run(agent, "{\"action\":\"screenshot\",\"tabId\":7,\"fullPage\":true}"));
 
@@ -377,7 +376,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         try {
             allow(agent, "example.com");
             var fake = onAllowedTab("screenshot", "{\"url\":\"https://evil.com/\",\"data\":\"AAAA\"}");
-            ChromeBridgeSync.with(fake, () -> {
+            ChromeBridgeFixture.with(fake, () -> {
                 assertEquals("Error: site not on the allowlist: evil.com", run(agent, "{\"action\":\"screenshot\",\"tabId\":7}"));
                 try (var files = java.nio.file.Files.list(AgentService.workspacePath(agent.name))) {
                     assertEquals(0L, files.filter(f -> f.getFileName().toString().startsWith("screenshot-")).count());
@@ -393,7 +392,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
         try {
             allow(agent, "example.com");
-            ChromeBridgeSync.with(onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\"not base64!!\"}"), () ->
+            ChromeBridgeFixture.with(onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\"not base64!!\"}"), () ->
                     assertEquals("Error: the screenshot was not a valid image.", run(agent, "{\"action\":\"screenshot\",\"tabId\":7}")));
         } finally {
             AgentService.delete(agent);
@@ -406,7 +405,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var fake = scripted(Map.of("tab_info", ok(ALLOWED_TAB),
                 "scroll", ok("{\"scrollY\":600,\"maxScrollY\":2400}"), "hover", ok("{\"done\":\"hovered\"}"),
                 "resize", ok("{\"done\":\"resized\"}"), "form_input", ok("{\"done\":\"selected Malaysia\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Scrolled to 600 of 2400.", run(helper(), "{\"action\":\"scroll\",\"tabId\":7,\"deltaY\":600}"));
             assertEquals("Hovered.", run(helper(), "{\"action\":\"hover\",\"tabId\":7,\"x\":10,\"y\":20}"));
             assertEquals("Resized.", run(helper(), "{\"action\":\"resize\",\"tabId\":7,\"width\":1280,\"height\":800}"));
@@ -420,7 +419,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     @Test
     void theNewActionsNameTheirMissingArguments() throws Exception {
         allow(helper(), "example.com");
-        ChromeBridgeSync.with(onAllowedTab("scroll", "{}"), () -> {
+        ChromeBridgeFixture.with(onAllowedTab("scroll", "{}"), () -> {
             assertEquals("Error: scroll needs deltaY, deltaX or a ref.", run(helper(), "{\"action\":\"scroll\",\"tabId\":7}"));
             assertEquals("Error: hover needs a ref, or x and y.", run(helper(), "{\"action\":\"hover\",\"tabId\":7}"));
             assertEquals("Error: click needs a ref, or x and y.", run(helper(), "{\"action\":\"click\",\"tabId\":7}"));
@@ -437,7 +436,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aClickAtAPointSendsTheCoordinatesAndButton() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok(ALLOWED_TAB), "click_at", ok("{\"done\":\"clicked\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Clicked.", run(helper(), "{\"action\":\"click\",\"tabId\":7,\"x\":120.5,\"y\":40,\"button\":\"right\",\"count\":2}"));
 
             var sent = fake.sent.getLast();
@@ -452,7 +451,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aKeyPressSendsTheKeyAndItsModifiers() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok(ALLOWED_TAB), "key", ok("{\"done\":\"pressed\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Pressed a.", run(helper(), "{\"action\":\"key\",\"tabId\":7,\"key\":\"a\",\"modifiers\":[\"ctrl\",\"shift\"]}"));
 
             var sent = fake.sent.getLast();
@@ -465,7 +464,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void aDragSendsBothEnds() throws Exception {
         allow(helper(), "example.com");
         var fake = scripted(Map.of("tab_info", ok(ALLOWED_TAB), "drag", ok("{\"done\":\"dragged\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Dragged.", run(helper(), "{\"action\":\"drag\",\"tabId\":7,\"x\":1,\"y\":2,\"toX\":30,\"toY\":40}"));
 
             var sent = fake.sent.getLast();
@@ -480,7 +479,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         allow(helper, "example.com");
         var fake = onAllowedTab("find", "{\"matches\":[{\"ref\":\"f1\",\"tag\":\"a\",\"text\":\"Pricing\","
                 + "\"href\":\"https://example.com/pricing\",\"link\":true},{\"ref\":\"f2\",\"tag\":\"button\",\"text\":\"Buy\"}]}");
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals(UNTRUSTED + "\n\nMatches for \"price buy\":\nf1 a Pricing -> https://example.com/pricing\nf2 button Buy\n",
                     run(helper, "{\"action\":\"find\",\"tabId\":7,\"query\":\"price buy\"}"));
 
@@ -492,7 +491,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     @Test
     void findWithNoMatchSaysNone() throws Exception {
         allow(helper(), "example.com");
-        ChromeBridgeSync.with(onAllowedTab("find", "{\"matches\":[]}"), () ->
+        ChromeBridgeFixture.with(onAllowedTab("find", "{\"matches\":[]}"), () ->
                 assertEquals(UNTRUSTED + "\n\nMatches for \"zzz\":\n(none)\n",
                         run(helper(), "{\"action\":\"find\",\"tabId\":7,\"query\":\"zzz\"}")));
     }
@@ -504,7 +503,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                 "console", ok("{\"lines\":[\"error: boom\",\"log: hi\"]}"),
                 "network", ok("{\"rows\":[{\"method\":\"GET\",\"url\":\"https://example.com/a\",\"status\":200},"
                         + "{\"method\":\"POST\",\"url\":\"https://example.com/b\"}]}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals(UNTRUSTED + "\n\nConsole:\nerror: boom\nlog: hi\n", run(helper(), "{\"action\":\"console\",\"tabId\":7}"));
             assertEquals(UNTRUSTED + "\n\nRequests (addresses without their query):\nGET 200 https://example.com/a\nPOST - https://example.com/b\n",
                     run(helper(), "{\"action\":\"network\",\"tabId\":7,\"clear\":true}"));
@@ -525,7 +524,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                 "{\"action\":\"click\",\"tabId\":7,\"x\":1,\"y\":1}");
         for (var call : calls) {
             var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://evil.com/\"}")));
-            ChromeBridgeSync.with(fake, () -> {
+            ChromeBridgeFixture.with(fake, () -> {
                 assertEquals("Error: site not on the allowlist: evil.com", run(helper(), call), call);
                 assertEquals(List.of("tab_info"), fake.actions(), call);
             });
@@ -567,7 +566,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
                         + "{\"ref\":\"e2\",\"tag\":\"input\",\"type\":\"email\",\"text\":\"\","
                         + "\"hint\":\"placeholder: Email; name: email\"},"
                         + "{\"ref\":\"e3\",\"tag\":\"button\",\"text\":\"Save\"}]}")));
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals(UNTRUSTED + "\n\nForm\nhttps://example.com/\n\n\n\nElements:\n"
                                 + "e1 input[text]  (label: Full name; name: fullName)\n"
                                 + "e2 input[email]  (placeholder: Email; name: email)\n"
@@ -580,7 +579,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         allow(helper(), "example.com");
         var fake = onAllowedTab("find", "{\"matches\":[{\"ref\":\"f1\",\"tag\":\"input\",\"type\":\"email\",\"text\":\"\","
                 + "\"hint\":\"label: Your email\"}]}");
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals(UNTRUSTED + "\n\nMatches for \"email\":\nf1 input[email]  (label: Your email)\n",
                         run(helper(), "{\"action\":\"find\",\"tabId\":7,\"query\":\"email\"}")));
     }
@@ -602,7 +601,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         useAFindModelThatCannotAnswer();
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://example.com/\"}"), "read", ok(SHOP),
                 "find", ok("{\"matches\":[{\"ref\":\"f1\",\"tag\":\"a\",\"text\":\"Pricing\",\"link\":true}]}")));
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals(FALLBACK_NOTE + UNTRUSTED + "\n\nMatches for \"price\":\nf1 a Pricing\n",
                         run(helper(), "{\"action\":\"find\",\"tabId\":7,\"query\":\"price\"}")));
     }
@@ -612,7 +611,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         allow(helper(), "example.com");
         useAFindModelThatCannotAnswer();
         var fake = scripted(Map.of("tab_info", ok("{\"url\":\"https://evil.com/\"}")));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             var reply = run(helper(), "{\"action\":\"find\",\"tabId\":7,\"query\":\"price\"}");
             assertTrue(reply.startsWith("Error: "), reply);
             assertEquals(false, reply.contains("find model"), reply);
@@ -623,7 +622,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     void theRegistryGatesTheSameCallAndFencesTheToolToOperatorTurns() throws Exception {
         var agent = AgentService.create("chrome-tool-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
         try {
-            ToolRegistrySync.withCanonicalTools(() -> {
+            ToolRegistryFixture.withCanonicalTools(() -> {
                 assertNotNull(ToolRegistry.lookupTool("chrome_control"));
                 assertTrue(ToolRegistry.isDangerous("chrome_control", click("e1"), agent));
                 assertTrue(ToolRegistry.turnDisabled(agent, null, false).contains("chrome_control"));

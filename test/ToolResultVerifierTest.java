@@ -13,8 +13,8 @@ import utils.LatencyTrace;
  *
  * <p>Exercises {@code check} rather than {@code verify} for the verdict cases, so
  * nothing here writes {@code verification.enabled} or {@code verification.skipTools} —
- * play1 runs test classes concurrently and a flipped process-global setting would
- * silently change tool behavior under whatever else is mid-run.
+ * a flipped process-global setting left behind would silently change tool behavior
+ * for the classes after this one.
  */
 class ToolResultVerifierTest extends UnitTest {
 
@@ -165,18 +165,10 @@ class ToolResultVerifierTest extends UnitTest {
     void checkRoutesThroughTheToolsPostCondition() throws Exception {
         // Establish the precondition rather than inherit it. This is the one case in
         // this class that needs a real registered tool, and the native set is a
-        // process-global that concurrently-running classes replace: McpServerToolTest
-        // publishes List.of() in @BeforeEach and restores in @AfterEach, so there are
-        // as many wipe windows as it has test methods. Reading the registry without
-        // re-publishing first made this assertion fail on whichever run happened to
-        // land inside one. registerAll() is the same "restore the canonical set" call
-        // McpConnectionManagerTest and McpServerServiceTest already use for this.
-        // JCLAW-894: hold the registry lock for the whole assertion. The original
-        // version of this test read the registry without establishing it and failed
-        // on the v0.17.18 push; 292173da then called registerAll() bare, which fixed
-        // that but could itself wipe a concurrent class's published adapter. The
-        // lock is what makes both directions safe.
-        ToolRegistrySync.withCanonicalTools(() -> {
+        // process-global that other classes replace, McpServerToolTest with List.of().
+        // JCLAW-894: the original version of this test read the registry without
+        // establishing it and failed on the v0.17.18 push.
+        ToolRegistryFixture.withCanonicalTools(() -> {
             assertNotNull(ToolRegistry.lookupTool("exec"),
                     "exec must be registered for this wiring assertion to mean anything");
 
@@ -212,9 +204,8 @@ class ToolResultVerifierTest extends UnitTest {
     /**
      * The story's deliverable is a per-turn rate, so both halves have to reach
      * {@link LatencyStats}. Unique channel names per assertion: LatencyStats is a
-     * JVM-global singleton and play1 runs test classes concurrently, so a shared
-     * channel would mix in samples from whatever else is mid-run (the constraint
-     * {@code LatencyTraceTest} already documents).
+     * JVM-global singleton that keeps earlier tests' samples, so a shared channel
+     * would mix them in (the constraint {@code LatencyTraceTest} already documents).
      */
     @Test
     void cleanTurnRecordsTheDenominatorAndNoFailures() {

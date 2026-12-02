@@ -32,7 +32,7 @@ class HeldOutTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         agentName = "heldout-" + UUID.randomUUID().toString().substring(0, 8);
         agentId = String.valueOf(AgentService.create(agentName, "test-provider", "test-model").id);
         var store = MemoryStoreFactory.get();
@@ -53,7 +53,7 @@ class HeldOutTest extends TransactionalUnitTest {
             }
             Files.delete(dir);
         } finally {
-            LuceneTestSync.release();
+            LuceneTestIndex.release();
         }
     }
 

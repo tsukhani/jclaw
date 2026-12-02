@@ -44,7 +44,7 @@ import java.util.stream.Stream;
  * <p>Each case pairs a refusal or a pinned list with the operator's view of the same route, since a
  * broken header would 403 or empty every caller. {@code main}'s half is in
  * {@code RequestPrincipalPolicyTest}: every route here asks {@code mayReachRow} or
- * {@code scopedAgentId}, and {@code main} is provisioned at boot, where a sibling's
+ * {@code scopedAgentId}, and {@code main} is provisioned at boot, where an earlier class's
  * {@code Fixtures.deleteDatabase} can remove it mid-suite.
  */
 class AgentOwnRowsScopeTest extends FunctionalTest {
@@ -58,8 +58,8 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
     private Seed own;
     private Seed alien;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and every row here is this
-    // class's by its agent's unique name.
+    // No Fixtures.deleteDatabase(): every row here is this class's by its agent's unique name, so no
+    // earlier class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");

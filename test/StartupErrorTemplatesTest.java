@@ -19,7 +19,7 @@ import java.sql.SQLException;
  * is that it now says which key and which value, once per bad value rather than per read.
  *
  * <p>Every config key below is unique to its own test: the "already reported" map is a
- * process-global, and play1 runs test classes concurrently.
+ * process-global that outlives the test.
  */
 class StartupErrorTemplatesTest extends UnitTest {
 

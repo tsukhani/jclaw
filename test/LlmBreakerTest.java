@@ -23,9 +23,8 @@ import java.util.function.Supplier;
 /**
  * JCLAW-1167: the per-provider circuit breaker on the synchronous chat path.
  *
- * <p>Every test mints its own provider name, so its breaker is its own registry entry and
- * {@code play1}'s concurrent test classes cannot see each other's outcomes; each removes it
- * afterwards. The transport is substituted through {@link HttpFactories#runWith}, and the base
+ * <p>Every test mints its own provider name, so its breaker is its own registry entry, which no
+ * earlier test's outcomes reach; each removes it afterwards. The transport is substituted through {@link HttpFactories#runWith}, and the base
  * URL points at {@code .invalid} so a leak in that seam fails rather than reaching a network.
  */
 class LlmBreakerTest extends UnitTest {
@@ -309,10 +308,9 @@ class LlmBreakerTest extends UnitTest {
     }
 
     /**
-     * Run {@code body} with {@code keys} set in the config table. The table is shared and play1
-     * runs test classes concurrently, so the window is one read and the values are chosen to be
-     * harmless: a breaker some other class happened to mint inside it would only be tuned never
-     * to open.
+     * Run {@code body} with {@code keys} set in the config table, which outlives the class, so the
+     * window is one read and the values are chosen to be harmless: a breaker some other thread
+     * happened to mint inside it would only be tuned never to open.
      */
     private static <T> T withKeys(Map<String, String> keys, Supplier<T> body) {
         keys.forEach(ConfigService::set);

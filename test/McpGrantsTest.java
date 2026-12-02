@@ -48,7 +48,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     void renamingAServerWritesNoGrantRow() throws Exception {
         var alpha = server("alpha");
         server("bystander");
-        ToolRegistrySync.withTools(List.of(handle("alpha"), action("alpha", "search"),
+        ToolRegistryFixture.withTools(List.of(handle("alpha"), action("alpha", "search"),
                 handle("bystander")), () -> {
             var granted = McpGrants.newRow(agent, "mcp_alpha");
             granted.enabled = true;
@@ -79,7 +79,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     void aRenamedServersGrantFollowsItToTheNewHandle() throws Exception {
         var alpha = server("alpha");
         server("bystander");
-        ToolRegistrySync.withTools(List.of(handle("alpha"), handle("bystander")), () -> {
+        ToolRegistryFixture.withTools(List.of(handle("alpha"), handle("bystander")), () -> {
             var granted = McpGrants.newRow(agent, "mcp_alpha");
             granted.enabled = true;
             granted.save();
@@ -112,7 +112,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     void deletingAServerTakesItsGrantsWithIt() throws Exception {
         var alpha = server("alpha");
         server("beta");
-        ToolRegistrySync.withTools(List.of(handle("alpha"), action("alpha", "search"),
+        ToolRegistryFixture.withTools(List.of(handle("alpha"), action("alpha", "search"),
                 handle("beta"), nativeTool("filesystem")), () -> {
             for (var name : List.of("mcp_alpha", "mcp_alpha_search", "mcp_beta", "filesystem")) {
                 var row = McpGrants.newRow(agent, name);
@@ -141,7 +141,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     @Test
     void nativeGrantsAreStillStoredAndFoundByName() throws Exception {
         server("alpha");
-        ToolRegistrySync.withTools(List.of(nativeTool("filesystem"), handle("alpha")), () -> {
+        ToolRegistryFixture.withTools(List.of(nativeTool("filesystem"), handle("alpha")), () -> {
             var row = McpGrants.newRow(agent, "filesystem");
             row.enabled = false;
             row.save();
@@ -161,7 +161,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     void anMcpGrantIsFoundByServerAndAction() throws Exception {
         server("alpha");
         server("beta");
-        ToolRegistrySync.withTools(List.of(handle("alpha"), action("alpha", "search"),
+        ToolRegistryFixture.withTools(List.of(handle("alpha"), action("alpha", "search"),
                 handle("beta")), () -> {
             var row = McpGrants.newRow(agent, "mcp_alpha_search");
             row.enabled = true;
@@ -184,7 +184,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     void theDisabledSetIsIdenticalBeforeAndAfterRekeying() throws Exception {
         server("alpha");
         server("beta");
-        ToolRegistrySync.withTools(List.of(
+        ToolRegistryFixture.withTools(List.of(
                 handle("alpha"), action("alpha", "search"),
                 handle("beta"), action("beta", "query"),
                 nativeTool("filesystem"), nativeTool("exec")), () -> {
@@ -302,7 +302,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     @Test
     void relaxNotNullDropsTheConstraintOnceThenNoOps() throws Exception {
         // Its own throwaway H2 rather than the shared test schema: the ALTER is real DDL and
-        // must not be visible to the concurrent test lanes (mirrors CascadeFkMigratorTest).
+        // must not reach the schema the classes after this one use (mirrors CascadeFkMigratorTest).
         try (Connection conn = DriverManager.getConnection(
                 "jdbc:h2:mem:grantmig_" + System.nanoTime() + ";MODE=MYSQL")) {
             conn.setAutoCommit(true);
@@ -392,7 +392,7 @@ class McpGrantsTest extends TransactionalUnitTest {
         // both halves so the guarantee cannot regress silently.
         server("alpha");
         server("beta");
-        ToolRegistrySync.withTools(List.of(
+        ToolRegistryFixture.withTools(List.of(
                 handle("alpha"), action("alpha", "search"), handle("beta")), () -> {
             // Exactly the writes ApiToolsController.updateGroupForAgent performs. Both are
             // explicit: MCP is default-disabled for a non-main agent, so without granting beta

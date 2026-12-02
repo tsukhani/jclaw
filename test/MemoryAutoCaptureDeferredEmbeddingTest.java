@@ -17,9 +17,9 @@ import java.util.Map;
  * a real vector-enabled {@link JpaMemoryStore} (Lucene HNSW backend, canned
  * embeddings via the {@code setEmbedderForTest} seam) pinned behind
  * {@link MemoryStoreFactory}, and asserts the row is both persisted AND ultimately
- * embedded — proof the deferred post-commit pass ran. LuceneTestSync-serialized
- * (JCLAW-428): every {@code MemoryStoreFactory}-touching test holds that JVM-global
- * lock, so the pinned store is never observed by a sibling test.
+ * embedded — proof the deferred post-commit pass ran. The store pinned behind the
+ * JVM-global {@code MemoryStoreFactory} is reset after each test, so no later test
+ * observes it.
  */
 class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
 
@@ -33,7 +33,7 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
@@ -46,7 +46,7 @@ class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
     void teardown() {
         JpaMemoryStore.setEmbedderForTest(null);
         MemoryStoreFactory.reset();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private CircuitBreaker freshBreaker() {

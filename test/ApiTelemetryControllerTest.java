@@ -14,13 +14,13 @@ class ApiTelemetryControllerTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         // After the wipe, so the reset re-applies the (now absent) keys.
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         OtelRuntime.init();
     }
 
     @AfterEach
     void unlock() {
-        TelemetryTestSync.release();
+        TelemetryDefaults.reset();
     }
 
     private void login() {

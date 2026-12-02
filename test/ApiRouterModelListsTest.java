@@ -22,8 +22,7 @@ import java.util.stream.Collectors;
  * {@code PUT /api/router/models/{taskClass}}: the one router write open to an agent, and to no agent but
  * {@code main}.
  *
- * <p>Holds {@link JevBreakerTestSync}, as every class writing the process-global {@code router.*} lists does.
- * {@code main} itself is not driven over HTTP: it is provisioned at boot, and an earlier class's
+ * <p>{@code main} itself is not driven over HTTP: it is provisioned at boot, and an earlier class's
  * {@code Fixtures.deleteDatabase} can remove it, so {@code RequestPrincipalPolicyTest} pins the
  * {@code isOperatorOrMain} matrix this route asks. Here the operator is allowed and a custom agent refused on
  * the same route, which a blanket refusal could not fake.
@@ -41,7 +40,7 @@ class ApiRouterModelListsTest extends FunctionalTest {
 
     @BeforeEach
     void seed() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         provider = "rml-" + UUID.randomUUID().toString().substring(0, 8);
         customAgentId = Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
@@ -68,7 +67,7 @@ class ApiRouterModelListsTest extends FunctionalTest {
                 return null;
             });
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

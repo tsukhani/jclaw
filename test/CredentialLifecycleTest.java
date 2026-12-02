@@ -15,10 +15,9 @@ import java.time.temporal.ChronoUnit;
  * <p>Scope note: the session half of the story (a cookie minted under an older credential
  * generation is refused) is NOT exercised end-to-end here. Advancing the generation writes a
  * process-global config row that {@link controllers.AuthCheck} reads on every authenticated
- * request, and play1 runs test classes concurrently — a test that bumped it would sign every
- * sibling class's session out mid-run. The comparison itself is one equality in AuthCheck; what
- * would need a live check is the reset path, and that belongs in a serialized harness rather
- * than bought at the cost of making the suite flaky.
+ * request, so a test that bumped it would sign out every session the JVM's later classes hold
+ * unless it put the row back. The comparison itself is one equality in AuthCheck; what would
+ * need a live check is the reset path.
  */
 class CredentialLifecycleTest extends UnitTest {
 
@@ -108,9 +107,8 @@ class CredentialLifecycleTest extends UnitTest {
             return null;
         });
 
-        // finally, not a trailing statement: this row is shared by the whole JVM and play1 runs
-        // classes concurrently, so a failed assertion here must not leave every later test
-        // holding a revoked internal credential.
+        // finally, not a trailing statement: this row is shared by the whole JVM, so a failed
+        // assertion here must not leave every later test holding a revoked internal credential.
         try {
             var after = InternalApiTokenService.token();
             assertEquals(before, after,

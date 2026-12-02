@@ -80,14 +80,14 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         agentId = String.valueOf(AgentService.create("grapheval-" + UUID.randomUUID().toString().substring(0, 8),
                 "test-provider", "test-model").id);
     }
 
     @AfterEach
     void tearDown() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private static List<Case> committed() throws Exception {

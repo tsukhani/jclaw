@@ -19,7 +19,7 @@ class MemoryLineageTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         agent = new Agent();
         agent.name = "lineage-agent";
@@ -28,11 +28,10 @@ class MemoryLineageTest extends TransactionalUnitTest {
         agent.save();
     }
 
-    /** The index lock is JVM-global and the engine runs lanes concurrently: holding it
-     *  past the test starves every other Lucene-touching class until it times out. */
+    /** The index is JVM-global: left open, it puts the next class's memory recall on the Lucene path. */
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private Memory mem(String text) {

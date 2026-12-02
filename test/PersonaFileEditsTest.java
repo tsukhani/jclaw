@@ -264,7 +264,7 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
 
     @Test
     void aToolThatReadsOutsideContentMarksTheConversationAndOneThatDoesNotLeavesItTrusted() {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         try {
             ToolRegistry.publish(List.of(new DateTimeTool(), outsideTool()));
             var agent = newAgent("edits-marking");
@@ -277,7 +277,7 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
             assertFalse(ConversationService.hasReadOutsideContent(quiet));
             assertTrue(ConversationService.hasReadOutsideContent(loud));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

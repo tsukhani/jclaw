@@ -102,8 +102,7 @@ class ApiAcpHarnessControllerTest extends FunctionalTest {
                 "an unresolved command is not stored");
     }
 
-    /** Shape only: the acp.* keys are process-global and other classes run concurrently,
-     *  so the composition is pinned in AcpCommandPreviewTest instead. */
+    /** Shape only: the composition is pinned in AcpCommandPreviewTest. */
     @Test
     void previewsTheEffectiveLaunchCommand() {
         var response = GET("/api/subagents/acp-command");

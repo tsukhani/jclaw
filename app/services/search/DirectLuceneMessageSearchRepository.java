@@ -467,8 +467,7 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
      * Number of leading entries in a descending-sorted score array that clear the
      * relevance floor ({@code scores[0] * ratio}). Public and pure so the floor
      * decision is unit-testable without standing up a Lucene index (the end-to-end
-     * search path is JVM-global and flaky under the concurrent runner — see
-     * JCLAW-428).
+     * search path needs the JVM-global index opened and wiped — see JCLAW-428).
      */
     public static int recallFloorCount(float[] scoresDesc, double ratio) {
         if (ratio <= 0.0 || scoresDesc.length == 0) return scoresDesc.length;

@@ -96,7 +96,7 @@ class NotificationBusTest extends UnitTest {
         try {
             NotificationBus.publishDetached(type, Map.of("n", 1));
             // Released only once the call is back: a call that waited would reach its deadline and drop the client.
-            // The budget is well above the bus's own: another class's blocked client can hold the dispatcher first.
+            // The budget is well above the bus's own: an earlier test's blocked client can hold the dispatcher first.
             assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS),
                     "the client is written to after the call returns");
             assertEquals(java.util.List.of(), received, "the call returned while the client's write was still blocked");
@@ -292,7 +292,7 @@ class NotificationBusTest extends UnitTest {
 
         var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
         // Fast listener: records ONLY this test's own event. NotificationBus is a
-        // process-global static and the parallel unit-test lane can publish other
+        // process-global static and other threads in the JVM can publish other
         // events into this still-subscribed listener during the ~LISTENER_TIMEOUT_MS
         // window the slow listener holds publish() open — filtering by the unique
         // published type isolates the assertion from that cross-talk (a `received::add`
@@ -375,8 +375,8 @@ class NotificationBusTest extends UnitTest {
 
         // One healthy listener that records ONLY this test's own event — must still be
         // delivered. Filtering by the unique published type isolates the assertion from
-        // cross-talk: NotificationBus is a process-global static and the parallel unit-
-        // test lane can publish other events into this still-subscribed listener during
+        // cross-talk: NotificationBus is a process-global static and other threads in
+        // the JVM can publish other events into this still-subscribed listener during
         // the ~LISTENER_TIMEOUT_MS window the slow listeners hold publish() open (same
         // flake as slowListenerIsRemovedAndFastListenerStillReceives — "expected 1 but
         // was 2" on the busier CI box).

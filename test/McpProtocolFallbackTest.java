@@ -107,10 +107,10 @@ class McpProtocolFallbackTest extends UnitTest {
         Assumptions.assumeTrue(nodeAvailable(), "node not on PATH; skipping");
         // Real stdio servers, fenced on a host with a sandbox and refused on one without (JF-396): the fence is
         // McpServerFenceTest's to test, these the MCP machinery's.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         EventLogger.clear();
-        ToolRegistrySync.publishForTest(List.of());
+        ToolRegistryFixture.publishForTest(List.of());
         McpConnectionManager.setBackoff(50, 200);
         McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(10));
         log = temp("mcp-log-", ".txt");
@@ -118,7 +118,7 @@ class McpProtocolFallbackTest extends UnitTest {
 
     @AfterEach
     void releaseSandbox() {
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterEach
@@ -128,7 +128,7 @@ class McpProtocolFallbackTest extends UnitTest {
         McpConnectionManager.setBackoff(1_000, 30_000);
         McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(120));
         for (var p : temps) Files.deleteIfExists(p);
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     // ==================== the setting ====================

@@ -30,7 +30,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         MemoryStoreFactory.reset();
@@ -44,7 +44,7 @@ class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
     @AfterEach
     void release() {
         CoreMemoryCapMigration.setClassifierForTest(null);
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     /** A second agent, so the per-agent cap can be told apart from a global sum. */

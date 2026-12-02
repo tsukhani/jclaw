@@ -22,7 +22,7 @@ import java.util.Map;
  * samples off the turn path, {@code LatencyStats.aggregate} recomputes percentiles per
  * segment from raw samples (the dashboard's server-side aggregation), and the cleanup
  * job prunes rows past the retention TTL. Assertions key on unique channel markers so
- * they're robust against the process-global recorder queue shared with concurrent tests.
+ * they're robust against the process-global recorder queue every other test in the JVM fills.
  */
 class LatencyMetricsTest extends UnitTest {
 

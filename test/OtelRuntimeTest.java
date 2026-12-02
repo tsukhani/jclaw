@@ -19,19 +19,18 @@ import java.util.concurrent.TimeUnit;
 /**
  * The runtime's contract with the Config DB (JCLAW-34): keys are validated at the write,
  * a write re-applies the leaves live, and with export off no span is recorded at all.
- * Holds {@link TelemetryTestSync} because the runtime is process-global.
  */
 class OtelRuntimeTest extends UnitTest {
 
     @BeforeEach
     void lock() {
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         OtelRuntime.init();
     }
 
     @AfterEach
     void unlock() {
-        TelemetryTestSync.release();
+        TelemetryDefaults.reset();
     }
 
     @Test

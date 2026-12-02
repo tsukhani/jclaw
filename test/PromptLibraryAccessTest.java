@@ -24,7 +24,7 @@ import java.util.function.Supplier;
  *
  * <p>{@code main}'s half is {@code RequestPrincipalPolicyTest}'s, through {@code isOperatorOrMain}, the
  * check behind {@link RequestPrincipal#requireOperatorOrMain}: {@code main} is provisioned at boot,
- * where a sibling's {@code Fixtures.deleteDatabase} can remove it mid-suite.
+ * where an earlier class's {@code Fixtures.deleteDatabase} can remove it mid-suite.
  */
 class PromptLibraryAccessTest extends FunctionalTest {
 
@@ -40,8 +40,8 @@ class PromptLibraryAccessTest extends FunctionalTest {
     /** In every title this test writes, so a list can be narrowed to this test's rows. */
     private String marker;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and every row here is this
-    // class's by its agent's unique name or its title's marker.
+    // No Fixtures.deleteDatabase(): every row here is this class's by its agent's unique name or its
+    // title's marker, so no earlier class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");

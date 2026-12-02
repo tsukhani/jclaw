@@ -31,7 +31,6 @@ class FactorySetupTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        FactoryRunnerSync.acquire();
         FactoryHome.setHomeForTest(home);
         FactoryProcess.setRunnerForTest((List<String> command, File dir, Duration timeout) -> {
             var joined = String.join(" ", command);
@@ -44,7 +43,6 @@ class FactorySetupTest extends UnitTest {
     void clearSeams() {
         FactoryHome.setHomeForTest(null);
         FactoryProcess.setRunnerForTest(null);
-        FactoryRunnerSync.release();
     }
 
     private static boolean posix() {

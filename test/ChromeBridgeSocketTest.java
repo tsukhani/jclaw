@@ -78,60 +78,52 @@ class ChromeBridgeSocketTest extends FunctionalTest {
     @Test
     void aValidHelloGetsReadyAndThenAnswersARequestEndToEnd() throws Exception {
         var token = Tx.run(ChromeBridgePairing::mint);
-        ChromeBridgeSync.whileDisconnected(() -> {
-            var frames = new Frames();
-            frames.responder = msg -> "{\"id\":0,\"ok\":true,\"result\":{\"echo\":\"" + msg.get("action").getAsString() + "\"}}";
-            var ws = open("chrome-extension://abcdefghijklmnop", frames);
-            try {
-                ws.request(1);
-                ws.sendText("{\"type\":\"hello\",\"token\":\"" + token + "\"}", true);
-                assertEquals("{\"type\":\"ready\"}", frames.next(10));
-                assertTrue(ChromeBridge.isConnected());
+        var frames = new Frames();
+        frames.responder = msg -> "{\"id\":0,\"ok\":true,\"result\":{\"echo\":\"" + msg.get("action").getAsString() + "\"}}";
+        var ws = open("chrome-extension://abcdefghijklmnop", frames);
+        try {
+            ws.request(1);
+            ws.sendText("{\"type\":\"hello\",\"token\":\"" + token + "\"}", true);
+            assertEquals("{\"type\":\"ready\"}", frames.next(10));
+            assertTrue(ChromeBridge.isConnected());
 
-                assertEquals("{\"echo\":\"tabs_list\"}", ChromeBridge.call("tabs_list", new JsonObject()).toString());
-            } finally {
-                ws.sendClose(WebSocket.NORMAL_CLOSURE, "done");
-            }
-        });
+            assertEquals("{\"echo\":\"tabs_list\"}", ChromeBridge.call("tabs_list", new JsonObject()).toString());
+        } finally {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done");
+        }
     }
 
     @Test
     void aWrongTokenIsRefusedAndTheSocketClosed() throws Exception {
         Tx.run(ChromeBridgePairing::mint);
-        ChromeBridgeSync.whileDisconnected(() -> {
-            var frames = new Frames();
-            var ws = open("chrome-extension://abcdefghijklmnop", frames);
-            ws.request(1);
-            ws.sendText("{\"type\":\"hello\",\"token\":\"jcl_wrong\"}", true);
+        var frames = new Frames();
+        var ws = open("chrome-extension://abcdefghijklmnop", frames);
+        ws.request(1);
+        ws.sendText("{\"type\":\"hello\",\"token\":\"jcl_wrong\"}", true);
 
-            assertEquals("{\"type\":\"error\",\"message\":\"pairing token refused\"}", frames.next(10));
-            assertEquals(CLOSED, frames.next(10));
-            assertFalse(ChromeBridge.isConnected());
-        });
+        assertEquals("{\"type\":\"error\",\"message\":\"pairing token refused\"}", frames.next(10));
+        assertEquals(CLOSED, frames.next(10));
+        assertFalse(ChromeBridge.isConnected());
     }
 
     @Test
     void aWebPageOriginIsClosedWithoutAnyAnswer() throws Exception {
         var token = Tx.run(ChromeBridgePairing::mint);
-        ChromeBridgeSync.whileDisconnected(() -> {
-            var frames = new Frames();
-            var ws = open("https://evil.example", frames);
-            ws.request(1);
-            ws.sendText("{\"type\":\"hello\",\"token\":\"" + token + "\"}", true);
+        var frames = new Frames();
+        var ws = open("https://evil.example", frames);
+        ws.request(1);
+        ws.sendText("{\"type\":\"hello\",\"token\":\"" + token + "\"}", true);
 
-            assertEquals(CLOSED, frames.next(10));
-            assertFalse(ChromeBridge.isConnected());
-        });
+        assertEquals(CLOSED, frames.next(10));
+        assertFalse(ChromeBridge.isConnected());
     }
 
     @Test
     void aSocketThatNeverSaysHelloIsClosedAtTheDeadline() throws Exception {
-        ChromeBridgeSync.whileDisconnected(() -> {
-            var frames = new Frames();
-            var ws = open("chrome-extension://abcdefghijklmnop", frames);
-            ws.request(1);
+        var frames = new Frames();
+        var ws = open("chrome-extension://abcdefghijklmnop", frames);
+        ws.request(1);
 
-            assertEquals(CLOSED, frames.next(15));
-        });
+        assertEquals(CLOSED, frames.next(15));
     }
 }

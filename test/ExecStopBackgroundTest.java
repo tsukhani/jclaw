@@ -48,7 +48,7 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // shell.sandbox is process-global and read on every exec.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         cleanup();
         tool = new ShellExecTool();
@@ -63,7 +63,7 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
             started.forEach(Process::destroyForcibly);
             sleepers("sleep 4806", "sleep 4807", "sleep 4808", "sleep 4809").forEach(ProcessHandle::destroyForcibly);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

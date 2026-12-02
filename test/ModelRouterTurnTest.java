@@ -39,11 +39,6 @@ import java.util.concurrent.atomic.AtomicReference;
  * JCLAW-1222 end to end: a conversation on {@code router/auto} streams through the model the router
  * picked, records the route beside the model that actually answered, fails over when that model
  * refuses before saying anything, and is accepted wherever a model is chosen.
- *
- * <p>Every class that writes the process-global {@code router.*} model lists holds {@link JevBreakerTestSync};
- * every other router test passes its policy explicitly. Its turns
- * read the stored classifier, which {@code RouterPolicyTest} and {@code ApiDecisionControllerTest} store for a moment,
- * so each test here holds {@link JevBreakerTestSync} as they do.
  */
 class ModelRouterTurnTest extends TransactionalUnitTest {
 
@@ -62,7 +57,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         var id = UUID.randomUUID().toString().substring(0, 8);
         subscription = "rt-sub-" + id;
         perToken = "rt-pt-" + id;
@@ -81,7 +76,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
                 }
             }
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

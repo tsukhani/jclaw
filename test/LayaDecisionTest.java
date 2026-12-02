@@ -47,9 +47,6 @@ import java.util.regex.Pattern;
  * JCLAW-1447: a Laya checkpoint as the router's classifier. The JEV request goes to the operator's
  * {@code laya-serve}, with its key when one is stored, under the {@code decision:laya} breaker, and every
  * failure leaves the keyword rules to answer.
- *
- * <p>This class and {@code ApiDecisionControllerTest} write {@code decision.laya.baseUrl} and
- * {@code decision.laya.apiKey}, each under {@link JevBreakerTestSync}.
  */
 class LayaDecisionTest extends UnitTest {
 
@@ -68,14 +65,14 @@ class LayaDecisionTest extends UnitTest {
 
     @BeforeEach
     void reset() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         requests.clear();
         bodies.clear();
     }
 
     @AfterEach
     void releaseBreaker() {
-        JevBreakerTestSync.release();
+        DecisionBreakers.reset();
     }
 
     @FunctionalInterface

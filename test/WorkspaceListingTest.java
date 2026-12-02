@@ -15,7 +15,7 @@ import java.util.stream.Stream;
 
 /**
  * JCLAW-1247: the attribute-only workspace listing. Runs against its own uniquely named
- * agent directory under {@code workspace-test} so concurrent test classes cannot collide.
+ * agent directory under {@code workspace-test}, which earlier classes in the JVM fill too.
  */
 class WorkspaceListingTest extends UnitTest {
 

@@ -19,15 +19,14 @@ class ToolCatalogTest extends UnitTest {
 
     @BeforeEach
     void saveRegistry() {
-        // JCLAW-894: lock the registry and install the canonical native set, so this
-        // class starts from a known baseline rather than whatever a concurrently
-        // running class last published.
-        ToolRegistrySync.canonicalForTest();
+        // JCLAW-894: install the canonical native set, so this class starts from a known
+        // baseline rather than whatever an earlier class in this JVM last published.
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
     void restoreRegistry() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     @Test

@@ -19,7 +19,7 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
 
     @Test
     void anOtelWriteReappliesTheTelemetryConfigAtOnce() {
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         var name = "jclaw-cfgse-" + System.nanoTime();
         try {
             assertNull(ConfigService.setWithSideEffects("otel.service.name", name));
@@ -27,7 +27,7 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
         } finally {
             ConfigService.delete("otel.service.name");
             OtelRuntime.applyConfig();
-            TelemetryTestSync.release();
+            TelemetryDefaults.reset();
         }
     }
 
@@ -57,7 +57,7 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
     @Test
     void aMemoryVectorWriteDropsTheCachedStore() {
         var key = MemoryVectorSettings.KEY_PREFIX + "zzCfgseProbe";
-        try (var _ = LuceneTestSync.openLease()) {
+        try (var _ = LuceneTestIndex.openLease()) {
             try {
                 var before = MemoryStoreFactory.get();
                 assertNull(ConfigService.setWithSideEffects(key, "1"));
@@ -90,7 +90,7 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
 
     @Test
     void theLoadtestMockFlagReregistersTheTools() {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         try {
             assertNull(ConfigService.setWithSideEffects("provider.loadtest-mock.enabled", "false"));
             assertNull(ToolRegistry.lookupTool("loadtest_sleep"));
@@ -98,7 +98,7 @@ class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
             assertNotNull(ToolRegistry.lookupTool("loadtest_sleep"), "enabling the mock provider registers its tool");
         } finally {
             ConfigService.delete("provider.loadtest-mock.enabled");
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 }

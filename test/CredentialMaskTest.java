@@ -171,7 +171,7 @@ class CredentialMaskTest extends UnitTest {
         var original = "API_KEY=" + SECRET + "\nMODE=fast\n";
         Files.writeString(file, original);
         var refused = ToolErrorTemplates.render(ToolErrorTemplates.fsMaskInWrite("'config.env'"));
-        ToolRegistrySync.withTools(List.of(new FileSystemTools()), () -> {
+        ToolRegistryFixture.withTools(List.of(new FileSystemTools()), () -> {
             var read = ToolRegistry.execute("filesystem", "{\"action\":\"readFile\",\"path\":\"config.env\"}", agent);
             assertEquals(true, read.contains("API_KEY=[masked: DEMO_API_KEY]"), read);
 
@@ -206,7 +206,7 @@ class CredentialMaskTest extends UnitTest {
         var page = AgentService.workspacePath(agent.name).resolve("masking.md");
         var text = "A key shows as [redacted] and a stored value as [masked: NAME].\n";
         Files.writeString(page, text);
-        ToolRegistrySync.withTools(List.of(new FileSystemTools()), () -> {
+        ToolRegistryFixture.withTools(List.of(new FileSystemTools()), () -> {
             var rewrite = new com.google.gson.JsonObject();
             rewrite.addProperty("action", "writeFile");
             rewrite.addProperty("path", "masking.md");
@@ -258,7 +258,7 @@ class CredentialMaskTest extends UnitTest {
         var previous = ConfigService.get("shell.allowlist", null);
         ConfigService.set("shell.allowlist", "cat");
         try {
-            ToolRegistrySync.withTools(List.of(new FileSystemTools(), new ShellExecTool(), echo, thrower), () -> {
+            ToolRegistryFixture.withTools(List.of(new FileSystemTools(), new ShellExecTool(), echo, thrower), () -> {
                 var read = ToolRegistry.execute("filesystem", "{\"action\":\"readFile\",\"path\":\"leak.txt\"}", agent);
                 assertEquals(true, read.contains("copied token [masked: DEMO_API_KEY] and key [masked: " + providerKey + "]"), read);
                 assertEquals(false, read.contains(SECRET), read);

@@ -23,7 +23,8 @@ import java.util.stream.Stream;
  * never writes {@code public/apps/} directly (which {@code WorkspacePathGuard}
  * forbids). Uses a transient {@link Agent} (name only) — {@code workspacePath}
  * resolves an uncommitted name verbatim — so the test keeps a zero-DB footprint,
- * and unique per-test slugs/agents keep it safe under the concurrent test engine.
+ * and unique per-test slugs/agents keep it safe beside the other test JVMs, which share
+ * {@code public/apps/}.
  */
 class AppInstallToolTest extends UnitTest {
 

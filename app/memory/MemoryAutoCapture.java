@@ -196,7 +196,7 @@ public final class MemoryAutoCapture {
 
     // Shared breaker for the production async path. Plain default tuning (no DB
     // read at class-load); tests inject their own instance so they never trip
-    // this process-global one (play1 runs unit + functional tests concurrently).
+    // this process-global one, which outlives a test.
     private static final CircuitBreaker SHARED_BREAKER = new CircuitBreaker(20, 0.5, 5, 30_000L);
 
     /**

@@ -23,7 +23,7 @@ import java.util.function.Supplier;
  *
  * <p>Each case pairs a refusal with a permission on the same route, since a broken header would 403
  * every caller. {@code main}'s half is in {@code RequestPrincipalPolicyTest}: {@code main} is provisioned
- * at boot, and a sibling's {@code Fixtures.deleteDatabase} can remove it mid-suite.
+ * at boot, and an earlier class's {@code Fixtures.deleteDatabase} can remove it mid-suite.
  */
 class AgentSettingsScopeTest extends FunctionalTest {
 
@@ -34,8 +34,8 @@ class AgentSettingsScopeTest extends FunctionalTest {
     private Seed own;
     private Seed alien;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and every row here is this
-    // class's by its agent's unique name.
+    // No Fixtures.deleteDatabase(): every row here is this class's by its agent's unique name, so no
+    // earlier class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");

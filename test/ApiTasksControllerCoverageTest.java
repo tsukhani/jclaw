@@ -157,8 +157,8 @@ class ApiTasksControllerCoverageTest extends FunctionalTest {
         var resp = GET("/api/tasks");
         assertIsOk(resp);
 
-        // Pull our specific row out of the array (the shared test DB may hold
-        // rows from concurrently-running suites) and read its nextRunAt.
+        // Pull our specific row out of the array (the JVM's test DB may hold
+        // rows earlier classes left) and read its nextRunAt.
         var arr = JsonParser.parseString(getContent(resp)).getAsJsonArray();
         String nextRunAt = null;
         String type = null;

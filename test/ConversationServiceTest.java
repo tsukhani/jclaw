@@ -404,7 +404,7 @@ class ConversationServiceTest extends TransactionalUnitTest {
 
     @Test
     void theUpgradeRaisesEverySavedHistoryLimitBelowAThousandToAThousandAndWritesItsMarker() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         try {
             for (var low : List.of("50", "999")) {
                 ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
@@ -417,13 +417,13 @@ class ConversationServiceTest extends TransactionalUnitTest {
             }
         } finally {
             ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 
     @Test
     void theUpgradeLeavesALimitOfAThousandOrMoreOrNotANumberAsItIs() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         try {
             for (var kept : List.of("1000", "2000", "lots")) {
                 ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
@@ -435,13 +435,13 @@ class ConversationServiceTest extends TransactionalUnitTest {
             }
         } finally {
             ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 
     @Test
     void aLimitLoweredAfterTheUpgradeStaysAcrossLaterStarts() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         try {
             runHistoryLimitFloor();
             for (var key : HISTORY_LIMIT_KEYS) ConfigService.set(key, "200");
@@ -452,13 +452,13 @@ class ConversationServiceTest extends TransactionalUnitTest {
             assertEquals(List.of("200", "200", "200"), historyLimits());
         } finally {
             ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 
     @Test
     void aFreshConfigGetsTheMarkerAndNoHistoryLimitRows() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         try {
             ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
 
@@ -468,7 +468,7 @@ class ConversationServiceTest extends TransactionalUnitTest {
             assertEquals("1000", ConfigService.get(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY));
         } finally {
             ConfigService.delete(DefaultConfigJob.HISTORY_LIMIT_FLOOR_KEY);
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 

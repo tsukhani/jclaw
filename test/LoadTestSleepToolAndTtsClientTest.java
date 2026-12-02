@@ -56,8 +56,8 @@ class LoadTestSleepToolAndTtsClientTest extends UnitTest {
         assertEquals("slept 0ms", out);
         assertTrue(Duration.ofNanos(System.nanoTime() - started).toMillis() < 2000,
                 "a zero sleep must not block the harness");
-        // Relative, not absolute: the counter is process-global and the concurrent lane
-        // may also be invoking this tool.
+        // Relative, not absolute: the counter is process-global and counts earlier tests'
+        // invocations too.
         assertTrue(LoadTestSleepTool.invocations() > before, "every invocation must be counted");
     }
 

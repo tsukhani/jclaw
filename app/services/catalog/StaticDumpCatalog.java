@@ -265,7 +265,7 @@ public final class StaticDumpCatalog implements Catalog {
 
     /** Test-only: load directly from a dump JSON string, bypassing network/cache,
      *  so tests exercise parse + index + query deterministically and offline.
-     *  Requires the Lucene index open (LuceneTestSync.openForTest + MessageSearch.init). */
+     *  Requires the Lucene index open (LuceneTestIndex.openForTest + MessageSearch.init). */
     public void loadForTest(String json) {
         synchronized (loadLock) {
             var parsed = parser.parse(json, id);

@@ -93,8 +93,8 @@ class EventLogCleanupJobTest extends TransactionalUnitTest {
             assertEquals(1, EventLog.count("message = ?1", "fresh-entry"),
                     "a row inside every window must survive a disabled cleanup");
         } finally {
-            // The key is a row in the shared Config table with a 60s cache, and play1 runs
-            // test classes concurrently.
+            // The key is a row in the Config table with a 60s cache, which the classes after this
+            // one in the JVM would read.
             ConfigService.delete(EventLogCleanupJob.CONFIG_KEY);
         }
     }

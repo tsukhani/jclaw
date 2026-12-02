@@ -51,13 +51,13 @@ class SkillCopyStagingTest extends TransactionalUnitTest {
         Fixtures.deleteDatabase();
         globalSkillsDir = Files.createTempDirectory("jf406-registry-");
         outside = Files.createTempDirectory("jf406-outside-");
-        SkillsPathSync.point(globalSkillsDir);
+        SkillsPathFixture.point(globalSkillsDir);
         SkillLoader.clearCache();
     }
 
     @AfterEach
     void teardown() throws IOException {
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         SkillLoader.clearCache();
         SkillPromotionService.deleteRecursive(globalSkillsDir);
         SkillPromotionService.deleteRecursive(outside);

@@ -22,7 +22,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         agent = newAgent("provenance-agent");
@@ -30,7 +30,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private static Agent newAgent(String name) {

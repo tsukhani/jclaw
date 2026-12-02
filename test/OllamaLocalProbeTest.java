@@ -94,7 +94,7 @@ class OllamaLocalProbeTest extends UnitTest {
     void probeReportsConnectionRefusedForUnreachableHost() {
         // Port 1 is privileged and never bound here, so connect gets ECONNREFUSED — exactly the
         // "Ollama not installed" failure mode AC #6 cares about. A freed ephemeral port can be
-        // re-bound by a concurrent test before the probe connects, turning that into an EOF.
+        // re-bound by another test JVM before the probe connects, turning that into an EOF.
         int closedPort = 1;
 
         var r = OllamaLocalProbe.probe("http://127.0.0.1:" + closedPort);

@@ -23,8 +23,8 @@ import java.util.concurrent.TimeUnit;
  * Seeding the crawl frontier from sitemaps (JCLAW-1092).
  *
  * <p>Uses a host of its own, like {@code RobotsCacheTest} and for the same reason:
- * {@link RobotsCache} is a process-global cache and play1 runs test classes concurrently,
- * so a shared host would make these assertions depend on which class warmed the cache.
+ * {@link RobotsCache} is a process-global cache that outlives a class, so a shared host
+ * would make these assertions depend on which class warmed the cache.
  *
  * <p>Every page here is link-free on purpose. If a page linked anywhere, a passing
  * assertion could not distinguish "the sitemap seeded it" from "link harvesting found it",

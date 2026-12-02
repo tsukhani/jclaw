@@ -8,9 +8,8 @@ import java.util.List;
  * JCLAW-529: the two pure rules the memory retrieval path depends on — how a query is
  * embedded, and what counts as an entity name.
  *
- * <p>Both are tested as functions rather than through recall because each is decided by
- * config a test must not flip: the play1 engine runs lanes concurrently, so setting a
- * process-global key would leak into whatever else is running.
+ * <p>Both are tested as functions rather than through recall because each is decided by a
+ * process-global config key, which a test through recall would have to set and put back.
  */
 class MemoryRetrievalRulesTest extends UnitTest {
 

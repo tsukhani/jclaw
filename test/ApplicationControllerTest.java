@@ -87,8 +87,8 @@ class ApplicationControllerTest extends FunctionalTest {
      * "SPA not built" page) and sets no cache header at all, so a status check
      * can't tell the branches apart. The fixed {@code public/spa/index.html}
      * path also can't be created here the way {@code AppAssetCacheControlTest}
-     * creates unique dirs under {@code public/apps} — play1 runs tests
-     * concurrently, so writing it would race and could stomp a real build.
+     * creates unique dirs under {@code public/apps} — every test JVM and a live
+     * instance read that one file, so writing it would race and could stomp a real build.
      */
     @Test
     void indexSendsNoCacheOnSpaShell() {

@@ -8,7 +8,7 @@ import utils.PlayConfig;
  * nothing said, the gap {@code ConfigService}'s getters had for the Config DB.
  *
  * <p>Every key is unique to its test: {@code Play.configuration} and the report gate are
- * process-global, and play1 runs test classes concurrently.
+ * process-global and outlive the test.
  */
 class PlayConfigTest extends UnitTest {
 

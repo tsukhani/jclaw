@@ -10,9 +10,8 @@ class LatencyTraceTest extends UnitTest {
         // JCLAW-822: end() is fired from racing terminal callbacks, so its
         // single-shot guard must be an atomic CAS — a second end() must be a
         // no-op, not a second emit. Use a UNIQUE channel so this assertion is
-        // isolated from the JVM-global LatencyStats singleton the concurrently
-        // running latency tests share (we must not reset() it or reuse a
-        // shared channel name — see the play1 concurrent-TestEngine constraint).
+        // isolated from the samples other tests leave in the JVM-global
+        // LatencyStats singleton.
         var channel = "lt-double-end-" + System.nanoTime();
         var trace = LatencyTrace.forTurn(channel, null);
         // PROLOGUE_DONE is required for end() to emit (early-exit traces skip).

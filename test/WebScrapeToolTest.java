@@ -184,8 +184,6 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         var request = "{\"url\":\"https://site.test/\",\"maxDepth\":3}";
         assertFalse(scrape(request).contains("# C"), "the default ceiling of 2 caps a request for 3");
 
-        // Raised, never lowered: the scrape classes running concurrently pass depths of
-        // 2 or less, which a higher ceiling leaves untouched.
         config.set(WebScrapeSettings.MAX_DEPTH, "3");
         assertTrue(scrape(request).contains("# C"), "a Settings ceiling of 3 must admit depth 3");
     }

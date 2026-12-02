@@ -22,8 +22,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <em>thread-bound</em> EntityManager, so a write on a detached one registers against
  * whatever transaction the calling thread happens to hold instead.
  *
- * <p>The channel type is unique per run, so a sibling class wiping the database (JCLAW-1012)
- * can only remove this row, never substitute another test's.
+ * <p>The channel type is unique per run, so no row an earlier class left can stand in for
+ * this one.
  */
 class ChannelConfigCacheOrderingTest extends UnitTest {
 

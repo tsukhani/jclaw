@@ -64,9 +64,9 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         // No tools, so the request /compact builds is the same each time this class reads it.
-        ToolRegistrySync.publishForTest(List.of());
+        ToolRegistryFixture.publishForTest(List.of());
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         ConfigService.set("chat.compactionReserveTokens", "500");
@@ -108,9 +108,9 @@ class CompactionCardTokensTest extends TransactionalUnitTest {
             ConfigService.delete("chat.compactionReserveTokensFloor");
         } finally {
             try {
-                ToolRegistrySync.release();
+                ToolRegistryFixture.release();
             } finally {
-                CompactionTriggerSync.release();
+                CompactionDefaults.reset();
             }
         }
     }

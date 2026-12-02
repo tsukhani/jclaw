@@ -7,8 +7,8 @@ import services.OcrHealthProbe;
  * OCR unavailable for an install the parser reaches perfectly well — and the reverse.
  *
  * <p>Driven through the pure overload on purpose: os.name and Play.configuration are
- * process-global and this suite runs tests concurrently, so flipping either to reach
- * the Windows branch would corrupt whatever ran alongside it.
+ * process-global, so flipping either to reach the Windows branch would have to be put
+ * back before anything else in the JVM read it.
  */
 class OcrTesseractCommandTest extends UnitTest {
 

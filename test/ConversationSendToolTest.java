@@ -63,8 +63,8 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         assertEquals(ConversationSendTool.TOOL_NAME, new ConversationSendTool().name());
         assertEquals("System", new ConversationSendTool().category());
         // Only the registration is a registry fact, and reading it needs the
-        // registry in a known state — concurrent classes republish it (JCLAW-894).
-        ToolRegistrySync.withCanonicalTools(() ->
+        // registry in a known state — an earlier class in this JVM may have stubbed it (JCLAW-894).
+        ToolRegistryFixture.withCanonicalTools(() ->
                 assertNotNull(ToolRegistry.lookupTool(ConversationSendTool.TOOL_NAME), "conversation_send must be registered by ToolRegistrationJob"));
     }
 

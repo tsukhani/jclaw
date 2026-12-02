@@ -183,7 +183,7 @@ public final class RequestPrincipal {
      *
      * <p>Separated so the matrix — operator, main, a custom agent, an agent-originated request
      * that names nobody — is covered by a table rather than by four HTTP round trips against a
-     * {@code main} row that is provisioned at boot and that a sibling's
+     * {@code main} row that is provisioned at boot and that an earlier class's
      * {@code Fixtures.deleteDatabase} can remove mid-suite.
      */
     // Public because Play's tests live in the default package.

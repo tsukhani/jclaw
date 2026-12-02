@@ -12,16 +12,15 @@ class MemoryStoreTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // JCLAW-428: JpaMemoryStore.search() exercises the DB-LIKE fallback
-        // here, so force the Lucene index closed (and serialize against the
-        // search-mode tests via the shared global lock).
-        LuceneTestSync.closedForTest();
+        // here, so force the Lucene index closed.
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
     }
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     /**

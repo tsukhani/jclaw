@@ -19,7 +19,7 @@ public final class TestPorts {
     public static final int LAST = 32767;
 
     private static final int ATTEMPTS = 64;
-    /** Random draws already handed out in this JVM: concurrent classes hold a port unbound for a while. */
+    /** Random draws already handed out in this JVM: a test holds a port unbound for a while. */
     private static final Set<Integer> HANDED_OUT = ConcurrentHashMap.newKeySet();
     private static final IntSupplier RANDOM = () -> ThreadLocalRandom.current().nextInt(FIRST, LAST + 1);
 

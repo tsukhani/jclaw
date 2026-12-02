@@ -45,7 +45,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     void setup() throws Exception {
         Fixtures.deleteDatabase();
         globalSkillsDir = Files.createTempDirectory("skill-promotion-cov-");
-        SkillsPathSync.point(globalSkillsDir);
+        SkillsPathFixture.point(globalSkillsDir);
         SkillLoader.clearCache();
     }
 
@@ -54,7 +54,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         if (globalSkillsDir != null && Files.exists(globalSkillsDir)) {
             SkillPromotionService.deleteRecursive(globalSkillsDir);
         }
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         SkillLoader.clearCache();
         for (var name : seededAgentNames) {
             try {

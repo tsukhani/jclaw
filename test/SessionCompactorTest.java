@@ -71,7 +71,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         agent = new Agent();
@@ -93,7 +93,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() {
-        CompactionTriggerSync.release();
+        CompactionDefaults.reset();
     }
 
     // ─── keptTailStart: where a summary ends (JF-416) ───────────────────
@@ -245,7 +245,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     @Test
     void shouldCompact_true_whenOverBudget() {
         // Token trigger off, so only the window rule can fire: one token past the window less the reserve. The
-        // reserve is read rather than assumed 15k, because other classes set it while this one runs.
+        // reserve is read rather than assumed 15k, because an earlier class may leave it set.
         var mi = new ModelInfo("m", "M", 200_000, 8192, false);
         int budget = 200_000 - SessionCompactor.effectiveReserveTokens();
         assertTrue(SessionCompactor.shouldCompact(budget + 1, mi, 0, 0));
@@ -339,7 +339,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     @Test
     void theMarginIsTakenOfTheTriggerOnTheRoomLeftAfterTheFixedPart() {
         ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, "0");
-        // Half the 360,000 left after 40,000 fixed fires at 220,000, well inside any reserve another class sets.
+        // Half the 360,000 left after 40,000 fixed fires at 220,000, well inside any reserve an earlier class leaves.
         var mi = new ModelInfo("m", "M", 400_000, 8192, false);
         assertTrue(SessionCompactor.nearCompaction(198_000, 40_000, mi));
         assertFalse(SessionCompactor.nearCompaction(197_999, 40_000, mi));

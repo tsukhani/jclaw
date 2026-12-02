@@ -134,7 +134,7 @@ class LocalVideoGenerationClientTest extends UnitTest {
     @Test
     void routerSelectsLocalClientsByProvider() {
         // ConfigService's static cache outlives Fixtures.deleteDatabase(); clear the keys this test owns to
-        // stay hermetic across the concurrent unit/functional lanes (see VideoGenerationClientTest).
+        // stay hermetic whatever ran before (see VideoGenerationClientTest).
         ConfigService.delete("videogen.local.model");
 
         ConfigService.set("videogen.provider", "ltx-local");

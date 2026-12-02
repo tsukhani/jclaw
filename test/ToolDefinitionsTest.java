@@ -46,7 +46,7 @@ class ToolDefinitionsTest extends UnitTest {
         // "a %d " + "b".formatted(n) formats only the last literal: web_scrape sent '%d' and '%s' that way.
         var placeholder = Pattern.compile("%(\\d+\\$)?[sd]\\b");
         var offenders = new ArrayList<String>();
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             for (var tool : ToolRegistry.listTools()) {
                 if (placeholder.matcher(tool.description() + " " + GsonHolder.GSON.toJson(tool.parameters())).find()) {
                     offenders.add(tool.name());

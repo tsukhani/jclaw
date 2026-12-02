@@ -18,7 +18,7 @@ class ClassifierHealthTest extends TransactionalUnitTest {
     private static final Instant FIRST = Instant.parse("2026-11-13T05:22:26Z");
     private static final String GONE = "HTTP 410 from ollama-cloud: {\"error\":\"model was retired\"}";
 
-    /** Each test's own classifier, so concurrent classes never share a run. */
+    /** Each test's own classifier, so no earlier test's outcomes count against it. */
     private final String classifier = "ch-" + UUID.randomUUID().toString().substring(0, 8) + "/m";
 
     private final List<Map<String, Object>> published = new CopyOnWriteArrayList<>();

@@ -16,7 +16,7 @@ import java.util.concurrent.ScheduledFuture;
  *
  * <p>Like {@code TaskRunRegistryTest}, this never calls the process-global
  * registry's {@code clear()} — it uses high sentinel run ids it owns end-to-end
- * (the suite runs tests concurrently) and cleans up in {@code finally}.
+ * and cleans up in {@code finally}.
  *
  * <p>The firing path is driven through the package-private
  * {@code arm(Long, Duration, Duration, Duration)} seam via reflection (the repo idiom for

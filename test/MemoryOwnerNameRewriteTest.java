@@ -19,14 +19,14 @@ class MemoryOwnerNameRewriteTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // Rows are stored through the store, whose @PostPersist hook writes the Lucene index.
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
     }
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     @Test

@@ -63,7 +63,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() throws IOException {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         Fixtures.deleteDatabase();
         cleanupTestAgent();
         tool = new ShellExecTool();
@@ -85,7 +85,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             for (var socket : sockets) Files.deleteIfExists(socket);
             deleteDir(scratch);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

@@ -54,14 +54,14 @@ class OllamaDecisionTest extends UnitTest {
 
     @BeforeEach
     void reset() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         requests.clear();
         bodies.clear();
     }
 
     @AfterEach
     void releaseBreaker() {
-        JevBreakerTestSync.release();
+        DecisionBreakers.reset();
     }
 
     @FunctionalInterface

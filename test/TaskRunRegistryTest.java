@@ -14,11 +14,10 @@ import java.util.concurrent.TimeUnit;
  * JCLAW-414: unit contract for {@link TaskRunRegistry} and the
  * {@link AgentRunner#checkTaskRunCancel} cooperative-cancel checkpoint.
  *
- * <p>The registry is a process-global static, and play1's TestEngine runs
- * unit + functional tests concurrently, so this test never calls
+ * <p>The registry is a process-global static, so this test never calls
  * {@code clear()} — it uses high sentinel ids it owns end-to-end and asserts
- * with {@code contains}, never equality on the whole keyset (a concurrent
- * real task fire could legitimately have its own entry).
+ * with {@code contains}, never equality on the whole keyset (a real task fire
+ * an earlier test left running could legitimately have its own entry).
  */
 class TaskRunRegistryTest extends UnitTest {
 
@@ -27,8 +26,8 @@ class TaskRunRegistryTest extends UnitTest {
     private static final Long OTHER = 990_415L;
 
     // JCLAW-803: sentinel *task* ids for the dedup-claim contract, kept in a
-    // distinct high range so they never collide with a concurrently-firing
-    // real Task's id (the suite runs tests concurrently against one registry).
+    // distinct high range so they never collide with a real Task's id that an
+    // earlier test's fire left in the process-global registry.
     private static final Long TASK = 990_803L;
     private static final Long OTHER_TASK = 990_804L;
 
@@ -138,7 +137,7 @@ class TaskRunRegistryTest extends UnitTest {
 
     /**
      * Uses the id-set overload deliberately: the no-arg form cancels everything registered
-     * in this JVM, which under concurrent test classes would cancel another test's fire.
+     * in this JVM, a fire an earlier test left running included.
      */
     @Test
     void shutdownCancelFlagsEveryInFlightRunItIsGiven() {

@@ -81,7 +81,7 @@ class VoiceControllerTest extends TransactionalUnitTest {
     }
 
     private static Agent freshAgent() {
-        // play1 runs test classes concurrently, so the name must not collide.
+        // Agents earlier tests created stay in the database, so the name must not collide.
         return AgentService.create("voice-session-" + System.nanoTime(), "openrouter", "gpt-4.1");
     }
 

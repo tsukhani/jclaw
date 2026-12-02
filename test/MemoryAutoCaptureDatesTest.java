@@ -28,7 +28,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         MemoryForgetLog.clearForTest();
@@ -37,7 +37,7 @@ class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
     @AfterEach
     void luceneRelease() {
         MemoryForgetLog.clearForTest();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private CircuitBreaker freshBreaker() {

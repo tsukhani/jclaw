@@ -14,9 +14,8 @@ class ApiMemoryControllerTest extends FunctionalTest {
     @BeforeEach
     void setup() {
         // Seeding memories triggers Memory @PostPersist Lucene indexing; close the
-        // index (and hold the lock) so the q LIKE-fallback path is deterministic
-        // and we don't clash with the search-mode tests.
-        LuceneTestSync.closedForTest();
+        // index so the q LIKE-fallback path is deterministic.
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         MemoryStoreFactory.reset();
@@ -24,7 +23,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void login() {
@@ -173,9 +172,9 @@ class ApiMemoryControllerTest extends FunctionalTest {
     }
 
     // NB: free-text `q` search is intentionally not asserted here. It routes
-    // through MessageSearch.searchIds(MEMORY, ...) (Lucene), whose behavior under
-    // the concurrent test runner depends on JVM-global search-backend state that
-    // leaks from the dedicated *SearchTest classes — making a deterministic q
+    // through MessageSearch.searchIds(MEMORY, ...) (Lucene), whose behavior
+    // depends on JVM-global search-backend state the dedicated *SearchTest
+    // classes set up and this closed-index class does not — making a deterministic q
     // assertion in this (closed-index) controller test infeasible. The Lucene
     // scope itself is covered by the search-infra tests; q is verified live in
     // the Chrome UAT. The agent / category / importance filters below use plain
@@ -852,7 +851,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
 
     /** Stands in for a Lucene backend that is present but erroring — the only way to reach
      *  the IOException arm, since a closed index reports dialect "none" and takes the LIKE
-     *  path instead. Safe to install: the class holds the LuceneTestSync lock throughout. */
+     *  path instead. */
     private static final class FailingSearchRepository implements services.search.MessageSearchRepository {
         @Override
         public java.util.List<Long> searchIds(services.search.LuceneIndexer.Scope scope, String query, int limit)

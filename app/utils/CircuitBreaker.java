@@ -42,8 +42,7 @@ import java.util.function.LongSupplier;
  *
  * <p>Instances are independent and carry no global state — construct one per
  * guarded subsystem, or share by name through {@link CircuitBreakers}. Tests
- * construct their own so they never perturb a shared one (play1 runs tests
- * concurrently).
+ * construct their own so they never perturb a shared one, which outlives a test.
  */
 public final class CircuitBreaker {
 

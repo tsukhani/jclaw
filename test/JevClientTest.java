@@ -45,14 +45,14 @@ class JevClientTest extends UnitTest {
 
     @BeforeEach
     void reset() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         requests.clear();
         bodies.clear();
     }
 
     @AfterEach
     void releaseBreaker() {
-        JevBreakerTestSync.release();
+        DecisionBreakers.reset();
     }
 
     /** jev-ultrafast's tests/test_agent.py page: a text field (typed or clicked), a button, and WAIT. */

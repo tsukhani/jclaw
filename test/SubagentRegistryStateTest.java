@@ -20,10 +20,10 @@ import java.util.concurrent.TimeoutException;
  * suite targets the registration / cancellation / activity / yield-watchdog
  * decision branches, all of which are pure in-memory operations.
  *
- * <p>To stay safe under the concurrent unit+functional test lanes, it never
- * calls {@code clear()} and never asserts on the global active-set size — it
- * uses distinctive run ids, asserts membership of its own ids only, and
- * unregisters every id it created in teardown.
+ * <p>The registry is process-global and may still hold an earlier class's runs, so
+ * it never asserts on the global active-set size — it uses distinctive run ids,
+ * asserts membership of its own ids only, and unregisters every id it created in
+ * teardown.
  */
 class SubagentRegistryStateTest extends UnitTest {
 

@@ -22,8 +22,8 @@ import java.util.zip.ZipInputStream;
 
 /**
  * JCLAW-1248: {@code GET /api/agents/{id}/workspace-download/{path}}. Every agent here carries a
- * unique name so its workspace directory under {@code workspace-test} is this class's own;
- * no {@code Fixtures.deleteDatabase}, since play1 runs test classes concurrently.
+ * unique name so its workspace directory under {@code workspace-test} is this class's own,
+ * whatever earlier classes in the JVM left there.
  */
 class ApiAgentsWorkspaceDownloadTest extends FunctionalTest {
 

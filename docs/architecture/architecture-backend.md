@@ -156,7 +156,7 @@ Agent-behaviour datasets in `evals/suites/<id>.json` with deterministic pass cri
 
 - JUnit 6 under `test/` — a mix of Play `UnitTest` and `FunctionalTest`. Test DB: H2 in-memory (`%test.db.url`).
 - `./gradlew test` (NOT `play test` — the latter is interactive and requires a browser) runs tests headless on the play1 fork's JUnit Platform runner, one class at a time in each of its `play1 { testJvms }` JVMs.
-- Lucene-touching tests serialize through `LuceneTestSync` (the index is JVM-global).
+- Lucene-touching tests open, wipe and close the index through `LuceneTestIndex` (the index is JVM-global).
 - `Jenkinsfile` parallelizes backend tests with frontend Vitest in the `Test` stage; JaCoCo coverage feeds SonarQube.
 
 ## Known constraints & caveats

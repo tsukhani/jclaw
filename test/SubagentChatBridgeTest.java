@@ -35,7 +35,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
 
     private static final AtomicInteger IDS = new AtomicInteger();
 
-    // Ids far from any row a concurrent class creates; the registry is process-wide.
+    // Ids far from any row an earlier class creates; the registry is process-wide.
     private static long freshConversationId() {
         return Long.MAX_VALUE - 1_000 - IDS.incrementAndGet();
     }

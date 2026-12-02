@@ -46,7 +46,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         Fixtures.deleteDatabase();
         cleanupTestAgent();
         tool = new ShellExecTool();
@@ -57,7 +57,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() {
         ConfigService.set(NETWORK_KEY, "");
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterAll
@@ -640,7 +640,6 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
      */
     private String connectFromTheSandbox(ServerSocket server, String network) {
         ConfigService.set("shell.allowlist", "nc,echo,cat");
-        // Set right before the run: another class's table wipe can clear a key.
         ConfigService.set(NETWORK_KEY, network);
         var args = new JsonObject();
         args.addProperty("command", ("/usr/bin/nc -z -w 2 127.0.0.1 %d 2>/dev/null && echo NET_CONNECTED || echo NET_BLOCKED; "

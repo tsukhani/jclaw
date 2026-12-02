@@ -78,9 +78,9 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
         Assumptions.assumeTrue(nodeAvailable(), "node not on PATH; skipping");
         // Real stdio servers, fenced on a host with a sandbox and refused on one without (JF-396): the fence is
         // McpServerFenceTest's to test, these the MCP machinery's.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
-        ToolRegistrySync.publishForTest(List.of());
+        ToolRegistryFixture.publishForTest(List.of());
         McpConnectionManager.setBackoff(50, 200);
         // Committed before the connect, whose own thread grants each action to every top-level agent it can see.
         agent = Tx.run(() -> {
@@ -114,7 +114,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
 
     @AfterEach
     void releaseSandbox() {
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterEach
@@ -123,7 +123,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
         CircuitBreakers.remove("mcp:" + SERVER);
         McpConnectionManager.setBackoff(1_000, 30_000);
         McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(120));
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     private static final String NARROWED = "[\"" + HANDLE + "/search_messages\",\"" + HANDLE + "/label_message\"]";

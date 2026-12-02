@@ -26,13 +26,13 @@ class TelemetryMetricsTest extends UnitTest {
 
     @BeforeEach
     void lock() {
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         OtelRuntime.init();
     }
 
     @AfterEach
     void unlock() {
-        TelemetryTestSync.release();
+        TelemetryDefaults.reset();
     }
 
     private static List<String> names(Collection<MetricData> metrics) {

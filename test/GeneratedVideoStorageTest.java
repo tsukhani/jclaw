@@ -39,7 +39,7 @@ class GeneratedVideoStorageTest extends TransactionalUnitTest {
         ConfigService.set("videogen.provider", "replicate");
         ConfigService.set("provider.replicate.baseUrl", server.url("/").toString());
         ConfigService.set("provider.replicate.apiKey", "test-key");
-        // High bound so a concurrent test's maxJobMinutes=0 can't time our fresh jobs out mid-run.
+        // High bound so a maxJobMinutes=0 an earlier test left can't time our fresh jobs out mid-run.
         ConfigService.set("videogen.maxJobMinutes", "120");
     }
 

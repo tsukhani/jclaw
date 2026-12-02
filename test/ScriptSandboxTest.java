@@ -56,14 +56,14 @@ class ScriptSandboxTest extends UnitTest {
     @Test
     void withNoWorkingSandboxNothingIsStarted() throws Exception {
         var interpreter = track(Files.createTempDirectory("jf380-node-"));
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.unavailable("test: no sandbox"));
             var e = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> ScriptProcess.start(
                     List.of("/bin/sh", "-c", "echo started > started.txt"), scratch, interpreter));
             assertEquals("test: no sandbox", e.getMessage());
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
         try (var entries = Files.list(scratch)) {
             assertEquals(List.of(), entries.toList());
@@ -237,11 +237,11 @@ class ScriptSandboxTest extends UnitTest {
     /** The script run as production starts one. */
     private Map<String, String> runConfined(Path node, Path interpreter, String script) throws Exception {
         Process process;
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         try {
             process = ScriptProcess.start(List.of(node.toString(), "-"), scratch, interpreter);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
         return finish(process, script);
     }

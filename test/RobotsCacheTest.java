@@ -28,9 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * robots.txt compliance and per-host pacing for web_scrape (JCLAW-1084).
  *
  * <p>Uses a host of its own rather than the one the other scrape suites use, because
- * {@link RobotsCache} is a process-global cache and play1 runs test classes
- * concurrently — sharing a host would make these assertions depend on which class
- * populated the cache first.
+ * {@link RobotsCache} is a process-global cache that outlives a class — sharing a host
+ * would make these assertions depend on which class populated the cache first.
  */
 class RobotsCacheTest extends UnitTest {
 

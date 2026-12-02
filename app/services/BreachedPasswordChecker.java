@@ -42,8 +42,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>No mutable static state: the online decision is a plain method gated by
  * static config and {@link #decide} is a pure function of (password, online
- * result). That keeps the class deterministic under play1's concurrent
- * unit+functional test execution — tests exercise {@link #decide},
+ * result). That keeps the class deterministic in tests, which exercise {@link #decide},
  * {@link #suffixInRange}, {@link #sha1Hex}, and the offline list directly, and
  * {@code %test} disables the online call so functional setup never hits the
  * network.

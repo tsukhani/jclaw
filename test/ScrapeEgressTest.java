@@ -133,7 +133,6 @@ class ScrapeEgressTest extends UnitTest {
     private String asGateway() {
         var proxyUrl = "http://127.0.0.1:" + proxy.getPort();
         config.set(WebScrapeSettings.PROXY_URL, proxyUrl);
-        // After the first write, which takes the lock every user of this process-wide override holds.
         DataImpulsePlans.setGatewayHostForTest("127.0.0.1");
         for (var plan : DataImpulsePlans.PLANS.keySet()) {
             config.delete(DataImpulsePlans.loginKey(plan));

@@ -32,7 +32,7 @@ class McpServerFenceTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         folder = KeptSkillFiles.root().resolve("jf396-" + UUID.randomUUID());
         Files.createDirectories(folder);
         hidden = folder.resolve("service-account.json");
@@ -44,7 +44,7 @@ class McpServerFenceTest extends UnitTest {
         try {
             services.SkillPromotionService.deleteRecursive(folder);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

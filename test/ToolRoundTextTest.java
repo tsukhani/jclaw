@@ -57,7 +57,7 @@ class ToolRoundTextTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
@@ -73,7 +73,7 @@ class ToolRoundTextTest extends TransactionalUnitTest {
             }
             if (agentName != null) deleteDir(AgentService.workspacePath(agentName));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

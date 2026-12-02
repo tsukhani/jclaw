@@ -39,7 +39,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         // shell.sandbox is process-global and read on every exec.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         deleteDir(AgentService.workspacePath(AGENT));
         tool = new ShellExecTool();
@@ -53,7 +53,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterAll

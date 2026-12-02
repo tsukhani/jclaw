@@ -33,18 +33,18 @@ class EvalCalibrationTest extends UnitTest {
 
     /**
      * JCLAW-894: these tests assert exactly which tools an agent is offered, which
-     * reads the process-global registry. A concurrently-running class that
-     * republishes it changes the answer — ToolSystemTest's four-tool stub does not
+     * reads the process-global registry. An earlier class that left a stub
+     * published would change the answer — ToolSystemTest's four-tool stub does not
      * even contain datetime, which the first assertion below expects.
      */
     @BeforeEach
     void lockRegistry() {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
     void unlockRegistry() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     private static EvalSuite suiteNeeding(String... tools) {

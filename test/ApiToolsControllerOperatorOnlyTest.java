@@ -47,8 +47,7 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
     private static final String MISSING_SKILL = "definitely-not-a-real-skill";
 
     // No Fixtures.deleteDatabase(): every assertion here is scoped to a freshly-created agent
-    // or a freshly-minted token row, and play1 runs test classes concurrently — wiping the
-    // shared H2 would only put this class in the way of its siblings (JCLAW-1012).
+    // or a freshly-minted token row, so no earlier class's rows reach one (JCLAW-1012).
     @BeforeEach
     void setup() {
         AuthFixture.seedAdminPassword("changeme");
@@ -61,7 +60,7 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
 
     private void login() {
         // FunctionalTest.savedCookies is JVM-global and login() does not clear the session it
-        // inherits, so a bearer response left in the jar by a concurrent class would carry the
+        // inherits, so a bearer response an earlier test or class left in the jar would carry the
         // agent principal straight into this operator session and 403 the assertions below.
         clearCookies();
         var response = POST("/api/auth/login", "application/json",
@@ -71,8 +70,8 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
 
     /** Run an agent-principal request and wipe the shared cookie jar afterwards: AuthCheck's
      *  bearer branch answers with a Set-Cookie carrying the agent principal, and
-     *  FunctionalTest.savedCookies is a private static folded into every later request — from
-     *  any class, since play1 runs test classes concurrently. Left behind it 403s a sibling. */
+     *  FunctionalTest.savedCookies is a private static folded into every later request, the later
+     *  classes' in the JVM included. Left behind it 403s them. */
     private Http.Response asAgent(Supplier<Http.Response> call) {
         try {
             return call.get();
@@ -452,8 +451,8 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
     // --- JCLAW-1022: the config table holds the controls the gates above read ---
 
     /** An inert key: the guard runs before any key inspection, so which key is written does not
-     *  matter to what is under test — and play1 runs test classes concurrently, so naming a real
-     *  control here would reconfigure a sibling class mid-run. */
+     *  matter to what is under test, and a real control written here would reconfigure the
+     *  classes the JVM runs after this one. */
     private static final String PROBE_KEY = "jclaw1022.probe.inert";
 
     private static String configValueOf(String key) {

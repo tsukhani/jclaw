@@ -18,9 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * wherever the name is first minted.
  *
  * <p>The map is the only shared mutable state here and is a
- * {@link ConcurrentHashMap}. play1 runs test classes concurrently in one JVM, so
- * a test must register under a name unique to itself and {@link #remove} it
- * afterwards rather than clearing the registry.
+ * {@link ConcurrentHashMap}. It outlives a test class, so a test registers under a
+ * name unique to itself and {@link #remove}s it afterwards rather than clearing the
+ * registry, which also holds the breakers of every other thread in the JVM.
  */
 public final class CircuitBreakers {
 

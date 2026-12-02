@@ -31,7 +31,7 @@ class MemoryForgetMatchTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         // Opening the index is not enough: searchByTextScored also checks activeDialect(),
         // which is "none" until a repository is installed, and falls back to a whole-query
@@ -53,7 +53,7 @@ class MemoryForgetMatchTest extends TransactionalUnitTest {
         MessageSearchTestHooks.setRepository(null);
         MemoryStoreFactory.reset();
         MemoryForgetLog.clearForTest();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private String forget(String query) {

@@ -20,9 +20,8 @@ class ApiPrintersControllerTest extends FunctionalTest {
 
     @BeforeEach
     void setup() {
-        // deleteDatabase already empties CONFIG, which is where PrinterDefaults lives, so an
-        // explicit clear() here would be a third mutation of a table the concurrently-running
-        // lane also touches — that raced into "Concurrent update in table CONFIG".
+        // deleteDatabase already empties CONFIG, which is where PrinterDefaults lives, so no
+        // explicit clear() is needed.
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
     }

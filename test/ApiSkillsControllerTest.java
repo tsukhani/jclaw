@@ -50,7 +50,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         AuthFixture.seedAdminPassword("changeme");
 
         globalSkillsDir = Files.createTempDirectory("api-skills-test-global-");
-        SkillsPathSync.point(globalSkillsDir);
+        SkillsPathFixture.point(globalSkillsDir);
         SkillLoader.clearCache();
     }
 
@@ -59,7 +59,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         if (globalSkillsDir != null && Files.exists(globalSkillsDir)) {
             SkillPromotionService.deleteRecursive(globalSkillsDir);
         }
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         SkillLoader.clearCache();
         for (var name : seededAgentNames) {
             try {
@@ -1934,7 +1934,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
         // The subject is the file being there for the script, not confinement: a host with no working sandbox
         // would refuse a custom agent's confined run.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         var previous = services.ConfigService.get("shell.allowlist");
         try {
             services.ConfigService.set("shell.allowlist", "sh");
@@ -1946,7 +1946,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         } finally {
             if (previous == null) services.ConfigService.delete("shell.allowlist");
             else services.ConfigService.set("shell.allowlist", previous);
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

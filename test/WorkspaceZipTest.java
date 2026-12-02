@@ -19,7 +19,7 @@ import java.util.zip.ZipInputStream;
 
 /**
  * JCLAW-1248 / JCLAW-1251: {@link WorkspaceFiles#zipDirectory}. Runs against its own uniquely
- * named agent directory under {@code workspace-test} so concurrent test classes cannot collide.
+ * named agent directory under {@code workspace-test}, which earlier classes in the JVM fill too.
  */
 class WorkspaceZipTest extends UnitTest {
 

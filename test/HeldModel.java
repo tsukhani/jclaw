@@ -91,7 +91,7 @@ public final class HeldModel implements AutoCloseable {
                     + "\"thinkingLevels\":[\"low\",\"high\"]}]");
             return null;
         });
-        // refresh() returns at once while another class's refresh runs, and that one may predate this commit.
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
             ProviderRegistry.refresh();
             if (ProviderRegistry.get(provider) == null) sleep(20);

@@ -12,8 +12,7 @@ import java.util.Map;
 /**
  * JCLAW-555: the Postgres arms of the dialect split, exercised on the H2 test
  * database via the test-visible {@code JpaMemoryStore(vectorEnabled, isPostgres)}
- * constructor — never by flipping process-global config (the play1 test engine
- * runs unit + functional lanes concurrently).
+ * constructor — never by flipping process-global config.
  *
  * <p>What is testable here is the <b>degradation contract</b>: every PG-only
  * SQL construct ({@code to_tsvector}, {@code ::vector}) fails on H2, and the
@@ -27,13 +26,12 @@ import java.util.Map;
  * <p>JCLAW-615 root cause of the historical flake: the PG chain's terminal
  * "LIKE fallback" used to re-enter {@code Memory.searchByTextScored}, whose
  * behavior depends on the JVM-global Lucene index. Forcing the index closed
- * (LuceneTestSync) only guarded against tests that opt into the sync — any
- * concurrent test whose PRODUCTION code opened the index flipped recall onto
- * a Lucene path missing the rows seeded here ("expected 1 but was 0",
- * intermittent under the concurrent unit+functional lanes, app running or
- * not). Fixed at source: the PG chain now terminates in the genuine SQL
- * substring scan ({@code Memory.likeFallback}), so these tests are
- * independent of Lucene state and need no serialization at all.
+ * held only against tests that took the Lucene lock of the time — a class
+ * running beside it under play autotest whose PRODUCTION code opened the index
+ * flipped recall onto a Lucene path missing the rows seeded here ("expected 1
+ * but was 0", intermittent). Fixed at source: the PG chain now terminates in the
+ * genuine SQL substring scan ({@code Memory.likeFallback}), so these tests are
+ * independent of Lucene state and need no Lucene window at all.
  */
 class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
 

@@ -82,9 +82,9 @@ public final class PrivilegedConfig {
         return reconcile(key, dbValue, ceilingFor(key));
     }
 
-    /** {@link #reconcile(String, String)} against an explicit {@code ceiling}. Pure: play1 runs
-     *  test classes concurrently, so the ceiling is passed in rather than read from the
-     *  process-global {@code Play.configuration} that a test would otherwise have to mutate. */
+    /** {@link #reconcile(String, String)} against an explicit {@code ceiling}. Pure: the ceiling is
+     *  passed in rather than read from the process-global {@code Play.configuration}, which a test
+     *  would otherwise have to mutate and put back. */
     public static @Nullable String reconcile(String key, @Nullable String dbValue, @Nullable String ceiling) {
         var rule = ruleFor(key);
         if (rule == null) return dbValue;

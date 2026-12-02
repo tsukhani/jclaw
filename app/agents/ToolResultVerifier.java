@@ -123,8 +123,8 @@ public final class ToolResultVerifier {
     /**
      * The checks themselves, with configuration already resolved. Separate from
      * {@link #verify} so the verdicts can be tested without writing the two config
-     * keys — this project runs test classes concurrently, so a test that flipped a
-     * process-global setting would change behavior under whatever else is running.
+     * keys: a process-global setting a test flipped and left would change behavior for
+     * every later test in its JVM.
      *
      * <p>Generic checks first, the tool's own post-condition last. A tool that
      * already said {@code "Error…"} should be {@link Verdict#ERROR_REPORTED}: it

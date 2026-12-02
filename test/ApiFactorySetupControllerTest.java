@@ -42,7 +42,6 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
 
     @BeforeEach
     void setup() {
-        FactoryRunnerSync.acquire();
         AuthFixture.seedAdminPassword("changeme");
         FactoryHome.setHomeForTest(home);
         FactoryProcess.setRunnerForTest(new FactoryProcess.Runner() {
@@ -80,7 +79,6 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
         FactoryHome.setHomeForTest(null);
         FactoryProcess.setRunnerForTest(null);
         clearCookies();
-        FactoryRunnerSync.release();
     }
 
     private void login() {
@@ -101,7 +99,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
         return PosixFilePermissions.toString(Files.getPosixFilePermissions(file));
     }
 
-    // Only the factory test classes log to "factory", and FactoryRunnerSync runs them one at a time.
+    // Nothing else logs to "factory" while this class runs: its JVM runs no other class beside it.
     private static Http.Response postCredentials(List<EventLogger.Captured> events, String body) {
         var resp = new Http.Response[1];
         events.addAll(EventLogger.captureMatchingForTest(e -> mentions(e, SECRET) || "factory".equals(e.category()),

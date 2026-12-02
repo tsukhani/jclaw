@@ -21,7 +21,7 @@ import java.util.List;
  * docs explicitly. This test drives the JPA round-trip: the @PostPersist hook
  * indexes each message, then {@code deleteByIds} must drop them from the index.
  *
- * <p>Uses {@code LuceneTestSync} to serialize against the JVM-global index and
+ * <p>Opens a clean JVM-global index through {@code LuceneTestIndex} and searches
  * distinctive concatenated tokens (immune to StandardTokenizer word-boundary
  * splitting) so the assertions can't be muddied by another scope's docs.
  */
@@ -31,14 +31,14 @@ class ConversationServiceIndexCleanupTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         repo = new DirectLuceneMessageSearchRepository();
     }
 
     @AfterEach
     void teardown() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     @Test

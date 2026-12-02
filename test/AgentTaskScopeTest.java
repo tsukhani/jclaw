@@ -36,9 +36,9 @@ import java.util.stream.Stream;
  *
  * <p>Each case pairs a refusal with a permission on the same route, as {@code AgentScopedAccessTest}
  * does: a broken header would 403 every caller, which a refusal alone cannot tell apart. {@code main}'s
- * half lives in {@code RequestPrincipalPolicyTest}: {@code main} is provisioned at boot, and a sibling's
+ * half lives in {@code RequestPrincipalPolicyTest}: {@code main} is provisioned at boot, and an earlier class's
  * {@code Fixtures.deleteDatabase} can remove it mid-suite. Transcript search is in
- * {@code ApiTasksControllerSearchTest}, which holds the Lucene lock it needs.
+ * {@code ApiTasksControllerSearchTest}, which opens the Lucene index it needs.
  */
 class AgentTaskScopeTest extends FunctionalTest {
 
@@ -51,8 +51,8 @@ class AgentTaskScopeTest extends FunctionalTest {
     private Seed own;
     private Seed alien;
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and every row here is this
-    // class's by its agent's unique name.
+    // No Fixtures.deleteDatabase(): every row here is this class's by its agent's unique name, so no
+    // earlier class's rows reach an assertion.
     @BeforeEach
     void seed() throws Exception {
         AuthFixture.seedAdminPassword("changeme");

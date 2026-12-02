@@ -48,9 +48,6 @@ import java.util.concurrent.atomic.AtomicReference;
  * network: the previous turn's model, the model the router may pick instead, and the router's classifier, each held
  * for a known time. Whether a turn speculated is read off the wire: its model request arrives before the classifier
  * has answered.
- *
- * <p>Writes the process-global {@code router.*} keys, so each test holds {@link JevBreakerTestSync}, as
- * {@code ModelRouterTurnTest} does.
  */
 class RouteSpeculationTest extends TransactionalUnitTest {
 
@@ -90,7 +87,7 @@ class RouteSpeculationTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         var id = UUID.randomUUID().toString().substring(0, 8);
         previous = new Stub("rs-prev-" + id);
         other = new Stub("rs-other-" + id);
@@ -147,7 +144,7 @@ class RouteSpeculationTest extends TransactionalUnitTest {
             }
             ProviderRegistry.refresh();
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

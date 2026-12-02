@@ -49,18 +49,17 @@ class McpServerToolTest extends UnitTest {
 
     @BeforeEach
     void saveRegistry() {
-        // JCLAW-894: take the registry lock, because this class wipes a
-        // process-global that concurrently-running classes read. The old snapshot
-        // idiom (listTools() then publish(saved)) was also wrong in its own right:
-        // listTools() returns the MERGED map, while publish() replaces only the
+        // JCLAW-894: this class wipes a process-global the classes after it read, which
+        // release() rebuilds. The old snapshot idiom (listTools() then publish(saved))
+        // was wrong: listTools() returns the MERGED map, while publish() replaces only the
         // NATIVE one, so round-tripping promoted every MCP-discovered tool into the
         // native slot, where nothing would ever unpublish it.
-        ToolRegistrySync.publishForTest(List.of());
+        ToolRegistryFixture.publishForTest(List.of());
     }
 
     @AfterEach
     void restoreRegistry() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     // ==================== identity metadata ====================

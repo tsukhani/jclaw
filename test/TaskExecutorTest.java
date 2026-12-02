@@ -540,7 +540,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
         startLlmServer(simpleResponse("done"));
         configureProvider();
         // JF-373: the handle is one tool definition for all its actions, so the action entry must offer it.
-        ToolRegistrySync.publishForTest(List.of(new mcp.McpServerTool("jf373exec")));
+        ToolRegistryFixture.publishForTest(List.of(new mcp.McpServerTool("jf373exec")));
         try {
             var agent = createAgent("narrowed-agent", "test-provider", "test-model");
             // A custom agent reaches an MCP server only once granted it.
@@ -557,7 +557,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
 
             assertEquals(List.of("mcp_jf373exec"), toolNamesSentToModel());
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

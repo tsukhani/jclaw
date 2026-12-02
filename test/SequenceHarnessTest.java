@@ -172,7 +172,7 @@ class SequenceHarnessTest extends UnitTest {
         return request.getAsJsonObject("state").has("earlier");
     }
 
-    /** Each graph path beside its content; a file another class removes mid-walk reads as empty. */
+    /** Each graph path beside its content; a file removed mid-walk reads as empty. */
     private static List<String[]> graphFiles() {
         var root = GraphStore.get().root();
         if (!Files.exists(root)) return List.of();
@@ -182,7 +182,7 @@ class SequenceHarnessTest extends UnitTest {
                 try {
                     if (Files.isRegularFile(path)) content = Files.readString(path);
                 } catch (IOException _) {
-                    // Another class is rewriting its own agent's graph concurrently.
+                    // Removed or rewritten after the walk listed it.
                 }
                 return new String[] {path.toString(), content};
             }).toList();

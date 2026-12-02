@@ -388,7 +388,7 @@ class CircuitBreakerTest extends UnitTest {
 
     @Test
     void registryIsolatesBreakersByName() {
-        // play1 runs test classes concurrently in one JVM — own these names, then drop them.
+        // The registry outlives the class — own these names, then drop them.
         var llm = "CircuitBreakerTest:llm";
         var mcp = "CircuitBreakerTest:mcp";
         var tuning = CircuitBreaker.Config.of(1, 1.0, 1, 60_000);

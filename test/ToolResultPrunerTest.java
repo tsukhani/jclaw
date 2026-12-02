@@ -228,7 +228,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("answered"),
                 ChatMessage.user("second ask"));
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
 
             assertSame(BIG, pruned.get(2).content(), "the skill's text is sent whole");
@@ -248,7 +248,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("answered"),
                 ChatMessage.user("second ask"));
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
 
             assertSame(BIG, pruned.get(2).content(), "a skill read through filesystem is sent whole");
@@ -267,7 +267,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("answered"),
                 ChatMessage.user("second ask"));
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
 
             assertEquals("s".repeat(20_000) + "\n[skill text cut at 20,000 of 25,000 characters; call ccr_retrieve(\""
@@ -286,7 +286,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         messages.add(ChatMessage.assistant("answered"));
         messages.add(ChatMessage.user("second ask"));
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
 
             assertTrue(((String) pruned.get(2).content()).startsWith(ToolResultPruner.STUB_MARKER),
@@ -308,7 +308,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("answered"),
                 ChatMessage.user("second ask"));
 
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
 
             assertTrue(((String) pruned.get(2).content()).startsWith(ToolResultPruner.STUB_MARKER),

@@ -75,7 +75,7 @@ class LmStudioProbeTest extends UnitTest {
     void probeReportsConnectionRefusedForUnreachableHost() {
         // Port 1 is privileged and never bound here, so connect gets ECONNREFUSED — the typical
         // "LM Studio not started" failure mode (installed, local server paused). A freed ephemeral
-        // port can be re-bound by a concurrent test before the probe connects, turning that into an EOF.
+        // port can be re-bound by another test JVM before the probe connects, turning that into an EOF.
         int closedPort = 1;
 
         var r = LmStudioProbe.probe("http://127.0.0.1:" + closedPort);

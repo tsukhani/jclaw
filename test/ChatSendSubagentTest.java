@@ -51,7 +51,7 @@ class ChatSendSubagentTest extends FunctionalTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         provider = "send-subagent-" + UUID.randomUUID().toString().substring(0, 8);
@@ -70,7 +70,7 @@ class ChatSendSubagentTest extends FunctionalTest {
                     "[{\"id\":\"" + MODEL + "\",\"name\":\"Send\",\"contextWindow\":100000,\"maxTokens\":4096}]");
             return null;
         });
-        // refresh() returns at once while another class's refresh runs, and that one may predate this commit.
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
         for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
             ProviderRegistry.refresh();
             if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
@@ -91,7 +91,7 @@ class ChatSendSubagentTest extends FunctionalTest {
         });
         ProviderRegistry.refresh();
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     @Test

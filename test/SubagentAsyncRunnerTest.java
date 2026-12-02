@@ -17,8 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>{@code SubagentAsyncRunner} is package-private in {@code tools} and these tests live in the
  * default package, so its private {@code track} is reached via reflection. Run ids and the task
- * scope are negative, so nothing collides with a concurrently-running spawn under the parallel
- * TestEngine.
+ * scope are negative, so nothing collides with a real spawn an earlier test left tracked.
  */
 class SubagentAsyncRunnerTest extends UnitTest {
 

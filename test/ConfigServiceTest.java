@@ -86,11 +86,10 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
     @Test
     void theStoredJevKeyMovesToDecisionProvidersOnBoot() throws Exception {
-        // JCLAW-1302. Every writer of decision.jev.apiKey holds this lock.
+        // JCLAW-1302.
         var job = new DefaultConfigJob();
         var renameMovedKeys = DefaultConfigJob.class.getDeclaredMethod("renameMovedKeys");
         renameMovedKeys.setAccessible(true);
-        JevBreakerTestSync.acquire();
         try {
             ConfigService.set(DecisionSettings.LEGACY_API_KEY, "ts-stored");
             renameMovedKeys.invoke(job);
@@ -99,7 +98,6 @@ class ConfigServiceTest extends TransactionalUnitTest {
         } finally {
             ConfigService.delete(DecisionSettings.LEGACY_API_KEY);
             ConfigService.delete(DecisionSettings.API_KEY);
-            JevBreakerTestSync.release();
         }
 
         // A key already under the new name is kept, and the old row still goes; stand-in keys, same helper.
@@ -117,17 +115,11 @@ class ConfigServiceTest extends TransactionalUnitTest {
     @Test
     void theRetiredModelSelectionsAreDeletedOnBoot() throws Exception {
         // JF-135: the Model Router offers every decision model, so the selections the cards ticked are gone.
-        // renameMovedKeys also moves the legacy JEV key, so this holds the lock its writers hold.
         var retired = new String[] {"decision.ollama.models", "decision.laya.models", "decision.baseten.models"};
         var renameMovedKeys = DefaultConfigJob.class.getDeclaredMethod("renameMovedKeys");
         renameMovedKeys.setAccessible(true);
-        JevBreakerTestSync.acquire();
-        try {
-            for (var key : retired) ConfigService.set(key, "[\"english\"]");
-            renameMovedKeys.invoke(new DefaultConfigJob());
-        } finally {
-            JevBreakerTestSync.release();
-        }
+        for (var key : retired) ConfigService.set(key, "[\"english\"]");
+        renameMovedKeys.invoke(new DefaultConfigJob());
         for (var key : retired) {
             Tx.run(() -> assertNull(Config.findByKey(key), key));
             assertNull(ConfigService.get(key), key);
@@ -169,7 +161,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
     @Test
     void theOllamaDecisionAddressIsScreenedLikeAProviderUrl() {
-        // JCLAW-1336. Only rejectionFor is asked, so nothing here stores an address another class could read.
+        // JCLAW-1336.
         var key = OllamaDecision.BASE_URL_KEY;
         for (var ok : new String[] {"", "http://localhost:11434", "http://127.0.0.1:11434", "http://192.168.1.20:11434",
                 "http://10.0.0.5:11434/", "http://ollama.local:11434"}) {
@@ -195,8 +187,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
             assertTrue(rejected.contains(key), rejected);
         }
         assertNotNull(ConfigService.setWithSideEffects(key, "forever"), "refused through the write path");
-        // Not assertNull: OllamaDecisionTest writes this key from a concurrently running class.
-        assertNotEquals("forever", ConfigService.get(key), "a refused value is not saved");
+        assertNull(ConfigService.get(key), "a refused value is not saved");
     }
 
     @Test

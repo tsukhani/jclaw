@@ -55,13 +55,13 @@ class ChromeScriptToolTest extends UnitTest {
     }
 
     private static JsonObject ok(String result) {
-        return ChromeBridgeSync.ok(parseString(result));
+        return ChromeBridgeFixture.ok(parseString(result));
     }
 
     @Test
     void itIsOffByDefaultEvenForTheMainAgentAndSendsNothing() throws Exception {
-        var fake = ChromeBridgeSync.Fake.silent();
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = ChromeBridgeFixture.Fake.silent();
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals(OFF, run(agent("main"), RUN));
             assertEquals(OFF, run(agent("script-helper"), RUN));
             assertTrue(fake.sent.isEmpty());
@@ -71,8 +71,8 @@ class ChromeScriptToolTest extends UnitTest {
     @Test
     void anotherAgentCannotRunScriptEvenIfTheKeyIsPlantedDirectly() throws Exception {
         ConfigService.set(ChromeBridgePolicy.key("script-helper", ChromeBridgePolicy.ALLOW_SCRIPT), "true");
-        var fake = ChromeBridgeSync.Fake.silent();
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = ChromeBridgeFixture.Fake.silent();
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals(OFF, run(agent("script-helper"), RUN));
             assertTrue(fake.sent.isEmpty());
         });
@@ -92,9 +92,9 @@ class ChromeScriptToolTest extends UnitTest {
     @Test
     void anEnabledMainAgentGetsTheValueLabeledUntrusted() throws Exception {
         var main = enabledMain();
-        var fake = new ChromeBridgeSync.Fake(msg -> ok(msg.get("action").getAsString().equals("tab_info")
+        var fake = new ChromeBridgeFixture.Fake(msg -> ok(msg.get("action").getAsString().equals("tab_info")
                 ? "{\"url\":\"https://example.com/\"}" : "{\"value\":\"Example Domain\",\"type\":\"string\"}"));
-        ChromeBridgeSync.with(fake, () -> {
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals(UNTRUSTED + "\n\nExample Domain", run(main, RUN));
 
             var sent = fake.sent.stream().filter(m -> m.get("action").getAsString().equals("javascript")).findFirst().orElseThrow();
@@ -105,8 +105,8 @@ class ChromeScriptToolTest extends UnitTest {
     @Test
     void aTabOffTheAllowlistIsRefusedBeforeAnythingRuns() throws Exception {
         var main = enabledMain();
-        var fake = new ChromeBridgeSync.Fake(_ -> ok("{\"url\":\"https://evil.com/\"}"));
-        ChromeBridgeSync.with(fake, () -> {
+        var fake = new ChromeBridgeFixture.Fake(_ -> ok("{\"url\":\"https://evil.com/\"}"));
+        ChromeBridgeFixture.with(fake, () -> {
             assertEquals("Error: site not on the allowlist: evil.com", run(main, RUN));
             assertEquals(List.of("tab_info"), fake.actions());
         });
@@ -116,22 +116,22 @@ class ChromeScriptToolTest extends UnitTest {
     void aResultFromAPageTheScriptNavigatedAwayToIsDiscarded() throws Exception {
         var main = enabledMain();
         var infoCalls = new AtomicInteger();
-        var fake = new ChromeBridgeSync.Fake(msg -> {
+        var fake = new ChromeBridgeFixture.Fake(msg -> {
             if (msg.get("action").getAsString().equals("tab_info")) {
                 return ok(infoCalls.incrementAndGet() == 1 ? "{\"url\":\"https://example.com/\"}" : "{\"url\":\"https://evil.com/\"}");
             }
             return ok("{\"value\":\"secret from elsewhere\",\"type\":\"string\"}");
         });
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals("Error: site not on the allowlist: evil.com; the result was discarded.", run(main, RUN)));
     }
 
     @Test
     void aScriptErrorReachesTheModel() throws Exception {
         var main = enabledMain();
-        var fake = new ChromeBridgeSync.Fake(msg -> msg.get("action").getAsString().equals("tab_info")
-                ? ok("{\"url\":\"https://example.com/\"}") : ChromeBridgeSync.error("script error: ReferenceError: x is not defined"));
-        ChromeBridgeSync.with(fake, () ->
+        var fake = new ChromeBridgeFixture.Fake(msg -> msg.get("action").getAsString().equals("tab_info")
+                ? ok("{\"url\":\"https://example.com/\"}") : ChromeBridgeFixture.error("script error: ReferenceError: x is not defined"));
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals("Error: script error: ReferenceError: x is not defined", run(main, RUN)));
     }
 
@@ -139,16 +139,16 @@ class ChromeScriptToolTest extends UnitTest {
     void aLongResultIsCutWithANote() throws Exception {
         var main = enabledMain();
         var longValue = "a".repeat(20_005);
-        var fake = new ChromeBridgeSync.Fake(msg -> msg.get("action").getAsString().equals("tab_info")
+        var fake = new ChromeBridgeFixture.Fake(msg -> msg.get("action").getAsString().equals("tab_info")
                 ? ok("{\"url\":\"https://example.com/\"}") : ok("{\"value\":\"" + longValue + "\"}"));
-        ChromeBridgeSync.with(fake, () ->
+        ChromeBridgeFixture.with(fake, () ->
                 assertEquals(UNTRUSTED + "\n\n" + "a".repeat(20_000) + "\n[Result cut at 20000 of 20005 characters.]", run(main, RUN)));
     }
 
     @Test
     void badInputIsNamed() throws Exception {
         var main = enabledMain();
-        ChromeBridgeSync.with(ChromeBridgeSync.Fake.silent(), () -> {
+        ChromeBridgeFixture.with(ChromeBridgeFixture.Fake.silent(), () -> {
             assertEquals("Error: the arguments were not valid JSON.", run(main, "nope"));
             assertEquals("Error: a tabId and an expression are needed.", run(main, "{\"tabId\":7}"));
             assertEquals("Error: the expression is longer than 10000 characters.",
@@ -158,7 +158,7 @@ class ChromeScriptToolTest extends UnitTest {
 
     @Test
     void theRegistryGatesItAndFencesItToOperatorTurns() throws Exception {
-        ToolRegistrySync.withCanonicalTools(() -> {
+        ToolRegistryFixture.withCanonicalTools(() -> {
             assertNotNull(ToolRegistry.lookupTool("chrome_script"));
             assertTrue(ToolRegistry.neverRunsUnasked("chrome_script"));
             ConfigService.set(ChromeBridgePolicy.key("main", ChromeBridgePolicy.ALLOW_SCRIPT), "true");

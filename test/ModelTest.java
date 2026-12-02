@@ -21,14 +21,13 @@ class ModelTest extends TransactionalUnitTest {
     @BeforeEach
     void luceneClosed() {
         // JCLAW-428: Memory.searchByText exercises the DB-LIKE fallback here,
-        // so force the Lucene index closed (and serialize against the
-        // search-mode tests via the shared global lock).
-        LuceneTestSync.closedForTest();
+        // so force the Lucene index closed.
+        LuceneTestIndex.closedForTest();
     }
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     @Test

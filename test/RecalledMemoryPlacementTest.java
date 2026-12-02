@@ -61,9 +61,9 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() throws Exception {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         // Seeding a memory indexes it in Lucene; hold the index closed so recall takes the substring fallback.
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         ConfigService.clearCache();
         memory.MemoryStoreFactory.reset();
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -103,7 +103,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() {
         try {
-            LuceneTestSync.release();
+            LuceneTestIndex.release();
             llmServer.stop(0);
             CircuitBreakers.remove(provider);
             for (var suffix : new String[] {"baseUrl", "apiKey", "models"}) {
@@ -113,7 +113,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
             ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
             ProviderRegistry.refresh();
         } finally {
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 
@@ -244,7 +244,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         // max_tokens capped at the window leaves the clamp to report the prompt: window - margin - prompt.
         ConfigService.set("provider." + provider + ".models", "[{\"id\":\"agent-model\",\"name\":\"Agent\","
                 + "\"contextWindow\":" + window + ",\"maxTokens\":" + window + "}]");
-        // Other classes set the global multiplier; this provider's own key outranks it.
+        // An earlier class may leave the global multiplier set; this provider's own key outranks it.
         ConfigService.set(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider, "1.0");
         // Two long rows pass the trigger; a summary would need more than they hold, so the trim alone makes room.
         ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "1000000");
@@ -258,8 +258,8 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
                 "fact", 0.6);
         commit();
 
-        // No tools, so another class republishing the registry cannot change the prompt between the two turns.
-        ToolRegistrySync.withTools(List.of(), () -> {
+        // No tools, so the registry adds nothing to either turn's prompt.
+        ToolRegistryFixture.withTools(List.of(), () -> {
             turn.run(conversation("web", null), "hello there");
             int base = window - margin - maxTokensSent.getFirst() - clockTokens();
             int rowTokens = (target - recallTokens / 2 - base) / 2;
@@ -328,7 +328,7 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
         return normalized(CurrentTimeInjector.block());
     }
 
-    // The minute, and the zone other classes set in app.timezone while this one runs, cannot be pinned across threads.
+    // The minute, and the zone an earlier class may leave in app.timezone, cannot be pinned across threads.
     private static String normalized(String text) {
         return text.replaceAll("(?m)^- Now: .*$", "- Now: <now>").replaceAll("(?m)^- Timezone: .*$", "- Timezone: <zone>");
     }

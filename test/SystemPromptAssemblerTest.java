@@ -407,8 +407,8 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
         setTool(granted, "skill_read", true);
         var notGranted = agentWithSkill("spa-skill-access-fence-off");
 
-        // fencedDisabled walks the registered tools, so it needs the canonical set, not another class's stub.
-        ToolRegistrySync.withCanonicalTools(() -> {
+        // fencedDisabled walks the registered tools, so it needs the canonical set, not an earlier class's stub.
+        ToolRegistryFixture.withCanonicalTools(() -> {
             assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.FILESYSTEM),
                     fencedSkillsSection(granted, Set.of("filesystem", "skill_read")));
             assertEquals(expectedSkillsSection(agents.SkillLoader.SkillAccess.SKILL_READ),
@@ -726,7 +726,7 @@ class SystemPromptAssemblerTest extends TransactionalUnitTest {
         var prompt = assembled.systemPrompt();
 
         // Dump to /tmp for empirical inspection — operators can cat the file
-        // after `play autotest` to see exactly what bytes ship for the
+        // after a test run to see exactly what bytes ship for the
         // loadtest agent. Best-effort; failures here don't break the test.
         try {
             Files.writeString(Path.of("/tmp/jclaw-loadtest-prompt.txt"), prompt);

@@ -15,13 +15,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * EventLogger persists to the shared EventLog table via a process-global
- * buffer. play1 runs the unit + functional lanes concurrently, so any other
- * test that logs an event lands rows here too — a bare
- * {@code findRecent(10).size() == 1} assertion flakes ("expected 1 but was
- * 10", JCLAW-428). Each test therefore writes a UNIQUE category and asserts on
- * only its own rows via {@link #mine(String)}, so concurrent cross-talk (which
- * uses other categories) can't perturb the count.
+ * EventLogger persists to the EventLog table via a process-global buffer, which
+ * every thread in the JVM that logs an event fills, and the table keeps what
+ * earlier classes logged — a bare {@code findRecent(10).size() == 1} assertion
+ * flakes ("expected 1 but was 10", JCLAW-428). Each test therefore writes a
+ * UNIQUE category and asserts on only its own rows via {@link #mine(String)},
+ * so other rows (which use other categories) can't perturb the count.
  */
 class EventLoggerTest extends TransactionalUnitTest {
 
@@ -32,7 +31,7 @@ class EventLoggerTest extends TransactionalUnitTest {
     }
 
     /** Events with {@code category}, newest first — isolates this test's own
-     *  rows from concurrent cross-talk in the shared EventLog table. */
+     *  rows from the others in the EventLog table. */
     private static List<EventLog> mine(String category) {
         return EventLog.findRecent(200).stream()
                 .filter(e -> category.equals(e.category))
@@ -176,12 +175,10 @@ class EventLoggerTest extends TransactionalUnitTest {
     }
 
     // JCLAW-334 note: the shutdown-only "file-only / skip flush" behavior of
-    // markShuttingDown() is deliberately NOT unit-tested here. TestEngine runs
-    // unit tests (launcher thread) and functional tests (functionalTestsExecutor,
-    // a separate single-thread VT) concurrently, so flipping EventLogger's
-    // process-global shuttingDown flag in a test races any functional test that
-    // persists via EventLogger (e.g. ApiLogsControllerTest), making it no-op and
-    // flaky. The guard is verified by the live restart -> stop check instead.
+    // markShuttingDown() is deliberately NOT unit-tested here. Flipping
+    // EventLogger's process-global shuttingDown flag sends every write in the JVM
+    // file-only until something clears it. The guard is verified by the live
+    // restart -> stop check instead.
 
     // JCLAW-402: the shutdown path must flush the pending tail before going
     // file-only, instead of discarding it. flushPendingForShutdown() (the path

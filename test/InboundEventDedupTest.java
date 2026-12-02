@@ -4,9 +4,8 @@ import play.test.UnitTest;
 
 /**
  * JCLAW-357 (generalized JCLAW-446): the channel-agnostic event-dedup primitive.
- * Keys are unique per assertion ({@code nanoTime}) so the process-global cache
- * isn't shared across runs/lanes — no clear() that would race concurrent test
- * lanes.
+ * Keys are unique per assertion ({@code nanoTime}), so what earlier tests left in
+ * the process-global cache cannot answer for them.
  */
 class InboundEventDedupTest extends UnitTest {
 

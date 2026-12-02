@@ -30,8 +30,7 @@ class ApiDecisionControllerTest extends FunctionalTest {
 
     @BeforeEach
     void setup() {
-        // LayaDecisionTest reads the Laya keys this class stores under the same lock, and ModelRouterTurnTest the rest.
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         AuthFixture.seedAdminPassword("changeme");
     }
 
@@ -44,12 +43,12 @@ class ApiDecisionControllerTest extends FunctionalTest {
             });
             clearCookies();
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 
     private void login() {
-        // The cookie jar is JVM-global; a bearer response a concurrent class left in it would make this an agent.
+        // The cookie jar is JVM-global; a bearer response an earlier class left in it would make this an agent.
         clearCookies();
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
     }
@@ -103,7 +102,7 @@ class ApiDecisionControllerTest extends FunctionalTest {
 
     @Test
     void anOllamaClassifierIsCheckedAgainstWhatTheServerListsNow() throws Exception {
-        // JF-135. Both classifier halves are stored under the lock, which ModelRouterTurnTest's turns also take.
+        // JF-135.
         login();
         try (var server = new MockWebServer()) {
             server.setDispatcher(new Dispatcher() {

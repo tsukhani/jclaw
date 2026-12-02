@@ -615,7 +615,7 @@ class WebFetchToolTest extends UnitTest {
 
     @Test
     void unsetAllowlistLeavesEveryHostReachable() {
-        // Through the guard, so another suite's allowlist cannot be read in the middle of this one.
+        // Through the guard, which puts back the allowlist this test removes.
         scrapeConfig.delete(CFG_ALLOWLIST);
         queue.enqueue(ok("hello", "text/plain"));
         var result = new WebFetchTool().execute("{\"url\":\"http://anything.test/\"}", null);
@@ -678,8 +678,8 @@ class WebFetchToolTest extends UnitTest {
      *  window the test names rather than in whichever one the wall clock is in. */
     private static final long WINDOW_START = Duration.ofMinutes(1).toMillis() * 25_000_000L;
 
-    /** A key no other test can be holding: play1 runs test classes concurrently, and a
-     *  budget shared with them would make the counts below somebody else's to move. */
+    /** A key no other test has used: the budget is process-wide, and one an earlier test
+     *  spent from would make the counts below somebody else's. */
     private static String agentKey() {
         return "web-fetch-budget-" + java.util.UUID.randomUUID();
     }

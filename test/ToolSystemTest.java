@@ -30,12 +30,11 @@ class ToolSystemTest extends TransactionalUnitTest {
     void setup() {
         Fixtures.deleteDatabase();
         cleanupTestAgent();
-        // JCLAW-894: publish UNDER THE LOCK and restore in @AfterEach. This class
-        // used to publish a four-tool stub here with no restore anywhere, so from
-        // its first test onward every other class in the JVM saw a registry missing
-        // exec, message, ccr_retrieve and the rest. That is what failed the
-        // autotest run on the v0.17.18 push.
-        ToolRegistrySync.publishForTest(java.util.List.of(
+        // JCLAW-894: restore in @AfterEach. This class used to publish a four-tool
+        // stub here with no restore anywhere, so from its first test onward every
+        // other class in the JVM saw a registry missing exec, message, ccr_retrieve
+        // and the rest. That is what failed the suite on the v0.17.18 push.
+        ToolRegistryFixture.publishForTest(java.util.List.of(
                 new TaskTool(), new CheckListTool(), new FileSystemTools(),
                 new WebFetchTool()
         ));
@@ -44,7 +43,7 @@ class ToolSystemTest extends TransactionalUnitTest {
 
     @AfterEach
     void restoreRegistry() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     /** Publish the base tools plus additional ones for tests that need them. */
@@ -54,7 +53,7 @@ class ToolSystemTest extends TransactionalUnitTest {
                 new WebFetchTool()
         ));
         java.util.Collections.addAll(tools, extras);
-        // Already inside the @BeforeEach lock window; this only swaps the contents.
+        // @AfterEach restores the canonical set, so this only swaps the contents.
         ToolRegistry.publish(tools);
     }
 
@@ -1619,9 +1618,8 @@ class ToolSystemTest extends TransactionalUnitTest {
         // as an upper bound (≤ 1) so it holds whether or not loadtest_sleep is
         // currently registered: 0 when it isn't (the default, so nothing leaks
         // outside a run), 1 while a tools loadtest holds it registered. We don't
-        // register it here — that's a process-global mutation that would race
-        // the concurrent test engine; the positive case is covered end-to-end
-        // by the real-provider tools loadtest.
+        // register it here; the positive case is covered end-to-end by the
+        // real-provider tools loadtest.
         var toolsAgent = AgentService.create(
                 services.LoadTestRunner.LOADTEST_TOOLS_AGENT_NAME, "openrouter", "gpt-4.1");
         try {

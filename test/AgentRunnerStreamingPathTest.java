@@ -359,7 +359,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
 
-        ToolRegistrySync.withTools(List.of(holdTool(toolEntered, releaseTool)), () -> {
+        ToolRegistryFixture.withTools(List.of(holdTool(toolEntered, releaseTool)), () -> {
             var stoppedFlag = new AtomicBoolean(false);
             try {
                 captureEvents(droppedRows(agent), live -> {
@@ -435,7 +435,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
 
         var released = new CountDownLatch(0);
-        ToolRegistrySync.withTools(List.of(holdTool(new CountDownLatch(1), released)), () -> {
+        ToolRegistryFixture.withTools(List.of(holdTool(new CountDownLatch(1), released)), () -> {
             try {
                 var drops = captureEvents(droppedRows(agent), live -> {
                     var h = streamAndAwait(agent, convo.id, "web", convo.peerId, "run it", new AtomicBoolean(false));
@@ -975,7 +975,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
      * Retry lines logged for {@code agent} while {@code turn} runs. The runner logs on its stream thread
      * after the terminal callback, so the line can trail the harness returning; poll briefly.
      */
-    private static long retryLogLines(Agent agent, ToolRegistrySync.ThrowingBody turn) throws Exception {
+    private static long retryLogLines(Agent agent, ToolRegistryFixture.ThrowingBody turn) throws Exception {
         return captureEvents(e -> agent.name.equals(e.agentId()) && e.message().startsWith("Retrying streaming"),
                 live -> {
                     turn.run();

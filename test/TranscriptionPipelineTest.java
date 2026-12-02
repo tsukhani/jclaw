@@ -23,7 +23,7 @@ import java.util.concurrent.CompletableFuture;
  * overload, the format-rejection heuristic, and the AUDIO_PASSTHROUGH_OUTCOME
  * structured-log path. Pure unit tests that exercise the assembly and
  * detection logic in isolation; the full async-dispatch + LLM round-trip
- * is covered indirectly by {@code play autotest} runs that touch the
+ * is covered indirectly by suite runs that touch the
  * pipeline end-to-end.
  */
 class TranscriptionPipelineTest extends TransactionalUnitTest {

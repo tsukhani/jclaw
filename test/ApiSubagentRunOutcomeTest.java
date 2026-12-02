@@ -22,7 +22,7 @@ import java.util.UUID;
  * The agent-scoped half of the single read is {@code AgentScopedAccessTest}'s.
  *
  * <p>No {@code Fixtures.deleteDatabase()}: every seeded row hangs off a parent agent of this class's own, and every
- * list read filters to that agent, so a sibling's rows never reach an assertion.
+ * list read filters to that agent, so an earlier class's rows never reach an assertion.
  */
 class ApiSubagentRunOutcomeTest extends FunctionalTest {
 

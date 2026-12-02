@@ -72,7 +72,7 @@ public final class LatencyMetricRecorder {
      *  batch threshold and periodically by {@code jobs.LatencyMetricFlushJob}. A flush
      *  attempted while the JPA layer is tearing down (graceful shutdown) just fails the
      *  Tx and logs a warn below — acceptable for best-effort stats, and decoupled from
-     *  EventLogger's shutdown flag so concurrent tests can't suppress persistence. */
+     *  EventLogger's shutdown flag so a test that sets it can't suppress persistence. */
     public static void flush() {
         var batch = new ArrayList<LatencyMetric>();
         LatencyMetric m;

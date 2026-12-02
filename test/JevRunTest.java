@@ -167,7 +167,7 @@ class JevRunTest extends TransactionalUnitTest {
 
     @BeforeEach
     void openFixture() {
-        JevBreakerTestSync.acquire();
+        DecisionBreakers.reset();
         jevCalls.set(0);
         typedFor.clear();
         jevBodies.clear();
@@ -187,7 +187,7 @@ class JevRunTest extends TransactionalUnitTest {
         try {
             if (page != null) page.close();
         } finally {
-            JevBreakerTestSync.release();
+            DecisionBreakers.reset();
         }
     }
 

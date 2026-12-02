@@ -22,8 +22,8 @@ import java.util.UUID;
 
 /**
  * JCLAW-1222: how the router chooses among the operator's models. Each test mints its own provider
- * names — the registry, the usage cache and the breaker registry are all process-global, and play1
- * runs test classes side by side — and passes its policy explicitly rather than writing router keys.
+ * names — the registry, the usage cache and the breaker registry are all process-global and keep what
+ * earlier tests left — and passes its policy explicitly rather than writing router keys.
  */
 class ModelRouterTest extends UnitTest {
 

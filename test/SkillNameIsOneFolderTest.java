@@ -56,7 +56,7 @@ class SkillNameIsOneFolderTest extends FunctionalTest {
         AuthFixture.seedAdminPassword("changeme");
         bearer = AuthFixture.seedBearerToken();
         globalSkills = Files.createTempDirectory("jf291-skills-");
-        SkillsPathSync.point(globalSkills);
+        SkillsPathFixture.point(globalSkills);
         SkillLoader.clearCache();
         seedSkill(globalSkills, "probe");
 
@@ -77,7 +77,7 @@ class SkillNameIsOneFolderTest extends FunctionalTest {
     @AfterEach
     void cleanUp() throws IOException {
         clearCookies();
-        SkillsPathSync.restore();
+        SkillsPathFixture.restore();
         SkillLoader.clearCache();
         if (Files.exists(globalSkills)) SkillPromotionService.deleteRecursive(globalSkills);
         var workspace = AgentService.workspacePath(agentName);

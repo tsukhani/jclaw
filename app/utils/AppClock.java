@@ -12,8 +12,8 @@ import java.time.Instant;
  * <p>Production reads {@link Clock#systemUTC()}; a test binds a {@link Clock#fixed}
  * instance for the duration of a call via {@link #runWith} / {@link #callWith}. The
  * binding is a {@link ScopedValue} (final in JDK 25, JEP 506) rather than a static
- * setter on purpose: the play1 fork runs test classes concurrently, so a
- * process-global flip would leak a frozen clock into whatever else is running.
+ * setter on purpose: a binding ends with its call, where a process-global flip a
+ * test failed to undo would leak a frozen clock into every later test in its JVM.
  *
  * <p><strong>Propagation boundary.</strong> A {@code ScopedValue} binding is visible
  * to the binding thread and inherited by {@code StructuredTaskScope} forks. It is

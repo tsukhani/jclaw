@@ -31,15 +31,15 @@ class AnchorResolverJpaLookupTest extends UnitTest {
 
     private final AnchorResolver.JpaLookup lookup = new AnchorResolver.JpaLookup();
 
-    /** Memory saves reach the JVM-global index; the lock keeps them off it. */
+    /** Memory saves reach the JVM-global index while it is open; a closed one keeps them off it. */
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
     }
 
     @AfterEach
     void release() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private record Seeded(long memory, long message, long superseded, long input, long foreign) {}

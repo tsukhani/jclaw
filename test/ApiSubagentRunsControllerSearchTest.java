@@ -40,10 +40,8 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
 
     @BeforeEach
     void setup() throws Exception {
-        // JCLAW-428: serialize against other Lucene tests and open a clean
-        // index at the %test path (data/jclaw-lucene-test/<test JVM>). openForTest()
-        // replaces the old close + MessageSearch.init + wipeIndex dance.
-        LuceneTestSync.openForTest();
+        // JCLAW-428: open a clean index at the %test path (data/jclaw-lucene-test/<test JVM>).
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         login();
@@ -52,7 +50,7 @@ class ApiSubagentRunsControllerSearchTest extends FunctionalTest {
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private void login() {

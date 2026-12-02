@@ -19,13 +19,13 @@ class OtelPlayPluginTest extends FunctionalTest {
 
     @BeforeEach
     void lock() {
-        TelemetryTestSync.acquire();
+        TelemetryDefaults.reset();
         OtelRuntime.init();
     }
 
     @AfterEach
     void unlock() {
-        TelemetryTestSync.release();
+        TelemetryDefaults.reset();
     }
 
     @Test

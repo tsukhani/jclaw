@@ -107,8 +107,8 @@ public class EventLogger {
      * Used by {@link #markShuttingDown()} to write the tail before the
      * file-only flip; flush() itself early-returns once shuttingDown is set.
      * Public so the shutdown-tail behavior is unit-testable without flipping
-     * the process-global flag (which would race concurrent tests — see
-     * EventLoggerTest's JCLAW-334 note).
+     * the process-global flag, a one-way latch that would send every later
+     * test's logging file-only (see EventLoggerTest's JCLAW-334 note).
      */
     public static void flushPendingForShutdown() {
         var batch = new ArrayList<EventLog>();
@@ -127,8 +127,8 @@ public class EventLogger {
      * close the database at any moment after SIGTERM, under the pool's connections (Hikari hands a
      * recently used one back unchecked) and before ShutdownJob's job transaction commits (it waits
      * for every teardown component). A new connection reopens it; the retry covers a close in the
-     * middle of the first write. Public so a test can make the first write fail without the
-     * process-global queue, which any concurrent test can drain.
+     * middle of the first write. Public so a test can make the first write fail without going
+     * through the process-global queue.
      */
     public static void writeShutdownBatch(List<EventLog> batch, Consumer<List<EventLog>> write) {
         try {
@@ -242,9 +242,9 @@ public class EventLogger {
     }
 
     /**
-     * Test-only: run {@code body} and return every event recorded on this thread meanwhile. Concurrent
-     * test classes {@link #clear} the pending queue and wipe event_log, so a test asserting its own
-     * event reads it here rather than from the table.
+     * Test-only: run {@code body} and return every event recorded on this thread meanwhile. An event
+     * reaches event_log only when a {@link #flush} writes its batch, and the table also holds what the
+     * classes run before in the JVM logged, so a test asserting its own event reads it here.
      */
     public static List<Captured> captureForTest(Runnable body) {
         var seen = new ArrayList<Captured>();
@@ -256,8 +256,9 @@ public class EventLogger {
      * Test-only: run {@code body} and return every event that {@code match} accepts, recorded on any
      * thread meanwhile — for an event a background thread logs, which {@link #captureForTest} cannot
      * reach. {@code body} receives the live, read-only list so it can poll for that event. The listener
-     * is process-global and sees every class's events, so {@code match} must name the caller's own rows
-     * (an agent, task or token it minted). {@link #clear} does not touch it.
+     * is process-global and sees every event the JVM logs meanwhile, a background thread's that an earlier
+     * class left running included, so {@code match} must name the caller's own rows (an agent, task or
+     * token it minted). {@link #clear} does not touch it.
      */
     public static List<Captured> captureMatchingForTest(Predicate<Captured> match, Consumer<List<Captured>> body) {
         var listener = new Listener(match);

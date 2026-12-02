@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
  * {@code evals/suites/} must load, and the format documented in
  * {@code evals/schema/eval-suite.schema.json} must match what the loader accepts.
  *
- * <p>This runs on every {@code play autotest} — which is what makes "eval failures
+ * <p>This runs on every suite run — which is what makes "eval failures
  * block merge" true for the dataset layer without a live model or a network call.
  * Scoring a real agent needs a responder and is not a build-time concern; this test
  * guarantees the ruler itself is well-formed before anyone measures with it.

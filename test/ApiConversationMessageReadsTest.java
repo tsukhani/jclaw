@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
  * carries every row whole, and {@code GET /api/conversations/{id}/messages/{messageId}} returns one message whole.
  *
  * <p>No {@code Fixtures.deleteDatabase()}: every row hangs off an agent this class names with a fresh token, and every
- * read addresses one of its own conversations, so a sibling's rows never reach an assertion.
+ * read addresses one of its own conversations, so an earlier class's rows never reach an assertion.
  */
 class ApiConversationMessageReadsTest extends FunctionalTest {
 

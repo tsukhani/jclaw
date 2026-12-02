@@ -235,7 +235,7 @@ class TxTest extends UnitTest {
      * on the DB names itself instead of surfacing as an unexplained "JDBC begin transaction
      * failed". These cover the predicate rather than the wiring: driving the real path means
      * calling EventLogger.markShuttingDown(), a one-way process-global latch that would send
-     * every concurrently-running test class's logging file-only for the rest of the JVM.
+     * every later test class's logging file-only for the rest of the JVM.
      */
     @Test
     void tripwireFiresForShutdownThreadsDuringShutdown() {

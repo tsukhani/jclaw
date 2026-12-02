@@ -16,9 +16,7 @@ import java.util.List;
  * exactly or refuses it by name — a dataset defect must surface here, not as a
  * check that silently scores nothing at run time.
  *
- * <p>Every test gets a fresh directory because the play1 engine runs test methods
- * concurrently; a shared fixture directory would have them deleting each other's
- * files.
+ * <p>Every test gets a fresh directory, so no test reads the files another left.
  */
 class EvalDatasetLoaderTest extends UnitTest {
 

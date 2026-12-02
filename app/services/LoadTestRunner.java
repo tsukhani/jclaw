@@ -163,8 +163,8 @@ public final class LoadTestRunner {
 
     /**
      * Agent binding for one run, plus what {@link #restoreNamedAgent} needs to
-     * undo it. Carried as a value rather than a static because a static would
-     * be process-global, and this project runs test classes concurrently.
+     * undo it. Carried as a value rather than a process-global static, so each
+     * run undoes only its own binding.
      */
     public record AgentSetup(long agentId, @Nullable String namedAgent,
                              @Nullable String savedProvider, @Nullable String savedModel) {}

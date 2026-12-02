@@ -76,8 +76,8 @@ public class JpaMemoryStore implements MemoryStore {
      * Test seam for embedding generation (mirrors {@code MemoryAutoCapture.Extractor}):
      * when set, {@link #generateEmbedding} returns {@code override.apply(text)}
      * directly — no provider call, no shared cache — so tests can drive the
-     * Lucene KNN path with canned vectors. Volatile: tests set/clear it around
-     * the {@code LuceneTestSync} lock while production threads read it.
+     * Lucene KNN path with canned vectors. Volatile: a test sets and clears it
+     * while the threads its turns run on read it.
      */
     private static volatile @Nullable Function<String, float[]> embedderOverride;
 
@@ -114,9 +114,9 @@ public class JpaMemoryStore implements MemoryStore {
 
     /**
      * Test-visible constructor (JCLAW-555): lets a test fix the vector-enable and
-     * dialect flags without flipping process-global config (the play1 test engine
-     * runs unit + functional lanes concurrently — a config flip would leak into
-     * sibling tests constructing the store through {@link MemoryStoreFactory}).
+     * dialect flags without flipping process-global config (a config flip left
+     * behind would reach the later tests that construct the store through
+     * {@link MemoryStoreFactory}).
      * Public because the test tree compiles into the default package.
      */
     public JpaMemoryStore(boolean vectorEnabled, boolean isPostgres) {
@@ -360,7 +360,7 @@ public class JpaMemoryStore implements MemoryStore {
     }
 
     /** Pure half of {@link #generateQueryEmbedding}, so the rule is testable without
-     *  flipping a process-global config key across concurrent test lanes. */
+     *  an embedding provider or the config key. */
     public static String prefixQuery(String prefix, String query) {
         return (prefix == null || prefix.isEmpty()) ? query : prefix + query;
     }
@@ -571,8 +571,8 @@ public class JpaMemoryStore implements MemoryStore {
     /** JCLAW-615: the PG chain's terminal fallback. Goes STRAIGHT to the
      *  SQL substring scan — the chain exists because SQL constructs failed,
      *  and re-entering the search abstraction here made the result depend on
-     *  JVM-global Lucene index state (a concurrent test/caller opening the
-     *  index flipped recall onto an index missing the rows). */
+     *  JVM-global Lucene index state (a caller opening the index flipped
+     *  recall onto an index missing the rows). */
     private List<MemoryEntry> sqlLikeSearch(String agentId, String query, int limit, @Nullable MemoryScope scope) {
         Long pk = pkOrNull(agentId);
         if (pk == null) return List.of();

@@ -39,7 +39,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     void setUp() {
         // Real stdio servers, fenced on a host with a sandbox and refused on one without (JF-396): the fence is
         // McpServerFenceTest's to test, these the MCP machinery's.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         McpConnectionManager.shutdown();
@@ -47,7 +47,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     @AfterEach
     void releaseSandbox() {
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterEach
@@ -661,7 +661,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      */
     private static void withViewServer(boolean listingFails, boolean requiresApproval, List<ToolCall> calls, ViewCheck check)
             throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         var name = "views-" + UUID.randomUUID().toString().substring(0, 8);
         try (var http = new MockWebServer()) {
             http.setDispatcher(new Dispatcher() {
@@ -721,7 +721,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         } finally {
             McpConnectionManager.stop(name);
             CircuitBreakers.remove("mcp:" + name);
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -1180,7 +1180,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
      * Every {@code tools/call} it receives is added to {@code calls}.
      */
     private static void withAskingServer(List<JsonObject> calls, ViewCheck check) throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         var name = "asks-" + UUID.randomUUID().toString().substring(0, 8);
         try (var http = new MockWebServer()) {
             http.setDispatcher(new Dispatcher() {
@@ -1229,7 +1229,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         } finally {
             McpConnectionManager.stop(name);
             CircuitBreakers.remove("mcp:" + name);
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -1586,9 +1586,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     /** Spin until {@code cond}, evaluated in a fresh committed Tx, holds — up to
      *  ~2s — then return; fail with {@code msg} if it never does. Defends against
-     *  the rare cross-connection commit-visibility lag under the concurrent
-     *  TestEngine (a fresh-VT commit not yet visible to a later request's
-     *  connection). Normally returns on the first read with no sleep. */
+     *  the rare cross-connection commit-visibility lag (a fresh-VT commit not yet
+     *  visible to a later request's connection). Normally returns on the first read with no sleep. */
     private static void awaitCommitted(java.util.concurrent.Callable<Boolean> cond, String msg) {
         awaitCommitted(cond, () -> msg);
     }

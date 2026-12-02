@@ -44,7 +44,7 @@ import java.util.stream.Collectors;
  * turn dispatches it, against the tools that turn is offered, and {@link JClawApiTool} builds and stamps the
  * request; the transport then hands that request to this JVM's routes with the headers the tool put on it. Only
  * the bearer is replaced, with a token row of this class's own: the tool's is cached in a static, where it
- * outlives a sibling class's {@code Fixtures.deleteDatabase}.
+ * outlives an earlier class's {@code Fixtures.deleteDatabase}.
  */
 class JclawApiGrantedAgentScopeTest extends FunctionalTest {
 
@@ -57,19 +57,19 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
     private Seed alien;
     private final List<Request> sent = new ArrayList<>();
 
-    // No Fixtures.deleteDatabase(): test classes run concurrently, and every row here is this
-    // class's by its agent's unique name.
+    // No Fixtures.deleteDatabase(): every row here is this class's by its agent's unique name, so no
+    // earlier class's rows reach an assertion.
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
         own = seedAgent("jf293-own-");
         alien = seedAgent("jf293-alien-");
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
     void release() {
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         clearCookies();
     }
 

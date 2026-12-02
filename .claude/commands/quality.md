@@ -31,7 +31,7 @@ Reject anything else with a clear message; do not guess.
    ```bash
    /usr/bin/git worktree add ../jclaw-quality -b quality-sweep
    ```
-   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so the worktree's `PLAY_TEST_PORT` matters only to `./gradlew playAutotest`.
+   The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so nothing the suite runs reads the worktree's `PLAY_TEST_PORT`.
    Do all work in `../jclaw-quality`. Establish a green baseline first (`cd ../jclaw-quality && ./gradlew test --rerun`, after the pre-run checks in AGENTS.md) so any later red is attributable to the sweep, not a pre-existing flake.
 2. Resolve the **scope set**: the `.java` files under the path argument (default `app/`), minus the always-out-of-scope paths above. Report the file count so the run's breadth is visible.
 

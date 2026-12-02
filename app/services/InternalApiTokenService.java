@@ -51,8 +51,8 @@ public final class InternalApiTokenService {
     private InternalApiTokenService() {}
 
     /** Visible for testing: forget the process-held plaintext, as a restart would. Safe to leak
-     *  across concurrently-running test classes — an unset field only causes the next caller to
-     *  mint, which every path already handles. */
+     *  into later test classes — an unset field only causes the next caller to mint, which every
+     *  path already handles. */
     public static void resetForTest() {
         plaintext = null;
     }

@@ -38,9 +38,9 @@ public class OcrHealthProbe {
     }
 
     /**
-     * Pure so it is testable: os.name and Play.configuration are process-global, and
-     * the suite runs tests concurrently, so a test that flipped either to exercise the
-     * Windows branch would corrupt whatever ran beside it. Public because Play 1.x
+     * Pure so it is testable: os.name and Play.configuration are process-global, so a
+     * test that flipped either to exercise the Windows branch would have to put it back
+     * before anything else in the JVM read it. Public because Play 1.x
      * tests live in the default package.
      */
     public static String tesseractCommand(String osName, @Nullable String configuredDir) {

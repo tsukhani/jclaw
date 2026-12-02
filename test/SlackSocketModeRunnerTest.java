@@ -7,9 +7,8 @@ import java.util.ArrayList;
 /**
  * JCLAW-351: Socket Mode frame routing. {@link SlackSocketModeRunner#routeMessage} parses
  * a raw socket frame, acks it, and routes the payload — exercised here with an injected
- * ack-sender so no WebSocket is dialed. (The reconcile lifecycle mutates process-global
- * connection state, which would race the concurrent test lanes, so it's verified live —
- * it mirrors the proven {@code TelegramPollingRunner} reconcile.)
+ * ack-sender so no WebSocket is dialed. (The reconcile lifecycle is verified live — it
+ * mirrors the proven {@code TelegramPollingRunner} reconcile.)
  */
 class SlackSocketModeRunnerTest extends UnitTest {
 

@@ -88,7 +88,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         Fixtures.deleteDatabase();
         EventLogger.clear();
         provider = "agent-spawn-" + UUID.randomUUID().toString().substring(0, 8);
@@ -126,7 +126,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         ProviderRegistry.refresh();
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
         EventLogger.clear();
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     // ── main hands work to a specialist ──

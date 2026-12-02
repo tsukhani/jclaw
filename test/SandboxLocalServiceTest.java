@@ -54,7 +54,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         Fixtures.deleteDatabase();
         cleanupTestAgent();
         tool = new ShellExecTool();
@@ -67,7 +67,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         try {
             scratch.forEach(SandboxLocalServiceTest::deleteDir);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 
@@ -446,7 +446,6 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         var socket = AgentService.workspacePath(AGENT).toAbsolutePath().resolve("own.sock");
         assumeTrue(socket.toString().length() <= LONGEST_SOCKET_PATH, "this checkout's workspace path is too long for a socket: " + socket);
         try (var server = Server.atSocket(socket)) {
-            // Set right before the run: another class's table wipe can clear a key.
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
             var confined = run(agent, connectTo(socket));
             assertEquals(REFUSED, lines(confined), confined.toString());

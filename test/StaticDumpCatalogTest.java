@@ -20,7 +20,7 @@ import java.util.List;
  * {@link CatalogRegistry#MASTRA}.
  *
  * <p>Loads from an inline fixture via {@code MASTRA.loadForTest} (no network /
- * disk cache). Lucene access is serialized through {@link LuceneTestSync};
+ * disk cache). Each test opens a clean index through {@link LuceneTestIndex};
  * {@link MessageSearch#init()} is called explicitly because
  * {@code FullTextSearchInitJob} skips test mode.
  */
@@ -51,7 +51,7 @@ class StaticDumpCatalogTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws java.io.IOException {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         MessageSearch.init();
         CatalogRegistry.MASTRA.loadForTest(FIXTURE);
     }
@@ -59,7 +59,7 @@ class StaticDumpCatalogTest extends UnitTest {
     @AfterEach
     void tearDown() {
         CatalogRegistry.MASTRA.resetForTest();
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     @Test

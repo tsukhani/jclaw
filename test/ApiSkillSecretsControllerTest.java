@@ -794,7 +794,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
      */
     @Test
     void aSignInHolderWhoseToolIsOffIsNamedNotOffered() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         try {
             declareWithTool("demo", "filesystem",
                     "renewed SESSION_KEY=api.example.com   # The session key\n");
@@ -812,7 +812,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                     + "\"filledBySignIn\":{\"SESSION_KEY\":{\"skill\":\"demo\",\"state\":\"notOffered\"}},\"withheld\":true}",
                     needsOf("other"));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -857,7 +857,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
      */
     @Test
     void theAgentsSkillListNamesWhoHoldsAMissingValueAndWhichSkillsAreWithheldForValues() throws Exception {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
         try {
             declare("demo", "SHARED_PASS=api.example.com   # The shared password\nAPI_KEY=api.example.com   # Its own key\n");
             declare("other", "SHARED_PASS=api.example.com   # The shared password\n");
@@ -883,7 +883,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
             assertEquals("{\"needsValues\":[\"TOOL_KEY\"],\"heldBySwitchedOff\":{},\"heldByNotOffered\":{},\"filledBySignIn\":{},\"withheld\":false}",
                     needsOf("tooled"), "a skill that also lacks a tool is not withheld for its value alone");
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

@@ -46,8 +46,8 @@ import java.util.function.IntFunction;
  * JF-154 end to end: a chat compacts once its prompt reaches the token trigger, however large the window, and the
  * summary call reuses the agent's own request — its system prompt, history and tools — with the instruction last,
  * and never runs a tool; {@code /compact} sends the same request. On the 1,000,000-token window here the trigger's
- * default (JF-159) is its 150,000-token cap, which the long seeded histories pass; the keys are held absent under
- * {@link CompactionTriggerSync}.
+ * default (JF-159) is its 150,000-token cap, which the long seeded histories pass; the keys are held absent by
+ * {@link CompactionDefaults}.
  */
 class CompactionSummaryRequestTest extends TransactionalUnitTest {
 
@@ -63,7 +63,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        CompactionTriggerSync.acquire();
+        CompactionDefaults.reset();
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
     }
@@ -76,7 +76,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
             llm.ProviderRegistry.refresh();
             CircuitBreakers.remove(PROVIDER);
         } finally {
-            CompactionTriggerSync.release();
+            CompactionDefaults.reset();
         }
     }
 
@@ -97,7 +97,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         seed(convo, 4, 40);
         commit();
 
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> {
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> {
             run(agent, convo, "First question");
             seed(convo, 24, 32_000);
             commit();
@@ -155,7 +155,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         commit();
 
         var result = new AtomicReference<AgentRunner.RunResult>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> {
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> {
             result.set(run(agent, convo, "Next?"));
             awaitCompaction(convo.id);
         });
@@ -206,7 +206,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         commit();
 
         var result = new AtomicReference<Commands.Result>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> {
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> {
             run(agent, convo, "First question");
             result.set(slashCompact(agent, convo, null));
         });
@@ -234,7 +234,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         seed(convo, 12, 400);
         commit();
 
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> slashCompact(agent, convo, "focus on the ledger"));
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> slashCompact(agent, convo, "focus on the ledger"));
 
         assertEquals(1, requests.size());
         assertEquals(List.of(TOOL), toolNames(requests.getFirst()));
@@ -253,7 +253,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         commit();
 
         var result = new AtomicReference<Commands.Result>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
 
         assertEquals(2, requests.size(), "the summary, then its retry");
         assertEquals(List.of(TOOL), toolNames(requests.get(0)));
@@ -283,7 +283,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         commit();
 
         var result = new AtomicReference<Commands.Result>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
 
         // The newest 12 rows, 18-29, fit /compact's budget and stay: rows 0-11 past the limit, then 12-17.
         assertEquals(2, requests.size());
@@ -321,7 +321,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         commit();
 
         var result = new AtomicReference<Commands.Result>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> result.set(slashCompact(agent, convo, null)));
 
         // The newest 12 rows, 108-119, fit /compact's budget and stay: nine chunks of 12 rows before them.
         assertEquals(9, requests.size());
@@ -356,7 +356,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
         var rows = Tx.run(() -> SessionCompactor.snapshotParentMessages(Conversation.findById(convo.id)));
 
         var result = new AtomicReference<SessionCompactor.CompactionResult>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> result.set(compactAsTheGateDoes(agent, convo)));
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> result.set(compactAsTheGateDoes(agent, convo)));
 
         assertTrue(result.get().compacted(), "reason=" + result.get().skipReason());
         assertEquals(20, result.get().turnsCompacted());
@@ -387,7 +387,7 @@ class CompactionSummaryRequestTest extends TransactionalUnitTest {
 
         var result = new AtomicReference<SessionCompactor.CompactionResult>();
         var events = new AtomicReference<List<EventLogger.Captured>>();
-        ToolRegistrySync.withTools(List.of(countingTool()), () -> events.set(EventLogger.captureForTest(
+        ToolRegistryFixture.withTools(List.of(countingTool()), () -> events.set(EventLogger.captureForTest(
                 () -> result.set(compactAsTheGateDoes(agent, convo)))));
 
         assertEquals(SessionCompactor.CompactionResult.skipped("The summary failed on 4 tries (last: too large for the "

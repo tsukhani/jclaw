@@ -33,7 +33,6 @@ class FactoryStatusTest extends UnitTest {
 
     @BeforeEach
     void setup() throws Exception {
-        FactoryRunnerSync.acquire();
         FactoryHome.setHomeForTest(home);
         FactoryProcess.setRunnerForTest(runner);
         FactoryStatus.clearCache();
@@ -44,7 +43,6 @@ class FactoryStatusTest extends UnitTest {
     void clearSeams() {
         FactoryHome.setHomeForTest(null);
         FactoryProcess.setRunnerForTest(null);
-        FactoryRunnerSync.release();
     }
 
     private static FactoryProcess.ExecResult ok(String output) {

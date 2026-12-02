@@ -23,7 +23,7 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.closedForTest();
+        LuceneTestIndex.closedForTest();
         Fixtures.deleteDatabase();
         MemoryStoreFactory.reset();
         MemoryForgetLog.clearForTest();
@@ -36,7 +36,7 @@ class MemoryToolTest extends TransactionalUnitTest {
 
     @AfterEach
     void luceneRelease() {
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private String call(String json) {

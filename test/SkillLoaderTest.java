@@ -155,8 +155,7 @@ class SkillLoaderTest extends UnitTest {
         // dotless-'ı' (and thus misclassify as binary) stay text on every JVM.
         // We assert the contract on the exact bug-target names rather than
         // flipping Locale.getDefault() — that process-global static is read by
-        // concurrently-running tests in play1's TestEngine, so mutating it here
-        // would race them (see project-play1-testengine-concurrent-tests).
+        // every thread in the JVM, the request threads included.
         assertTrue(SkillLoader.isTextFile("LICENSE"), "uppercase LICENSE is text");
         assertTrue(SkillLoader.isTextFile("DOCKERFILE"), "uppercase DOCKERFILE is text");
         assertTrue(SkillLoader.isTextFile("config.INI"), "uppercase .INI extension is text");

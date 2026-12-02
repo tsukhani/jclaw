@@ -121,11 +121,11 @@ class McpConnectionManagerTest extends UnitTest {
         Assumptions.assumeTrue(nodeAvailable(), "node not on PATH; skipping");
         // Real stdio servers, fenced on a host with a sandbox and refused on one without (JF-396): the fence is
         // McpServerFenceTest's to test, these the MCP machinery's.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         EventLogger.clear();
         // Clear out any tools other tests may have registered.
-        ToolRegistrySync.publishForTest(List.of());  // JCLAW-894: under the registry lock
+        ToolRegistryFixture.publishForTest(List.of());
         // Aggressively shrink the backoff window so this test stays under a few seconds.
         McpConnectionManager.setBackoff(50, 200);
         fixturePath = Files.createTempFile("mcp-cm-fixture-", ".js");
@@ -134,7 +134,7 @@ class McpConnectionManagerTest extends UnitTest {
 
     @AfterEach
     void releaseSandbox() {
-        ShellSandboxSync.release();
+        ShellSandboxDefaults.reset();
     }
 
     @AfterEach
@@ -147,7 +147,7 @@ class McpConnectionManagerTest extends UnitTest {
         McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(120));
         if (fixturePath != null) Files.deleteIfExists(fixturePath);
         // Re-run native tool registration so the next test sees the canonical set.
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
     }
 
     // ==================== shutdown ====================

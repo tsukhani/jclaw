@@ -38,7 +38,7 @@ ENV LANG=C.UTF-8
 # reaped rather than lingering as zombies that still read as alive.
 #
 # The lib*-dev packages are Playwright/Chromium runtime shared libs —
-# parity with the production Dockerfile so dev `play autotest` runs
+# parity with the production Dockerfile so dev test runs
 # (PlaywrightToolTest, WebFetchToolTest) and `./jclaw.sh --dev start`
 # can drive a real browser when the WebFetchTool fires. The t64 suffix
 # is load-bearing: Ubuntu 24.04+ ran the time_t 64-bit ABI transition

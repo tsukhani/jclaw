@@ -23,8 +23,7 @@ import java.util.Comparator;
  * so the fetcher makes real OkHttp calls to a server we control, pointed at it
  * via the {@code jclaw.skills.catalog.github.{api,raw}.url} config seam (the
  * GitHub analog of {@code ClawhubSkillFetcher}'s BASE_URL_PROPERTY). Only this
- * test class reads or writes those properties, so the concurrently running
- * functional lane is unaffected.
+ * test class reads or writes those properties.
  */
 class GithubSkillFetcherTest extends UnitTest {
 

@@ -67,7 +67,7 @@ class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        ToolRegistrySync.canonicalForTest();
+        ToolRegistryFixture.canonicalForTest();
     }
 
     @AfterEach
@@ -83,7 +83,7 @@ class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
             }
             if (agentName != null) deleteDir(AgentService.workspacePath(agentName));
         } finally {
-            ToolRegistrySync.release();
+            ToolRegistryFixture.release();
         }
     }
 

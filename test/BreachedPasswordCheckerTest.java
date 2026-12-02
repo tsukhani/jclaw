@@ -8,8 +8,8 @@ import java.util.Optional;
  * JCLAW-741: unit coverage for breach screening. Exercises the pure pieces —
  * the online/offline fallback composition, the k-anonymity range parse (incl.
  * the Add-Padding count-0 decoys), SHA-1 hashing, and the offline list — with
- * no network and no global mutable state, so it is deterministic under the
- * concurrent unit+functional lanes.
+ * no network and no global mutable state, so it is deterministic whatever ran
+ * before it in the JVM.
  */
 class BreachedPasswordCheckerTest extends UnitTest {
 

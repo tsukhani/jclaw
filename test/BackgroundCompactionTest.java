@@ -72,8 +72,8 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        CompactionTriggerSync.acquire();
-        ToolRegistrySync.publishForTest(List.of());
+        CompactionDefaults.reset();
+        ToolRegistryFixture.publishForTest(List.of());
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         var id = UUID.randomUUID().toString().substring(0, 8);
@@ -132,9 +132,9 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         } finally {
             try {
-                ToolRegistrySync.release();
+                ToolRegistryFixture.release();
             } finally {
-                CompactionTriggerSync.release();
+                CompactionDefaults.reset();
             }
         }
     }
@@ -347,7 +347,7 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         }
     }
 
-    /** The {@code conversation.compacted} events published for {@code conversationId}, scoped so another class's don't count. */
+    /** The {@code conversation.compacted} events published for {@code conversationId}, scoped so another conversation's don't count. */
     private record Announcements(List<Map<String, Object>> events, Runnable unsubscribe) {}
 
     private static Announcements compactedEvents(Long conversationId) {

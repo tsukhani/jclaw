@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * rank call via {@code setRankCallForTest}; installing the rank override makes
  * {@code MemoryReranker.active()} true, which is exactly the production
  * {@code memory.rerank.enabled} switch without flipping process-global config.
- * Both overrides are only safe under the LuceneTestSync lock (JCLAW-428).
+ * Both overrides are process-wide, so {@code teardown} clears them.
  */
 class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
 
@@ -48,7 +48,7 @@ class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        LuceneTestSync.openForTest();
+        LuceneTestIndex.openForTest();
         Fixtures.deleteDatabase();
         JpaMemoryStore.setEmbedderForTest(EMBEDDINGS::get);
         store = new JpaMemoryStore(true, false);
@@ -58,7 +58,7 @@ class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
     void teardown() {
         MemoryReranker.setRankCallForTest(null);
         JpaMemoryStore.setEmbedderForTest(null);
-        LuceneTestSync.release();
+        LuceneTestIndex.release();
     }
 
     private String seedThreeMemories() {

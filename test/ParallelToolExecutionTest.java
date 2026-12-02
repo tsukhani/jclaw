@@ -67,10 +67,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
-        // JCLAW-894: lock the registry and install the canonical native set, so this
-        // class starts from a known baseline rather than whatever a concurrently
-        // running class last published.
-        ToolRegistrySync.canonicalForTest();
+        // JCLAW-894: install the canonical native set, so this class starts from a known
+        // baseline rather than whatever an earlier class in this JVM last published.
+        ToolRegistryFixture.canonicalForTest();
         concurrentExecutions = new AtomicInteger();
         peakConcurrency = new AtomicInteger();
         executionOrder = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -89,7 +88,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     void restore() {
         // Restore the global tool registry FIRST so no other test sees the
         // sleep stubs published in setup().
-        ToolRegistrySync.release();
+        ToolRegistryFixture.release();
         // Defensive: drop the per-test state holders so any straggling
         // virtual-thread callback that captured the old reference can't
         // mutate "stale" state into the next test method's view. The
@@ -601,7 +600,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     @Test
     void aCommandAndAFileAppendInOneMessageRunInDeclaredOrder() throws Exception {
         // exec sleeps before it appends, so a filesystem append scheduled beside it would land first.
-        ShellSandboxSync.acquireUnconfined();
+        ShellSandboxDefaults.resetUnconfined();
         try {
             ConfigService.set("shell.allowlist", "echo,sleep");
             ToolRegistry.publish(List.of(new ShellExecTool(), new FileSystemTools()));
@@ -628,7 +627,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             assertEquals("first\nsecond\n",
                     Files.readString(AgentService.workspacePath(WORKSPACE_AGENT).resolve("order.txt")));
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
             deleteDir(AgentService.workspacePath(WORKSPACE_AGENT));
         }
     }
@@ -838,7 +837,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         // The test method itself runs inside TransactionalUnitTest's transaction, which
         // would swallow the distinction (Tx.run joins an ambient one). Seed AND run on
         // a thread that has none, which is also the production shape. The unique agent
-        // name keeps the committed row clear of concurrently-running test classes.
+        // name keeps the committed row clear of the rows earlier classes left.
         var runner = Thread.ofPlatform().start(() -> {
             try {
                 var ids = seedAgentAndConversation("one-tx-" + System.nanoTime());

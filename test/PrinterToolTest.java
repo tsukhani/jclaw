@@ -35,9 +35,8 @@ class PrinterToolTest extends TransactionalUnitTest {
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
-        // play1 runs test classes concurrently against one DB, so a default saved
-        // by PrinterDefaultsTest can otherwise leak in and satisfy the very
-        // "no target" checks below. Clear it so these assert the tool, not the order.
+        // A default an earlier class saved, PrinterDefaultsTest's, can otherwise
+        // leak in and satisfy the very "no target" checks below. Clear it so these assert the tool, not the order.
         PrinterDefaults.clear();
         agent = AgentService.create("printer-test", "openrouter", "gpt-4.1");
     }

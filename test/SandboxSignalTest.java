@@ -48,7 +48,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {
-        ShellSandboxSync.acquire();
+        ShellSandboxDefaults.reset();
         Fixtures.deleteDatabase();
         cleanupTestAgent();
         tool = new ShellExecTool();
@@ -62,7 +62,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
             started.forEach(Process::destroyForcibly);
             sleepers("sleep 4801", "sleep 4802", "sleep 4803", "sleep 4804").forEach(ProcessHandle::destroyForcibly);
         } finally {
-            ShellSandboxSync.release();
+            ShellSandboxDefaults.reset();
         }
     }
 

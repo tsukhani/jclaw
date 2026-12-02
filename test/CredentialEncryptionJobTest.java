@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-1455: the boot pass over every credential store, on a throwaway database holding each store's table as the
- * migrated schema has it, since the pass rewrites whole tables and the shared one is other classes' too.
+ * migrated schema has it, since the pass rewrites whole tables and the JVM's own holds earlier classes' rows too.
  */
 class CredentialEncryptionJobTest extends UnitTest {
 
