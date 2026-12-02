@@ -33,7 +33,7 @@ The architectural style is **service-oriented with a static-method convention** 
 | Tokenization | JTokkit | 1.x | `llm.TokenUsageEstimator`, Caffeine-memoized prompt measurement. |
 | Histograms | HdrHistogram | 2.x | In-memory latency metrics (`/api/metrics/latency`). |
 | JSON | Gson | bundled | Single `GsonHolder.GSON` used everywhere for stable serialization. |
-| Testing | JUnit 6 (Jupiter 6.x) | bundled by the fork (`framework/lib`) | Play `UnitTest`/`FunctionalTest`; runs headless via `play autotest`. |
+| Testing | JUnit 6 (Jupiter 6.x) | bundled by the fork (`framework/lib`) | Play `UnitTest`/`FunctionalTest`; runs headless via `./gradlew test`. |
 
 ## Architecture pattern
 
@@ -140,7 +140,7 @@ Beyond in-process subagents, JClaw can delegate to **external coding harnesses**
 Hosted static mini-apps under `public/apps/<slug>/`, discovered by filesystem scan. An app may invoke exactly one scoped agent through `POST /api/apps/{slug}/invoke`, gated by `AppOriginGate`.
 
 ### Evals (`evals/`, `ApiEvalsController`, `EvalSuiteConformanceTest`)
-Agent-behaviour datasets in `evals/suites/<id>.json` with deterministic pass criteria. Validating and scoring are **offline** — no backend, no model call, no DB — and `play autotest` validates the dataset via `EvalSuiteConformanceTest`, so a malformed suite fails the build. Each run records a content fingerprint (`tool-selection@6e7927aeefe4`) covering case inputs and checks but not prose, so comparing two runs with differing fingerprints says so before printing anything. `--capture` is the exception: it drives real agent turns, needs the backend, and spends model calls. Capture leaves no conversation, history or memories and is excluded from the Chat Performance histograms — but tool **side effects are real**, which is why sweeps target `__evaltest__`, an agent for which every tool is opt-in and whose grants are rewritten per suite from `requiredTools`.
+Agent-behaviour datasets in `evals/suites/<id>.json` with deterministic pass criteria. Validating and scoring are **offline** — no backend, no model call, no DB — and the test suite validates the dataset via `EvalSuiteConformanceTest`, so a malformed suite fails the build. Each run records a content fingerprint (`tool-selection@6e7927aeefe4`) covering case inputs and checks but not prose, so comparing two runs with differing fingerprints says so before printing anything. `--capture` is the exception: it drives real agent turns, needs the backend, and spends model calls. Capture leaves no conversation, history or memories and is excluded from the Chat Performance histograms — but tool **side effects are real**, which is why sweeps target `__evaltest__`, an agent for which every tool is opt-in and whose grants are rewritten per suite from `requiredTools`.
 
 ## Cross-cutting concerns
 
@@ -155,7 +155,7 @@ Agent-behaviour datasets in `evals/suites/<id>.json` with deterministic pass cri
 ## Testing strategy
 
 - JUnit 6 under `test/` — a mix of Play `UnitTest` and `FunctionalTest`. Test DB: H2 in-memory (`%test.db.url`).
-- `play autotest` (NOT `play test` — the latter is interactive and requires a browser) runs tests headless; the play1 fork's TestEngine runs unit + functional concurrently.
+- `./gradlew test` (NOT `play test` — the latter is interactive and requires a browser) runs tests headless on the play1 fork's JUnit Platform runner, one class at a time in each of its `play1 { testJvms }` JVMs.
 - Lucene-touching tests serialize through `LuceneTestSync` (the index is JVM-global).
 - `Jenkinsfile` parallelizes backend tests with frontend Vitest in the `Test` stage; JaCoCo coverage feeds SonarQube.
 

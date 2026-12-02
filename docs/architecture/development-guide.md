@@ -52,11 +52,11 @@ Browse `http://localhost:3000`. API calls are proxied via Nitro `devProxy`.
 
 ## Testing
 
-**Backend tests: always use `play autotest`, NOT `play test`.** `play test` is interactive and requires a browser session; it hangs CI and local automation. `play autotest` runs headless (and auto-runs `compileJava` since 1.13.9, so no separate compile step). Stop any live `play run` first — a running dev app lags the FirePhoque harness and fails controller tests.
+**Backend tests: always use `./gradlew test`, NOT `play test`.** `play test` is interactive and requires a browser session; it hangs CI and local automation. `./gradlew test` runs headless on the fork's JUnit Platform runner (and runs `compileJava` first, so no separate compile step).
 
 ```bash
 # Backend — JUnit 6 under test/
-play autotest
+./gradlew test --rerun
 
 # Frontend — Vitest unit tests (MUST run after any frontend/ change)
 cd frontend && pnpm test
@@ -85,7 +85,7 @@ Never use `--no-verify`.
 Every code change goes through this order — do not skip steps:
 
 1. **Write tests first** (see AGENTS.md & feedback memory).
-2. `./gradlew playAutotest -Ptests=<classes the change touches>` — backend green.
+2. `./gradlew test --rerun --tests <Class> …` for the classes the change touches — backend green.
 3. `cd frontend && pnpm test` — frontend green (required if any file under `frontend/` was touched).
 4. **Stop at the local commit.** The `pre-commit` hook runs here; fix every issue it surfaces and re-commit (never `--no-verify`).
 

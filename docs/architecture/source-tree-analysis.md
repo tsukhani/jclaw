@@ -112,7 +112,7 @@ jclaw/
 │   └── video/                    # :9528 Local video model (LTX / WAN); dual runtime MLX vs diffusers.
 ├── evals/                        # Agent-behaviour eval datasets; suites/<id>.json + README (format
 │                                 # contract). EvalSuiteConformanceTest fails the build on a bad suite.
-├── test/                         # Play backend tests (JUnit 6). Run with `play autotest` — not `play test`.
+├── test/                         # Play backend tests (JUnit 6). Run with `./gradlew test` — not `play test`.
 ├── public/                       # Play static assets; spa/ staged here at start/deploy (gitignored).
 ├── skills/                       # File-system skill definitions (global, promoted-skill source of truth).
 ├── workspace/                    # Per-agent workspace (filesystem-tool scoped; main/ holds Standing Orders).

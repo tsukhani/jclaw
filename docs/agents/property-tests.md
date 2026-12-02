@@ -26,12 +26,12 @@ own the named cases and the error messages; the properties cover the arithmetic 
   `TelegramOutboundPlannerPropertyTest` does.
 - **Put the generated input in the assertion's message supplier.** The fork's `PlayJUnitExtension`
   reports a failure's root cause, which is the assertion jetCheck caught at the shrunk input, so that
-  message is all that reaches `test-result`; `check` appends jetCheck's replay data to it. Generate
+  message is all that reaches the class's report in `build/test-results/test/`; `check` appends jetCheck's replay data to it. Generate
   several inputs as one record (`Generator.from(env -> new Case(env.generate(a), env.generate(b)))`),
   so the input prints as one value.
 - **A failed property is not retried.** jetCheck keeps no failure database and draws new inputs on
   every run, so a rerun of a red property can pass with the bug still there. Before rerunning, copy
-  the input from `test-result` into an example test in the subject's example class. To step through
+  the input from that report into an example test in the subject's example class. To step through
   the exact failure, run the test locally with the `Replay:` line from its message,
   `PropertyChecker.customized().rechecking("<data>").forAll(generator, …)`, in place of `check`.
   jetCheck marks `rechecking` deprecated; it is a debugging aid and never belongs in a commit.

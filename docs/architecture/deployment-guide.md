@@ -25,7 +25,7 @@ Key steps:
 - **Setup** — check Java/Play versions, install pnpm via `get.pnpm.io`, `pnpm install --frozen-lockfile`.
 - **Build.Backend** — `play precompile` (Gradle resolves deps transitively; PF-90 dropped the legacy `play deps --sync`).
 - **Build.Frontend** — `(cd frontend && npx nuxi generate)`.
-- **Test.Backend** — `play autotest` + JaCoCo XML; JUnit XML published from `test-result/*.xml`.
+- **Test.Backend** — `./gradlew test --rerun` + JaCoCo XML; JUnit XML published from `build/test-results/test/*.xml`.
 - **Test.Frontend** — `(cd frontend && pnpm test --coverage)` (Vitest + lcov).
 - **Sonar** — `./gradlew sonar -Dsonar.projectVersion=v${appVersion}` (project key `abundent:jclaw`), with the quality-gate binding.
 - **Package** — `./gradlew playDist playBundle` writes `dist/jclaw.zip` and `dist/jclaw-bundle.zip`, archived as Jenkins artifacts. The SPA **is** baked into the bundle — `nuxi generate` output is copied into `public/spa/` before packaging.

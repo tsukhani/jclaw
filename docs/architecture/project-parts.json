@@ -23,7 +23,7 @@
         "Caffeine L2 cache (JCache)"
       ],
       "build": "Gradle (org.playframework.play1 plugin); play dist / gradle playBundle",
-      "test": "JUnit 6, Play UnitTest/FunctionalTest, `play autotest`",
+      "test": "JUnit 6, Play UnitTest/FunctionalTest, `./gradlew test`",
       "entry_points": [
         "conf/routes",
         "app/controllers/Application.java"
