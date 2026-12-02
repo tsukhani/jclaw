@@ -24,7 +24,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -63,7 +62,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * automatic rule of ten such rows each way: the tail keeps 10% of an unbounded call's 150,000 tokens, ten rows, and a
  * summary needs ten rows before them. A test of the shipped rule calls {@link #shippedRule} first.
  */
-class SessionCompactorTest extends UnitTest {
+class SessionCompactorTest extends TransactionalUnitTest {
 
     private static final int ROW_TOKENS = 1_500;
     private static final int ROW_CHARS = 4 * ROW_TOKENS;

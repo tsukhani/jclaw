@@ -31,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -60,7 +59,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         var alienName = "sjapi-alien-" + suffix;
         agentNames.add(callerName);
         agentNames.add(alienName);
-        var ids = commit(() -> {
+        var ids = Tx.run(() -> {
             var caller = agentNamed(callerName);
             var alien = agentNamed(alienName);
             return new Long[]{caller.id, alien.id, finishedJob(caller, 3).id, finishedJob(alien, 1).id};
@@ -75,7 +74,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     void cleanUp() throws IOException {
         clearCookies();
         for (var name : agentNames) {
-            commit(() -> {
+            Tx.run(() -> {
                 var agent = Agent.findByName(name);
                 if (agent != null) AgentService.delete(agent);
                 return null;
@@ -90,7 +89,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     void theOperatorStartsAJobPastTheAgentCeilingsWithoutChangingSettings() throws Exception {
         login();
         var before = webScrapeSettings();
-        int pages = commit(WebScrapeSettings::jobMaxPages) + 50;
+        int pages = Tx.run(WebScrapeSettings::jobMaxPages) + 50;
 
         // .invalid never resolves, so the job fails at once without reaching the network.
         var response = POST("/api/scrape-jobs", "application/json", """
@@ -106,7 +105,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
 
         var id = job.get("id").getAsLong();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!commit(() -> ((ScrapeJob) ScrapeJob.findById(id)).state).terminal()) {
+        while (!Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state).terminal()) {
             assertTrue(System.nanoTime() < deadline, "the job ends");
             Thread.sleep(25);
         }
@@ -139,7 +138,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         assertStatus(400, noAgent);
         assertEquals("agentId", json(noAgent).get("field").getAsString());
 
-        assertEquals(1L, (long) commit(() -> ScrapeJob.count("agent.id = ?1", callerId)),
+        assertEquals(1L, (long) Tx.run(() -> ScrapeJob.count("agent.id = ?1", callerId)),
                 "only the seeded job exists");
     }
 
@@ -158,9 +157,9 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
 
     @Test
     void anAgentReachesItsOwnJobAndNotAnotherAgents() {
-        var ownPage = commit(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1 ORDER BY pageIndex", ownJobId)
+        var ownPage = Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1 ORDER BY pageIndex", ownJobId)
                 .first()).id);
-        var alienPage = commit(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1", alienJobId).first()).id);
+        var alienPage = Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1", alienJobId).first()).id);
 
         for (var path : List.of("", "/pages", "/pages/" + ownPage + "/content", "/download")) {
             var own = asAgent(() -> GET(agentRequest(callerId), "/api/scrape-jobs/" + ownJobId + path));
@@ -178,7 +177,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         }
         var delete = asAgent(() -> DELETE(agentRequest(callerId), "/api/scrape-jobs/" + alienJobId));
         assertStatus(403, delete);
-        assertNotNull(commit(() -> ScrapeJob.findById(alienJobId)), "a refused delete deletes nothing");
+        assertNotNull(Tx.run(() -> ScrapeJob.findById(alienJobId)), "a refused delete deletes nothing");
     }
 
     @Test
@@ -203,7 +202,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     @Test
     void aPageAndTheCombinedFileCanBeRead() throws IOException {
         login();
-        var page = commit(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1 AND pageIndex = 2", ownJobId)
+        var page = Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1 AND pageIndex = 2", ownJobId)
                 .first()).id);
 
         var content = GET("/api/scrape-jobs/" + ownJobId + "/pages/" + page + "/content");
@@ -230,8 +229,8 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
 
         var delete = asAgent(() -> DELETE(agentRequest(callerId), "/api/scrape-jobs/" + ownJobId));
         assertIsOk(delete);
-        assertNull(commit(() -> ScrapeJob.findById(ownJobId)));
-        assertEquals(0L, (long) commit(() -> ScrapeJobPage.count("job.id = ?1", ownJobId)));
+        assertNull(Tx.run(() -> ScrapeJob.findById(ownJobId)));
+        assertEquals(0L, (long) Tx.run(() -> ScrapeJobPage.count("job.id = ?1", ownJobId)));
     }
 
     // --- helpers ----------------------------------------------------------------------------
@@ -282,7 +281,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     }
 
     private static Map<String, String> webScrapeSettings() {
-        return commit(() -> {
+        return Tx.run(() -> {
             var settings = new TreeMap<String, String>();
             List<Config> rows = Config.find("from Config c where c.key LIKE ?1", "web_scrape.%").fetch();
             rows.forEach(row -> settings.put(row.key, row.value));
@@ -325,26 +324,6 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static void deleteTree(Path dir) throws IOException {

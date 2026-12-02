@@ -43,19 +43,14 @@ class ApiTranscriptionControllerTest extends FunctionalTest {
         FfmpegProbe.setForTest(null);
     }
 
-    private static void runInFreshTx(Runnable block) {
-        var t = Thread.ofVirtual().start(() -> Tx.run(block));
-        try { t.join(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
+    private static void commit(Runnable block) {
+        Tx.run(block);
         ConfigService.clearCache();
     }
 
     @Test
     void stateReturnsModelListAndConfigKeys() {
-        runInFreshTx(() -> {
+        commit(() -> {
             ConfigService.set("transcription.provider", "whisper-local");
             ConfigService.set("transcription.localModel", AsrModel.DEFAULT.id());
         });

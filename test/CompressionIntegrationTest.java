@@ -7,7 +7,6 @@ import models.Conversation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.compression.ContentHash;
@@ -21,7 +20,7 @@ import java.util.List;
  * original untouched) and the compress -> ccr_retrieve round-trip (the marker
  * handle the pipeline writes resolves back to the byte-identical original).
  */
-class CompressionIntegrationTest extends UnitTest {
+class CompressionIntegrationTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conv;

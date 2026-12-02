@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 import tools.PlaywrightBrowserTool;
 import utils.AppClock;
 
@@ -72,7 +73,7 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword(PASSWORD);
         var today = LocalDate.now(AppClock.clock());
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             // An operator past the first login: on a fresh install the tour's intro dialog covers the page.
             services.ConfigService.set(controllers.ApiOnboardingController.CONFIG_KEY, "1");
             seedSample(today.minusDays(1), 550 * MB, 420 * MB, 250 * MB);

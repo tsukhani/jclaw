@@ -14,7 +14,6 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -63,7 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>URLs use a routable-looking host so {@code assertSafeScheme} and the literal-IP
  * checks still run for real; only the socket is stubbed.
  */
-class WebScrapeToolTest extends UnitTest {
+class WebScrapeToolTest extends TransactionalUnitTest {
 
     private final ScrapeClientSwap swap = new ScrapeClientSwap();
     private final ScrapeConfigGuard config = new ScrapeConfigGuard();

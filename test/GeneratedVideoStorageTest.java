@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
@@ -28,7 +27,7 @@ import java.util.Comparator;
  * with the fetched bytes when the job succeeds and stamps {@code resultAttachmentId}. Uses MockWebServer
  * for submit/poll/fetch so the real client, state machine, and storage round-trip end to end.
  */
-class GeneratedVideoStorageTest extends UnitTest {
+class GeneratedVideoStorageTest extends TransactionalUnitTest {
 
     private MockWebServer server;
 

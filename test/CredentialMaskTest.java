@@ -8,6 +8,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.CredentialMask;
 import services.SkillSecrets;
+import services.Tx;
 import tools.FileSystemTools;
 import tools.ShellExecTool;
 import utils.ToolErrorTemplates;
@@ -31,17 +32,17 @@ class CredentialMaskTest extends UnitTest {
     @BeforeEach
     void seed() throws Exception {
         var name = "jf361-" + UUID.randomUUID().toString().substring(0, 8);
-        agent = TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        agent = Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         var skill = AgentService.workspacePath(name).resolve("skills/demo");
         Files.createDirectories(skill);
         Files.writeString(skill.resolve("SKILL.md"), "---\nname: demo\ndescription: test skill\n---\n# demo\n");
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var owner = Agent.<Agent>findById(agent.id);
             SkillSecrets.put(owner, "demo", "DEMO_API_KEY", SECRET, List.of("api.example.com"));
             return SkillSecrets.put(owner, "demo", "DEMO_PIN", "1234567", List.of("api.example.com"));
         });
         providerKey = "provider.jf361-" + UUID.randomUUID().toString().substring(0, 8) + ".apiKey";
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set(providerKey, PROVIDER_KEY);
             return null;
         });
@@ -51,7 +52,7 @@ class CredentialMaskTest extends UnitTest {
 
     @AfterEach
     void cleanUp() {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.delete(providerKey);
             AgentService.delete(Agent.findById(agent.id));
             return null;
@@ -77,10 +78,10 @@ class CredentialMaskTest extends UnitTest {
     void aSecretAddedOrDeletedIsMaskedOrUnmaskedAtOnce() {
         var fresh = "fake-fresh-secret-77aa31c0";
         assertEquals(fresh, CredentialMask.mask(fresh));
-        TxFixture.commitInFreshTx(() -> SkillSecrets.put(Agent.findById(agent.id), "demo", "FRESH_TOKEN", fresh,
+        Tx.run(() -> SkillSecrets.put(Agent.findById(agent.id), "demo", "FRESH_TOKEN", fresh,
                 List.of("api.example.com")));
         assertEquals("[masked: FRESH_TOKEN]", CredentialMask.mask(fresh));
-        TxFixture.commitInFreshTx(() -> SkillSecrets.delete(Agent.findById(agent.id), "demo", "FRESH_TOKEN"));
+        Tx.run(() -> SkillSecrets.delete(Agent.findById(agent.id), "demo", "FRESH_TOKEN"));
         assertEquals(fresh, CredentialMask.mask(fresh));
     }
 
@@ -132,7 +133,7 @@ class CredentialMaskTest extends UnitTest {
     void oldValuesKeepMaskingWhileABackgroundReadFetchesNewOnes() {
         var unannounced = "fake-unannounced-token-5e0b9c21";
         CredentialMask.mask("warm");
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var row = new models.SkillSecret();
             row.agent = Agent.findById(agent.id);
             row.skillName = "demo";
@@ -220,7 +221,7 @@ class CredentialMaskTest extends UnitTest {
     void keyShapesAreMaskedUnlessTurnedOff() {
         var shaped = "key sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 end";
         assertEquals("key [redacted] end", CredentialMask.mask(shaped));
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set(CredentialMask.SHAPES_KEY, "false");
             return null;
         });
@@ -228,7 +229,7 @@ class CredentialMaskTest extends UnitTest {
             assertEquals(shaped, CredentialMask.mask(shaped));
             assertEquals("[masked: DEMO_API_KEY]", CredentialMask.mask(SECRET), "exact values are masked regardless");
         } finally {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.delete(CredentialMask.SHAPES_KEY);
                 return null;
             });

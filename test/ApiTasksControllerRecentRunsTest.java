@@ -7,7 +7,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Functional HTTP tests for {@code GET /api/task-runs/recent} (JCLAW-22 slice
@@ -34,52 +33,38 @@ class ApiTasksControllerRecentRunsTest extends FunctionalTest {
      * default 24h window) and a FAILED run started 48h ago (outside it).
      */
     private static void seedRuns() {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new Agent();
-                    agent.name = "tl-agent";
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
+        services.Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "tl-agent";
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
 
-                    var task = new Task();
-                    task.agent = agent;
-                    task.name = "tl-task";
-                    task.type = Task.Type.IMMEDIATE;
-                    task.status = Task.Status.COMPLETED;
-                    task.nextRunAt = Instant.now();
-                    task.save();
+            var task = new Task();
+            task.agent = agent;
+            task.name = "tl-task";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.Status.COMPLETED;
+            task.nextRunAt = Instant.now();
+            task.save();
 
-                    var recent = new TaskRun();
-                    recent.task = task;
-                    recent.startedAt = Instant.now();
-                    recent.completedAt = Instant.now();
-                    recent.durationMs = 1000L;
-                    recent.status = TaskRun.Status.COMPLETED;
-                    recent.save();
+            var recent = new TaskRun();
+            recent.task = task;
+            recent.startedAt = Instant.now();
+            recent.completedAt = Instant.now();
+            recent.durationMs = 1000L;
+            recent.status = TaskRun.Status.COMPLETED;
+            recent.save();
 
-                    var old = new TaskRun();
-                    old.task = task;
-                    old.startedAt = Instant.now().minusSeconds(48L * 3600);
-                    old.completedAt = old.startedAt.plusSeconds(2);
-                    old.durationMs = 2000L;
-                    old.status = TaskRun.Status.FAILED;
-                    old.save();
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+            var old = new TaskRun();
+            old.task = task;
+            old.startedAt = Instant.now().minusSeconds(48L * 3600);
+            old.completedAt = old.startedAt.plusSeconds(2);
+            old.durationMs = 2000L;
+            old.status = TaskRun.Status.FAILED;
+            old.save();
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     @Test

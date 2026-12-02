@@ -8,7 +8,6 @@ import models.Memory;
 import models.MemoryAuthorType;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.search.DirectLuceneMessageSearchRepository;
@@ -25,7 +24,7 @@ import java.util.Set;
  * and the addenda that extend it arrive as one unit. Recall rides the LIKE fallback (index held
  * closed) except where a test needs the keyword index itself.
  */
-class MemoryClusterRecallTest extends UnitTest {
+class MemoryClusterRecallTest extends TransactionalUnitTest {
 
     private static void reset() {
         Fixtures.deleteDatabase();

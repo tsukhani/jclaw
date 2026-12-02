@@ -19,6 +19,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.NotificationBus;
+import services.Tx;
 
 import java.io.File;
 import java.io.IOException;
@@ -181,7 +182,7 @@ class ApiChatControllerTest extends FunctionalTest {
         assertIsOk(response);
         assertContentType("application/json", response);
         var answer = com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
-        long webChat = TxFixture.commitInFreshTx(() -> {
+        long webChat = Tx.run(() -> {
             models.Conversation c = models.Conversation.find("agent.id = ?1 AND channelType = ?2 AND peerId = ?3",
                     Long.parseLong(id), "web", "admin").first();
             return c.id;
@@ -612,7 +613,7 @@ class ApiChatControllerTest extends FunctionalTest {
         assertEquals(java.util.Map.of("conversationId", convId, "response", slash.Commands.RESET_TEXT,
                 "agentId", id, "agentName", "send-slash-new-reset"), flat(reset));
 
-        var row = TxFixture.commitInFreshTx(() -> {
+        var row = Tx.run(() -> {
             models.Conversation c = models.Conversation.findById(convId);
             return java.util.List.of(c.messageCount, c.contextSince != null);
         });
@@ -860,10 +861,10 @@ class ApiChatControllerTest extends FunctionalTest {
         assertIsOk(response);
         var convoId = Long.valueOf(extractConversationId(getContent(response)));
 
-        var row = TxFixture.commitInFreshTx(() -> (models.Conversation) models.Conversation.findById(convoId));
+        var row = Tx.run(() -> (models.Conversation) models.Conversation.findById(convoId));
         assertEquals("off", row.thinkingModeOverride);
         assertNull(row.modelProviderOverride, "no model pick was sent");
-        var agent = TxFixture.commitInFreshTx(() -> (models.Agent) models.Agent.findById(Long.valueOf(agentId)));
+        var agent = Tx.run(() -> (models.Agent) models.Agent.findById(Long.valueOf(agentId)));
         assertNull(agent.thinkingMode, "the agent's default is never written from the chat page");
     }
 
@@ -871,7 +872,7 @@ class ApiChatControllerTest extends FunctionalTest {
     void sendAppliesAFreshChatsModelPickAndKeepsTheAgentDefault() {
         login();
         var agentId = createAgent("send-pending-model");
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             // A closed loopback port: the turn fails fast without the network, and the
             // conversation it created is what this test is about.
             services.ConfigService.set("provider.jclaw1196-alt.baseUrl", "http://127.0.0.1:9/v1");
@@ -888,11 +889,11 @@ class ApiChatControllerTest extends FunctionalTest {
         assertIsOk(response);
         var convoId = Long.valueOf(extractConversationId(getContent(response)));
 
-        var row = TxFixture.commitInFreshTx(() -> (models.Conversation) models.Conversation.findById(convoId));
+        var row = Tx.run(() -> (models.Conversation) models.Conversation.findById(convoId));
         assertEquals("jclaw1196-alt", row.modelProviderOverride);
         assertEquals("other", row.modelIdOverride);
         assertEquals("high", row.thinkingModeOverride);
-        var agent = TxFixture.commitInFreshTx(() -> (models.Agent) models.Agent.findById(Long.valueOf(agentId)));
+        var agent = Tx.run(() -> (models.Agent) models.Agent.findById(Long.valueOf(agentId)));
         assertEquals("openrouter", agent.modelProvider);
         assertEquals("gpt-4.1", agent.modelId);
     }
@@ -913,7 +914,7 @@ class ApiChatControllerTest extends FunctionalTest {
         var body = "{\"agentId\": " + agentId + ", \"message\": \"hello\", " + fields + "}";
         var response = POST(endpoint, "application/json", body);
         assertEquals(400, response.status.intValue(), getContent(response));
-        Long created = TxFixture.commitInFreshTx(() -> models.Conversation.count("agent.id = ?1", Long.valueOf(agentId)));
+        Long created = Tx.run(() -> models.Conversation.count("agent.id = ?1", Long.valueOf(agentId)));
         assertEquals(0L, created, "a rejected pick must not leave a conversation behind");
     }
 
@@ -995,7 +996,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = streamingTokens("It ", "is ", "now.")) {
             var chat = seedWebChat(model);
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.set("chat.stream.token_coalesce_chars", "1000");
                 return null;
             });
@@ -1006,7 +1007,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertEquals(List.of("It ", "is ", "now."), tokenFrames(response));
             } finally {
                 awaitIdle(chat.conversationId());
-                TxFixture.commitInFreshTx(() -> {
+                Tx.run(() -> {
                     ConfigService.delete("chat.stream.token_coalesce_chars");
                     return null;
                 });
@@ -1046,7 +1047,7 @@ class ApiChatControllerTest extends FunctionalTest {
             assertEquals(Map.of("status", "started", "conversationId", created), flat(answer));
             assertNotEquals(chat.conversationId(), created, "a send with no conversation starts a new one");
             awaitIdle(created);
-            var row = TxFixture.commitInFreshTx(() -> {
+            var row = Tx.run(() -> {
                 models.Conversation c = models.Conversation.findById(created);
                 return java.util.List.of(c.agent.id, c.channelType, c.peerId);
             });
@@ -1068,12 +1069,12 @@ class ApiChatControllerTest extends FunctionalTest {
             long created = answer.get("conversationId").getAsLong();
             assertEquals(Map.of("status", "started", "conversationId", created), flat(answer));
             awaitIdle(created);
-            var picks = TxFixture.commitInFreshTx(() -> {
+            var picks = Tx.run(() -> {
                 models.Conversation c = models.Conversation.findById(created);
                 return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride);
             });
             assertEquals(java.util.Arrays.asList(model.provider, HeldModel.OTHER_MODEL, null), picks);
-            models.Agent agent = TxFixture.commitInFreshTx(() -> models.Agent.findById(chat.agentId()));
+            models.Agent agent = Tx.run(() -> models.Agent.findById(chat.agentId()));
             assertEquals(HeldModel.MODEL, agent.modelId, "the agent's default is never written from the chat page");
         }
     }
@@ -1208,7 +1209,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.replying(_ -> summaryCompletion())) {
             var chat = seedWebChat(model);
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 models.Conversation conv = models.Conversation.findById(chat.conversationId());
                 for (int r = 0; r < 24; r++) {
                     var text = "Row " + r + " about the ledger. " + "l".repeat(4_000);
@@ -1254,7 +1255,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static ConversationQueue.QueuedMessage running(long agentId, String channelType) {
-        models.Agent agent = TxFixture.commitInFreshTx(() -> models.Agent.findById(agentId));
+        models.Agent agent = Tx.run(() -> models.Agent.findById(agentId));
         return new ConversationQueue.QueuedMessage("running", channelType, "admin", agent);
     }
 
@@ -1470,7 +1471,7 @@ class ApiChatControllerTest extends FunctionalTest {
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));
             assertEquals(ConversationService.STOP_MARKER_CONTENT, json(response).get("response").getAsString());
             assertEquals(List.of("user What time is it?", "assistant " + ConversationService.STOP_MARKER_CONTENT),
-                    TxFixture.commitInFreshTx(() -> {
+                    Tx.run(() -> {
                         List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id",
                                 chat.conversationId()).fetch();
                         return rows.stream().map(m -> m.role + " " + m.content).toList();
@@ -1501,7 +1502,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var flag = new java.util.concurrent.atomic.AtomicBoolean();
             ConversationQueue.tryAcquireOwnership(chat.conversationId(), running(chat.agentId(), "web"), flag);
             ConversationQueue.tryAcquire(chat.conversationId(), running(chat.agentId(), "web"));
-            String agentName = TxFixture.commitInFreshTx(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
+            String agentName = Tx.run(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
             try {
                 var heard = new java.util.ArrayList<services.EventLogger.Captured>();
                 var answer = new JsonObject[1];
@@ -1743,7 +1744,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var picked = new models.Conversation();
             picked.modelProviderOverride = model.provider;
             picked.modelIdOverride = HeldModel.OTHER_MODEL;
-            String described = TxFixture.commitInFreshTx(() -> slash.Commands.buildModelResponse(
+            String described = Tx.run(() -> slash.Commands.buildModelResponse(
                     models.Agent.findById(chat.agentId()), picked));
             var head = "Model: " + model.provider + "/" + HeldModel.OTHER_MODEL + "\n(Picked for this New conversation — "
                     + "agent default is " + model.provider + "/" + HeldModel.MODEL + ")\n";
@@ -1820,7 +1821,7 @@ class ApiChatControllerTest extends FunctionalTest {
     void aPromptTypedInANewChatAnswersThePromptItNames() throws Exception {
         login();
         var title = "new-chat-prompt-" + UUID.randomUUID().toString().substring(0, 8);
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var prompt = new models.Prompt();
             prompt.title = title;
             prompt.content = "Draft the reply.";
@@ -1835,7 +1836,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             assertEquals(commandAnswer("**" + title + "**\n\n```\nDraft the reply.\n```", null), answer);
         } finally {
-            TxFixture.commitInFreshTx(() -> models.Prompt.delete("title = ?1", title));
+            Tx.run(() -> models.Prompt.delete("title = ?1", title));
         }
     }
 
@@ -1856,7 +1857,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedLivedInWebChat(model);
-            Supplier<Long> conversations = () -> TxFixture.commitInFreshTx(
+            Supplier<Long> conversations = () -> Tx.run(
                     () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
             long before = conversations.get();
 
@@ -1867,7 +1868,7 @@ class ApiChatControllerTest extends FunctionalTest {
             assertEquals(Map.of("status", "command", "conversationId", created, "content", slash.Commands.NEW_TEXT,
                     "saved", "true"), flat(answer));
             assertEquals(before + 1, conversations.get(), "one conversation, the one /new started");
-            var picks = TxFixture.commitInFreshTx(() -> {
+            var picks = Tx.run(() -> {
                 models.Conversation c = models.Conversation.findById(created);
                 return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride);
             });
@@ -1880,13 +1881,13 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedLivedInWebChat(model);
-            String agentName = TxFixture.commitInFreshTx(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
+            String agentName = Tx.run(() -> ((models.Agent) models.Agent.findById(chat.agentId())).name);
 
             var answer = json(POST("/api/chat/send", "application/json", newChatBody(chat, "/reset")));
 
             assertEquals(Map.of("conversationId", chat.conversationId(), "response", slash.Commands.RESET_TEXT,
                     "agentId", chat.agentId(), "agentName", agentName), flat(answer));
-            Instant cut = TxFixture.commitInFreshTx(
+            Instant cut = Tx.run(
                     () -> ((models.Conversation) models.Conversation.findById(chat.conversationId())).contextSince);
             assertNotNull(cut, "/reset stamped the context cut on the agent's web conversation");
         }
@@ -1895,7 +1896,7 @@ class ApiChatControllerTest extends FunctionalTest {
     /** The agent's web chat with the operator, given rows and both overrides, so a command that reached it would show. */
     private static Seeded seedLivedInWebChat(HeldModel model) {
         var chat = seedWebChat(model);
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             models.Conversation c = models.Conversation.findById(chat.conversationId());
             services.ConversationService.appendUserMessage(c, "What time is it?");
             services.ConversationService.appendAssistantMessage(c, HeldModel.REPLY, null);
@@ -1908,7 +1909,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** What a command could change on a conversation: its overrides, context cut, checklist and rows. */
     private static List<Object> stateOf(long conversationId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             models.Conversation c = models.Conversation.findById(conversationId);
             List<models.Message> rows = models.Message.find("conversation = ?1 ORDER BY id", c).fetch();
             return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride,
@@ -1918,7 +1919,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** POST {@code body}, a command from an empty New conversation, and check it created nothing and left {@code chat} alone. */
     private JsonObject sentFromANewChat(HeldModel model, Seeded chat, String body) {
-        Supplier<Long> conversations = () -> TxFixture.commitInFreshTx(
+        Supplier<Long> conversations = () -> Tx.run(
                 () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
         long before = conversations.get();
         var was = stateOf(chat.conversationId());
@@ -1959,7 +1960,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** {@code /model}'s description of the agent's own model, with no conversation's override. */
     private static String agentsModel(Seeded chat) {
-        return TxFixture.commitInFreshTx(() -> slash.Commands.buildModelResponse(models.Agent.findById(chat.agentId()), null));
+        return Tx.run(() -> slash.Commands.buildModelResponse(models.Agent.findById(chat.agentId()), null));
     }
 
     @Test
@@ -2012,7 +2013,7 @@ class ApiChatControllerTest extends FunctionalTest {
         login();
         try (var model = HeldModel.answering()) {
             var chat = seedWebChat(model);
-            long telegram = TxFixture.commitInFreshTx(() -> {
+            long telegram = Tx.run(() -> {
                 models.Agent agent = models.Agent.findById(chat.agentId());
                 return services.ConversationService.create(agent, "telegram", "jf202-peer").id;
             });
@@ -2143,7 +2144,7 @@ class ApiChatControllerTest extends FunctionalTest {
         assertTrue(harness.toFile().setExecutable(true, false));
         ToolRegistrySync.canonicalForTest();
         try (var model = HeldModel.replying(ApiChatControllerTest::spawnACodingRunThenReply)) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.set(tools.SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
                 ConfigService.set(tools.SubagentSpawnTool.ACP_HARNESS_KEY, "generic");
                 ConfigService.set(tools.SubagentSpawnTool.ACP_MODE_KEY, "json");
@@ -2167,7 +2168,7 @@ class ApiChatControllerTest extends FunctionalTest {
             }
         } finally {
             ToolRegistrySync.release();
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 for (var key : new String[] {tools.SubagentSpawnTool.ACP_COMMAND_KEY,
                         tools.SubagentSpawnTool.ACP_HARNESS_KEY, tools.SubagentSpawnTool.ACP_MODE_KEY}) {
                     ConfigService.delete(key);
@@ -2282,7 +2283,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static Seeded seedWebChat(HeldModel model, boolean acpAllowed) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = services.AgentService.create(
                     "chat-turn-agent-" + UUID.randomUUID().toString().substring(0, 8), model.provider, HeldModel.MODEL);
             agent.enabled = true;
@@ -2295,7 +2296,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** A second web chat of {@code chat}'s agent, so two turns share its prompt. */
     private static Seeded anotherWebChat(Seeded chat) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             models.Agent agent = models.Agent.findById(chat.agentId());
             return new Seeded(agent.id, services.ConversationService.create(agent, "web", "admin").id);
         });
@@ -2303,7 +2304,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** Hold {@code chat}'s conversation as a running turn would, so sends queue; returns the generation held. */
     private static long holdConversation(Seeded chat) {
-        models.Agent agent = TxFixture.commitInFreshTx(() -> models.Agent.findById(chat.agentId()));
+        models.Agent agent = Tx.run(() -> models.Agent.findById(chat.agentId()));
         long held = ConversationQueue.tryAcquireOwnership(chat.conversationId(),
                 new ConversationQueue.QueuedMessage("holding", "web", "admin", agent), null);
         assertTrue(held >= 0, "test precondition: the test holds the conversation");
@@ -2334,7 +2335,7 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     private static @org.jspecify.annotations.Nullable String assistantReply(long conversationId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             List<models.Message> rows = models.Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
                     conversationId, "assistant").fetch();
             return rows.isEmpty() ? null : rows.getFirst().content;
@@ -2343,14 +2344,14 @@ class ApiChatControllerTest extends FunctionalTest {
 
     /** Every row, oldest first, as its role and content. */
     private static List<String> transcript(long conversationId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             List<models.Message> rows = models.Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return rows.stream().map(m -> m.role + " " + m.content).toList();
         });
     }
 
     private static List<String> userMessages(long conversationId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             List<models.Message> rows = models.Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
                     conversationId, "user").fetch();
             return rows.stream().map(m -> m.content).toList();

@@ -7,6 +7,7 @@ import play.Play;
 import play.test.FunctionalTest;
 import services.ChromeBridge;
 import services.ChromeBridgePairing;
+import services.Tx;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -71,12 +72,12 @@ class ChromeBridgeSocketTest extends FunctionalTest {
     @BeforeEach
     @AfterEach
     void clear() {
-        TxFixture.commitInFreshTx(() -> ChromeBridgeToken.deleteAll());
+        Tx.run(() -> ChromeBridgeToken.deleteAll());
     }
 
     @Test
     void aValidHelloGetsReadyAndThenAnswersARequestEndToEnd() throws Exception {
-        var token = TxFixture.commitInFreshTx(ChromeBridgePairing::mint);
+        var token = Tx.run(ChromeBridgePairing::mint);
         ChromeBridgeSync.whileDisconnected(() -> {
             var frames = new Frames();
             frames.responder = msg -> "{\"id\":0,\"ok\":true,\"result\":{\"echo\":\"" + msg.get("action").getAsString() + "\"}}";
@@ -96,7 +97,7 @@ class ChromeBridgeSocketTest extends FunctionalTest {
 
     @Test
     void aWrongTokenIsRefusedAndTheSocketClosed() throws Exception {
-        TxFixture.commitInFreshTx(ChromeBridgePairing::mint);
+        Tx.run(ChromeBridgePairing::mint);
         ChromeBridgeSync.whileDisconnected(() -> {
             var frames = new Frames();
             var ws = open("chrome-extension://abcdefghijklmnop", frames);
@@ -111,7 +112,7 @@ class ChromeBridgeSocketTest extends FunctionalTest {
 
     @Test
     void aWebPageOriginIsClosedWithoutAnyAnswer() throws Exception {
-        var token = TxFixture.commitInFreshTx(ChromeBridgePairing::mint);
+        var token = Tx.run(ChromeBridgePairing::mint);
         ChromeBridgeSync.whileDisconnected(() -> {
             var frames = new Frames();
             var ws = open("https://evil.example", frames);

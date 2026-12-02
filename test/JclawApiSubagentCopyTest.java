@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -35,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Holds {@link ToolRegistrySync}: what is checked is what the native registry offers.
  */
-class JclawApiSubagentCopyTest extends UnitTest {
+class JclawApiSubagentCopyTest extends TransactionalUnitTest {
 
     private static final String REPLY = """
             {"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],

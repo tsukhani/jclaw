@@ -1,7 +1,6 @@
 import agents.SkillLoader;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 
 import java.nio.file.Files;
@@ -13,7 +12,7 @@ import java.nio.file.Paths;
  * compatibility on SkillInfo constructors, and default-icon substitution
  * in the formatted skill entry the system prompt injects.
  */
-class SkillIconTest extends UnitTest {
+class SkillIconTest extends TransactionalUnitTest {
 
     @Test
     void parsesIconFromFrontmatter() {

@@ -3,7 +3,6 @@ import channels.TelegramOutboundPlanner;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 
 /**
@@ -14,7 +13,7 @@ import services.AgentService;
  * emits an image as both an inline photo and a downloadable document pointing at the
  * same file), and plain prose uploads nothing.
  */
-class SlackOutboundPlannerTest extends UnitTest {
+class SlackOutboundPlannerTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

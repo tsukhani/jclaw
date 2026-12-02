@@ -3,7 +3,6 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.DocumentsTool;
 import tools.FileSystemTools;
@@ -19,7 +18,7 @@ import java.util.UUID;
  * skill keeps in its {@code credentials/} folder, whatever route reaches it, while a whole-file write still stores
  * a value there and the rest of the skill folder reads as before.
  */
-class SkillCredentialsFenceTest extends UnitTest {
+class SkillCredentialsFenceTest extends TransactionalUnitTest {
 
     private static final String SECRET = "sk-test-fence-0123456789";
     private static final String KEY = "skills/demo/credentials/key.json";

@@ -3,7 +3,6 @@ import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.OperatorAlerts;
 import services.RestartCutOff;
 import services.TaskDeadExecutionHandler;
@@ -18,7 +17,7 @@ import java.util.List;
  * stopped JVM left ends as {@link RestartCutOff} says, where db-scheduler's default revive ran it again
  * from the start.
  */
-class TaskDeadExecutionHandlerTest extends UnitTest {
+class TaskDeadExecutionHandlerTest extends TransactionalUnitTest {
 
     private Agent agent;
 

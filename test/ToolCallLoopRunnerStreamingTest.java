@@ -21,7 +21,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.SubagentRegistry;
@@ -54,7 +53,7 @@ import java.util.function.Consumer;
  * {@link MockWebServer}. The JCLAW-300 streaming-failover edge stays
  * out of scope here.
  */
-class ToolCallLoopRunnerStreamingTest extends UnitTest {
+class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
 
     // Sync-loop audio-retry harness uses a plain HttpServer matching the
     // existing edge-cases test's pattern. Streaming tests use MockWebServer

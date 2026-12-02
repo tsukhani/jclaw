@@ -8,7 +8,6 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
@@ -32,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-class SubagentChatBridgeTest extends UnitTest {
+class SubagentChatBridgeTest extends TransactionalUnitTest {
 
     private static final AtomicInteger IDS = new AtomicInteger();
 

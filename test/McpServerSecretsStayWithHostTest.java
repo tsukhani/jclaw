@@ -12,8 +12,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * {@code PUT /api/mcp-servers/{id}}: the headers saved with an HTTP server stay with the origin they were saved
@@ -42,7 +40,7 @@ class McpServerSecretsStayWithHostTest extends FunctionalTest {
     @AfterEach
     void removeServers() {
         clearCookies();
-        commit(() -> {
+        Tx.run(() -> {
             for (var id : serverIds) {
                 McpServer row = McpServer.findById(id);
                 if (row != null) row.delete();
@@ -200,26 +198,6 @@ class McpServerSecretsStayWithHostTest extends FunctionalTest {
     }
 
     private static String storedConfig(long id) {
-        return commit(() -> McpServer.<McpServer>findById(id).configJson);
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
+        return Tx.run(() -> McpServer.<McpServer>findById(id).configJson);
     }
 }

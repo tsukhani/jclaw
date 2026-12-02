@@ -8,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 
 /**
@@ -43,7 +44,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedAgent(String name) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -55,7 +56,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     }
 
     private Long seedDisabledAgent(String name) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -68,7 +69,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed a binding directly via the model (no controller probe). */
     private Long seedBinding(Long agentId, String token) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new SlackBinding();
             b.agent = agent;
@@ -386,7 +387,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed a SOCKET binding (app token, no signing secret) directly via the model. */
     private Long seedSocketBinding(Long agentId, String token) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new SlackBinding();
             b.agent = agent;
@@ -403,7 +404,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed an HTTP binding with no public base URL (effectiveRequestUrl must be null). */
     private Long seedBindingNoBaseUrl(Long agentId, String token) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new SlackBinding();
             b.agent = agent;
@@ -419,7 +420,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
 
     /** Seed the main agent + an owner-scoped HTTP binding; returns the binding id. */
     private Long seedMainAgentOwnerBinding() {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "main";
             agent.modelProvider = "openrouter";
@@ -523,7 +524,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         var obj = JsonParser.parseString(getContent(response)).getAsJsonObject();
         assertFalse(obj.get("enabled").getAsBoolean(),
                 "the sibling enabled toggle must still apply: " + obj);
-        var storedToken = TxFixture.commitInFreshTx(() ->
+        var storedToken = Tx.run(() ->
                 ((SlackBinding) SlackBinding.findById(bindingId)).botToken);
         assertEquals("xoxb-real-stored-token", storedToken,
                 "a blank botToken update must PRESERVE the stored token, never null it");

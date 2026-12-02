@@ -5,7 +5,6 @@ import models.Conversation;
 import models.Message;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
@@ -24,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /** A turn no chat tab streams tells an open chat page each time one of its commits writes rows. */
-class ConversationSinkAnnounceTest extends UnitTest {
+class ConversationSinkAnnounceTest extends TransactionalUnitTest {
 
     @Test
     void aWrittenCommitIsAnnouncedOnceForItsConversation() {

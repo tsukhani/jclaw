@@ -1,7 +1,6 @@
 import models.ApiToken;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import utils.TokenHasher;
 
 /**
@@ -16,7 +15,7 @@ import utils.TokenHasher;
  * called {@code listForOwner} is gone. Git history retains them in
  * case external tokens come back as an explicit ticket.
  */
-class ApiTokenTest extends UnitTest {
+class ApiTokenTest extends TransactionalUnitTest {
 
     // ==================== TokenHasher ====================
 

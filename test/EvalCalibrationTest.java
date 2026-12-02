@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
+import services.Tx;
 import services.evals.EvalCapture;
 import services.evals.EvalCase;
 import services.evals.EvalCheck;
@@ -21,13 +22,12 @@ import java.util.List;
  * <p>Without it a suite's pass rate depends on whatever the last sweep or the last
  * click in the agent editor left behind, which looks identical to a quality signal.
  *
- * <p>Everything here seeds and reads through {@link TxFixture#commitInFreshTx} because
- * {@code EvalCapture.calibrate} writes on its own committed transaction. Seeding
- * the agent in the ambient test transaction instead fails with a foreign-key
- * violation — the calibrating thread cannot see an uncommitted row. That is the
- * same visibility boundary the production bug fell foul of from the other side:
- * {@code Tx.run} joined the request's transaction, so the grants stayed invisible
- * to the sweep's virtual threads.
+ * <p>Everything here seeds and reads through {@code Tx.run}, which commits, because
+ * {@code EvalCapture.calibrate} writes on its own committed transaction. A seed left
+ * uncommitted fails with a foreign-key violation — the calibrating thread cannot see
+ * it. That is the same visibility boundary the production bug fell foul of from the
+ * other side: {@code Tx.run} joined the request's transaction, so the grants stayed
+ * invisible to the sweep's virtual threads.
  */
 class EvalCalibrationTest extends UnitTest {
 
@@ -54,18 +54,18 @@ class EvalCalibrationTest extends UnitTest {
     }
 
     private static Long seedAgent(String name) {
-        return TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
     }
 
     private static void calibrate(EvalSuite suite, Long agentId) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             EvalCapture.calibrate(suite, (Agent) Agent.findById(agentId));
             return null;
         });
     }
 
     private static List<String> grantedTo(Long agentId) {
-        return TxFixture.commitInFreshTx(() -> AgentToolConfig.findByAgent((Agent) Agent.findById(agentId)).stream()
+        return Tx.run(() -> AgentToolConfig.findByAgent((Agent) Agent.findById(agentId)).stream()
                 .filter(c -> c.enabled)
                 .map(c -> c.handle())
                 .sorted()
@@ -73,7 +73,7 @@ class EvalCalibrationTest extends UnitTest {
     }
 
     private static List<String> offeredTo(Long agentId) {
-        return TxFixture.commitInFreshTx(() -> ToolRegistry.getToolDefsForAgent((Agent) Agent.findById(agentId)).stream()
+        return Tx.run(() -> ToolRegistry.getToolDefsForAgent((Agent) Agent.findById(agentId)).stream()
                 .map(d -> d.function().name())
                 .sorted()
                 .toList());
@@ -81,7 +81,7 @@ class EvalCalibrationTest extends UnitTest {
 
     /** A task of the kind a previous sweep's task_manager call would have left behind. */
     private static void seedTask(Long agentId, String name) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var task = new Task();
             task.agent = (Agent) Agent.findById(agentId);
             task.name = name;
@@ -93,11 +93,11 @@ class EvalCalibrationTest extends UnitTest {
     }
 
     private static long taskCountFor(Long agentId) {
-        return TxFixture.commitInFreshTx(() -> Task.count("agent = ?1", (Agent) Agent.findById(agentId)));
+        return Tx.run(() -> Task.count("agent = ?1", (Agent) Agent.findById(agentId)));
     }
 
     private static void drop(Long agentId) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);
             if (agent != null) {
                 AgentToolConfig.delete("agent = ?1", agent);
@@ -171,14 +171,14 @@ class EvalCalibrationTest extends UnitTest {
         // Driven through provision() rather than ensureEvalAgent() on purpose: the
         // latter needs a 'main' agent to copy from, and several test classes create one
         // under that exact name while this suite runs classes concurrently.
-        var agent = EvalCapture.provision("openrouter", "gpt-4.1");
+        var agent = Tx.run(() -> EvalCapture.provision("openrouter", "gpt-4.1"));
         try {
             assertNotNull(agent, "provisioning must return a managed instance");
 
             // The property that was actually missing. Present-in-this-transaction was
             // always true; visible-from-another was not, and that is what calibrate
             // and every sweep thread need.
-            var visibleElsewhere = TxFixture.commitInFreshTx(
+            var visibleElsewhere = Tx.run(
                     () -> Agent.findByName(Agent.EVALTEST_AGENT_NAME) != null);
             assertTrue(visibleElsewhere,
                     "a provisioned agent must be committed, not merely saved");

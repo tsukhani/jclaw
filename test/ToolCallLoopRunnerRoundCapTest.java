@@ -19,7 +19,6 @@ import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConversationService;
 import utils.CircuitBreakers;
 import utils.LatencyTrace;
@@ -43,7 +42,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * The cap is passed to the loop rather than set through {@code chat.maxToolRounds}, which every
  * concurrently running class reads.
  */
-class ToolCallLoopRunnerRoundCapTest extends UnitTest {
+class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
 
     private static final String MODEL = "test-model";
     private static final String SYSTEM = "You are terse.";

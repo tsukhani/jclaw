@@ -9,7 +9,6 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import tools.HarnessSandbox;
@@ -37,7 +36,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * folder outside its workspace. {@code echo hi; …} still runs both statements, but the second one can
  * no longer land outside the workspace.
  */
-class ShellExecSandboxTest extends UnitTest {
+class ShellExecSandboxTest extends TransactionalUnitTest {
 
     private static final String AGENT = "shell-sandbox-agent";
     private static final String NETWORK_KEY = HarnessSandbox.SHELL_NETWORK_KEY;

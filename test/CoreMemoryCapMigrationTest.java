@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 
 import java.util.ArrayList;
@@ -25,7 +24,7 @@ import java.util.List;
  * which memories are selected, that the survivors are the ones the prompt was already
  * loading, and that an unclassified memory is left alone rather than guessed at.
  */
-class CoreMemoryCapMigrationTest extends UnitTest {
+class CoreMemoryCapMigrationTest extends TransactionalUnitTest {
 
     private Agent agent;
 

@@ -29,8 +29,8 @@ import java.util.function.Supplier;
  * A task run an agent started from a chat reports its result back to that chat and resumes the agent.
  *
  * <p>No {@code Fixtures.deleteDatabase()}: play1 runs test classes concurrently, and every row here
- * belongs to an agent this class creates. Setup and reads commit on a fresh thread, as the report
- * runs on its own thread and sees only what has been committed.
+ * belongs to an agent this class creates. Setup and reads commit in a transaction of their own, as
+ * the report runs on its own thread and sees only what has been committed.
  */
 class TaskRunReportsTest extends UnitTest {
 
@@ -43,7 +43,7 @@ class TaskRunReportsTest extends UnitTest {
     @AfterEach
     void cleanUp() {
         for (var agent : agents) {
-            fresh(() -> {
+            Tx.run(() -> {
                 Agent row = Agent.findById(agent.id);
                 if (row != null) AgentService.delete(row);
                 return null;
@@ -59,10 +59,10 @@ class TaskRunReportsTest extends UnitTest {
         var chat = webChat(agent);
         var task = task(agent, "daily-briefing", "telegram:878224171");
 
-        assertTrue(fresh(() -> TaskRunReports.request(task, chat, true)));
-        var link = fresh(() -> TaskRunReports.claimForNewRun(task));
+        assertTrue(Tx.run(() -> TaskRunReports.request(task, chat, true)));
+        var link = Tx.run(() -> TaskRunReports.claimForNewRun(task));
         assertEquals(new TaskRunReports.Link(chat, true), link);
-        assertNull(fresh(() -> ((Task) Task.findById(task)).reportConversationId), "the task's request is taken");
+        assertNull(Tx.run(() -> ((Task) Task.findById(task)).reportConversationId), "the task's request is taken");
 
         var run = run(task, link, r -> {
             r.status = TaskRun.Status.COMPLETED;
@@ -176,7 +176,7 @@ class TaskRunReportsTest extends UnitTest {
         var agent = agent("errors");
         var web = new TaskRunReports.Link(webChat(agent), true);
         var group = new TaskRunReports.Link(
-                fresh(() -> ConversationService.create(Agent.findById(agent.id), "telegram", "-1001234567890").id), false);
+                Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "telegram", "-1001234567890").id), false);
         var task = task(agent, "keyed-call", "slack:C0123");
         var error = "HTTP 400 from https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUv";
         Consumer<TaskRun> failed = r -> {
@@ -241,10 +241,10 @@ class TaskRunReportsTest extends UnitTest {
         var task = task(agent, "busy", null);
         var running = run(task, null, r -> r.status = TaskRun.Status.RUNNING);
 
-        assertTrue(fresh(() -> TaskRunReports.request(task, chat, false)));
+        assertTrue(Tx.run(() -> TaskRunReports.request(task, chat, false)));
 
-        assertEquals(chat, fresh(() -> ((TaskRun) TaskRun.findById(running)).reportConversationId));
-        assertNull(fresh(() -> ((Task) Task.findById(task)).reportConversationId));
+        assertEquals(chat, Tx.run(() -> ((TaskRun) TaskRun.findById(running)).reportConversationId));
+        assertNull(Tx.run(() -> ((Task) Task.findById(task)).reportConversationId));
     }
 
     @Test
@@ -256,28 +256,28 @@ class TaskRunReportsTest extends UnitTest {
         var busy = task(agent, "in-flight", null);
         var running = run(busy, null, r -> r.status = TaskRun.Status.RUNNING);
 
-        assertTrue(fresh(() -> TaskRunReports.request(queued, first, true)));
-        assertFalse(fresh(() -> TaskRunReports.request(queued, second, true)));
-        assertTrue(fresh(() -> TaskRunReports.request(queued, first, true)), "asking again from the same chat");
-        assertTrue(fresh(() -> TaskRunReports.request(busy, first, true)));
-        assertFalse(fresh(() -> TaskRunReports.request(busy, second, true)));
+        assertTrue(Tx.run(() -> TaskRunReports.request(queued, first, true)));
+        assertFalse(Tx.run(() -> TaskRunReports.request(queued, second, true)));
+        assertTrue(Tx.run(() -> TaskRunReports.request(queued, first, true)), "asking again from the same chat");
+        assertTrue(Tx.run(() -> TaskRunReports.request(busy, first, true)));
+        assertFalse(Tx.run(() -> TaskRunReports.request(busy, second, true)));
 
-        assertEquals(first, fresh(() -> ((Task) Task.findById(queued)).reportConversationId));
-        assertEquals(first, fresh(() -> ((TaskRun) TaskRun.findById(running)).reportConversationId));
+        assertEquals(first, Tx.run(() -> ((Task) Task.findById(queued)).reportConversationId));
+        assertEquals(first, Tx.run(() -> ((TaskRun) TaskRun.findById(running)).reportConversationId));
     }
 
     @Test
     void aGroupChatIsToldHowTheRunEndedButAChatThatIsGoneIsNot() {
         var agent = agent("group");
-        var group = fresh(() -> ConversationService.create(Agent.findById(agent.id), "telegram", "-1001234567890").id);
+        var group = Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "telegram", "-1001234567890").id);
         var shared = task(agent, "shared-briefing", null);
         var unheard = task(agent, "unheard", null);
 
-        assertTrue(fresh(() -> TaskRunReports.request(shared, group, false)));
-        assertFalse(fresh(() -> TaskRunReports.request(unheard, 999_999_999L, true)));
+        assertTrue(Tx.run(() -> TaskRunReports.request(shared, group, false)));
+        assertFalse(Tx.run(() -> TaskRunReports.request(unheard, 999_999_999L, true)));
 
-        assertEquals(group, fresh(() -> ((Task) Task.findById(shared)).reportConversationId));
-        assertNull(fresh(() -> ((Task) Task.findById(unheard)).reportConversationId));
+        assertEquals(group, Tx.run(() -> ((Task) Task.findById(shared)).reportConversationId));
+        assertNull(Tx.run(() -> ((Task) Task.findById(unheard)).reportConversationId));
     }
 
     @Test
@@ -293,11 +293,11 @@ class TaskRunReportsTest extends UnitTest {
         run(shutDown, new TaskRunReports.Link(chat, true), r -> r.status = TaskRun.Status.CANCELLED);
         run(reported, null, r -> notRequested(r, null));
 
-        assertEquals(new TaskRunReports.Link(chat, true), fresh(() -> TaskRunReports.claimForNewRun(interrupted)));
-        assertNull(fresh(() -> ((TaskRun) TaskRun.findById(cutShort)).reportConversationId), "handed on, not copied");
-        assertEquals(new TaskRunReports.Link(chat, false), fresh(() -> TaskRunReports.claimForNewRun(retried)));
-        assertEquals(new TaskRunReports.Link(chat, true), fresh(() -> TaskRunReports.claimForNewRun(shutDown)));
-        assertNull(fresh(() -> TaskRunReports.claimForNewRun(reported)));
+        assertEquals(new TaskRunReports.Link(chat, true), Tx.run(() -> TaskRunReports.claimForNewRun(interrupted)));
+        assertNull(Tx.run(() -> ((TaskRun) TaskRun.findById(cutShort)).reportConversationId), "handed on, not copied");
+        assertEquals(new TaskRunReports.Link(chat, false), Tx.run(() -> TaskRunReports.claimForNewRun(retried)));
+        assertEquals(new TaskRunReports.Link(chat, true), Tx.run(() -> TaskRunReports.claimForNewRun(shutDown)));
+        assertNull(Tx.run(() -> TaskRunReports.claimForNewRun(reported)));
     }
 
     // ==================== the cancel ====================
@@ -313,8 +313,8 @@ class TaskRunReportsTest extends UnitTest {
             if (List.of(timedOut, shutDown).contains(data.get("runId"))) heard.add(type + " " + data.get("runId"));
         });
         try {
-            var timedOutSink = new TaskRunSink(fresh(() -> (TaskRun) TaskRun.findById(timedOut)));
-            var shutDownSink = new TaskRunSink(fresh(() -> (TaskRun) TaskRun.findById(shutDown)));
+            var timedOutSink = new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(timedOut)));
+            var shutDownSink = new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(shutDown)));
             onItsOwnThread(() -> {
                 timedOutSink.onCancelled("Stopped after 30 minutes", true);
                 timedOutSink.onCancelled("Stopped after 30 minutes", true);
@@ -323,7 +323,7 @@ class TaskRunReportsTest extends UnitTest {
             });
 
             assertEquals(List.of(TaskLifecycleEvents.BUS_RUN_CANCELLED + " " + timedOut), heard);
-            assertEquals(TaskRun.Status.CANCELLED, fresh(() -> ((TaskRun) TaskRun.findById(shutDown)).status));
+            assertEquals(TaskRun.Status.CANCELLED, Tx.run(() -> ((TaskRun) TaskRun.findById(shutDown)).status));
         } finally {
             unsubscribe.run();
         }
@@ -334,11 +334,11 @@ class TaskRunReportsTest extends UnitTest {
         var agent = agent("executor");
         var chat = webChat(agent);
         var task = task(agent, "fired", null);
-        fresh(() -> TaskRunReports.request(task, chat, true));
+        Tx.run(() -> TaskRunReports.request(task, chat, true));
 
         var open = TaskExecutor.class.getDeclaredMethod("openRunningTaskRun", Task.class);
         open.setAccessible(true);
-        var opened = fresh(() -> {
+        var opened = Tx.run(() -> {
             try {
                 return (TaskRun) ((java.util.Optional<?>) open.invoke(null, (Task) Task.findById(task))).orElseThrow();
             } catch (ReflectiveOperationException e) {
@@ -346,10 +346,10 @@ class TaskRunReportsTest extends UnitTest {
             }
         });
 
-        var run = fresh(() -> (TaskRun) TaskRun.findById(opened.id));
+        var run = Tx.run(() -> (TaskRun) TaskRun.findById(opened.id));
         assertEquals(chat, run.reportConversationId);
         assertEquals(Boolean.TRUE, run.reportOwnerInitiated);
-        assertNull(fresh(() -> ((Task) Task.findById(task)).reportConversationId));
+        assertNull(Tx.run(() -> ((Task) Task.findById(task)).reportConversationId));
     }
 
     // ==================== the bus ====================
@@ -378,7 +378,7 @@ class TaskRunReportsTest extends UnitTest {
         await(() -> turns.size() == 3);
         var turn = agent.id + "/" + chat + "/false/false";
         assertEquals(List.of(turn, turn, turn), turns);
-        assertEquals(chat, fresh(() -> ((TaskRun) TaskRun.findById(completedOnly)).reportConversationId),
+        assertEquals(chat, Tx.run(() -> ((TaskRun) TaskRun.findById(completedOnly)).reportConversationId),
                 "a run is reported once its delivery settles, not when it completes");
     }
 
@@ -386,17 +386,17 @@ class TaskRunReportsTest extends UnitTest {
 
     private Agent agent(String prefix) {
         var name = prefix + "-" + (System.nanoTime() % 1_000_000_000L);
-        var agent = fresh(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
         agents.add(agent);
         return agent;
     }
 
     private static Long webChat(Agent agent) {
-        return fresh(() -> ConversationService.create(Agent.findById(agent.id), "web", null).id);
+        return Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "web", null).id);
     }
 
     private static Long task(Agent agent, String name, String delivery) {
-        return fresh(() -> {
+        return Tx.run(() -> {
             var task = new Task();
             task.agent = Agent.findById(agent.id);
             task.name = name;
@@ -413,7 +413,7 @@ class TaskRunReportsTest extends UnitTest {
     }
 
     private static Long run(Long taskId, TaskRunReports.Link link, Consumer<TaskRun> setup) {
-        return fresh(() -> {
+        return Tx.run(() -> {
             var run = new TaskRun();
             run.task = Task.findById(taskId);
             run.startedAt = Instant.now();
@@ -436,7 +436,7 @@ class TaskRunReportsTest extends UnitTest {
     }
 
     private static List<Message> messages(Long conversationId) {
-        return fresh(() -> {
+        return Tx.run(() -> {
             List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return new ArrayList<>(rows);
         });
@@ -450,13 +450,9 @@ class TaskRunReportsTest extends UnitTest {
         }
     }
 
-    /** As the bus listener runs it: on a thread of its own, outside the test's open transaction. */
+    /** As the bus listener runs it: on a thread of its own. */
     private boolean reportOnItsOwnThread(Long runId, TaskRunReports.CompletionTurn turn) {
         return onItsOwnThread(() -> TaskRunReports.report(runId, turn));
-    }
-
-    private static <T> T fresh(Supplier<T> block) {
-        return onItsOwnThread(() -> Tx.run(block::get));
     }
 
     private static <T> T onItsOwnThread(Supplier<T> block) {

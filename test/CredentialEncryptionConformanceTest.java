@@ -22,7 +22,6 @@ import org.hibernate.Session;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.McpServerService;
@@ -54,7 +53,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
  * holds the plaintext, or no {@code enc:v1:} ciphertext, fails. A new store of credentials adds itself to
  * {@link #STORES}.
  */
-class CredentialEncryptionConformanceTest extends UnitTest {
+class CredentialEncryptionConformanceTest extends TransactionalUnitTest {
 
     /** One place a credential is persisted. */
     interface Store {

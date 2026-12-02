@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -39,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * non-vision model then turns the {@code image_url} part into an {@code [Image description: ...]}
  * text block, and which message carries that block is exactly the question under test.
  */
-class MediaBearerRebaseTest extends UnitTest {
+class MediaBearerRebaseTest extends TransactionalUnitTest {
 
     private static final String CAPTION = "ORANGE-CAT-ON-A-FENCE";
 

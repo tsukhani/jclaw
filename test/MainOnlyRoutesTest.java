@@ -12,7 +12,6 @@ import services.Tx;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -96,7 +95,7 @@ class MainOnlyRoutesTest extends FunctionalTest {
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
         var name = "jf292-custom-" + UUID.randomUUID().toString().substring(0, 8);
-        customAgentId = commit(() -> {
+        customAgentId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -199,26 +198,6 @@ class MainOnlyRoutesTest extends FunctionalTest {
             case "DELETE" -> DELETE(request, route.path());
             default -> GET(request, route.path());
         };
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

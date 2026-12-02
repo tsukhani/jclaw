@@ -1,7 +1,6 @@
 import llm.routing.ClassifierHealth;
 import llm.routing.ClassifierHealth.Alert;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.NotificationBus;
 import utils.AppClock;
@@ -14,7 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-class ClassifierHealthTest extends UnitTest {
+class ClassifierHealthTest extends TransactionalUnitTest {
 
     private static final Instant FIRST = Instant.parse("2026-11-13T05:22:26Z");
     private static final String GONE = "HTTP 410 from ollama-cloud: {\"error\":\"model was retired\"}";

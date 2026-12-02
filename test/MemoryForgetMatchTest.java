@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.MessageSearchTestHooks;
 import tools.MemoryTool;
@@ -25,7 +24,7 @@ import tools.MemoryTool;
  * the threshold under test. No vector backend is configured, so the semantic leg fails open
  * and the lexical rule is what these cases actually exercise.
  */
-class MemoryForgetMatchTest extends UnitTest {
+class MemoryForgetMatchTest extends TransactionalUnitTest {
 
     private final MemoryTool tool = new MemoryTool();
     private Agent agent;

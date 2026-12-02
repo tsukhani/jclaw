@@ -2,7 +2,6 @@ import llm.ProviderLocality;
 import memory.MemoryVectorSettings;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.ConfigService;
 
 /**
@@ -16,7 +15,7 @@ import services.ConfigService;
  * the two halves stay separable: declaring a provider self-hosted must not reclassify its
  * address.
  */
-class ProviderLocalityTest extends UnitTest {
+class ProviderLocalityTest extends TransactionalUnitTest {
 
     /** Unique to this class — config rows are shared state and the suite runs concurrently. */
     private static final String PROVIDER = "jclaw1102-vpn-probe";

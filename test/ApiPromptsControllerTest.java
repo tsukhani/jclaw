@@ -12,7 +12,6 @@ import services.Tx;
 import tools.JClawApiTool;
 
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -397,8 +396,7 @@ class ApiPromptsControllerTest extends FunctionalTest {
 
     /** The custom agent's id, seeded on first use after {@code setUp} wiped the database. */
     private static long agentId() {
-        var holder = new AtomicLong();
-        var t = Thread.ofVirtual().start(() -> Tx.run(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findByName(AGENT_NAME);
             if (agent == null) {
                 agent = new Agent();
@@ -408,15 +406,8 @@ class ApiPromptsControllerTest extends FunctionalTest {
                 agent.enabled = true;
                 agent.save();
             }
-            holder.set(agent.id);
-        }));
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        return holder.get();
+            return agent.id;
+        });
     }
 
     /** The agent principal: the internal bearer, which takes precedence over the operator's session cookie,

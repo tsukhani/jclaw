@@ -76,25 +76,11 @@ class ApiTasksControllerRetryTest extends FunctionalTest {
 
     /** See ApiTasksControllerRunTest for the rationale. */
     private static void mutateAndCommit(Long taskId, java.util.function.Consumer<Task> mutator) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    mutator.accept(task);
-                    task.save();
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            mutator.accept(task);
+            task.save();
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     @Test

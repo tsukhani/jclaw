@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import tools.HarnessSandbox;
@@ -30,7 +29,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * starting its attach listener, while {@code main}'s unconfined {@code exec} does both against the same JVM.
  * Every JVM attached to here is a throwaway the test starts and stops.
  */
-class SandboxJvmAttachTest extends UnitTest {
+class SandboxJvmAttachTest extends TransactionalUnitTest {
 
     private static final String AGENT = "jvm-attach-agent";
     private static final Path JCMD = Path.of(System.getProperty("java.home"), "bin", "jcmd");

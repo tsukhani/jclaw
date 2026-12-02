@@ -3,7 +3,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 
@@ -16,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Tests for SSE streaming safety: latch timeout and callback exception handling.
  */
-class SseStreamTest extends UnitTest {
+class SseStreamTest extends TransactionalUnitTest {
 
     private Agent agent;
 

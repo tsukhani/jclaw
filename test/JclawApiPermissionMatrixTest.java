@@ -22,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -117,7 +116,7 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
         RestartService.spawnerForTest = spawned::add;
         AuthFixture.seedAdminPassword("changeme");
         var name = "jf315-custom-" + UUID.randomUUID().toString().substring(0, 8);
-        customAgentId = commit(() -> {
+        customAgentId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -264,25 +263,5 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

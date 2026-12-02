@@ -6,7 +6,6 @@ import llm.routing.RouterPolicy;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.JavaRuntimePatchCheck;
 import services.OperatorAlerts;
@@ -36,7 +35,7 @@ import java.util.List;
  * through {@link ConfigService#rejectionFor} without one, and the one stored write is to a logger
  * this class owns.
  */
-class ConfigServiceWriteRulesTest extends UnitTest {
+class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
 
     private static void assertRefused(String expected, String key, String value) {
         assertEquals(expected, ConfigService.setWithSideEffects(key, value), () -> key + "=" + value);

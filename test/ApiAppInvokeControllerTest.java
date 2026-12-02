@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -23,8 +24,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-764/765 — the AD-1 provenance gate, AD-3 fail-closed resolution, and the
@@ -162,7 +161,7 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
         // the slug, so the created conversation is bound to it.
         var r = invoke(appSlug, appSlug, Map.of("message", "hi", "agent", "999", "agentId", "999"), NO_FILES);
         assertStatus(200, r);
-        var boundAgentId = commitFreshTx(() -> {
+        var boundAgentId = Tx.run(() -> {
             Conversation c = latestAppConversation(appSlug);
             return c == null ? null : c.agent.id;
         });
@@ -194,7 +193,7 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
         var r = invoke(appSlug, appSlug, Map.of("message", "summarize this"), Map.of("files", tmp));
         assertStatus(200, r);
 
-        var attachmentCount = commitFreshTx(() -> {
+        var attachmentCount = Tx.run(() -> {
             Conversation c = latestAppConversation(appSlug);
             return c == null ? 0 : MessageAttachment.find("message.conversation = ?1", c).fetch().size();
         });
@@ -368,7 +367,7 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
      *  endpoint resolves. Runs in its own committed tx so the in-process handler sees it. */
     private String seedGeneratedAttachment(String channelType, String peerId,
                                            String filename, String mime, byte[] bytes) {
-        return commitFreshTx(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             Conversation conv = services.ConversationService.create(agent, channelType, peerId);
             Message msg = services.ConversationService.appendAssistantMessage(conv, "here is your file", null);
@@ -388,9 +387,9 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
         return slug;
     }
 
-    /** Seed an Agent on a committed fresh tx so the in-process HTTP handler sees the row. */
+    /** Seed an Agent the in-process HTTP handler reads. */
     private static Long commitFreshAgent() {
-        return commitFreshTx(() -> {
+        return Tx.run(() -> {
             var a = new Agent();
             a.name = "inv-" + UUID.randomUUID().toString().substring(0, 8);
             // A deliberately unresolvable provider: AgentRunner.run returns the
@@ -401,27 +400,6 @@ class ApiAppInvokeControllerTest extends FunctionalTest {
             a.save();
             return a.id;
         });
-    }
-
-    /** Run {@code block} in its own committed transaction on a fresh thread. */
-    private static <T> T commitFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 
     private static void deleteRecursive(Path root) {

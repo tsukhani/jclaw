@@ -6,7 +6,6 @@ import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.EventLogger;
@@ -25,7 +24,7 @@ import java.util.List;
  * The agent page's prompt-injection scan of the persona files, and the prompt carrying an approved file as it is
  * (JF-136): a change waits for the operator rather than being withheld for a match.
  */
-class SystemPromptAssemblerPersonaScanTest extends UnitTest {
+class SystemPromptAssemblerPersonaScanTest extends TransactionalUnitTest {
 
     private static final Clock FIXED = Clock.fixed(Instant.parse("2026-10-27T09:00:00Z"), ZoneOffset.UTC);
 

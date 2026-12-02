@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConversationService;
+import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchTestHooks;
@@ -60,7 +61,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     private Long seedMessage(String content) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var a = new Agent();
             a.name = "agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -94,7 +95,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     private Long makeAgent(String name) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var a = new Agent();
             a.name = name;
             a.modelProvider = "openrouter";
@@ -105,7 +106,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     private Long seedMemory(Long agentId, String text) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var m = new models.Memory();
             m.agent = Agent.findById(agentId);   // JCLAW-537: real FK
             m.text = text;
@@ -243,7 +244,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var beforeDelete = repo.search("uniquetoken12345", 10);
         assertEquals(1, beforeDelete.size(), "row must be findable before delete");
 
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TaskRunMessage.<TaskRunMessage>findById(id).delete();
             return 0L;
         });
@@ -333,7 +334,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
      * CONVERSATION_MESSAGE Lucene scope. Returns the assigned id.
      */
     private static Long seedConversationMessage(String content) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var a = new Agent();
             a.name = "conv-agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -358,7 +359,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
      * TASK Lucene scope.
      */
     private static Long seedTaskRow(String name, String description) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var a = new Agent();
             a.name = "task-agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -386,7 +387,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
      * all required (FK NOT NULL on the run row's relationships).
      */
     private static Long seedSubagentRunRow(String label, String outcome) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var p = new Agent();
             p.name = "sub-p-" + System.nanoTime();
             p.modelProvider = "test-provider";
@@ -533,15 +534,15 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
         // Delete each row in its own VT-tx so the @PostRemove hook fires
         // a commit visible to the next maybeRefresh on the searcher.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             Message.<Message>findById(msgId).delete();
             return 0L;
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             Task.<Task>findById(taskId).delete();
             return 0L;
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             SubagentRun.<SubagentRun>findById(runId).delete();
             return 0L;
         });
@@ -610,12 +611,12 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         // so re-adding it here would spend FTS/KNN top-k slots on a fact that a newer version
         // has already replaced — able to push the live version out of the k window entirely.
         repo.init();
-        var agent = seedAgent("backfill-superseded-" + System.nanoTime());
-        seedMemory(agent, "livefacttoken about the basement");
-        var stale = seedMemory(agent, "supersededfacttoken about the basement");
-
-        models.Memory.<models.Memory>findById(stale).supersede(999L);
-        play.db.jpa.JPA.em().flush();
+        var stale = Tx.run(() -> {
+            var agent = seedAgent("backfill-superseded-" + System.nanoTime());
+            seedMemory(agent, "livefacttoken about the basement");
+            return seedMemory(agent, "supersededfacttoken about the basement");
+        });
+        Tx.run(() -> models.Memory.<models.Memory>findById(stale).supersede(999L));
 
         // Rebuild from scratch, exactly as a wiped index would on the next boot.
         LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
@@ -633,9 +634,11 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         // interval of writes, and a non-zero docCount then guaranteed those rows were never
         // rebuilt — in the database and on the UI, permanently invisible to search.
         repo.init();
-        var agent = seedAgent("backfill-partial-" + System.nanoTime());
-        seedMemory(agent, "survivingdoctoken one");
-        var lost = seedMemory(agent, "lostdoctoken two");
+        var lost = Tx.run(() -> {
+            var agent = seedAgent("backfill-partial-" + System.nanoTime());
+            seedMemory(agent, "survivingdoctoken one");
+            return seedMemory(agent, "lostdoctoken two");
+        });
 
         // Simulate the loss: drop one document while its row stays in the database.
         LuceneIndexer.remove(LuceneIndexer.Scope.MEMORY, lost);
@@ -655,8 +658,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         // upToDate() keeps reporting true and the operator is never prompted, so recall stays
         // silently keyword-only for good.
         repo.init();
-        var agent = seedAgent("backfill-marker-" + System.nanoTime());
-        seedMemory(agent, "markerfacttoken");
+        Tx.run(() -> seedMemory(seedAgent("backfill-marker-" + System.nanoTime()), "markerfacttoken"));
 
         services.ConfigService.set("memory.jpa.vector.backfilledForModel",
                 memory.MemoryVectorSettings.model());

@@ -10,7 +10,6 @@ import models.PersonaFileVersion.Source;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -30,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * operator's own turn in a chat only they read, in a conversation that never read outside text, passing the scan.
  * Every other write waits for the operator.
  */
-class PersonaFileEditsTest extends UnitTest {
+class PersonaFileEditsTest extends TransactionalUnitTest {
 
     private static final String APPLIED = "USER.md is saved and takes effect from your next turn.";
     private static final String WAITING = "USER.md is saved, but it waits for the operator's approval before it reaches"

@@ -3,7 +3,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.SkillSecrets;
 import services.SkillSettings;
@@ -19,7 +18,7 @@ import java.util.List;
  * A skill's secret or setting reads back with the time its save reported. Linux's clock has nanoseconds and H2
  * keeps microseconds, so a save that answered with its in-memory time disagreed with every later read.
  */
-class SkillValueTimestampTest extends UnitTest {
+class SkillValueTimestampTest extends TransactionalUnitTest {
 
     private static final Clock NANOSECONDS = Clock.fixed(Instant.parse("2026-11-13T16:50:34.182938984Z"), ZoneOffset.UTC);
     private static final Instant STORED = Instant.parse("2026-11-13T16:50:34.182938Z");

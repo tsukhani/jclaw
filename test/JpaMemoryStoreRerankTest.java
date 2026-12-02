@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -20,7 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code memory.rerank.enabled} switch without flipping process-global config.
  * Both overrides are only safe under the LuceneTestSync lock (JCLAW-428).
  */
-class JpaMemoryStoreRerankTest extends UnitTest {
+class JpaMemoryStoreRerankTest extends TransactionalUnitTest {
 
     private static final String BERLIN = "The user lives in Berlin and enjoys hiking";
     private static final String VIM = "Favorite editor is Vim with a dark theme";

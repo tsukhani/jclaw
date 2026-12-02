@@ -2,13 +2,12 @@ import models.ChromeBridgeToken;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.ChromeBridgePairing;
 import utils.TokenHasher;
 
 import java.util.List;
 
-class ChromeBridgePairingTest extends UnitTest {
+class ChromeBridgePairingTest extends TransactionalUnitTest {
 
     @BeforeEach
     @AfterEach

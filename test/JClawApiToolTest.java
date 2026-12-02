@@ -10,7 +10,6 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
@@ -40,7 +39,7 @@ import java.util.function.Supplier;
  *
  * <p>JF-148: a call is refused unless the turn is the owner's, so every other test makes its call as one.
  */
-class JClawApiToolTest extends UnitTest {
+class JClawApiToolTest extends TransactionalUnitTest {
 
     private static final String NOT_THE_OWNERS_TURN = "jclaw_api is not available in a conversation the owner didn't start.";
 

@@ -7,7 +7,6 @@ import play.test.FunctionalTest;
 
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The two eval endpoints, exercised through their rejection paths and the empty run.
@@ -50,31 +49,17 @@ class ApiEvalsControllerTest extends FunctionalTest {
      */
     private void seedAgent() {
         var id = new AtomicLong();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    if (Agent.findByName(AGENT) != null) return null;
-                    var a = new Agent();
-                    a.name = AGENT;
-                    a.modelProvider = "openrouter";
-                    a.modelId = "gpt-4.1";
-                    a.enabled = true;
-                    a.save();
-                    id.set(a.id);
-                    return null;
-                });
-            } catch (Throwable e) {
-                err.set(e);
-            }
+        services.Tx.run(() -> {
+            if (Agent.findByName(AGENT) != null) return null;
+            var a = new Agent();
+            a.name = AGENT;
+            a.modelProvider = "openrouter";
+            a.modelId = "gpt-4.1";
+            a.enabled = true;
+            a.save();
+            id.set(a.id);
+            return null;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
     }
 
     // ─────── loopback + shared-secret gate ────────────────────────────────────

@@ -4,13 +4,13 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
+import services.Tx;
 
 import java.time.Instant;
 
@@ -53,7 +53,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void listWithNoFiltersReturnsEveryRunNewestFirst() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("api-list-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-list-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -82,7 +82,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // conversation). Verify the eager join didn't drop the row or scramble
         // the emitted view fields — every id/name toView reads must round-trip.
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("api-jf-parent", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-jf-child", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -111,7 +111,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void aRunATaskStartedListsItsTaskRunAndAnswersTheTaskRunAndCodingFilters() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("api-task-parent", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-task-child", "openrouter", "gpt-4.1");
             var taskRun = persistTaskRun(p, "nightly-build");
@@ -155,7 +155,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void clearingTaskHistoryDeletesTheRunsItStartedAndNothingElse() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("api-task-owned-parent", "openrouter", "gpt-4.1");
             var taskRun = persistTaskRun(p, "owned-build");
             var spawned = spawnedChild("api-task-owned-child", p);
@@ -182,19 +182,18 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
 
         assertIsOk(POST("/api/task-runs/reset"));
 
-        JPA.em().clear();
-        assertNull(SubagentRun.findById(ids[0]), "the run goes with the task run that started it");
-        assertNull(SubagentRun.findById(ids[1]), "and so does one that was still running");
-        assertNull(Agent.findById(ids[3]), "with the agent its spawn created");
-        assertNull(Conversation.findById(ids[4]), "and its transcript");
-        assertNotNull(SubagentRun.findById(ids[2]), "a run a chat started is not task history");
-        assertNotNull(Agent.findById(ids[5]), "the agent that owns the task stays");
+        assertNull(Tx.run(() -> SubagentRun.findById(ids[0])), "the run goes with the task run that started it");
+        assertNull(Tx.run(() -> SubagentRun.findById(ids[1])), "and so does one that was still running");
+        assertNull(Tx.run(() -> Agent.findById(ids[3])), "with the agent its spawn created");
+        assertNull(Tx.run(() -> Conversation.findById(ids[4])), "and its transcript");
+        assertNotNull(Tx.run(() -> SubagentRun.findById(ids[2])), "a run a chat started is not task history");
+        assertNotNull(Tx.run(() -> Agent.findById(ids[5])), "the agent that owns the task stays");
     }
 
     @Test
     void listFilteredByParentAgentExcludesOtherAgents() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p1 = AgentService.create("api-pa-1", "openrouter", "gpt-4.1");
             var p2 = AgentService.create("api-pa-2", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-pa-c", "openrouter", "gpt-4.1");
@@ -218,7 +217,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void listFilteredByParentConversationExcludesOtherConversations() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-pc-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-pc-c", "openrouter", "gpt-4.1");
             // Two separate parent conversations under the same parent agent —
@@ -243,7 +242,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void listFilteredByStatusReturnsOnlyMatchingRows() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-st-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-st-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -276,7 +275,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void listFilteredBySinceExcludesEarlierRuns() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-since-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-since-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -319,7 +318,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void listCombinesAllFilters() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-combo-p", "openrouter", "gpt-4.1");
             var p2 = AgentService.create("api-combo-p2", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-combo-c", "openrouter", "gpt-4.1");
@@ -353,7 +352,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void sortsByParentAgentNameServerSide() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var pz = AgentService.create("sort-zeta", "openrouter", "gpt-4.1");
             var pa = AgentService.create("sort-alpha", "openrouter", "gpt-4.1");
             var c = AgentService.create("sort-child", "openrouter", "gpt-4.1");
@@ -378,7 +377,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void listReturnsSpawnLabelAndNullWhenUnlabeled() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("api-label-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-label-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -401,7 +400,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void sortsByParentConversationThenNewestStartedFirst() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("sort-conv-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("sort-conv-c", "openrouter", "gpt-4.1");
             var pcLow = ConversationService.create(p, "web", "u-low");
@@ -427,7 +426,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void unknownSortColumnFallsBackToDefaultOrderNot400() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var p = AgentService.create("sort-fallback-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("sort-fallback-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -446,7 +445,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void killEndpointFlipsRunningRunToKilled() {
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-kill-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-kill-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -460,11 +459,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"killed\":true"),
                 "response confirms kill: " + getContent(resp));
 
-        // Re-read the row through the persistence layer. JPA's L1 cache
-        // would return the stale RUNNING entity from before the kill, so
-        // clear it before refetching the freshly-committed row.
-        JPA.em().clear();
-        var fresh = (SubagentRun) SubagentRun.findById(runId);
+        var fresh = (SubagentRun) Tx.run(() -> SubagentRun.findById(runId));
         assertEquals(SubagentRun.Status.KILLED, fresh.status);
         assertNotNull(fresh.endedAt);
     }
@@ -485,7 +480,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void deleteOnCompletedRunRemovesRunAndChildAgent() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-del-p", "openrouter", "gpt-4.1");
             var c = spawnedChild("api-del-c", p);
             var pc = ConversationService.create(p, "web", "u");
@@ -500,11 +495,8 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertIsOk(resp);
         assertContentMatch("\"status\":\"ok\"", resp);
 
-        // Clear L1 cache so the next finder hits the DB rather than
-        // returning the stale pre-delete entity reference.
-        JPA.em().clear();
-        assertNull(SubagentRun.findById(runId), "run row gone");
-        assertNull(Agent.findById(childAgentId),
+        assertNull(Tx.run(() -> SubagentRun.findById(runId)), "run row gone");
+        assertNull(Tx.run(() -> Agent.findById(childAgentId)),
                 "child agent swept by AgentService.delete cascade");
     }
 
@@ -512,7 +504,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void deletingARunKeepsAnAgentItOnlyReused() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-del-reuse-p", "openrouter", "gpt-4.1");
             var reused = AgentService.create("api-del-reuse-own-agent", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -530,20 +522,19 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertIsOk(DELETE("/api/subagent-runs/" + data[0]));
         assertIsOk(deleteWithJsonBody("/api/subagent-runs", "{\"ids\":[" + data[1] + "]}"));
 
-        JPA.em().clear();
-        assertNull(SubagentRun.findById(data[0]), "the run is gone");
-        assertNull(SubagentRun.findById(data[1]), "and so is the one deleted in bulk");
-        assertNull(Conversation.findById(data[3]), "with its transcript");
-        assertNull(Conversation.findById(data[4]));
-        assertNotNull(Agent.findById(data[2]), "the operator's own agent was reused by the run, not created for it");
-        assertNotNull(Conversation.findById(data[5]), "the chat that started the runs stays");
+        assertNull(Tx.run(() -> SubagentRun.findById(data[0])), "the run is gone");
+        assertNull(Tx.run(() -> SubagentRun.findById(data[1])), "and so is the one deleted in bulk");
+        assertNull(Tx.run(() -> Conversation.findById(data[3])), "with its transcript");
+        assertNull(Tx.run(() -> Conversation.findById(data[4])));
+        assertNotNull(Tx.run(() -> Agent.findById(data[2])), "the operator's own agent was reused by the run, not created for it");
+        assertNotNull(Tx.run(() -> Conversation.findById(data[5])), "the chat that started the runs stays");
     }
 
     // Inline mode writes the child's turns into the parent chat, so the run's "transcript" is that chat.
     @Test
     void deletingAnInlineRunOfAReusedAgentKeepsTheChatItRanIn() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-del-inline-p", "openrouter", "gpt-4.1");
             var reused = AgentService.create("api-del-inline-own-agent", "openrouter", "gpt-4.1");
             var chat = ConversationService.create(p, "web", "u");
@@ -552,16 +543,15 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
 
         assertIsOk(DELETE("/api/subagent-runs/" + data[0]));
 
-        JPA.em().clear();
-        assertNull(SubagentRun.findById(data[0]), "the run is gone");
-        assertNotNull(Conversation.findById(data[2]), "the chat an inline run wrote into is the operator's");
-        assertNotNull(Agent.findById(data[1]));
+        assertNull(Tx.run(() -> SubagentRun.findById(data[0])), "the run is gone");
+        assertNotNull(Tx.run(() -> Conversation.findById(data[2])), "the chat an inline run wrote into is the operator's");
+        assertNotNull(Tx.run(() -> Agent.findById(data[1])));
     }
 
     @Test
     void deleteOnRunningRunReturns409() {
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-del-running-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-del-running-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -574,8 +564,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
 
         // Row must still be present — the rejection is the whole point
         // (the stream owner still holds a reference to it).
-        JPA.em().clear();
-        assertNotNull(SubagentRun.findById(runId),
+        assertNotNull(Tx.run(() -> SubagentRun.findById(runId)),
                 "RUNNING row left in place when delete is rejected");
     }
 
@@ -597,7 +586,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void deleteBulkByIdsRemovesTerminalRunsAndSkipsRunning() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var p = AgentService.create("api-bulk-ids-p", "openrouter", "gpt-4.1");
             var c1 = spawnedChild("api-bulk-ids-c1", p);
             var c2 = AgentService.create("api-bulk-ids-c2", "openrouter", "gpt-4.1");
@@ -615,10 +604,9 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"deleted\":1"),
                 "only the terminal row counts as deleted, got: " + getContent(resp));
 
-        JPA.em().clear();
-        assertNull(SubagentRun.findById(data[0]), "COMPLETED run swept");
-        assertNull(Agent.findById(data[2]), "child agent of deleted run swept by cascade");
-        assertNotNull(SubagentRun.findById(data[1]), "RUNNING run left intact");
+        assertNull(Tx.run(() -> SubagentRun.findById(data[0])), "COMPLETED run swept");
+        assertNull(Tx.run(() -> Agent.findById(data[2])), "child agent of deleted run swept by cascade");
+        assertNotNull(Tx.run(() -> SubagentRun.findById(data[1])), "RUNNING run left intact");
     }
 
     /**
@@ -628,7 +616,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void deleteBulkByFilterScopedToParentAgentDeletesOnlyMatchingTerminalRows() {
         login();
-        var data = TxFixture.commitInFreshTx(() -> {
+        var data = Tx.run(() -> {
             var target = AgentService.create("api-bulk-filter-target", "openrouter", "gpt-4.1");
             var other = AgentService.create("api-bulk-filter-other", "openrouter", "gpt-4.1");
             var tc = ConversationService.create(target, "web", "u");
@@ -655,10 +643,9 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"deleted\":1"),
                 "only the target agent's terminal row removed, got: " + getContent(resp));
 
-        JPA.em().clear();
-        assertNull(SubagentRun.findById(data[1]), "target COMPLETED run swept");
-        assertNotNull(SubagentRun.findById(data[2]), "target RUNNING run skipped");
-        assertNotNull(SubagentRun.findById(data[3]), "other agent's run untouched by scoped filter");
+        assertNull(Tx.run(() -> SubagentRun.findById(data[1])), "target COMPLETED run swept");
+        assertNotNull(Tx.run(() -> SubagentRun.findById(data[2])), "target RUNNING run skipped");
+        assertNotNull(Tx.run(() -> SubagentRun.findById(data[3])), "other agent's run untouched by scoped filter");
     }
 
     @Test
@@ -682,7 +669,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
     @Test
     void killEndpointAcceptsExplicitReason() {
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-kill-reason-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-kill-reason-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -694,15 +681,14 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
                 "{\"reason\":\"operator-supplied reason\"}");
         assertIsOk(resp);
         // The server persists the reason on the SubagentRun row's outcome field.
-        JPA.em().clear();
-        var fresh = (SubagentRun) SubagentRun.findById(runId);
+        var fresh = (SubagentRun) Tx.run(() -> SubagentRun.findById(runId));
         assertEquals(SubagentRun.Status.KILLED, fresh.status);
     }
 
     @Test
     void killEndpointIgnoresBlankReasonAndUsesDefault() {
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-kill-blank-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-kill-blank-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -720,7 +706,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // body.has("reason") is true but get("reason").isJsonNull() is also
         // true → controller falls back to the default reason.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-kill-null-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-kill-null-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -739,7 +725,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // but finalStatus is set (the existing terminal status), so the
         // controller renders an envelope with killed=false rather than 404.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-kill-completed-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-kill-completed-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -762,14 +748,14 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // EventLog row carries this run's id and a non-null mode, the
         // listing response must echo that mode for the row.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-mode-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-mode-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
             var cc = ConversationService.create(c, "subagent", null);
             return persistRun(p, c, pc, cc, SubagentRun.Status.RUNNING);
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             EventLogger.recordSubagentSpawn("api-mode-p", "api-mode-c",
                     String.valueOf(runId), "inline", "build the docs");
             EventLogger.flush();
@@ -789,14 +775,14 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // carry a clearly non-numeric run_id, then list — no mode should
         // be attached to any row.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-bad-runid-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-bad-runid-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
             var cc = ConversationService.create(c, "subagent", null);
             return persistRun(p, c, pc, cc, SubagentRun.Status.RUNNING);
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             EventLogger.recordSubagentSpawn("api-bad-runid-p", "api-bad-runid-c",
                     "not-a-number", "inline", "ctx");
             EventLogger.flush();
@@ -819,21 +805,21 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // events for the same run with different modes → only the newer
         // mode appears.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-multi-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-multi-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
             var cc = ConversationService.create(c, "subagent", null);
             return persistRun(p, c, pc, cc, SubagentRun.Status.RUNNING);
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             // Older event first.
             EventLogger.recordSubagentSpawn("api-multi-p", "api-multi-c",
                     String.valueOf(runId), "session", "first");
             EventLogger.flush();
             return null;
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             // Newer event — its mode should win.
             EventLogger.recordSubagentSpawn("api-multi-p", "api-multi-c",
                     String.valueOf(runId), "inline", "second");
@@ -856,7 +842,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // attaches the correct mode to EACH distinct run on the page (not
         // just one), so the LIKE-narrowing didn't cross-wire run→mode.
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("api-each-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-each-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -865,7 +851,7 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
             var sessionId = persistRun(p, c, pc, cc, SubagentRun.Status.RUNNING);
             return new long[]{inlineId, sessionId};
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             EventLogger.recordSubagentSpawn("api-each-p", "api-each-c",
                     String.valueOf(ids[0]), "inline", "ctx-inline");
             EventLogger.recordSubagentSpawn("api-each-p", "api-each-c",
@@ -890,14 +876,14 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
         // events plus one for the listed run; the bounded LIKE query must
         // still find this run's mode regardless of history depth.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-floor-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-floor-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
             var cc = ConversationService.create(c, "subagent", null);
             return persistRun(p, c, pc, cc, SubagentRun.Status.RUNNING);
         });
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             // The real spawn event for the listed run, recorded FIRST so it
             // becomes the OLDEST by timestamp — i.e. would sort last and be
             // dropped by a 500-row DESC slice. The bounded query ignores age.

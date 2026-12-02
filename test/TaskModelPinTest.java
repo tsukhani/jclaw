@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.Tx;
 import utils.CircuitBreakers;
@@ -18,7 +17,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** A task's own model pin decides which model its fire calls; without one the fire follows the agent. */
-class TaskModelPinTest extends UnitTest {
+class TaskModelPinTest extends TransactionalUnitTest {
 
     private static final String REPLY = """
             {"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],

@@ -6,7 +6,6 @@ import models.TaskRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConversationService;
 import services.SubagentRegistry;
 import services.TaskFireDeadline;
@@ -23,7 +22,7 @@ import java.util.concurrent.ScheduledFuture;
  * keeps the fire within its idle limit. No {@code Fixtures.deleteDatabase}: every row here is named
  * for this class and test.
  */
-class TaskFireSubagentsTest extends UnitTest {
+class TaskFireSubagentsTest extends TransactionalUnitTest {
 
     private Long taskRunId;
     private Long childRunId;

@@ -3,7 +3,6 @@ import models.EventLog;
 import org.junit.jupiter.api.Test;
 import play.jobs.OnApplicationStart;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 
 import java.time.Instant;
@@ -14,7 +13,7 @@ import java.time.temporal.ChronoUnit;
  * bare {@code Integer.parseInt} it used to feed threw out of every 24h tick on
  * a typo — silently stopping event-log retention for good.
  */
-class EventLogCleanupJobTest extends UnitTest {
+class EventLogCleanupJobTest extends TransactionalUnitTest {
 
     @Test
     void nonNumericRetentionFallsBackToDefault() {

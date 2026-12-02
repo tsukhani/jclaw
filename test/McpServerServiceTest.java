@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.McpServerService;
 import services.Tx;
@@ -36,7 +35,7 @@ import java.util.concurrent.TimeUnit;
  * <p>Skipped when {@code node} is not on PATH (same gate as the rest of
  * the MCP integration tests).
  */
-class McpServerServiceTest extends UnitTest {
+class McpServerServiceTest extends TransactionalUnitTest {
 
     private static final String OK_FIXTURE = """
             const readline = require('readline');

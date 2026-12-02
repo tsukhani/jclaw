@@ -3,7 +3,6 @@ import models.CompressionMetric.Kind;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.CompressionMetrics;
 
 /**
@@ -11,7 +10,7 @@ import services.CompressionMetrics;
  * over the raw rows the metrics endpoint returns (like the Chat Cost dashboard),
  * so the service only writes and clears — that's what this exercises.
  */
-class CompressionMetricsTest extends UnitTest {
+class CompressionMetricsTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

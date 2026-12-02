@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
 import services.TaskExecutionHandler;
@@ -59,7 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * pattern {@code AgentRunnerCoreTest} and {@code TaskExecutorTest}
  * use.
  */
-class TaskFireFunctionalTest extends UnitTest {
+class TaskFireFunctionalTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;
@@ -276,7 +275,7 @@ class TaskFireFunctionalTest extends UnitTest {
         // the HTTP /pause and the chat-tool pause action route here) ===
         // The pause call's Tx.run nests in this thread's outer tx; commit
         // + begin so the lambda's VT thread sees paused=true on its next
-        // Task.findById read (per project_functionaltest_tx_isolation).
+        // Task.findById read.
         services.TaskSchedulingService.pause(task.id);
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();

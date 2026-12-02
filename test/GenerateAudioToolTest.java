@@ -1,6 +1,5 @@
 import agents.ToolRegistry;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.transcription.FfmpegProbe;
 import services.tts.VoiceNoteEncoder;
@@ -21,7 +20,7 @@ import java.util.Map;
  * announced as OGG while carrying WAV fails at the far end, on the operator's
  * phone, with nothing in our logs.
  */
-class GenerateAudioToolTest extends UnitTest {
+class GenerateAudioToolTest extends TransactionalUnitTest {
 
     private static final GenerateAudioTool TOOL = new GenerateAudioTool();
 

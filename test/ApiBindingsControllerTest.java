@@ -30,66 +30,28 @@ class ApiBindingsControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    /**
-     * Seed an agent on a fresh virtual thread so the inner Tx commits before
-     * the subsequent HTTP request. Inline {@code Tx.run} on the
-     * FunctionalTest carrier would join the already-open uncommitted tx and
-     * the HTTP request wouldn't see the row.
-     */
     private Long seedAgent(String name) {
-        var holder = new java.util.concurrent.atomic.AtomicLong(0);
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var a = new Agent();
-                    a.name = name;
-                    a.modelProvider = "openrouter";
-                    a.modelId = "gpt-4.1";
-                    a.enabled = true;
-                    a.save();
-                    holder.set(a.id);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        return services.Tx.run(() -> {
+            var a = new Agent();
+            a.name = name;
+            a.modelProvider = "openrouter";
+            a.modelId = "gpt-4.1";
+            a.enabled = true;
+            a.save();
+            return a.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     private Long seedBinding(Long agentId, String channelType, String peerId, int priority) {
-        var holder = new java.util.concurrent.atomic.AtomicLong(0);
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var b = new AgentBinding();
-                    b.agent = (Agent) Agent.findById(agentId);
-                    b.channelType = channelType;
-                    b.peerId = peerId;
-                    b.priority = priority;
-                    b.save();
-                    holder.set(b.id);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        return services.Tx.run(() -> {
+            var b = new AgentBinding();
+            b.agent = (Agent) Agent.findById(agentId);
+            b.channelType = channelType;
+            b.peerId = peerId;
+            b.priority = priority;
+            b.save();
+            return b.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     // ==========================================================
@@ -370,28 +332,11 @@ class ApiBindingsControllerTest extends FunctionalTest {
     // controller persists has to decide which binding wins.
     // ==========================================================
 
-    /** Run a finder on a fresh tx, since the seeds committed on other threads. */
     private static String resolvedAgentName(java.util.function.Supplier<AgentBinding> finder) {
-        var holder = new java.util.concurrent.atomic.AtomicReference<String>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var b = finder.get();
-                    holder.set(b == null ? null : b.agent.name);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        return services.Tx.run(() -> {
+            var b = finder.get();
+            return b == null ? null : b.agent.name;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     @Test

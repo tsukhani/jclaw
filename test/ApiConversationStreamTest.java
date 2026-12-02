@@ -195,7 +195,7 @@ class ApiConversationStreamTest extends FunctionalTest {
                 "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}"""));
         llm.start();
         try {
-            inFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + llm.getAddress().getPort());
                 ConfigService.set("provider." + provider + ".apiKey", "sk-test");
                 ConfigService.set("provider." + provider + ".models",
@@ -203,7 +203,7 @@ class ApiConversationStreamTest extends FunctionalTest {
                 return null;
             });
             for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) ProviderRegistry.refresh();
-            long agentId = inFreshTx(() -> {
+            long agentId = Tx.run(() -> {
                 var agent = new Agent();
                 agent.name = "bridge-agent-" + UUID.randomUUID().toString().substring(0, 8);
                 agent.modelProvider = provider;
@@ -247,7 +247,7 @@ class ApiConversationStreamTest extends FunctionalTest {
             assertNull(SubagentSpawnTool.chatCallbacksForTest(conversationId.get()), "and gone once the turn ends");
         } finally {
             llm.stop(0);
-            inFreshTx(() -> {
+            Tx.run(() -> {
                 for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                     ConfigService.delete("provider." + provider + suffix);
                 }
@@ -277,7 +277,7 @@ class ApiConversationStreamTest extends FunctionalTest {
                 out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
             }
         })) {
-            long[] ids = inFreshTx(() -> {
+            long[] ids = Tx.run(() -> {
                 var agent = new Agent();
                 agent.name = "started-agent-" + UUID.randomUUID().toString().substring(0, 8);
                 agent.modelProvider = model.provider;
@@ -418,9 +418,9 @@ class ApiConversationStreamTest extends FunctionalTest {
         }
     }
 
-    /** Committed on its own thread, since the request reads it in a transaction of its own. */
+    /** Committed, since the request reads it in a transaction of its own. */
     private static long seedConversation() {
-        return inFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "stream-agent-" + UUID.randomUUID().toString().substring(0, 8);
             agent.modelProvider = "openrouter";
@@ -434,20 +434,5 @@ class ApiConversationStreamTest extends FunctionalTest {
             conversation.save();
             return conversation.id;
         });
-    }
-
-    private static <T> T inFreshTx(Supplier<T> body) {
-        var result = new AtomicReference<T>();
-        var failure = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().start(() -> {
-            try {
-                result.set(Tx.run(body::get));
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        });
-        join(thread);
-        if (failure.get() != null) throw new AssertionError(failure.get());
-        return result.get();
     }
 }

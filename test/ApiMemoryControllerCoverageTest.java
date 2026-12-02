@@ -4,11 +4,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-707 branch-coverage companion for {@code ApiMemoryController}. The
@@ -51,28 +50,8 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    private static <T> T fetchInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private String seedMemory(String agentName, String text, String category, double importance) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             models.Agent agent = models.Agent.find("name = ?1", agentName).first();
             if (agent == null) {
                 agent = services.AgentService.create(agentName, "openrouter", "gpt-4.1");
@@ -170,7 +149,7 @@ class ApiMemoryControllerCoverageTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("\"category\":\"core\""),
                 "category must normalize to lowercase: " + getContent(resp));
 
-        var stored = fetchInFreshTx(() -> {
+        var stored = Tx.run(() -> {
             models.Memory m = models.Memory.findById(Long.parseLong(memId));
             return m.category + "|" + m.importance;
         });

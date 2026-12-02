@@ -23,9 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -268,7 +266,7 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
     void theOperatorsPageCarriesEveryMessageWholeTwoHundredToAPage() {
         var s = seed(201, m -> m.content = "m");
         var longId = s.messageIds().getFirst();
-        commit(() -> {
+        Tx.run(() -> {
             Message m = Message.findById(longId);
             everyFieldAtItsLongest(m);
             m.toolResultStructured = jsonOfLength(BOUND * 3);
@@ -432,7 +430,7 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
     }
 
     private static Seeded seedAll(List<Consumer<Message>> shapes) {
-        return commit(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "jf143-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
             agent.modelProvider = "openrouter";
@@ -455,7 +453,7 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
 
     /** One message in a second conversation of the same agent; returns its id. */
     private static long seedConversationFor(long agentId, String content) {
-        return commit(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             var m = new Message();
             m.conversation = conversationFor(agent);
@@ -573,26 +571,5 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
         var request = newRequest();
         request.headers.put("authorization", new Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
         return request;
-    }
-
-    /** Commit off-thread: the test body is already in a transaction this request would not see. */
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

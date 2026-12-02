@@ -3,7 +3,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.FileSystemTools;
 
@@ -17,7 +16,7 @@ import java.nio.file.Path;
  * file to LF as a side effect. The fix splices newText into the ORIGINAL buffer
  * at the matched span, so line endings outside the edited region are preserved.
  */
-class FileSystemToolsTest extends UnitTest {
+class FileSystemToolsTest extends TransactionalUnitTest {
 
     private FileSystemTools tool;
     private Agent agent;

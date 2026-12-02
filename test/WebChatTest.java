@@ -4,14 +4,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 
 import java.io.IOException;
 import java.nio.file.Files;
 
-class WebChatTest extends UnitTest {
+class WebChatTest extends TransactionalUnitTest {
 
     private Agent agent;
 

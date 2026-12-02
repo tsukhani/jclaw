@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -33,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * tool its model calls must not stand the agent's latest chat in as the turn's own. Each test seeds a recent chat for
  * the agent and drives a real capture against a scripted model.
  */
-class EvalCaptureNoParentChatTest extends UnitTest {
+class EvalCaptureNoParentChatTest extends TransactionalUnitTest {
 
     private static final String CASE_INPUT = "JF158-CASE where are the paper's figures?";
     private static final String DONE = """

@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -36,7 +35,7 @@ import java.util.Map;
  * substring scan ({@code Memory.likeFallback}), so these tests are
  * independent of Lucene state and need no serialization at all.
  */
-class JpaMemoryStorePgDialectTest extends UnitTest {
+class JpaMemoryStorePgDialectTest extends TransactionalUnitTest {
 
     private static final String BERLIN = "The user lives in Berlin and enjoys hiking";
     private static final String VIM = "Favorite editor is Vim with a dark theme";

@@ -12,7 +12,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import tools.GenerateImageTool;
@@ -34,7 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *       integration the tool-call commit path relies on.</li>
  * </ul>
  */
-class GenerateImageToolTest extends UnitTest {
+class GenerateImageToolTest extends TransactionalUnitTest {
 
     private MockWebServer server;
 

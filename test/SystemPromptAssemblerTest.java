@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 
@@ -37,7 +36,7 @@ import java.util.Set;
  *       from the output instead of injecting an empty section.</li>
  * </ul>
  */
-class SystemPromptAssemblerTest extends UnitTest {
+class SystemPromptAssemblerTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

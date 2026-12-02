@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -34,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * generic adapter in streaming mode each line is a step, so the run's reply is
  * the harness CWD — which the assertions match against the expected directory.
  */
-class AcpWorkdirTest extends UnitTest {
+class AcpWorkdirTest extends TransactionalUnitTest {
 
     private Path harness;
 

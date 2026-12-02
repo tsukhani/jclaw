@@ -4,7 +4,6 @@ import jobs.VoiceConversationSweepJob;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.voice.VoiceTurnSpeaker;
@@ -33,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *       touched.</li>
  * </ol>
  */
-class VoiceControllerTest extends UnitTest {
+class VoiceControllerTest extends TransactionalUnitTest {
 
     @Test
     void sameOriginIsAccepted() {

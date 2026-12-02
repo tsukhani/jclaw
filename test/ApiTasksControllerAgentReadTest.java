@@ -10,6 +10,7 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 import tools.JClawApiTool;
 
 import java.util.HashSet;
@@ -94,7 +95,7 @@ class ApiTasksControllerAgentReadTest extends FunctionalTest {
     @Test
     void anAgentsListRowForATaskWithANullDescriptionHasANullUnmarkedPreview() {
         var id = createTask("null-description", "set aside");
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             Task task = Task.findById(id);
             task.description = null;
             task.save();

@@ -5,7 +5,6 @@ import models.Conversation;
 import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.Tx;
@@ -20,7 +19,7 @@ import java.util.stream.IntStream;
  * {@code subagent_yield} on a run whose result is no longer in memory (a restart, or a turn that collected it and
  * was then stopped) reads the report the run's row kept. Every row hangs off conversations this class creates.
  */
-class SubagentYieldSavedReportTest extends UnitTest {
+class SubagentYieldSavedReportTest extends TransactionalUnitTest {
 
     private static final String NOTHING_TO_COLLECT = "{\"results\":[],\"count\":0,\"note\":\"Nothing to collect: "
             + "no async subagent spawned in this conversation or task is waiting to be collected. "

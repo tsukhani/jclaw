@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.DeliveryDispatcher;
 import services.DeliveryDispatcher.DispatchResult;
 import services.ReminderDispatcher;
@@ -45,7 +44,7 @@ import java.util.regex.Pattern;
  * <p>{@code main} is a detached entity, as in {@code RequestPrincipalPolicyTest}: its row is provisioned
  * by code and a test may not seed one, and the rule reads only its name.
  */
-class WebDeliveryScopeTest extends UnitTest {
+class WebDeliveryScopeTest extends TransactionalUnitTest {
 
     private String suffix;
     private Agent owner;

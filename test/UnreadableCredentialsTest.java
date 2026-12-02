@@ -9,6 +9,7 @@ import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
+import services.Tx;
 import services.UnreadableCredentials;
 import services.UnreadableCredentials.Item;
 import utils.CredentialCipher;
@@ -29,7 +30,7 @@ class UnreadableCredentialsTest extends UnitTest {
 
     @AfterEach
     void deleteOwnRows() {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.delete(UNREADABLE_KEY);
             ConfigService.delete(READABLE_KEY);
             McpServer.delete("name = ?1", SERVER);
@@ -42,7 +43,7 @@ class UnreadableCredentialsTest extends UnitTest {
 
     @Test
     void eachCredentialThatDoesNotDecryptIsNamedWithThePageThatTakesItAgain() {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             Config.upsert(UNREADABLE_KEY, ELSEWHERE.encrypt("config." + UNREADABLE_KEY, "fake-key-from-elsewhere"));
             ConfigService.set(READABLE_KEY, "fake-key-from-here");
 
@@ -69,7 +70,7 @@ class UnreadableCredentialsTest extends UnitTest {
         });
         ConfigService.clearCache();
 
-        List<Item> own = TxFixture.commitInFreshTx(() -> UnreadableCredentials.list().stream()
+        List<Item> own = Tx.run(() -> UnreadableCredentials.list().stream()
                 .filter(i -> i.owner().startsWith("jclaw1455")).toList());
 
         assertEquals(List.of(

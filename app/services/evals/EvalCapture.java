@@ -294,8 +294,7 @@ public final class EvalCapture {
      * model was offered nothing and fell back to guessing names.
      *
      * <p>A fresh thread has no ambient transaction, so {@code Tx.run} takes its
-     * {@code JPA.withTransaction} branch and commits. Same shape as the
-     * {@code commitInFreshTx} helper the tests use for HTTP-visible seeding.
+     * {@code JPA.withTransaction} branch and commits.
      */
     private static void commitInFreshTx(String what, Runnable block) {
         var error = new AtomicReference<Throwable>();

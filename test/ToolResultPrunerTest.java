@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -31,7 +30,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /** JCLAW-1202: old large tool results become stubs that resolve through ccr_retrieve. */
-class ToolResultPrunerTest extends UnitTest {
+class ToolResultPrunerTest extends TransactionalUnitTest {
 
     private static final String BIG = "x".repeat(5_000);
     /** A history the load did not cut at its row cap. */

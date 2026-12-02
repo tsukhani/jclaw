@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -48,7 +47,7 @@ import java.util.function.Supplier;
  * {@code subagent_yield} there waits only on a batch child, and a child turn that still ends on the yield marker is
  * recorded FAILED with the yields it installed undone.
  */
-class SubagentTurnYieldTest extends UnitTest {
+class SubagentTurnYieldTest extends TransactionalUnitTest {
 
     private static final String MODEL = "turn-yield-model";
     private static final String CHILD_TASK = "Summarize the findings.";

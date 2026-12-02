@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.DB;
-import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
@@ -76,38 +75,17 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /**
-     * Insert a synthetic TaskRun row referencing the given task so we
-     * can assert the cascade. Done outside the FunctionalTest carrier
-     * tx for the same commit-visibility reason as the other helpers in
-     * this file — fresh virtual thread + Tx commits before the next
-     * HTTP request runs through the FunctionalTest carrier's ambient
-     * transaction.
-     */
+    /** Insert a synthetic TaskRun row referencing the given task so we can assert the cascade. */
     private static void persistTaskRun(Long taskId) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    var run = new TaskRun();
-                    run.task = task;
-                    run.status = TaskRun.Status.COMPLETED;
-                    run.startedAt = java.time.Instant.now().minusSeconds(60);
-                    run.completedAt = java.time.Instant.now().minusSeconds(30);
-                    run.save();
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            var run = new TaskRun();
+            run.task = task;
+            run.status = TaskRun.Status.COMPLETED;
+            run.startedAt = java.time.Instant.now().minusSeconds(60);
+            run.completedAt = java.time.Instant.now().minusSeconds(30);
+            run.save();
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     @Test
@@ -115,8 +93,7 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         var agentId = seedAgent();
         var taskId = seedTask(agentId, "delete-with-subagent-run", "every 1h");
         persistTaskRun(taskId);
-        var ids = new java.util.concurrent.atomic.AtomicReference<long[]>();
-        var seeded = Thread.ofVirtual().start(() -> ids.set(Tx.run(() -> {
+        long[] ids = Tx.run(() -> {
             var parent = (models.Agent) models.Agent.findById(agentId);
             var child = services.AgentService.create("delete-test-spawned-child", "openrouter", "gpt-4.1",
                     null, null, false, parent);
@@ -129,21 +106,14 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
             run.endedAt = java.time.Instant.now();
             run.save();
             return new long[]{run.id, child.id};
-        })));
-        try {
-            seeded.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
+        });
 
         assertIsOk(DELETE("/api/tasks/" + taskId));
 
-        JPA.em().clear();
-        assertNull(Task.findById(taskId), "the task is gone");
-        assertNull(models.SubagentRun.findById(ids.get()[0]), "with the subagent run its fire started");
-        assertNull(models.Agent.findById(ids.get()[1]), "and the agent that run's spawn created");
-        assertNotNull(models.Agent.findById(agentId), "the agent that owned the task stays");
+        assertNull(Tx.run(() -> Task.findById(taskId)), "the task is gone");
+        assertNull(Tx.run(() -> models.SubagentRun.findById(ids[0])), "with the subagent run its fire started");
+        assertNull(Tx.run(() -> models.Agent.findById(ids[1])), "and the agent that run's spawn created");
+        assertNotNull(Tx.run(() -> models.Agent.findById(agentId)), "the agent that owned the task stays");
     }
 
     @Test
@@ -152,18 +122,14 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         var taskId = seedTask(agent, "delete-pending", "every 1h");
 
         // Sanity: the row is present.
-        assertNotNull(Task.findById(taskId), "task exists before delete");
+        assertNotNull(Tx.run(() -> Task.findById(taskId)), "task exists before delete");
 
         var resp = DELETE("/api/tasks/" + taskId);
         assertIsOk(resp);
         assertContentMatch("\"status\":\"deleted\"", resp);
         assertContentMatch("\"id\":" + taskId, resp);
 
-        // Clear the L1 cache so the next finder hits the DB rather than
-        // returning the stale entity reference the FunctionalTest
-        // carrier thread cached from the seed POST.
-        JPA.em().clear();
-        assertNull(Task.findById(taskId), "task row removed after delete");
+        assertNull(Tx.run(() -> Task.findById(taskId)), "task row removed after delete");
     }
 
     @Test
@@ -174,15 +140,14 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
         // Seed a couple of runs so the FK chain has something to clean up.
         persistTaskRun(taskId);
         persistTaskRun(taskId);
-        assertEquals(2L, TaskRun.count("task.id = ?1", taskId),
+        assertEquals(2L, (long) Tx.run(() -> TaskRun.count("task.id = ?1", taskId)),
                 "two TaskRun rows present before delete");
 
         var resp = DELETE("/api/tasks/" + taskId);
         assertIsOk(resp);
 
-        JPA.em().clear();
-        assertNull(Task.findById(taskId), "task row removed");
-        assertEquals(0L, TaskRun.count("task.id = ?1", taskId),
+        assertNull(Tx.run(() -> Task.findById(taskId)), "task row removed");
+        assertEquals(0L, (long) Tx.run(() -> TaskRun.count("task.id = ?1", taskId)),
                 "TaskRun cascade swept the run history");
     }
 
@@ -200,8 +165,7 @@ class ApiTasksControllerDeleteTest extends FunctionalTest {
 
         var resp = DELETE("/api/tasks/" + taskId);
         assertIsOk(resp);
-        JPA.em().clear();
-        assertNull(Task.findById(taskId), "canceled task removed by delete");
+        assertNull(Tx.run(() -> Task.findById(taskId)), "canceled task removed by delete");
     }
 
     @Test

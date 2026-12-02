@@ -3,11 +3,10 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.DateTimeTool;
 
-class DateTimeToolTest extends UnitTest {
+class DateTimeToolTest extends TransactionalUnitTest {
 
     private DateTimeTool tool;
     private Agent agent;

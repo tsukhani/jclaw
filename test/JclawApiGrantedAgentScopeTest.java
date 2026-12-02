@@ -34,8 +34,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -95,7 +93,7 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
     void aGrantedAgentReadsThePromptLibraryAndCannotChangeItThroughTheTool() {
         grantJclawApi(own.agentId());
         var title = "jf314 " + own.name();
-        long promptId = commit(() -> {
+        long promptId = Tx.run(() -> {
             var p = new Prompt();
             p.title = title;
             p.content = "Summarize the day.";
@@ -114,9 +112,9 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
             assertRefused("Only the operator or the main agent may change a prompt.",
                     call("{\"method\":\"PUT\",\"path\":\"/api/prompts/" + promptId
                             + "\",\"body\":{\"content\":\"rewritten through jclaw_api\"}}"));
-            assertEquals("Summarize the day.", commit(() -> Prompt.<Prompt>findById(promptId).content));
+            assertEquals("Summarize the day.", Tx.run(() -> Prompt.<Prompt>findById(promptId).content));
         } finally {
-            commit(() -> Prompt.delete("id = ?1", promptId));
+            Tx.run(() -> Prompt.delete("id = ?1", promptId));
         }
     }
 
@@ -140,7 +138,7 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
             assertRefused("Only the operator or the main agent may change an agent's settings.",
                     call("{\"method\":\"PUT\",\"path\":\"/api/agents/" + target
                             + "\",\"body\":{\"description\":\"set through jclaw_api\"}}"));
-            assertNull(commit(() -> Agent.<Agent>findById(target).description));
+            assertNull(Tx.run(() -> Agent.<Agent>findById(target).description));
         }
         assertRefused("Only the operator or the main agent may read the configuration.",
                 call("{\"method\":\"GET\",\"path\":\"/api/config\"}"));
@@ -185,10 +183,10 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
     /** One {@code jclaw_api} call by the own agent from its web chat, dispatched as a turn dispatches it. */
     private String call(String argsJson) {
         try {
-            return HttpFactories.callWith(inProcess(), () -> ToolContext.withConversation(own.chatId(), () -> {
-                Agent agent = Agent.findById(own.agentId());
-                return ToolRegistry.executeRich(JClawApiTool.TOOL_NAME, argsJson, agent, offeredTo(agent)).text();
-            }));
+            Agent agent = Tx.run(() -> Agent.findById(own.agentId()));
+            Set<String> offered = Tx.run(() -> offeredTo(Agent.findById(own.agentId())));
+            return HttpFactories.callWith(inProcess(), () -> ToolContext.withConversation(own.chatId(),
+                    () -> ToolRegistry.executeRich(JClawApiTool.TOOL_NAME, argsJson, agent, offered).text()));
         } finally {
             clearCookies();
         }
@@ -272,7 +270,7 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
 
     private static Seed seedAgent(String prefix) {
         var name = prefix + UUID.randomUUID().toString().substring(0, 8);
-        return commit(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -301,25 +299,5 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
             task.save();
             return new Seed(agent.id, name, chat.id, task.id);
         });
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

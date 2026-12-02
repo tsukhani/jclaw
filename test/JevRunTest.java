@@ -27,7 +27,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -57,7 +56,7 @@ import java.util.regex.Pattern;
  * and the text helper's model resolution need no browser and always run. {@code JevLoopTest}
  * covers the loop itself without a browser.
  */
-class JevRunTest extends UnitTest {
+class JevRunTest extends TransactionalUnitTest {
 
     private static final MediaType JSON = MediaType.get("application/json");
     private static final String GOAL = "Use the destination search: type Lisbon, submit it, set the category "

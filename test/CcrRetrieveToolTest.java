@@ -10,7 +10,6 @@ import models.TaskRunMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -25,7 +24,7 @@ import java.util.List;
  * content by hash within the active conversation (no cache table — the Message
  * row is the source), and its error paths.
  */
-class CcrRetrieveToolTest extends UnitTest {
+class CcrRetrieveToolTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conv;

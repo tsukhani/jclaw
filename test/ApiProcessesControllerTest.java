@@ -22,7 +22,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -48,7 +47,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
         var alienName = "procapi-alien-" + suffix;
         agentNames.add(callerName);
         agentNames.add(alienName);
-        callerId = commit(() -> {
+        callerId = Tx.run(() -> {
             ConfigService.set("shell.allowlist", "sleep,echo");
             agentNamed(alienName);
             return agentNamed(callerName).id;
@@ -62,7 +61,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
         clearCookies();
         sleepers("sleep 4771", "sleep 4772", "sleep 4773").forEach(ProcessHandle::destroyForcibly);
         for (var name : agentNames) {
-            commit(() -> {
+            Tx.run(() -> {
                 var agent = Agent.findByName(name);
                 if (agent != null) AgentService.delete(agent);
                 return null;
@@ -100,11 +99,11 @@ class ApiProcessesControllerTest extends FunctionalTest {
     @Test
     void deletingAConversationStopsWhatItsCommandsLeftRunning() throws Exception {
         var callerName = agentNames.getFirst();
-        Long conversationId = commit(() -> ConversationService.create(Agent.findByName(callerName), "web", "procapi").id);
+        Long conversationId = Tx.run(() -> ConversationService.create(Agent.findByName(callerName), "web", "procapi").id);
         startInBackground(callerName, "sleep 4773", conversationId);
 
         // The stop runs after the delete commits, on the committing thread.
-        commit(() -> ConversationDeletionCascade.deleteByIds(List.of(conversationId)));
+        Tx.run(() -> ConversationDeletionCascade.deleteByIds(List.of(conversationId)));
 
         awaitGone("sleep 4773");
         assertEquals(1, sleepers("sleep 4771").size(), "a process from no deleted conversation keeps running");
@@ -116,7 +115,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
 
     private static long startInBackground(String agentName, String command, Long conversationId)
             throws InterruptedException {
-        commit(() -> ToolContext.withScope(conversationId, null, () -> new ShellExecTool().execute(
+        Tx.run(() -> ToolContext.withScope(conversationId, null, () -> new ShellExecTool().execute(
                 "{\"command\": \"" + command + " & echo started\"}", Agent.findByName(agentName))));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
@@ -182,26 +181,6 @@ class ApiProcessesControllerTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static void deleteDir(Path dir) {

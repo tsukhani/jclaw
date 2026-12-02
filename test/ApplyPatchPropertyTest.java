@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.FileSystemTools;
 
@@ -19,7 +18,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** UnifiedPatchParser and FsPatchApplier round trips through the applyPatch action; FileSystemToolsPatchTest owns the named cases. */
-class ApplyPatchPropertyTest extends UnitTest {
+class ApplyPatchPropertyTest extends TransactionalUnitTest {
 
     private static final String AGENT_NAME = "patch-property-agent";
 

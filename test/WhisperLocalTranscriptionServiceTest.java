@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.transcription.FfmpegProbe;
 import services.transcription.TranscriptionException;
@@ -27,7 +26,7 @@ import java.util.UUID;
  * layer: null guard, attachment-path resolution wiring, and the
  * fail-fast envelope when ffmpeg is missing.
  */
-class WhisperLocalTranscriptionServiceTest extends UnitTest {
+class WhisperLocalTranscriptionServiceTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conversation;

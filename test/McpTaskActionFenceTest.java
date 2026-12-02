@@ -18,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationService;
 import services.EventLogger;
 import services.TaskToolPolicy;
@@ -39,7 +38,7 @@ import java.util.concurrent.TimeUnit;
  * actions, against a real stdio server. The fixture records every {@code tools/call} it receives, and its
  * {@code history} action returns that record, so a refused call is checked to have reached no server.
  */
-class McpTaskActionFenceTest extends UnitTest {
+class McpTaskActionFenceTest extends TransactionalUnitTest {
 
     private static final String SERVER = "jf373fence";
     private static final String HANDLE = "mcp_" + SERVER;

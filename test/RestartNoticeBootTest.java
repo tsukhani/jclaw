@@ -20,8 +20,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * JF-354 end to end: the record a restart's hand-off writes reaches the boot job, which tells the conversation that
@@ -49,7 +47,7 @@ class RestartNoticeBootTest extends FunctionalTest {
     void theBootJobTellsTheConversationThatAskedForTheRestartAndRemovesTheRecord() throws Exception {
         // The previous run: its rows and its restart, both from before this JVM started.
         var before = JVM_START.minusSeconds(1);
-        var conversationId = commit(() -> {
+        var conversationId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "jf354-boot-" + UUID.randomUUID().toString().substring(0, 8);
             agent.modelProvider = "openrouter";
@@ -60,7 +58,7 @@ class RestartNoticeBootTest extends FunctionalTest {
             ConversationService.appendUserMessage(conversation, "restart JClaw");
             return conversation.id;
         });
-        commit(() -> {
+        Tx.run(() -> {
             JPA.em().createNativeQuery("UPDATE message SET created_at = ?1 WHERE conversation_id = ?2")
                     .setParameter(1, before).setParameter(2, conversationId).executeUpdate();
             JPA.em().createNativeQuery("UPDATE conversation SET updated_at = ?1 WHERE id = ?2")
@@ -69,44 +67,16 @@ class RestartNoticeBootTest extends FunctionalTest {
         });
         AppClock.callWith(Clock.fixed(before, ZoneOffset.UTC), () -> RestartService.requestRestart("agent main", conversationId));
 
-        onFreshThread(() -> {
-            new TelegramStreamingRecoveryJob().doJob();
-            return null;
-        });
+        new TelegramStreamingRecoveryJob().doJob();
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for."), contents(conversationId));
         assertFalse(Files.exists(RestartService.requestFile()), "a second boot tells nobody");
     }
 
     private static List<String> contents(Long conversationId) {
-        return commit(() -> {
+        return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return messages.stream().map(m -> m.content).toList();
         });
-    }
-
-    /** The test body already holds a transaction that {@code Tx.run} would join, so seeds commit on a thread of their own. */
-    private static <T> T commit(Supplier<T> block) {
-        return onFreshThread(() -> Tx.run(block::get));
-    }
-
-    private static <T> T onFreshThread(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(block.get());
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            thread.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

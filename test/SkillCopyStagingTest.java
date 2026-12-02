@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AtomicDirSwap;
 import services.EventLogger;
@@ -36,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code skills/} folder. Before, it was built in that folder under {@code <skill>.copying-<epoch ms>}, beside the old
  * copy's {@code <skill>.replacing-<epoch ms>} backup, and a link planted at either name was followed.
  */
-class SkillCopyStagingTest extends UnitTest {
+class SkillCopyStagingTest extends TransactionalUnitTest {
 
     /** The millisecond the clock is frozen at, so the names the copy used to take are known in advance. */
     private static final long STAMP = 1_800_000_000_000L;

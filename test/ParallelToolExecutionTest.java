@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -53,7 +52,7 @@ import java.util.function.Supplier;
  * share backend state so concurrent execution produces nondeterministic
  * order under lock contention).
  */
-class ParallelToolExecutionTest extends UnitTest {
+class ParallelToolExecutionTest extends TransactionalUnitTest {
 
     private static final long TOOL_SLEEP_MS = 300;
     private static final String WORKSPACE_AGENT = "parallel-workspace-test";

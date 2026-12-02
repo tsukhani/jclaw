@@ -2,7 +2,6 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ChromeBridgePolicy;
 import services.ConfigService;
@@ -13,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-class ChromeBridgePolicyTest extends UnitTest {
+class ChromeBridgePolicyTest extends TransactionalUnitTest {
 
     private static final String NEVER = "loopback, private-network and malformed addresses are never allowed";
     private static final String MAIN_ONLY =

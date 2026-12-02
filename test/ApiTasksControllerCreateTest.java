@@ -9,6 +9,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
 import services.TaskSteps;
+import services.Tx;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -181,7 +182,7 @@ class ApiTasksControllerCreateTest extends FunctionalTest {
         assertContentMatch("\"paused\":true", resp);
         // A paused task has no next fire until it is resumed.
         assertContentMatch("\"nextRunAt\":null", resp);
-        Task saved = Task.findById(Long.valueOf(extractId(getContent(resp))));
+        Task saved = Tx.run(() -> Task.findById(Long.valueOf(extractId(getContent(resp)))));
         assertTrue(saved.paused, "the persisted row must be paused, not just the response");
     }
 

@@ -15,7 +15,6 @@ import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationService;
@@ -45,7 +44,7 @@ import java.util.function.Consumer;
  * size, in-place elision marker), not on exact tokenizer counts, which vary by
  * encoding.
  */
-class ContextWindowManagerTest extends UnitTest {
+class ContextWindowManagerTest extends TransactionalUnitTest {
 
     private static final String PROV = "cwm-prov";
     private static final String MODEL = "cwm-model";

@@ -10,14 +10,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationService;
 import utils.CircuitBreaker;
 
 import java.util.List;
 
 /** JCLAW-1318: what the store records about where a memory came from. */
-class MemoryProvenanceTest extends UnitTest {
+class MemoryProvenanceTest extends TransactionalUnitTest {
 
     private Agent agent;
 

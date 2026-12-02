@@ -15,7 +15,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -53,7 +52,7 @@ class PromptLibraryAccessTest extends FunctionalTest {
     @AfterEach
     void cleanUp() {
         clearCookies();
-        commit(() -> Prompt.delete("title LIKE ?1", marker + "%"));
+        Tx.run(() -> Prompt.delete("title LIKE ?1", marker + "%"));
     }
 
     // --- what a custom agent reaches ------------------------------------------------------
@@ -90,7 +89,7 @@ class PromptLibraryAccessTest extends FunctionalTest {
                 asAgent(() -> POST(agentRequest(agent.agentId()), "/api/prompts", "application/json",
                         promptBody(marker + " by the agent", "c", "CODING"))));
 
-        assertEquals(0L, (long) commit(() -> Prompt.count("title = ?1", marker + " by the agent")));
+        assertEquals(0L, (long) Tx.run(() -> Prompt.count("title = ?1", marker + " by the agent")));
     }
 
     @Test
@@ -117,7 +116,7 @@ class PromptLibraryAccessTest extends FunctionalTest {
                 asAgent(() -> POST(bareBearerRequest(), "/api/prompts", "application/json",
                         promptBody(marker + " unstamped", "c", "CODING"))));
 
-        assertEquals(0L, (long) commit(() -> Prompt.count("title = ?1", marker + " unstamped")));
+        assertEquals(0L, (long) Tx.run(() -> Prompt.count("title = ?1", marker + " unstamped")));
     }
 
     // --- the shape of a prompt ------------------------------------------------------------
@@ -173,7 +172,7 @@ class PromptLibraryAccessTest extends FunctionalTest {
         login();
         assertStatus(200, DELETE("/api/agents/" + agent.agentId()));
 
-        assertNull(commit(() -> Agent.findById(agent.agentId())));
+        assertNull(Tx.run(() -> Agent.findById(agent.agentId())));
         assertEquals(List.of(marker + " kept", "kept content"), stored(id));
     }
 
@@ -227,7 +226,7 @@ class PromptLibraryAccessTest extends FunctionalTest {
 
     /** The stored title and content, or null when the row is gone. */
     private static List<String> stored(long id) {
-        return commit(() -> {
+        return Tx.run(() -> {
             Prompt row = Prompt.findById(id);
             return row == null ? null : List.of(row.title, row.content);
         });
@@ -239,7 +238,7 @@ class PromptLibraryAccessTest extends FunctionalTest {
 
     private static Seed seedAgent(String prefix) {
         var name = prefix + UUID.randomUUID().toString().substring(0, 8);
-        var id = commit(() -> {
+        var id = Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -249,26 +248,6 @@ class PromptLibraryAccessTest extends FunctionalTest {
             return agent.id;
         });
         return new Seed(id, name);
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

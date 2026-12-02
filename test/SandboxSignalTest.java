@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import tools.HarnessSandbox;
@@ -34,7 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * signals as the control. Every process signaled here is a throwaway the test starts: a signal aimed at a
  * whole process group is sent only inside a session the test starts for it, never in the test JVM's own.
  */
-class SandboxSignalTest extends UnitTest {
+class SandboxSignalTest extends TransactionalUnitTest {
 
     private static final String AGENT = "signal-agent";
     private static final List<String> SIGNALS = List.of("0", "HUP", "INT", "QUIT", "USR1", "TERM", "STOP", "KILL");

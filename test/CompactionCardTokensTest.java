@@ -19,7 +19,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.CompactionProgress;
 import services.ConfigService;
 import services.ConversationService;
@@ -46,7 +45,7 @@ import java.util.function.Consumer;
  * estimate, on the conversation's own model; and a compaction that stored nothing sends its reason on the skipped
  * frame. Covers the inline gate and {@code /compact}.
  */
-class CompactionCardTokensTest extends UnitTest {
+class CompactionCardTokensTest extends TransactionalUnitTest {
 
     /** Not an OpenAI model, so counted on the cl100k_base fallback and scaled by the provider's multiplier. */
     private static final String MODEL = "card-model";

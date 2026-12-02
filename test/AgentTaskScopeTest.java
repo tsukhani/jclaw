@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -99,7 +98,7 @@ class AgentTaskScopeTest extends FunctionalTest {
             assertRefused("Task " + alien.taskId() + " belongs to another agent.", response);
         }
 
-        var after = commit(() -> {
+        var after = Tx.run(() -> {
             var task = (Task) Task.findById(alien.taskId());
             return task == null ? null : List.of(task.description, String.valueOf(task.paused), task.status.name());
         });
@@ -137,13 +136,13 @@ class AgentTaskScopeTest extends FunctionalTest {
         var foreign = asAgent(() -> POST(agentRequest(own.agentId()), "/api/tasks", "application/json",
                 "{\"agentId\":%d,\"name\":\"%s\",\"schedule\":\"1d\"}".formatted(alien.agentId(), foreignName)));
         assertRefused("agentId names another agent; an agent creates tasks for itself only.", foreign);
-        assertEquals(0L, (long) commit(() -> Task.count("name = ?1", foreignName)));
+        assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", foreignName)));
 
         var ownName = "jf284-created-" + UUID.randomUUID();
         var created = asAgent(() -> POST(agentRequest(own.agentId()), "/api/tasks", "application/json",
                 "{\"agentId\":%d,\"name\":\"%s\",\"schedule\":\"1d\"}".formatted(own.agentId(), ownName)));
         assertStatus(200, created);
-        assertEquals(own.agentId(), commit(() -> {
+        assertEquals(own.agentId(), Tx.run(() -> {
             var task = (Task) Task.find("name = ?1", ownName).first();
             return task.agent.id;
         }));
@@ -155,7 +154,7 @@ class AgentTaskScopeTest extends FunctionalTest {
                 "{\"agentId\":%d,\"description\":\"rewritten by its owner\"}".formatted(alien.agentId())));
         assertStatus(200, response);
 
-        assertEquals(List.of(String.valueOf(own.agentId()), "rewritten by its owner"), commit(() -> {
+        assertEquals(List.of(String.valueOf(own.agentId()), "rewritten by its owner"), Tx.run(() -> {
             var task = (Task) Task.findById(own.taskId());
             return List.of(String.valueOf(task.agent.id), task.description);
         }));
@@ -230,7 +229,7 @@ class AgentTaskScopeTest extends FunctionalTest {
     void anAgentCannotCancelAnotherAgentsRun() {
         assertRefused("Task run " + alien.runId() + " belongs to another agent.", asAgent(() ->
                 POST(agentRequest(own.agentId()), "/api/task-runs/" + alien.runId() + "/cancel", "application/json", "{}")));
-        assertEquals(TaskRun.Status.RUNNING, commit(() -> ((TaskRun) TaskRun.findById(alien.runId())).status));
+        assertEquals(TaskRun.Status.RUNNING, Tx.run(() -> ((TaskRun) TaskRun.findById(alien.runId())).status));
 
         // The owner passes the check and meets the next one: a settled run has nothing to cancel.
         assertStatus(400, asAgent(() ->
@@ -283,7 +282,7 @@ class AgentTaskScopeTest extends FunctionalTest {
         var suffix = UUID.randomUUID().toString().substring(0, 8);
         var name = prefix + suffix;
         var uuid = UUID.randomUUID().toString();
-        var seeded = commit(() -> {
+        var seeded = Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -343,26 +342,6 @@ class AgentTaskScopeTest extends FunctionalTest {
         Files.write(dest, OWN_BYTES);
         return new Seed((Long) seeded[0], name, (Long) seeded[1], (String) seeded[2], (String) seeded[3],
                 (Long) seeded[4], (String) seeded[5], uuid);
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

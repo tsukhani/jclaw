@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,8 +23,7 @@ class ApiLogsControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    /** Insert an EventLog row directly via JPA (must run inside a committed Tx,
-     *  e.g. {@link TxFixture#commitInFreshTx(Runnable)}). Deliberately bypasses EventLogger, whose
+    /** Insert an EventLog row directly via JPA, inside {@code Tx.run}. Deliberately bypasses EventLogger, whose
      *  process-global `pending` queue a concurrently-running test's clear()/flush()
      *  can drain mid-test — emptying our seeded rows and flaking this suite on CI.
      *  @PrePersist fills timestamp + createdAt. */
@@ -54,7 +54,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void listAppliesCategoryFilter() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             seedEvent("test-cat-A", "first entry");
             seedEvent("test-cat-B", "second entry");
         });
@@ -68,7 +68,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void listAppliesSearchFilterCaseInsensitively() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             seedEvent("search-cat", "Unique-Sentence-Marker-Alpha");
             seedEvent("search-cat", "different message");
         });
@@ -106,7 +106,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void categoriesAreDistinctAndSorted() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             seedEvent("llm-cat-test", "one");
             seedEvent("TASK_CAT_TEST", "two");
             seedEvent("CIRCUIT_CAT_TEST", "three");
@@ -126,7 +126,7 @@ class ApiLogsControllerTest extends FunctionalTest {
     @Test
     void aCategoryFromTheListFiltersToItsEvents() {
         login();
-        TxFixture.commitInFreshTx(() -> seedEvent("MCP_CAT_FILTER_TEST", "mcp filter entry"));
+        Tx.run(() -> seedEvent("MCP_CAT_FILTER_TEST", "mcp filter entry"));
         assertTrue(getContent(GET("/api/logs/categories")).contains("\"MCP_CAT_FILTER_TEST\""));
         var body = getContent(GET("/api/logs?category=MCP_CAT_FILTER_TEST"));
         assertTrue(body.contains("mcp filter entry"), "filtering by a listed category returns its events: " + body);

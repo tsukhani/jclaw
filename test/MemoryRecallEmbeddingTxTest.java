@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.Tx;
 
 import java.util.Set;
@@ -26,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * difference is whether the embedding was precomputed outside it, so the control arm is
  * what proves the assertion can actually detect the defect.
  */
-class MemoryRecallEmbeddingTxTest extends UnitTest {
+class MemoryRecallEmbeddingTxTest extends TransactionalUnitTest {
 
     private static final String FACT = "The operator keeps the NAS in the basement";
     private static final String QUERY = "where does the NAS live";

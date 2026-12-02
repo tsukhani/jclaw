@@ -3,7 +3,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.SkillConformanceService;
 import services.SkillConformanceService.ConformedSkill;
 import services.SkillConformanceService.ProposedSkill;
@@ -27,7 +26,7 @@ import java.util.Set;
  * the generation half fails fast. The successful conform round-trip (which
  * requires a chat completion) lives in {@code SkillLlmMockedPipelineTest}.
  */
-class SkillConformanceServiceConformTest extends UnitTest {
+class SkillConformanceServiceConformTest extends TransactionalUnitTest {
 
     private static final String BODY = "# Body\n\nDo the thing.";
 

@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
 
@@ -17,7 +16,7 @@ import java.util.List;
  * that had no direct coverage. Each test drives a real job through its lifecycle
  * and asserts the observable effect, rather than mocking anything.
  */
-class JobLifecycleTest extends UnitTest {
+class JobLifecycleTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.CheckListTool;
 import tools.FileSystemTools;
@@ -23,7 +22,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-class ToolSystemTest extends UnitTest {
+class ToolSystemTest extends TransactionalUnitTest {
 
     private Agent agent;
 

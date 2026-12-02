@@ -14,6 +14,7 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
+import services.Tx;
 import services.decision.OllamaDecision;
 import services.grapheval.Agreement;
 import services.grapheval.CompetencyQuestions;
@@ -54,32 +55,17 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
         return loadtestRequest(Play.configuration.getProperty("application.secret"));
     }
 
-    /** Commits on its own thread: the request under test cannot see the carrier's open transaction. */
     private void seedAgent() {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    if (Agent.findByName(AGENT) != null) return null;
-                    var a = new Agent();
-                    a.name = AGENT;
-                    a.modelProvider = "openrouter";
-                    a.modelId = "gpt-4.1";
-                    a.enabled = true;
-                    a.save();
-                    return null;
-                });
-            } catch (Throwable e) {
-                err.set(e);
-            }
+        services.Tx.run(() -> {
+            if (Agent.findByName(AGENT) != null) return null;
+            var a = new Agent();
+            a.name = AGENT;
+            a.modelProvider = "openrouter";
+            a.modelId = "gpt-4.1";
+            a.enabled = true;
+            a.save();
+            return null;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
     }
 
     private Http.Response evaluate(Http.Request request, String body) {
@@ -131,7 +117,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
             });
             server.start();
             var address = server.url("/").toString().replaceAll("/$", "");
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.set(OllamaDecision.BASE_URL_KEY, address);
                 return null;
             });
@@ -148,7 +134,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
                 assertEquals("decisionModels is required; the Ollama server at " + address + " runs no decision models",
                         message(none));
 
-                TxFixture.commitInFreshTx(() -> {
+                Tx.run(() -> {
                     ConfigService.set(OllamaDecision.BASE_URL_KEY, "http://127.0.0.1:1");
                     return null;
                 });
@@ -157,7 +143,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
                 assertEquals("decisionModels is required; the Ollama server at http://127.0.0.1:1 could not be read: "
                         + "not reachable (ConnectException)", message(down));
             } finally {
-                TxFixture.commitInFreshTx(() -> {
+                Tx.run(() -> {
                     ConfigService.delete(OllamaDecision.BASE_URL_KEY);
                     return null;
                 });
@@ -414,13 +400,13 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
         try (var _ = LuceneTestSync.closedLease()) {
             String memoryId = null;
             try {
-                memoryId = TxFixture.commitInFreshTx(() -> {
+                memoryId = Tx.run(() -> {
                     var agent = AgentService.create("grapheval-coverage-" + UUID.randomUUID().toString().substring(0, 8),
                             "test-provider", "test-model");
                     return MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id), text, "fact", 0.5);
                 });
                 long id = Long.parseLong(memoryId);
-                Supplier<String> row = () -> TxFixture.commitInFreshTx(() -> {
+                Supplier<String> row = () -> Tx.run(() -> {
                     Memory m = Memory.findById(id);
                     return m.text + "|" + m.updatedAt;
                 });
@@ -484,7 +470,7 @@ class ApiGraphEvalControllerTest extends FunctionalTest {
             } finally {
                 var stored = memoryId;
                 if (stored != null) {
-                    TxFixture.commitInFreshTx(() -> {
+                    Tx.run(() -> {
                         MemoryStoreFactory.get().delete(stored);
                         return null;
                     });

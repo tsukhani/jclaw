@@ -16,7 +16,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.SubagentRegistry;
@@ -49,7 +48,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>The JCLAW-300 streaming-failover edge is intentionally not
  * duplicated here.
  */
-class ToolCallLoopRunnerEdgeCasesTest extends UnitTest {
+class ToolCallLoopRunnerEdgeCasesTest extends TransactionalUnitTest {
 
     private HttpServer llmServer;
     private int port;

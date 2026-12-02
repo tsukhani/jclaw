@@ -19,7 +19,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -54,7 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * conversation publishes nothing. A background turn publishes its start, each round's tool frames and its end, never
  * a token, and its terminal precedes the next drained turn's first frame.
  */
-class StreamingAgentRunnerTurnStreamTest extends UnitTest {
+class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     private static final String MODEL = "turn-stream-model";
     private static final String REPLY = "It is now.";

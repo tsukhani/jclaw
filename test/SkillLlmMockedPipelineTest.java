@@ -10,7 +10,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.RegistrySkillImporter;
 import services.SkillConformanceService;
@@ -47,7 +46,7 @@ import java.util.zip.ZipOutputStream;
  * All LLM-mocked skill tests live in this ONE class so the shared
  * {@code skillsPromotion.*} config keys are never contended across classes.
  */
-class SkillLlmMockedPipelineTest extends UnitTest {
+class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
 
     private static final String PROVIDER_NAME = "mock-skills-llm";
     private static final String[] CONFIG_KEYS = {

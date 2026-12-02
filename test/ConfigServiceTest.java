@@ -7,7 +7,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
@@ -19,7 +18,7 @@ import tools.scrape.WebScrapeSettings;
 import utils.CredentialCipher;
 import utils.HttpFactories;
 
-class ConfigServiceTest extends UnitTest {
+class ConfigServiceTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

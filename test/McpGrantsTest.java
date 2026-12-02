@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -29,7 +28,7 @@ import java.util.Map;
  * that touches the right rows and one that touches all of them are indistinguishable — the
  * same blind spot that let the core-memory cap ship measuring the wrong thing.
  */
-class McpGrantsTest extends UnitTest {
+class McpGrantsTest extends TransactionalUnitTest {
 
     private Agent agent;
 

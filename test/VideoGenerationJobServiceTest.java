@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.videogen.VideoGenerationJobService;
 import services.videogen.VideoGenerationService.VideoGenRequest;
@@ -21,7 +20,7 @@ import services.videogen.VideoGenerationService.VideoGenRequest;
  * {@code VideoGenerationJobRunner} is inert in test mode, so these ticks are the only thing advancing
  * jobs here.
  */
-class VideoGenerationJobServiceTest extends UnitTest {
+class VideoGenerationJobServiceTest extends TransactionalUnitTest {
 
     private MockWebServer server;
 

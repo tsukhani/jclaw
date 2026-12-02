@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.TaskExecutor;
 import services.Tx;
@@ -55,7 +54,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *       {@code TaskExecutionHandler}'s concern.</li>
  * </ul>
  */
-class TaskExecutorTest extends UnitTest {
+class TaskExecutorTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;
@@ -667,12 +666,7 @@ class TaskExecutorTest extends UnitTest {
                 content.replace("\"", "\\\""));
     }
 
-    /**
-     * Run the fire on a virtual thread so the inner Tx.run calls don't
-     * collide with the test thread's open transaction (FunctionalTest
-     * carrier-thread Tx issue noted in
-     * {@code project_functionaltest_tx_isolation} memory).
-     */
+    /** Run the fire on a virtual thread so its Tx.run calls don't join the test's open transaction. */
     private TaskRun fireOnVirtualThread(Task task) throws Exception {
         var taskId = task.id;
         var resultRef = new AtomicReference<TaskRun>();

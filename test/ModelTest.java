@@ -11,13 +11,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-class ModelTest extends UnitTest {
+class ModelTest extends TransactionalUnitTest {
 
     @BeforeEach
     void luceneClosed() {

@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import utils.CircuitBreaker;
 
@@ -22,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * same seam {@code MemoryAutoCaptureDeferredEmbeddingTest} uses. LuceneTestSync-serialized
  * (JCLAW-428) because it pins a store behind {@link MemoryStoreFactory}.
  */
-class MemoryCaptureBoundsTest extends UnitTest {
+class MemoryCaptureBoundsTest extends TransactionalUnitTest {
 
     private static final String POISON = "POISON";
 

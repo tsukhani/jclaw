@@ -3,7 +3,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.FileSystemTools;
 
@@ -17,7 +16,7 @@ import java.nio.file.Path;
  * guard), plan-phase validation (Add-exists, Delete-missing, chunk shape,
  * anchors, uniqueness), and mid-apply rollback.
  */
-class FileSystemToolsPatchTest extends UnitTest {
+class FileSystemToolsPatchTest extends TransactionalUnitTest {
 
     private static final String AGENT_NAME = "fstools-patch-agent";
 

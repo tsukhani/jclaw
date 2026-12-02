@@ -4,7 +4,6 @@ import models.AgentSkillConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.SkillSecrets;
@@ -26,7 +25,7 @@ import java.util.regex.Pattern;
  * names it or runs in its skill's folder, and only while it runs; its environment and output hold a placeholder,
  * never the value, and the value reaches only the secret's host.
  */
-class SkillSecretGrantsTest extends UnitTest {
+class SkillSecretGrantsTest extends TransactionalUnitTest {
 
     private static final String VALUE = "fake-api-key-jf324-91d3";
     private static final Pattern PLACEHOLDER = Pattern.compile("jclaw-secret-[a-z2-7]{32}");

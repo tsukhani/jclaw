@@ -1,6 +1,5 @@
 import channels.TelegramOutboundPlanner;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 
 /**
@@ -10,7 +9,7 @@ import services.AgentService;
  * sendPhoto / sendDocument) is tested separately in ChannelTest against a
  * mocked TelegramClient.
  */
-class TelegramOutboundPlannerTest extends UnitTest {
+class TelegramOutboundPlannerTest extends TransactionalUnitTest {
 
     // ── Null / trivial inputs ──
 

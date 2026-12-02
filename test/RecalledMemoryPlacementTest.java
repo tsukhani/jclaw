@@ -14,7 +14,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -37,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JF-152: a turn's recalled memories reach the model in the trailing message after the user's turn, never in the
  * system message, on every path that builds a turn's prompt. Read off the requests the model is sent.
  */
-class RecalledMemoryPlacementTest extends UnitTest {
+class RecalledMemoryPlacementTest extends TransactionalUnitTest {
 
     private static final String KAYAK = "MARKER_KAYAK the operator keeps a kayak by the lake";
     private static final String BICYCLE = "MARKER_BICYCLE the operator rides a red bicycle to work";

@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import utils.CircuitBreaker;
 
 /**
@@ -27,7 +26,7 @@ import utils.CircuitBreaker;
  * offending note repeated roughly "marlow"/"eats" out of the forgotten fact's eight content
  * tokens, far below that rule's 0.6 floor.
  */
-class MemoryForgetRequestCaptureTest extends UnitTest {
+class MemoryForgetRequestCaptureTest extends TransactionalUnitTest {
 
     private static final String FORGOTTEN_FACT =
             "The user's beagle Marlow eats grain-free food after a vet appointment.";

@@ -66,7 +66,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -87,7 +87,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
         releaseHeld.countDown();
         llmServer.stop(0);
         llmThreads.shutdownNow();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -138,15 +138,15 @@ class AgentSpawnRunsTest extends FunctionalTest {
 
         assertEquals("KILLED", result.get("status").getAsString(), result.toString());
         assertIsOk(DELETE("/api/subagent-runs/" + runId));
-        assertEquals(Boolean.TRUE, TxFixture.commitInFreshTx(() -> Agent.findById(ids.callee()) != null),
+        assertEquals(Boolean.TRUE, Tx.run(() -> Agent.findById(ids.callee()) != null),
                 "the callee is the operator's agent, never the run's to delete");
-        assertEquals(Boolean.TRUE, TxFixture.commitInFreshTx(() -> SubagentRun.findById(runId) == null));
+        assertEquals(Boolean.TRUE, Tx.run(() -> SubagentRun.findById(runId) == null));
     }
 
     private record Ids(Long main, Long conversation, Long callee, String calleeName) {}
 
     private Ids seed(String calleeName) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var main = AgentService.create("main", provider, MODEL);
             var callee = AgentService.create(calleeName, provider, MODEL);
             var conv = ConversationService.create(main, "web", "u-runs");
@@ -172,7 +172,7 @@ class AgentSpawnRunsTest extends FunctionalTest {
     private static Long awaitRunningRun(Long calleeId) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < deadline) {
-            Long id = TxFixture.commitInFreshTx(() -> {
+            Long id = Tx.run(() -> {
                 SubagentRun run = SubagentRun.find("childAgent.id = ?1 AND status = ?2",
                         calleeId, SubagentRun.Status.RUNNING).first();
                 return run == null ? null : run.id;

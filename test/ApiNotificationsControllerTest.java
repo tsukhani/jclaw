@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.Tx;
 
 import java.time.Instant;
 
@@ -28,29 +29,9 @@ class ApiNotificationsControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    private static <T> T fetchInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     /** Seed one notification, optionally already acknowledged. */
     private Long seedNotification(Long agentId, String content, boolean acknowledged) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             var n = new Notification();
             n.agent = Agent.findById(agentId);
             n.content = content;
@@ -68,7 +49,7 @@ class ApiNotificationsControllerTest extends FunctionalTest {
     @Test
     void unreadModeElidesAcknowledgedRows() {
         login();
-        var agentId = fetchInFreshTx(() -> AgentService.create("notif-unread", "openrouter", "gpt-4.1").id);
+        var agentId = Tx.run(() -> AgentService.create("notif-unread", "openrouter", "gpt-4.1").id);
         seedNotification(agentId, "still-unread", false);
         seedNotification(agentId, "already-acked", true);
 
@@ -82,7 +63,7 @@ class ApiNotificationsControllerTest extends FunctionalTest {
     @Test
     void allModeReturnsAcknowledgedAndUnread() {
         login();
-        var agentId = fetchInFreshTx(() -> AgentService.create("notif-all", "openrouter", "gpt-4.1").id);
+        var agentId = Tx.run(() -> AgentService.create("notif-all", "openrouter", "gpt-4.1").id);
         seedNotification(agentId, "row-unread", false);
         seedNotification(agentId, "row-acked", true);
 
@@ -96,7 +77,7 @@ class ApiNotificationsControllerTest extends FunctionalTest {
     @Test
     void limitCapsResultCount() {
         login();
-        var agentId = fetchInFreshTx(() -> AgentService.create("notif-limit", "openrouter", "gpt-4.1").id);
+        var agentId = Tx.run(() -> AgentService.create("notif-limit", "openrouter", "gpt-4.1").id);
         for (int i = 0; i < 3; i++) seedNotification(agentId, "n-" + i, false);
 
         var resp = GET("/api/notifications?status=all&limit=2");
@@ -110,9 +91,9 @@ class ApiNotificationsControllerTest extends FunctionalTest {
     @Test
     void aNoticeCarriesItsHeadingAndLinkAndAReminderNone() {
         login();
-        var agentId = fetchInFreshTx(() -> AgentService.create("notif-link", "openrouter", "gpt-4.1").id);
+        var agentId = Tx.run(() -> AgentService.create("notif-link", "openrouter", "gpt-4.1").id);
         seedNotification(agentId, "Call the dentist", false);
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             var n = new Notification();
             n.agent = Agent.findById(agentId);
             n.title = "Java runtime";

@@ -5,7 +5,6 @@ import models.Agent;
 import models.AgentSkillConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.SkillReadTool;
 
@@ -23,7 +22,7 @@ import java.util.List;
  * spec's input matrix, the listing as the only source of readable names, and the guard that keeps the
  * read inside the workspace.
  */
-class SkillReadToolTest extends UnitTest {
+class SkillReadToolTest extends TransactionalUnitTest {
 
     private static final String BODY = """
             ---

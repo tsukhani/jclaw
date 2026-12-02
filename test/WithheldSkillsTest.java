@@ -14,7 +14,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -40,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Holds {@link ToolRegistrySync}: whether a skill's tool is available is read off the native registry.
  */
-class WithheldSkillsTest extends UnitTest {
+class WithheldSkillsTest extends TransactionalUnitTest {
 
     private static final String LEAD = "\n## Skills Not Offered\n"
             + "These installed skills are not offered until a value they need is set.";

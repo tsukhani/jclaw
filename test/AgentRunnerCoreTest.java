@@ -7,7 +7,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
@@ -22,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * resolution, tool-call cycling, and queue interaction. Uses an embedded HTTP
  * server to mock the LLM provider — zero mocks, real H2 DB.
  */
-class AgentRunnerCoreTest extends UnitTest {
+class AgentRunnerCoreTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

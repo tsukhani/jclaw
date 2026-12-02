@@ -6,7 +6,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -33,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * subprocess (distinct from {@code SubagentSpawnToolTest}'s {@code cat} unit
  * case, which asserts only the returned JSON) — the crux here is the DB row.
  */
-class SubagentAcpHarnessSmokeTest extends UnitTest {
+class SubagentAcpHarnessSmokeTest extends TransactionalUnitTest {
 
     private static final String MARKER = "HARNESS_SAW:";
     private Path harness;

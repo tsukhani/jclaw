@@ -2,7 +2,6 @@ import memory.MemoryAutoCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 
 import java.util.List;
@@ -12,7 +11,7 @@ import java.util.List;
  * {@code resolveExtractContext} directly — {@code captureAsync} returns early in test
  * mode, so the branch is unreachable through the async entry point.
  */
-class MemoryCaptureSkipLoggingTest extends UnitTest {
+class MemoryCaptureSkipLoggingTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

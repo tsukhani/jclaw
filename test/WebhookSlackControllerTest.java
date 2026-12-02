@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -56,7 +57,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
     }
 
     private Long seedBinding(boolean enabled, String botUserId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "slack-agent-" + System.nanoTime();
             agent.modelProvider = "openrouter";
@@ -77,7 +78,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
 
     /** Seed a binding to the privileged "main" agent with the given owner (JCLAW-354). */
     private Long seedMainBinding(String ownerUserId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "main"; // Agent.isMain() → owner-locked binding
             agent.modelProvider = "openrouter";

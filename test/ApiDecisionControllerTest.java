@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
 import services.decision.LayaDecision;
 import services.decision.OllamaDecision;
 
@@ -37,7 +38,7 @@ class ApiDecisionControllerTest extends FunctionalTest {
     @AfterEach
     void teardown() {
         try {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.delete(LayaDecision.BASE_URL_KEY);
                 ConfigService.delete(LayaDecision.API_KEY);
             });
@@ -62,7 +63,7 @@ class ApiDecisionControllerTest extends FunctionalTest {
             server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
                     .body(health).build());
             var address = server.url("/").toString();
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.set(LayaDecision.BASE_URL_KEY, address);
                 ConfigService.set(LayaDecision.API_KEY, KEY);
             });
@@ -97,7 +98,7 @@ class ApiDecisionControllerTest extends FunctionalTest {
         assertEquals("decision.ollama.models is not a decision-provider setting; use one of decision.jev.apiKey, "
                 + "decision.ollama.baseUrl, decision.ollama.keepAlive, decision.laya.baseUrl, decision.laya.apiKey, "
                 + "decision.baseten.apiKey.", message(resp));
-        TxFixture.commitInFreshTx(() -> assertNull(ConfigService.get("decision.ollama.models"), "nothing was stored"));
+        Tx.run(() -> assertNull(ConfigService.get("decision.ollama.models"), "nothing was stored"));
     }
 
     @Test
@@ -116,7 +117,7 @@ class ApiDecisionControllerTest extends FunctionalTest {
             });
             server.start();
             var address = server.url("/").toString().replaceAll("/$", "");
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.set(OllamaDecision.BASE_URL_KEY, address);
                 ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, OllamaDecision.PROVIDER);
             });
@@ -128,17 +129,17 @@ class ApiDecisionControllerTest extends FunctionalTest {
 
                 var listed = postClassifierModel("nimble:latest");
                 assertIsOk(listed);
-                TxFixture.commitInFreshTx(() -> assertEquals("nimble:latest", ConfigService.get(RouterPolicy.CLASSIFIER_MODEL)));
+                Tx.run(() -> assertEquals("nimble:latest", ConfigService.get(RouterPolicy.CLASSIFIER_MODEL)));
 
-                TxFixture.commitInFreshTx(() -> ConfigService.set(OllamaDecision.BASE_URL_KEY, "http://127.0.0.1:1"));
+                Tx.run(() -> ConfigService.set(OllamaDecision.BASE_URL_KEY, "http://127.0.0.1:1"));
                 var down = postClassifierModel("tev1:latest");
                 assertEquals(403, down.status.intValue(), getContent(down));
                 assertEquals("router.classifier.model could not be checked against the Ollama server at "
                         + "http://127.0.0.1:1: not reachable (ConnectException).", message(down));
-                TxFixture.commitInFreshTx(() -> assertEquals("nimble:latest", ConfigService.get(RouterPolicy.CLASSIFIER_MODEL),
+                Tx.run(() -> assertEquals("nimble:latest", ConfigService.get(RouterPolicy.CLASSIFIER_MODEL),
                         "the refused write left the model as it was"));
             } finally {
-                TxFixture.commitInFreshTx(() -> {
+                Tx.run(() -> {
                     ConfigService.delete(RouterPolicy.CLASSIFIER_MODEL);
                     ConfigService.delete(RouterPolicy.CLASSIFIER_PROVIDER);
                     ConfigService.delete(OllamaDecision.BASE_URL_KEY);

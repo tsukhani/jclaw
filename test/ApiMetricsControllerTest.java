@@ -11,6 +11,7 @@ import play.Play;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 import utils.LatencyStats;
 import utils.LatencyTrace;
 
@@ -397,7 +398,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
 
     private static void seedLatency(String agentId, String channel, String segment,
                                     Instant createdAt, long... valuesMs) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             for (long v : valuesMs) {
                 var m = new LatencyMetric();
                 m.agentId = agentId;
@@ -832,39 +833,19 @@ class ApiMetricsControllerTest extends FunctionalTest {
     /**
      * Seed an agent with one assistant message carrying the given usageJson.
      * Returns the agent's id so callers can assert on filter behavior.
-     * Uses commitInFreshTx pattern from JCLAW-FunctionalTest carrier-thread
-     * isolation: inline writes from the carrier thread don't commit before
-     * the HTTP request reads them, so spawn a virtual thread to commit first.
      */
     private long seedAgentWithUsage(String agentName, String channel, String peer, String usageJson) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<Long>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new models.Agent();
-                    agent.name = agentName;
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
-                    var conv = services.ConversationService.create(agent, channel, peer);
-                    services.ConversationService.appendAssistantMessage(conv, "test response", null, usageJson);
-                    ref.set(agent.id);
-                    return null;
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        return services.Tx.run(() -> {
+            var agent = new models.Agent();
+            agent.name = agentName;
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var conv = services.ConversationService.create(agent, channel, peer);
+            services.ConversationService.appendAssistantMessage(conv, "test response", null, usageJson);
+            return agent.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 
     /**
@@ -873,36 +854,22 @@ class ApiMetricsControllerTest extends FunctionalTest {
      * to assistant-only rows by way of {@code usageJson IS NOT NULL}.
      */
     private void seedConversationWithMixedMessages(String agentName, String channel, String peer) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new models.Agent();
-                    agent.name = agentName;
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
-                    var conv = services.ConversationService.create(agent, channel, peer);
-                    services.ConversationService.appendUserMessage(conv, "first prompt");
-                    var usageJson = "{\"prompt\":10,\"completion\":5,\"total\":15,\"reasoning\":0,"
-                            + "\"cached\":0,\"durationMs\":100,\"promptPrice\":0.5,\"completionPrice\":1.0}";
-                    services.ConversationService.appendAssistantMessage(conv, "first reply", null, usageJson);
-                    services.ConversationService.appendUserMessage(conv, "second prompt");
-                    services.ConversationService.appendAssistantMessage(conv, "second reply", null, usageJson);
-                    return null;
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        services.Tx.run(() -> {
+            var agent = new models.Agent();
+            agent.name = agentName;
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var conv = services.ConversationService.create(agent, channel, peer);
+            services.ConversationService.appendUserMessage(conv, "first prompt");
+            var usageJson = "{\"prompt\":10,\"completion\":5,\"total\":15,\"reasoning\":0,"
+                    + "\"cached\":0,\"durationMs\":100,\"promptPrice\":0.5,\"completionPrice\":1.0}";
+            services.ConversationService.appendAssistantMessage(conv, "first reply", null, usageJson);
+            services.ConversationService.appendUserMessage(conv, "second prompt");
+            services.ConversationService.appendAssistantMessage(conv, "second reply", null, usageJson);
+            return null;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     // --- loadtest body-validation branches (provider/model XOR + helper catch paths) ---

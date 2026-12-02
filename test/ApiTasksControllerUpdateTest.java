@@ -11,6 +11,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
 import services.TaskSteps;
+import services.Tx;
 
 import java.io.ByteArrayInputStream;
 import java.util.List;
@@ -333,7 +334,7 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
 
     /** Stands in for a task written before JCLAW-1407, when the API still stored these. */
     private static void seedUnbuiltValues(Long taskId) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             Task t = Task.findById(taskId);
             t.repeatLimit = 7;
             t.preCheck = "exit 1";
@@ -437,7 +438,7 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
 
     /** Every column a patch can write, as committed. */
     private static String storedRow(Long taskId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             Task t = Task.findById(taskId);
             return String.join(" | ", t.name, t.description, String.valueOf(t.type), t.scheduleDisplay,
                     String.valueOf(t.cronExpression), String.valueOf(t.intervalSeconds), String.valueOf(t.scheduledAt),

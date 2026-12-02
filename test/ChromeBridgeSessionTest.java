@@ -2,7 +2,6 @@ import models.ChromeBridgeToken;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.ChromeBridge;
 import services.ChromeBridgePairing;
 import services.ChromeBridgeSession;
@@ -12,7 +11,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-class ChromeBridgeSessionTest extends UnitTest {
+class ChromeBridgeSessionTest extends TransactionalUnitTest {
 
     private static final String READY = "{\"type\":\"ready\"}";
     private static final String REFUSED = "{\"type\":\"error\",\"message\":\"pairing token refused\"}";

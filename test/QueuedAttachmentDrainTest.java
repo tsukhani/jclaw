@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
@@ -39,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JCLAW-1514: a channel message that arrives while its conversation is running a turn is queued, and
  * the drained turn must save its staged attachments on the USER row exactly as an unqueued turn does.
  */
-class QueuedAttachmentDrainTest extends UnitTest {
+class QueuedAttachmentDrainTest extends TransactionalUnitTest {
 
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String REPLY = """

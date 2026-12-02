@@ -1,7 +1,6 @@
 import models.Agent;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.LoadTestRunner;
 
@@ -18,7 +17,7 @@ import services.LoadTestRunner;
  * covered because their failure mode is a confusing 400, which is loud and
  * self-correcting.
  */
-class LoadTestAgentBindingTest extends UnitTest {
+class LoadTestAgentBindingTest extends TransactionalUnitTest {
 
     private Agent newAgent(String name) {
         return AgentService.create(name, "ollama-cloud", "kimi-k2.6");

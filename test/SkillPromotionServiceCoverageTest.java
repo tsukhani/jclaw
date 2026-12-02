@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.NotificationBus;
 import services.SkillPromotionService;
@@ -37,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * repo's shipped {@code skills/} folder cannot contaminate assertions. Agent
  * workspaces are scrubbed in {@code @AfterEach}.
  */
-class SkillPromotionServiceCoverageTest extends UnitTest {
+class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
 
     private Path globalSkillsDir;
     private final java.util.List<String> seededAgentNames = new java.util.ArrayList<>();

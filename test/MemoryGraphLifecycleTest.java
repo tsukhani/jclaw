@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
+import services.Tx;
 
 import java.nio.file.Files;
 import java.time.Instant;
@@ -64,7 +65,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
 
     private static Fixture seed() throws Exception {
         try (var _ = LuceneTestSync.closedLease()) {
-            var f = TxFixture.commitInFreshTx(() -> {
+            var f = Tx.run(() -> {
                 var agent = AgentService.create("graph-life-" + System.nanoTime(), "openrouter", "gpt-4.1");
                 var first = memory(agent, "The user works at Acme");
                 var second = memory(agent, "Ada is the user's name");
@@ -94,7 +95,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void deleteWithLineageWithdrawsOnceCommitted() throws Exception {
         var f = seed();
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 Memory.<Memory>findById(f.first()).deleteWithLineage();
                 return null;
             });
@@ -104,7 +105,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
 
     private static void supersede(long memoryId, long by) {
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 Memory.<Memory>findById(memoryId).supersede(by);
                 return null;
             });
@@ -112,11 +113,11 @@ class MemoryGraphLifecycleTest extends UnitTest {
     }
 
     private static Instant supersededAt(long memoryId) {
-        return TxFixture.commitInFreshTx(() -> Memory.<Memory>findById(memoryId).supersededAt);
+        return Tx.run(() -> Memory.<Memory>findById(memoryId).supersededAt);
     }
 
     private static Retirement rowRetirement(long memoryId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             Memory m = Memory.findById(memoryId);
             return Retirement.of(m.supersededAt, m.supersededById);
         });
@@ -152,7 +153,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void supersedeAndDeleteInOneTransactionWithdraws() throws Exception {
         var f = seed();
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 Memory m = Memory.findById(f.first());
                 m.supersede(f.second());
                 m.deleteWithLineage();
@@ -184,7 +185,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
                 new LineageDecision(Lineage.UPDATE, LocalDate.parse("2026-10-01"), rowRetirement(f.first())))));
         assertEquals(Lineage.UPDATE, evidence(f.agentId(), "eA").lineage());
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 Memory.<Memory>findById(f.second()).deleteWithLineage();
                 return null;
             });
@@ -205,7 +206,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         long third;
         try (var _ = LuceneTestSync.closedLease()) {
-            third = TxFixture.commitInFreshTx(() -> memory(Agent.findById(f.agentId()), "Ada works at Initech").id);
+            third = Tx.run(() -> memory(Agent.findById(f.agentId()), "Ada works at Initech").id);
         }
         supersede(f.first(), f.second());
         GraphStore.get().recordLineage(f.agentId(), Map.of(f.first(),
@@ -241,7 +242,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void deleteAllWithdrawsEveryMemorySourceOnceCommitted() throws Exception {
         var f = seed();
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> new JpaMemoryStore(false, false).deleteAll(String.valueOf(f.agentId())));
+            Tx.run(() -> new JpaMemoryStore(false, false).deleteAll(String.valueOf(f.agentId())));
         }
         assertEquals(Set.of(), ids(f.agentId()));
         var index = GraphStore.get().index(f.agentId());
@@ -254,7 +255,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         var before = Files.readString(GraphStore.get().agentDir(f.agentId()).resolve("evidence.jsonl"));
         try (var _ = LuceneTestSync.closedLease()) {
-            assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
+            assertThrows(RuntimeException.class, () -> Tx.run(() -> {
                 Memory.<Memory>findById(f.first()).deleteWithLineage();
                 throw new IllegalStateException("roll the delete back");
             }));
@@ -269,7 +270,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var root = GraphStore.get().root();
         Files.createDirectories(root.resolve(f.agentId() + ".staging"));
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 AgentService.delete(Agent.findById(f.agentId()));
                 return null;
             });
@@ -287,7 +288,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
                 Set.of(GraphStore.memorySource(f.first()))).survivors());
         try (var _ = LuceneTestSync.closedLease()) {
             // Bulk JPQL skips deleteWithLineage, as a crash between commit and hook would.
-            TxFixture.commitInFreshTx(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
+            Tx.run(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
                     .setParameter("id", f.first()).executeUpdate());
         }
         assertEquals(ids(f.agentId()), Set.of("eA", "eB", "T", "O", "R"), "no hook ran");
@@ -302,7 +303,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
     void reconcileRetiresAMemorySupersededWithNoHookFiring() throws Exception {
         var f = seed();
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> JPA.em().createQuery("UPDATE Memory m SET m.supersededAt = :at WHERE m.id = :id")
+            Tx.run(() -> JPA.em().createQuery("UPDATE Memory m SET m.supersededAt = :at WHERE m.id = :id")
                     .setParameter("at", Instant.parse("2026-10-01T00:00:00Z"))
                     .setParameter("id", f.first()).executeUpdate());
         }
@@ -321,7 +322,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         var before = files(f.agentId());
         try (var _ = LuceneTestSync.closedLease()) {
-            assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
+            assertThrows(RuntimeException.class, () -> Tx.run(() -> {
                 Memory.<Memory>findById(f.first()).supersede(f.second());
                 throw new IllegalStateException("roll the supersede back");
             }));
@@ -334,7 +335,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         var before = files(f.agentId());
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 Memory m = Memory.findById(f.first());
                 m.supersede(f.second());
                 m.supersededAt = null;
@@ -353,7 +354,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         GraphStore.get().recordLineage(f.agentId(), Map.of(f.first(),
                 new LineageDecision(Lineage.UPDATE, LocalDate.parse("2026-10-01"), rowRetirement(f.first()))));
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> JPA.em().createQuery(
+            Tx.run(() -> JPA.em().createQuery(
                             "UPDATE Memory m SET m.supersededAt = NULL, m.supersededById = NULL WHERE m.id = :id")
                     .setParameter("id", f.first()).executeUpdate());
         }
@@ -395,10 +396,10 @@ class MemoryGraphLifecycleTest extends UnitTest {
         GraphStore.get().write(a, records);
         try (var _ = LuceneTestSync.closedLease()) {
             // Bulk JPQL, so no hook fires for either change.
-            TxFixture.commitInFreshTx(() -> JPA.em().createQuery("UPDATE Memory m SET m.supersededAt = :at WHERE m.id = :id")
+            Tx.run(() -> JPA.em().createQuery("UPDATE Memory m SET m.supersededAt = :at WHERE m.id = :id")
                     .setParameter("at", Instant.parse("2026-10-01T00:00:00Z"))
                     .setParameter("id", f.first()).executeUpdate());
-            TxFixture.commitInFreshTx(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
+            Tx.run(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
                     .setParameter("id", f.second()).executeUpdate());
         }
 
@@ -427,7 +428,7 @@ class MemoryGraphLifecycleTest extends UnitTest {
         var f = seed();
         Files.writeString(GraphStore.get().agentDir(broken.agentId()).resolve("evidence.jsonl"), "not json\n");
         try (var _ = LuceneTestSync.closedLease()) {
-            TxFixture.commitInFreshTx(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
+            Tx.run(() -> JPA.em().createQuery("DELETE FROM Memory m WHERE m.id = :id")
                     .setParameter("id", f.first()).executeUpdate());
         }
 

@@ -8,7 +8,6 @@ import models.MemoryAuthorType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.Tx;
 import services.grapheval.GraphCases;
@@ -24,7 +23,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** JCLAW-1356: sampling reads an agent's memories into a file without touching them; loading skips unlabeled rows. */
-class HeldOutTest extends UnitTest {
+class HeldOutTest extends TransactionalUnitTest {
 
     private String agentId;
     private String agentName;

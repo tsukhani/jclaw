@@ -7,7 +7,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Functional HTTP tests for {@code POST /api/task-runs/reset}: hard-delete
@@ -74,27 +73,13 @@ class ApiTasksControllerResetStatsTest extends FunctionalTest {
         assertTrue(rem.contains("\"runsToday\":1"), rem);       // reminder run survived
     }
 
-    // === Seeding (commit in a fresh tx so the controller thread sees it) ===
+    // === Seeding ===
 
     private static void seed(Runnable body) {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    body.run();
-                    return null;
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        services.Tx.run(() -> {
+            body.run();
+            return null;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     private static Agent mkAgent(String name) {

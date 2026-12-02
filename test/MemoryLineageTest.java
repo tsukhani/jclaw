@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 /**
  * JCLAW-529: deleting a memory must not leave retired rows pointing at an id that no
@@ -14,7 +13,7 @@ import play.test.UnitTest;
  * referential integrity here is the application's job. A live store had accumulated 265
  * dangling pointers before this was closed.
  */
-class MemoryLineageTest extends UnitTest {
+class MemoryLineageTest extends TransactionalUnitTest {
 
     private Agent agent;
 

@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 
 import java.lang.reflect.Method;
@@ -32,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * no-route webhook silently drop instead of invoking the sendNoRoute
  * callback, lands a precise failure.
  */
-class AgentRunnerWebhookDispatchTest extends UnitTest {
+class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() throws Exception {

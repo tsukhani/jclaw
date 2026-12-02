@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -30,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** A turn's saved usage record carries its first model call's prompt and cache reads beside the last call's (JF-151). */
-class FirstCallUsageTest extends UnitTest {
+class FirstCallUsageTest extends TransactionalUnitTest {
 
     private static final String MODEL = "first-call-model";
     private static final List<String> THREE_CALLS = List.of(

@@ -14,7 +14,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -42,7 +41,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * content. A second cut-off in the same turn ends it with the cut-off reply, as before. A streamed reply cut
  * off at the limit is stored flagged truncated, as a sync one is.
  */
-class ToolCallLoopRunnerCutOffTest extends UnitTest {
+class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
 
     private static final String MODEL = "test-model";
     private static final String QUESTION = "Write the quarterly report to report.md.";

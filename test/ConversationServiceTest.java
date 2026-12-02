@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
@@ -29,7 +28,7 @@ import java.util.UUID;
  * {@code compactionSince} watermark interaction), bulk delete cascade, and
  * the conversation-scoped model-override setters.
  */
-class ConversationServiceTest extends UnitTest {
+class ConversationServiceTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

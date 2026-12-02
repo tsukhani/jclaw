@@ -38,7 +38,6 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -360,7 +359,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     @Test
     void aCustomAgentIsRefusedTheRestartAndNothingIsSpawned() {
-        var customId = commit(() -> {
+        var customId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "jf350-custom-" + UUID.randomUUID().toString().substring(0, 8);
             agent.modelProvider = "openrouter";
@@ -1070,7 +1069,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     /** setup() wipes the database, provisioned main included, so main is created here as AgentSystemTest does. */
     private static MainAndConversation mainWithAConversation() {
-        return commit(() -> {
+        return Tx.run(() -> {
             var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
             var main = found != null ? found : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1");
             return new MainAndConversation(main.id, ConversationService.create(main, "web", "admin").id);
@@ -1097,25 +1096,5 @@ class ApiSystemControllerTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            thread.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.BackgroundProcesses;
 import services.ConfigService;
@@ -31,7 +30,7 @@ import java.util.stream.Collectors;
  * for it. Runs unconfined, so it holds on a host with no working sandbox; {@link SandboxSignalTest} covers
  * the same stop against a process inside one.
  */
-class ExecStopBackgroundTest extends UnitTest {
+class ExecStopBackgroundTest extends TransactionalUnitTest {
 
     private static final String AGENT = "stop-agent";
     private static final String OTHER = "stop-other-agent";

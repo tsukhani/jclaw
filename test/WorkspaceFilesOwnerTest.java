@@ -2,7 +2,6 @@ import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.WorkspaceFiles;
 
@@ -10,7 +9,7 @@ import services.WorkspaceFiles;
  * The owner a subagent's persona findings are keyed by is the owner of the workspace it reads, on
  * either side of the 32-hop limit the parent walk stops at.
  */
-class WorkspaceFilesOwnerTest extends UnitTest {
+class WorkspaceFilesOwnerTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

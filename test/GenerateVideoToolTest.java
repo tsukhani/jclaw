@@ -13,7 +13,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
@@ -34,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *       the job on the assistant turn — the integration the tool-call commit path relies on.</li>
  * </ul>
  */
-class GenerateVideoToolTest extends UnitTest {
+class GenerateVideoToolTest extends TransactionalUnitTest {
 
     private MockWebServer server;
 

@@ -90,42 +90,25 @@ class ApiTasksControllerSearchTest extends FunctionalTest {
         return Long.parseLong(extractId(getContent(resp)));
     }
 
-    /**
-     * Seed a TaskRun + N TaskRunMessage rows in a fresh tx so the rows
-     * are committed and indexed before the request reads them (the
-     * carrier-thread tx never commits, so messages seeded inline aren't
-     * indexed yet when the HTTP search hits the index).
-     */
+    /** Seed a TaskRun + N TaskRunMessage rows, committed and indexed before the request reads them. */
     private static void seedTranscript(Long taskId, String... contents) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    var run = new TaskRun();
-                    run.task = task;
-                    run.startedAt = Instant.now();
-                    run.completedAt = Instant.now();
-                    run.durationMs = 100L;
-                    run.status = TaskRun.Status.COMPLETED;
-                    run.save();
-                    for (String c : contents) {
-                        var m = new TaskRunMessage();
-                        m.taskRun = run;
-                        m.role = MessageRole.ASSISTANT;
-                        m.content = c;
-                        m.save();
-                    }
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = Instant.now();
+            run.completedAt = Instant.now();
+            run.durationMs = 100L;
+            run.status = TaskRun.Status.COMPLETED;
+            run.save();
+            for (String c : contents) {
+                var m = new TaskRunMessage();
+                m.taskRun = run;
+                m.role = MessageRole.ASSISTANT;
+                m.content = c;
+                m.save();
             }
         });
-        try { t.join(); } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(ie);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     private JsonArray hits(String query) {

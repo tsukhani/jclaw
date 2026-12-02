@@ -26,7 +26,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * A task's tool list holds when its model calls a tool the list leaves out, as a model fooled by what
@@ -66,7 +65,7 @@ class TaskToolListFenceTest extends FunctionalTest {
         });
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commit(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -80,7 +79,7 @@ class TaskToolListFenceTest extends FunctionalTest {
     @AfterEach
     void cleanUp() {
         llmServer.stop(0);
-        commit(() -> {
+        Tx.run(() -> {
             for (var key : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + key);
             }
@@ -110,7 +109,7 @@ class TaskToolListFenceTest extends FunctionalTest {
     // --- helpers ------------------------------------------------------------------------
 
     private long seedTask(String toolList) {
-        return commit(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "fence-agent-" + suffix;
             agent.modelProvider = provider;
@@ -223,25 +222,5 @@ class TaskToolListFenceTest extends FunctionalTest {
         thread.join(30_000);
         assertFalse(thread.isAlive(), "the fire should finish within 30s");
         if (error.get() != null) throw error.get();
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

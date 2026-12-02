@@ -10,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.SubagentRegistry;
@@ -47,7 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * SubagentRun KILLED) is already covered in SubagentSpawnToolTest's
  * cancellation tests.
  */
-class AgentRunnerSubagentTest extends UnitTest {
+class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

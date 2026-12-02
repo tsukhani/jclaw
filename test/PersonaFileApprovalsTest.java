@@ -5,7 +5,6 @@ import models.PersonaFileVersion.Source;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.OperatorAlerts;
@@ -25,7 +24,7 @@ import java.util.List;
  * JF-136: the prompt carries only an approved version of each persona file. JClaw's own writes and the operator's
  * saves are approved as written; any other change on disk waits for the operator, who approves or rejects it.
  */
-class PersonaFileApprovalsTest extends UnitTest {
+class PersonaFileApprovalsTest extends TransactionalUnitTest {
 
     private static final Clock FIXED = Clock.fixed(Instant.parse("2026-10-27T09:00:00Z"), ZoneOffset.UTC);
 

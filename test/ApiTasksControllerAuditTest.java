@@ -72,30 +72,13 @@ class ApiTasksControllerAuditTest extends FunctionalTest {
                 .count();
     }
 
-    /**
-     * Apply a Task mutation in a fresh tx so it commits before the next
-     * HTTP call sees it. The FunctionalTest carrier-thread's outer tx
-     * doesn't commit until the test method ends, so direct mutations
-     * stay invisible to the controller's HTTP thread.
-     */
+    /** Apply a Task mutation and commit it before the next HTTP call. */
     private static void mutateAndCommit(Long taskId, java.util.function.Consumer<Task> mutator) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    mutator.accept(task);
-                    task.save();
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            mutator.accept(task);
+            task.save();
         });
-        try { t.join(); } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(ie);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     @Test

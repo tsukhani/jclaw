@@ -6,7 +6,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Functional HTTP tests for {@code GET /api/tasks?status=PAUSED}.
@@ -67,33 +66,19 @@ class ApiTasksPausedFilterTest extends FunctionalTest {
     }
 
     private static void seed() {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new Agent();
-                    agent.name = "paused-filter-agent";
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
+        services.Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "paused-filter-agent";
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
 
-                    mkTask(agent, "paused-cron", Task.Type.CRON, Task.Status.ACTIVE, true);
-                    mkTask(agent, "paused-oneshot", Task.Type.SCHEDULED, Task.Status.PENDING, true);
-                    mkTask(agent, "live-cron", Task.Type.CRON, Task.Status.ACTIVE, false);
-                    mkTask(agent, "canceled-stale-flag", Task.Type.CRON, Task.Status.CANCELLED, true);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+            mkTask(agent, "paused-cron", Task.Type.CRON, Task.Status.ACTIVE, true);
+            mkTask(agent, "paused-oneshot", Task.Type.SCHEDULED, Task.Status.PENDING, true);
+            mkTask(agent, "live-cron", Task.Type.CRON, Task.Status.ACTIVE, false);
+            mkTask(agent, "canceled-stale-flag", Task.Type.CRON, Task.Status.CANCELLED, true);
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     private static void mkTask(Agent agent, String name, Task.Type type,

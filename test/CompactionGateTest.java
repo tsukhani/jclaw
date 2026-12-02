@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -46,7 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * calls {@code CompactionGate.maybeCompactAndRebuild} and
  * {@code ContextWindowManager.estimateTokens} directly.
  */
-class CompactionGateTest extends UnitTest {
+class CompactionGateTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

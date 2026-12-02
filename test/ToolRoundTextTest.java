@@ -12,7 +12,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -39,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * loop and the streamed one alike, so the chat can show it once the turn has ended; it never reaches the model's
  * history in a later turn.
  */
-class ToolRoundTextTest extends UnitTest {
+class ToolRoundTextTest extends TransactionalUnitTest {
 
     private static final String MODEL = "test-model";
     private static final String QUESTION = "Publish the post on two sites.";

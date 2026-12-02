@@ -9,6 +9,7 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.RestartService;
+import services.Tx;
 import services.database.CredentialCopies;
 import services.database.DatabaseService;
 import services.database.DatabaseSize;
@@ -207,7 +208,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     void growthComparesTheNewestSampleWithTheDayBefore() {
         login();
         var today = java.time.LocalDate.parse("2026-11-17");
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             seedSample(today.minusDays(1), 550_000_000L, 420_000_000L, 250_000_000L, 74_000L);
             seedSample(today, 564_826_112L, 432_430_871L, 259_326_923L, 75_226L);
             return null;

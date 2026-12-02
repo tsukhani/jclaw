@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.SkillPromotionService;
@@ -27,7 +26,7 @@ import java.nio.file.Path;
  * expand an agent's allowlist.</em> The allowlist is sourced from DB
  * rows written at install time, not from re-reading workspace SKILL.md.
  */
-class SkillAllowlistTest extends UnitTest {
+class SkillAllowlistTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Path globalSkillsDir;

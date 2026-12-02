@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
@@ -31,7 +30,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * HTTP (one MockWebServer serves both, since both are OpenAI-compatible
  * /chat/completions calls).
  */
-class TextSummaryVideoAdapterTest extends UnitTest {
+class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
 
     private MockWebServer server;
 

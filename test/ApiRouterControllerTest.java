@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.NotificationBus;
+import services.Tx;
 import services.decision.JevApi;
 
 import java.time.Instant;
@@ -54,7 +55,7 @@ class ApiRouterControllerTest extends FunctionalTest {
     @Test
     void theStatusCarriesTheClassifiersAlertOnlyOnceItHasFailedThreeTurnsInARow() {
         var classifier = "arc-" + UUID.randomUUID().toString().substring(0, 8);
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set(RouterPolicy.CLASSIFIER_PROVIDER, classifier);
             ConfigService.set(RouterPolicy.CLASSIFIER_MODEL, "m");
             return null;
@@ -76,7 +77,7 @@ class ApiRouterControllerTest extends FunctionalTest {
             ClassifierHealth.succeeded(classifier + "/m");
             assertEquals(JsonNull.INSTANCE, statusAlert());
         } finally {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.delete(RouterPolicy.CLASSIFIER_MODEL);
                 ConfigService.delete(RouterPolicy.CLASSIFIER_PROVIDER);
                 return null;
@@ -103,7 +104,7 @@ class ApiRouterControllerTest extends FunctionalTest {
             }
         } finally {
             off.run();
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 ConfigService.delete(RouterPolicy.CLASSIFIER_MODEL);
                 ConfigService.delete(RouterPolicy.CLASSIFIER_PROVIDER);
                 return null;

@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.TaskExecutionHandler;
 import services.TaskSchedulingService;
@@ -51,7 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code scheduled_tasks} → fire → row removed) is exercised
  * end-to-end via the running prod-mode app, not in unit-test mode.
  */
-class TaskSchedulingServiceTest extends UnitTest {
+class TaskSchedulingServiceTest extends TransactionalUnitTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2020-02-29T12:00:00Z");
 

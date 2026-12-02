@@ -17,7 +17,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -46,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * read the stored classifier, which {@code RouterPolicyTest} and {@code ApiDecisionControllerTest} store for a moment,
  * so each test here holds {@link JevBreakerTestSync} as they do.
  */
-class ModelRouterTurnTest extends UnitTest {
+class ModelRouterTurnTest extends TransactionalUnitTest {
 
     private static final String SSE_REPLY = """
             data: {"id":"r","object":"chat.completion.chunk","model":"x","choices":[{"index":0,"delta":{"content":"%s"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}

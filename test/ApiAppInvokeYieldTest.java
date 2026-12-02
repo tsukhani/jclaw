@@ -19,6 +19,7 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
+import services.Tx;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 
@@ -57,7 +58,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -71,7 +72,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
         }
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
 
-        agentId = TxFixture.commitInFreshTx(() -> {
+        agentId = Tx.run(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
             agent.enabled = true;
             agent.save();
@@ -90,7 +91,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
     void tearDown() throws IOException {
         try {
             if (llmServer != null) llmServer.stop(0);
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                     ConfigService.delete("provider." + provider + suffix);
                 }
@@ -121,7 +122,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
                 {"conversationId": %d, "response": "%s", "files": []}""".formatted(conversationId, APP_REPLY)),
                 JsonParser.parseString(raw), "the model read the refusal and replied");
         assertFalse(raw.contains(AgentRunner.YIELDED_RESPONSE), raw);
-        SubagentRun run = TxFixture.commitInFreshTx(() -> SubagentRun.findById(runId));
+        SubagentRun run = Tx.run(() -> SubagentRun.findById(runId));
         assertFalse(run.yielded, "the web chat's run is not waited on");
     }
 
@@ -145,7 +146,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
     }
 
     private long seedRunningRunFromWebChat() {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             var webChat = ConversationService.create(agent, "web", "admin");
             var child = AgentService.create(provider + "-child", provider, MODEL);
@@ -166,7 +167,7 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
     }
 
     private long latestAppConversationId() {
-        Conversation latest = TxFixture.commitInFreshTx(() ->
+        Conversation latest = Tx.run(() ->
                 Conversation.find("channelType = ?1 and peerId = ?2 order by id desc", "app", slug).first());
         return latest.id;
     }

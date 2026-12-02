@@ -4,7 +4,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 
 /**
@@ -18,7 +17,7 @@ import services.AgentService;
  * <p>Lucene-guarded: persisting a Memory fires its @PostPersist index upsert;
  * holding the index closed for the test keeps it a deterministic no-op.
  */
-class MemoryImportanceClampTest extends UnitTest {
+class MemoryImportanceClampTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

@@ -16,6 +16,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.EventLogger;
+import services.Tx;
 import utils.AppClock;
 
 import java.io.IOException;
@@ -672,7 +673,7 @@ class McpClientTest extends UnitTest {
 
     /** A top-level conversation on {@code channel} of a new agent. */
     private static long conversation(String channel) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = services.AgentService.create("mcp-elicit-" + UUID.randomUUID().toString().substring(0, 8),
                     "openrouter", "gpt-4.1");
             return services.ConversationService.create(agent, channel, "web".equals(channel) ? "admin" : "peer-1").id;

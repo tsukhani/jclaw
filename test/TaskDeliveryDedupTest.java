@@ -6,7 +6,6 @@ import models.TaskRunMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.TaskExecutor;
 import tools.MessageTool;
 
@@ -25,7 +24,7 @@ import java.time.Instant;
  * row in {@code tool_calls}, and its outcome on a following TOOL row whose {@code tool_results}
  * column carries the <em>call id</em> and whose {@code content} carries the result text.
  */
-class TaskDeliveryDedupTest extends UnitTest {
+class TaskDeliveryDedupTest extends TransactionalUnitTest {
 
     private Task task;
     private int turn;

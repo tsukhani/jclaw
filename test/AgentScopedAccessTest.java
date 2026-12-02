@@ -20,7 +20,6 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -60,7 +59,7 @@ class AgentScopedAccessTest extends FunctionalTest {
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
-        var seeded = commit(() -> {
+        var seeded = Tx.run(() -> {
             var caller = agentNamed("scope-test-caller");
             var alien = agentNamed("scope-test-alien");
             var ownConversation = conversationFor(caller);
@@ -135,7 +134,7 @@ class AgentScopedAccessTest extends FunctionalTest {
                 "{\"name\":\"scope-test-http\",\"transport\":\"HTTP\",\"url\":\"https://example.invalid/mcp\"}"));
         assertStatus(403, create);
         assertEquals(List.of(AGENT_SCOPE, refused), List.of(field(create, "code"), field(create, "message")));
-        assertNull(commit(() -> McpServer.find("name = ?1", "scope-test-http").first()));
+        assertNull(Tx.run(() -> McpServer.find("name = ?1", "scope-test-http").first()));
 
         for (var response : List.of(
                 asAgent(() -> PUT(agentRequest(callerAgentId), "/api/mcp-servers/999999999", "application/json", "{}")),
@@ -160,7 +159,7 @@ class AgentScopedAccessTest extends FunctionalTest {
     }
 
     private void assertUpdateRefused(Http.Request request, Long target) {
-        var before = commit(() -> settingsOf(target));
+        var before = Tx.run(() -> settingsOf(target));
 
         var resp = asAgent(() -> PUT(request, "/api/agents/" + target, "application/json",
                 "{\"modelProvider\":\"openrouter\",\"modelId\":\"scope-test-other-model\",\"description\":\"scope-test-edit\"}"));
@@ -168,7 +167,7 @@ class AgentScopedAccessTest extends FunctionalTest {
         assertStatus(403, resp);
         assertEquals(AGENT_SCOPE, field(resp, "code"));
         assertEquals("Only the operator or the main agent may change an agent's settings.", field(resp, "message"));
-        assertEquals(before, commit(() -> settingsOf(target)));
+        assertEquals(before, Tx.run(() -> settingsOf(target)));
     }
 
     @Test
@@ -191,9 +190,9 @@ class AgentScopedAccessTest extends FunctionalTest {
             assertStatus(403, resp);
             assertEquals(AGENT_SCOPE, field(resp, "code"));
             assertEquals(message, field(resp, "message"));
-            assertNull(commit(() -> Agent.findByName(name)), "the refused create must leave no agent");
+            assertNull(Tx.run(() -> Agent.findByName(name)), "the refused create must leave no agent");
         } finally {
-            commit(() -> {
+            Tx.run(() -> {
                 var created = Agent.findByName(name);
                 if (created != null) AgentService.delete(created);
                 return null;
@@ -209,7 +208,7 @@ class AgentScopedAccessTest extends FunctionalTest {
         // ApiProvidersControllerTest's; main's is the isOperatorOrMain matrix in RequestPrincipalPolicyTest.
         withRegisteredModel("m1", provider -> {
             var modelsKey = "provider." + provider + ".models";
-            var before = commit(() -> ConfigService.get(modelsKey));
+            var before = Tx.run(() -> ConfigService.get(modelsKey));
 
             var resp = asAgent(() -> POST(agentRequest(callerAgentId), "/api/providers/" + provider + "/models",
                     "application/json", "{\"id\":\"m2\"}"));
@@ -217,7 +216,7 @@ class AgentScopedAccessTest extends FunctionalTest {
             assertStatus(403, resp);
             assertEquals(AGENT_SCOPE, field(resp, "code"));
             assertEquals("Only the operator or the main agent may add a model to a provider.", field(resp, "message"));
-            assertEquals(before, commit(() -> ConfigService.get(modelsKey)));
+            assertEquals(before, Tx.run(() -> ConfigService.get(modelsKey)));
         });
     }
 
@@ -225,7 +224,7 @@ class AgentScopedAccessTest extends FunctionalTest {
     private static void withRegisteredModel(String model, Consumer<String> body) {
         var provider = "scope-test-" + UUID.randomUUID().toString().substring(0, 8);
         var keys = List.of("baseUrl", "apiKey", "models");
-        commit(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -237,7 +236,7 @@ class AgentScopedAccessTest extends FunctionalTest {
             assertNotNull(ProviderRegistry.get(provider), "test precondition: the provider must register");
             body.accept(provider);
         } finally {
-            commit(() -> {
+            Tx.run(() -> {
                 for (var key : keys) ConfigService.delete("provider." + provider + "." + key);
                 return null;
             });
@@ -336,7 +335,7 @@ class AgentScopedAccessTest extends FunctionalTest {
     @Test
     void anAgentReadsItsOwnRunWholeAndNotAnotherAgents() {
         var outcome = "The harness exited 3.\n" + "x".repeat(ApiSubagentRunsController.OUTCOME_EXCERPT_CHARS * 5);
-        commit(() -> {
+        Tx.run(() -> {
             SubagentRun run = SubagentRun.findById(ownRunId);
             run.outcome = outcome;
             run.save();
@@ -460,7 +459,7 @@ class AgentScopedAccessTest extends FunctionalTest {
 
     /** An agent with exactly one run, so a list can be compared with it exactly. */
     private static RunOwner freshRunOwner() {
-        return commit(() -> {
+        return Tx.run(() -> {
             var agent = freshAgentNamed("scope-test-lister");
             return new RunOwner(agent.id, settledRunFor(agent, conversationFor(agent)).id);
         });
@@ -474,34 +473,13 @@ class AgentScopedAccessTest extends FunctionalTest {
     }
 
     private static boolean runExists(Long id) {
-        return commit(() -> SubagentRun.findById(id) != null);
+        return Tx.run(() -> SubagentRun.findById(id) != null);
     }
 
     /** Unique-named, unlike {@link #agentNamed}: a reused child would accumulate runs across
      *  cases, and one delete would then cascade over another case's row. */
     private static Agent freshAgentNamed(String prefix) {
         return agentNamed(prefix + "-" + UUID.randomUUID().toString().substring(0, 8));
-    }
-
-    /** Commit off-thread: the test body is already in a transaction this request would not see. */
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     /** A bearer request stamped with the calling agent, exactly as {@code JClawApiTool} builds it. */

@@ -12,7 +12,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -40,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * call that follows the 8th tool round since it, on the sync loop and the streamed one alike, and the note is
  * never stored.
  */
-class ToolCallLoopRunnerChecklistNoteTest extends UnitTest {
+class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
 
     private static final String MODEL = "test-model";
     private static final String QUESTION = "Publish the post on three sites.";

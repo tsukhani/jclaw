@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 import tools.JClawApiTool;
 
 import java.time.Instant;
@@ -49,7 +50,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     private static void seedCompression(CompressionMetric.Kind kind, String agentId, String channel,
                                         String contentType, String algorithm, int tokensBefore,
                                         int tokensAfter, Boolean ccrHit, Instant createdAt) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var m = new CompressionMetric();
             m.kind = kind;
             m.agentId = agentId;
@@ -66,7 +67,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
 
     /** Saves the rows in one transaction, in order, so their ids rise in the order given. */
     private static List<Long> seedAll(CompressionMetric... rows) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             for (var m : rows) m.save();
         });
         return Arrays.stream(rows).map(m -> m.id).toList();
@@ -498,7 +499,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     void clearLatencyRowsDeletesPersistedSamples() {
         login();
         var now = Instant.now();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             for (long v : new long[]{120, 340}) {
                 var m = new LatencyMetric();
                 m.agentId = "41";

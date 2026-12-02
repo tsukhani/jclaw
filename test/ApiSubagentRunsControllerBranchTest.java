@@ -10,6 +10,7 @@ import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
+import services.Tx;
 
 import java.time.Instant;
 import java.util.regex.Pattern;
@@ -52,7 +53,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listCapsPageToLimitButReportsFullTotalInHeader() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var p = AgentService.create("pg-cap-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("pg-cap-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -74,7 +75,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listOffsetSkipsLeadingRows() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var p = AgentService.create("pg-off-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("pg-off-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -96,7 +97,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listWithNegativeLimitAndOffsetFallsBackToDefaults() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("pg-neg-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("pg-neg-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -122,7 +123,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByIdAscAndDesc() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("srt-id-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("srt-id-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -144,7 +145,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByChildAgentNameServerSide() {
         login();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var p = AgentService.create("srt-child-p", "openrouter", "gpt-4.1");
             var cA = AgentService.create("aaa-child", "openrouter", "gpt-4.1");
             var cZ = AgentService.create("zzz-child", "openrouter", "gpt-4.1");
@@ -168,7 +169,7 @@ class ApiSubagentRunsControllerBranchTest extends FunctionalTest {
     @Test
     void listSortsByStartedAtServerSide() {
         login();
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var p = AgentService.create("srt-started-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("srt-started-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");

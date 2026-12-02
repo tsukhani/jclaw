@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConversationService;
+import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 
@@ -44,7 +45,7 @@ class ConversationServiceIndexCleanupTest extends UnitTest {
     void deleteByIdsEvictsConversationMessageDocs() throws Exception {
         var token = "convmsgcleanuptoken";
         var ids = new long[2];
-        long convoId = TxFixture.commitInFreshTx(() -> {
+        long convoId = Tx.run(() -> {
             var a = new Agent();
             a.name = "idx-cleanup-agent-" + System.nanoTime();
             a.modelProvider = "test-provider";
@@ -76,7 +77,7 @@ class ConversationServiceIndexCleanupTest extends UnitTest {
         assertEquals(2, before.size(), "both messages must be indexed before delete");
 
         // Delete the conversation via the service in a committed tx.
-        TxFixture.commitInFreshTx(() -> (long) ConversationService.deleteByIds(List.of(convoId)));
+        Tx.run(() -> (long) ConversationService.deleteByIds(List.of(convoId)));
 
         var after = repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, token, 10);
         assertTrue(after.isEmpty(),

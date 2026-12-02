@@ -74,7 +74,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
         DangerousActionGate.clearGrantsForTest();
         // A sibling class leaves offChannelPolicy=ask behind; pin the default so the
         // trust branch under test is what decides, not a stray config row.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "allow");
             return null;
         });
@@ -587,10 +587,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
                 .formatted(name);
     }
 
-    /**
-     * The origin currently on the task, read in the ambient transaction — a tool patch is
-     * applied there and never committed, so a fresh-tx read would report the pre-patch row.
-     */
+    /** The origin currently on the task. */
     private static String originChannelOf(Long taskId) {
         return Tx.run(() -> {
             Task task = Task.findById(taskId);
@@ -605,7 +602,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** {@link #persistTask(Agent, String, String)} with {@link Task#ownerReadsAlone} recorded as {@code mark}. */
     private Long persistTask(Agent agent, String name, String originChannel, Boolean mark) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent owner = Agent.findById(agent.id);
             var task = newTask(owner, name, originChannel);
             task.ownerReadsAlone = mark;
@@ -624,7 +621,7 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** A committed Task + TaskRun for a fresh agent; returns the TaskRun id. */
     private Long persistRun(String agentName, String originChannel) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = AgentService.create(agentName, "openrouter", "gpt-4.1");
             var run = new TaskRun();
             run.task = newTask(agent, agentName + "-task", originChannel);
@@ -647,18 +644,17 @@ class TaskFireOriginTrustTest extends FunctionalTest {
 
     /** An agent with no Telegram binding, committed so the gate's own thread can read it. */
     private Agent unboundAgent(String name) {
-        return TxFixture.commitInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
     }
 
-    /** {@code agent} re-read into the ambient transaction, where task_manager resolves the
-     *  task it patches by (name, agent). */
+    /** {@code agent} re-read from the database: task_manager resolves the task it patches by (name, agent). */
     private static Agent managed(Agent agent) {
         return Tx.run(() -> (Agent) Agent.findById(agent.id));
     }
 
     /** A committed conversation for {@code agent} on {@code channelType}. */
     private Long conversationId(Agent agent, String channelType, String peerId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent owner = Agent.findById(agent.id);
             return ConversationService.create(owner, channelType, peerId).id;
         });

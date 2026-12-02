@@ -17,6 +17,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.TaskExecutionHandler;
+import services.Tx;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
@@ -58,7 +59,7 @@ class TaskRunUsageTest extends FunctionalTest {
         });
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -72,7 +73,7 @@ class TaskRunUsageTest extends FunctionalTest {
     @AfterEach
     void tearDown() {
         llmServer.stop(0);
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -122,7 +123,7 @@ class TaskRunUsageTest extends FunctionalTest {
 
     /** Agent and an immediate task, committed so the fire's own transactions see them; returns their ids. */
     private long[] seedAgentAndTask(String agentName) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = provider;
@@ -161,7 +162,7 @@ class TaskRunUsageTest extends FunctionalTest {
     }
 
     private static String finalReplyUsage(long taskId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             TaskRunMessage reply = TaskRunMessage.find(
                     "taskRun.task.id = ?1 AND role = ?2 ORDER BY id DESC", taskId, MessageRole.ASSISTANT).first();
             assertNotNull(reply, "the run saved a final reply");

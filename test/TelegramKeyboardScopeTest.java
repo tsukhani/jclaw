@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 
@@ -33,7 +32,7 @@ import services.ConversationService;
  * <p>Also covers the {@code public} {@link TelegramCallbackDispatcher#keyboardScopeAllows}
  * predicate directly, since the keyboard-SEND sites will consume it later.
  */
-class TelegramKeyboardScopeTest extends UnitTest {
+class TelegramKeyboardScopeTest extends TransactionalUnitTest {
 
     private static final String BOT_TOKEN = "mock-bot-token";
     private static final String CHAT_ID = "77777";

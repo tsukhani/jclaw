@@ -14,7 +14,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 
@@ -38,7 +37,7 @@ import java.util.UUID;
  *   message as text-with-caption.</li>
  * </ul>
  */
-class CaptionPipelineTest extends UnitTest {
+class CaptionPipelineTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conversation;

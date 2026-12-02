@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 
@@ -20,7 +19,7 @@ import java.time.Instant;
  * full {@code /api/conversations/{id}/messages} serialization round trip (which now also emits
  * {@code generated}) is exercised end-to-end by the {@code generate_image} tool test (JCLAW-228).
  */
-class GeneratedImageStorageTest extends UnitTest {
+class GeneratedImageStorageTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {

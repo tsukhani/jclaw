@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.TimezoneResolver;
+import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
@@ -52,7 +53,7 @@ class AnchorResolverJpaLookupTest extends UnitTest {
     }
 
     private static Seeded seed() {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "anchor-" + UUID.randomUUID();
             agent.modelProvider = "openrouter";

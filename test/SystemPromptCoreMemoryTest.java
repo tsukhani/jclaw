@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import tools.CheckListTool;
@@ -19,7 +18,7 @@ import java.util.List;
  * JCLAW-40: core-memory auto-load into the cacheable prefix, plus the recall
  * exclusion + importance blend in {@code SystemPromptAssembler}.
  */
-class SystemPromptCoreMemoryTest extends UnitTest {
+class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

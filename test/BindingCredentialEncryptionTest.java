@@ -20,6 +20,7 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.DeliveryDispatcher;
+import services.Tx;
 import utils.CredentialCipher;
 
 import java.sql.Connection;
@@ -35,7 +36,7 @@ import java.util.concurrent.ThreadLocalRandom;
 /**
  * JCLAW-1455: the channel-binding credentials as the application sees them once they are stored encrypted. The rows
  * are this class's own, each binding with an agent of its own, since other classes share the tables. Each step
- * commits in a transaction of its own: a refused insert would otherwise poison the test body's ambient one.
+ * commits in a transaction of its own, so a refused insert rolls back only itself.
  */
 class BindingCredentialEncryptionTest extends UnitTest {
 
@@ -44,7 +45,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
     @AfterEach
     void deleteOwnAgents() {
         for (var id : agents) {
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 Agent agent = Agent.findById(id);
                 if (agent != null) AgentService.delete(agent);
             });
@@ -54,8 +55,8 @@ class BindingCredentialEncryptionTest extends UnitTest {
     @Test
     void aCiphertextCopiedIntoAnotherColumnReadsAsUnset() {
         var token = fake("xoxb");
-        long slack = TxFixture.commitInFreshTx(() -> slack(token).id);
-        long telegram = TxFixture.commitInFreshTx(() -> telegram(fake("1455")).id);
+        long slack = Tx.run(() -> slack(token).id);
+        long telegram = Tx.run(() -> telegram(fake("1455")).id);
 
         sql("UPDATE slack_binding SET app_token = bot_token WHERE id = " + slack);
         sql("UPDATE telegram_binding SET bot_token = (SELECT bot_token FROM slack_binding WHERE id = " + slack
@@ -71,8 +72,8 @@ class BindingCredentialEncryptionTest extends UnitTest {
     @Test
     void aCredentialThatWillNotDecryptReadsAsUnsetAndAnEditLeavesItsCiphertext() {
         var elsewhere = CredentialCipher.of("fake-secret-of-another-installation", null);
-        long telegram = TxFixture.commitInFreshTx(() -> telegram(fake("1455")).id);
-        long slack = TxFixture.commitInFreshTx(() -> slack(fake("xoxb")).id);
+        long telegram = Tx.run(() -> telegram(fake("1455")).id);
+        long slack = Tx.run(() -> slack(fake("xoxb")).id);
         var botToken = elsewhere.encrypt("telegram_binding.bot_token", "1455:fake-restored-from-elsewhere");
         var signing = elsewhere.encrypt("slack_binding.signing_secret", "fake-signing-from-elsewhere");
         sql("UPDATE telegram_binding SET bot_token = '" + botToken + "' WHERE id = " + telegram);
@@ -80,22 +81,22 @@ class BindingCredentialEncryptionTest extends UnitTest {
 
         assertNull(reload(TelegramBinding.class, telegram).botToken);
         assertNull(reload(SlackBinding.class, slack).signingSecret);
-        var delivery = TxFixture.commitInFreshTx(() -> DeliveryDispatcher.dispatch(
+        var delivery = Tx.run(() -> DeliveryDispatcher.dispatch(
                 reload(TelegramBinding.class, telegram).agent, "telegram", "1455", "fake reminder"));
         assertEquals(DeliveryDispatcher.DispatchResult.Status.FAILED_NO_CONFIG, delivery.status(),
                 "a delivery reports the credential missing rather than throwing: " + delivery.reason());
         assertTrue(delivery.reason().contains("re-enter it"), delivery.reason());
-        assertNull(TxFixture.commitInFreshTx(() -> ChannelRegistry.forChannel("telegram",
+        assertNull(Tx.run(() -> ChannelRegistry.forChannel("telegram",
                 reload(TelegramBinding.class, telegram).agent, "1455")), "a queued reply has no channel to go out on");
         // A guest's Telegram turn asks on the binding's own bot, which has no token to send with.
-        var decision = TxFixture.commitInFreshTx(() -> {
+        var decision = Tx.run(() -> {
             var agent = reload(TelegramBinding.class, telegram).agent;
             var conversation = ConversationService.create(agent, "telegram", "1455");
             return DangerousActionGate.guardHarnessPermission(agent, conversation.id, "jclaw1455_fake_tool", "{}");
         });
         assertEquals(DangerousActionGate.Decision.ABORT, decision, "the approval fails closed rather than throwing");
 
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             evict(TelegramBinding.class, telegram);
             TelegramBinding b = TelegramBinding.findById(telegram);
             b.replyToMode = "all";
@@ -117,31 +118,31 @@ class BindingCredentialEncryptionTest extends UnitTest {
         var telegramToken = fake("1455");
         var slackToken = fake("xoxb");
         var verifyToken = fake("verify");
-        var telegram = TxFixture.commitInFreshTx(() -> telegram(telegramToken));
-        long slack = TxFixture.commitInFreshTx(() -> slack(slackToken).id);
-        long whatsapp = TxFixture.commitInFreshTx(() -> {
+        var telegram = Tx.run(() -> telegram(telegramToken));
+        long slack = Tx.run(() -> slack(slackToken).id);
+        long whatsapp = Tx.run(() -> {
             var b = new WhatsAppBinding();
             b.agent = agent();
             b.verifyToken = verifyToken;
             b.save();
             return b.id;
         });
-        var bystander = TxFixture.commitInFreshTx(BindingCredentialEncryptionTest.this::agent);
+        var bystander = Tx.run(BindingCredentialEncryptionTest.this::agent);
 
-        assertEquals(telegram.id, TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken(telegramToken).id));
+        assertEquals(telegram.id, Tx.run(() -> TelegramBinding.findByBotToken(telegramToken).id));
         assertEquals(telegram.agent.id,
                 TelegramInboundTurn.resolveTopicAgent(telegramToken, "1455", null, bystander).id,
                 "an inbound Telegram update resolves its binding by the token");
-        assertEquals(slack, TxFixture.commitInFreshTx(() -> SlackBinding.findByBotToken(slackToken).id));
-        assertEquals(whatsapp, TxFixture.commitInFreshTx(() -> WhatsAppBinding.findByVerifyToken(verifyToken).id));
+        assertEquals(slack, Tx.run(() -> SlackBinding.findByBotToken(slackToken).id));
+        assertEquals(whatsapp, Tx.run(() -> WhatsAppBinding.findByVerifyToken(verifyToken).id));
 
         var rotated = CredentialCipher.of("fake-secret-after-a-rotation-1455", Play.secretKey);
         var forgotten = CredentialCipher.of("fake-secret-after-a-rotation-1455", null);
-        assertEquals(telegram.id, TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken(telegramToken, rotated).id),
+        assertEquals(telegram.id, Tx.run(() -> TelegramBinding.findByBotToken(telegramToken, rotated).id),
                 "before the boot pass re-keys a row, the previous secret's lookup finds it");
-        assertEquals(slack, TxFixture.commitInFreshTx(() -> SlackBinding.findByBotToken(slackToken, rotated).id));
-        assertEquals(whatsapp, TxFixture.commitInFreshTx(() -> WhatsAppBinding.findByVerifyToken(verifyToken, rotated).id));
-        assertNull(TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken(telegramToken, forgotten)),
+        assertEquals(slack, Tx.run(() -> SlackBinding.findByBotToken(slackToken, rotated).id));
+        assertEquals(whatsapp, Tx.run(() -> WhatsAppBinding.findByVerifyToken(verifyToken, rotated).id));
+        assertNull(Tx.run(() -> TelegramBinding.findByBotToken(telegramToken, forgotten)),
                 "the fixture must need the previous secret, or the line above proves nothing");
     }
 
@@ -152,9 +153,9 @@ class BindingCredentialEncryptionTest extends UnitTest {
         var telegramToken = fake("1455");
         var slackToken = fake("xoxb");
         var verifyToken = fake("verify");
-        var telegram = TxFixture.commitInFreshTx(() -> telegram(telegramToken));
-        long slack = TxFixture.commitInFreshTx(() -> slack(slackToken).id);
-        long whatsapp = TxFixture.commitInFreshTx(() -> {
+        var telegram = Tx.run(() -> telegram(telegramToken));
+        long slack = Tx.run(() -> slack(slackToken).id);
+        long whatsapp = Tx.run(() -> {
             var b = new WhatsAppBinding();
             b.agent = agent();
             b.accessToken = "EAA-fake-rotation";
@@ -162,7 +163,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
             b.save();
             return b.id;
         });
-        var bystander = TxFixture.commitInFreshTx(BindingCredentialEncryptionTest.this::agent);
+        var bystander = Tx.run(BindingCredentialEncryptionTest.this::agent);
         var ids = Map.of("slack_binding", slack, "telegram_binding", telegram.id, "whatsapp_binding", whatsapp);
         var plaintext = new EnumMap<BindingCredential, String>(BindingCredential.class);
         plaintext.put(BindingCredential.SLACK_BOT_TOKEN, slackToken);
@@ -178,7 +179,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
             if (credential.lookupColumn != null) values.put(credential.lookupColumn, before.lookup(value));
             update(credential.table, ids.get(credential.table), values);
         });
-        assertNull(TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken(telegramToken)),
+        assertNull(Tx.run(() -> TelegramBinding.findByBotToken(telegramToken)),
                 "the fixture must need the start after the rotation, or what follows proves nothing");
 
         // That start, on a copy of these rows (its pass rewrites whole tables): the lookup job, then the credential pass.
@@ -195,23 +196,23 @@ class BindingCredentialEncryptionTest extends UnitTest {
         assertEquals(telegram.agent.id,
                 TelegramInboundTurn.resolveTopicAgent(telegramToken, "1455", null, bystander).id,
                 "an inbound Telegram update still resolves its binding");
-        assertEquals(slack, TxFixture.commitInFreshTx(() -> SlackBinding.findByBotToken(slackToken).id));
-        assertEquals(whatsapp, TxFixture.commitInFreshTx(() -> WhatsAppBinding.findByVerifyToken(verifyToken).id),
+        assertEquals(slack, Tx.run(() -> SlackBinding.findByBotToken(slackToken).id));
+        assertEquals(whatsapp, Tx.run(() -> WhatsAppBinding.findByVerifyToken(verifyToken).id),
                 "WhatsApp's webhook verification still matches its verify token");
         var reread = reload(SlackBinding.class, slack);
         assertEquals(slackToken, reread.botToken);
         assertEquals("fake-signing-secret", reread.signingSecret);
         assertEquals("EAA-fake-rotation", reload(WhatsAppBinding.class, whatsapp).accessToken);
-        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> telegram(telegramToken)),
+        assertThrows(RuntimeException.class, () -> Tx.run(() -> telegram(telegramToken)),
                 "a duplicate Telegram bot token is still refused");
-        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> slack(slackToken)),
+        assertThrows(RuntimeException.class, () -> Tx.run(() -> slack(slackToken)),
                 "and a duplicate Slack one");
     }
 
     /** The credential and lookup columns of one row, from the shared database into {@code to}. */
     private static void copy(String table, long id, Connection to) throws SQLException {
         var columns = credentialColumns(table);
-        var values = TxFixture.commitInFreshTx(() -> JPA.em().unwrap(Session.class).doReturningWork(connection -> {
+        var values = Tx.run(() -> JPA.em().unwrap(Session.class).doReturningWork(connection -> {
             try (var select = connection.prepareStatement("SELECT " + String.join(", ", columns) + " FROM " + table
                     + " WHERE id = ?")) {
                 select.setLong(1, id);
@@ -254,7 +255,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
     }
 
     private static void update(String table, long id, Map<String, @Nullable String> values) {
-        TxFixture.commitInFreshTx(() -> JPA.em().unwrap(Session.class).doWork(connection -> {
+        Tx.run(() -> JPA.em().unwrap(Session.class).doWork(connection -> {
             var assignments = String.join(", ", values.keySet().stream().map(column -> column + " = ?").toList());
             try (var update = connection.prepareStatement("UPDATE " + table + " SET " + assignments + " WHERE id = ?")) {
                 int i = 1;
@@ -269,28 +270,28 @@ class BindingCredentialEncryptionTest extends UnitTest {
     void changingATokenMovesItsLookup() {
         var before = fake("1455");
         var after = fake("1455");
-        long id = TxFixture.commitInFreshTx(() -> telegram(before).id);
+        long id = Tx.run(() -> telegram(before).id);
 
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.botToken = after;
             b.save();
         });
 
-        assertEquals(id, TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken(after).id));
-        assertNull(TxFixture.commitInFreshTx(() -> TelegramBinding.findByBotToken(before)));
+        assertEquals(id, Tx.run(() -> TelegramBinding.findByBotToken(after).id));
+        assertNull(Tx.run(() -> TelegramBinding.findByBotToken(before)));
     }
 
     @Test
     void theDatabaseRefusesASecondBindingWithTheSameBotToken() {
         var telegramToken = fake("1455");
         var slackToken = fake("xoxb");
-        TxFixture.commitInFreshTx(() -> telegram(telegramToken));
-        TxFixture.commitInFreshTx(() -> slack(slackToken));
+        Tx.run(() -> telegram(telegramToken));
+        Tx.run(() -> slack(slackToken));
 
         // Saved directly, past the controllers' duplicate check.
-        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> telegram(telegramToken)));
-        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> slack(slackToken)));
+        assertThrows(RuntimeException.class, () -> Tx.run(() -> telegram(telegramToken)));
+        assertThrows(RuntimeException.class, () -> Tx.run(() -> slack(slackToken)));
     }
 
     private Agent agent() {
@@ -326,7 +327,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
     }
 
     private static <T extends AgentBoundBinding> T reload(Class<T> type, long id) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             evict(type, id);
             return JPA.em().find(type, id);
         });
@@ -339,7 +340,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
     }
 
     private static void sql(String statement) {
-        TxFixture.commitInFreshTx(() -> JPA.em().unwrap(Session.class).doWork(connection -> {
+        Tx.run(() -> JPA.em().unwrap(Session.class).doWork(connection -> {
             try (var s = connection.createStatement()) {
                 s.executeUpdate(statement);
             }
@@ -347,7 +348,7 @@ class BindingCredentialEncryptionTest extends UnitTest {
     }
 
     private static @Nullable String raw(String query) {
-        return TxFixture.commitInFreshTx(() -> JPA.em().unwrap(Session.class).doReturningWork(connection -> {
+        return Tx.run(() -> JPA.em().unwrap(Session.class).doReturningWork(connection -> {
             try (var s = connection.createStatement(); var rows = s.executeQuery(query)) {
                 return rows.next() ? rows.getString(1) : null;
             }

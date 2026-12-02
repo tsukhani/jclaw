@@ -1,8 +1,8 @@
 import play.db.jpa.JPA;
 
 /**
- * The test thread's transaction outlives a test, so a scheduler call the test deferred
- * (JCLAW-1515) and never committed would fire at the next test's commit, into that test's stub.
+ * {@code TransactionalUnitTest} commits a test's transaction after the test's own {@code @AfterEach} methods, so a
+ * scheduler call the test deferred (JCLAW-1515) and never committed would fire then, after the test's cleanup.
  */
 public final class DeferredSchedulerCalls {
 

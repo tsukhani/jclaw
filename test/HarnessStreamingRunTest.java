@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
@@ -48,7 +47,7 @@ import java.util.function.Consumer;
  * process-global {@link NotificationBus} assertions isolate this run's events
  * from any cross-talk the concurrent test lane publishes.
  */
-class HarnessStreamingRunTest extends UnitTest {
+class HarnessStreamingRunTest extends TransactionalUnitTest {
 
     /** Distinct stdout lines the fake harness emits per run. */
     private static final int STEP_COUNT = 5;

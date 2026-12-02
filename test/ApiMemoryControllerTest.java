@@ -4,11 +4,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 class ApiMemoryControllerTest extends FunctionalTest {
 
@@ -34,33 +33,11 @@ class ApiMemoryControllerTest extends FunctionalTest {
         assertIsOk(resp);
     }
 
-    // Run a block in a fresh committed Tx on a separate thread so the HTTP handler
-    // (its own Tx) sees the committed rows.
-    private static <T> T fetchInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     // Memory is partitioned on the immutable agent id (JCLAW-531), and the
     // controller resolves that id back to the agent's name for display + filtering,
     // so a real Agent must exist. Create it once per name (reused across seeds).
     private String seedMemory(String agentName, String text, String category, double importance) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             models.Agent agent = models.Agent.find("name = ?1", agentName).first();
             if (agent == null) {
                 agent = services.AgentService.create(agentName, "openrouter", "gpt-4.1");
@@ -70,7 +47,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
     }
 
     private long agentIdFor(String name) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             models.Agent a = models.Agent.find("name = ?1", name).first();
             return a.id;
         });
@@ -129,13 +106,13 @@ class ApiMemoryControllerTest extends FunctionalTest {
         var id = seedMemory("recall-notouch", "The user prefers dark mode in every editor", "preference", 0.7);
         var agent = agentIdFor("recall-notouch");
         login();
-        assertNull(fetchInFreshTx(() ->
+        assertNull(Tx.run(() ->
                 ((models.Memory) models.Memory.findById(Long.parseLong(id))).lastAccessedAt),
                 "precondition: never recalled yet");
 
         recall(agent, "dark mode");
 
-        assertNull(fetchInFreshTx(() ->
+        assertNull(Tx.run(() ->
                 ((models.Memory) models.Memory.findById(Long.parseLong(id))).lastAccessedAt),
                 "inspecting recall must not count as an access");
     }
@@ -225,7 +202,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         // JCLAW-525 supersession trail is opt-in via status=superseded / all.
         var oldId = seedMemory("alice", "The user lives in Berlin", "fact", 0.7);
         var newId = seedMemory("alice", "The user lives in Porto", "fact", 0.7);
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             models.Memory.<models.Memory>findById(Long.valueOf(oldId)).supersede(Long.valueOf(newId));
             return null;
         });
@@ -371,7 +348,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         var resp = PUT("/api/memories/" + memId, "application/json", "{\"importance\":0.95}");
         assertIsOk(resp);
 
-        var stored = fetchInFreshTx(() ->
+        var stored = Tx.run(() ->
                 models.Memory.<models.Memory>findById(Long.parseLong(memId)).importance);
         assertEquals(0.95, stored, 1e-9);
     }
@@ -390,7 +367,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         assertTrue(getContent(resp).contains("importance must be between"),
                 "must be rejected by the range guard, not by the body parser: " + getContent(resp));
 
-        var stored = fetchInFreshTx(() ->
+        var stored = Tx.run(() ->
                 models.Memory.<models.Memory>findById(Long.parseLong(memId)).importance);
         assertEquals(0.4, stored, 1e-9, "a refused edit must leave the stored value untouched");
     }
@@ -415,7 +392,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         assertEquals(400, resp.status.intValue());
         assertTrue(getContent(resp).contains("category"), "the error should name the field: " + getContent(resp));
 
-        var stored = fetchInFreshTx(() ->
+        var stored = Tx.run(() ->
                 models.Memory.<models.Memory>findById(Long.parseLong(memId)).category);
         assertEquals("fact", stored, "a rejected update must not have been applied");
     }
@@ -451,7 +428,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
     }
 
     private long verificationCount(String memId, models.MemoryVerification.Kind kind) {
-        return fetchInFreshTx(() -> models.MemoryVerification.count(
+        return Tx.run(() -> models.MemoryVerification.count(
                 "memory.id = ?1 AND kind = ?2", Long.parseLong(memId), kind));
     }
 
@@ -555,7 +532,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
 
     @Test
     void aDerivedMemoryListsItsInputsTurnRefs() {
-        var ids = fetchInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var agent = services.AgentService.create("deriver", "openrouter", "gpt-4.1");
             var aid = String.valueOf(agent.id);
             var store = MemoryStoreFactory.get();
@@ -610,7 +587,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
 
     @Test
     void aGuestRowListsAsGuestTurnUnverifiedAndTentativeButOperatorRecallLeavesItOut() {
-        var memId = fetchInFreshTx(() -> {
+        var memId = Tx.run(() -> {
             var agent = services.AgentService.create("guest-prov", "openrouter", "gpt-4.1");
             var chat = services.ConversationService.create(agent, "telegram", "-100777");
             return MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id),
@@ -642,7 +619,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         var resp = DELETE("/api/memories/" + memId);
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"status\":\"ok\""), "canonical ack: " + getContent(resp));
-        var remaining = fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(memId)));
+        var remaining = Tx.run(() -> models.Memory.findById(Long.parseLong(memId)));
         assertNull(remaining);
     }
 
@@ -659,9 +636,9 @@ class ApiMemoryControllerTest extends FunctionalTest {
                 "{\"ids\": [" + goOne + ", " + goTwo + "]}");
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"deleted\":2"));
-        assertNull(fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(goOne))));
-        assertNull(fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(goTwo))));
-        assertNotNull(fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(keep))));
+        assertNull(Tx.run(() -> models.Memory.findById(Long.parseLong(goOne))));
+        assertNull(Tx.run(() -> models.Memory.findById(Long.parseLong(goTwo))));
+        assertNotNull(Tx.run(() -> models.Memory.findById(Long.parseLong(keep))));
     }
 
     @Test
@@ -674,7 +651,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
                 "{\"filter\": {\"agent\": \"alice\"}}");
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"deleted\":1"));
-        var left = fetchInFreshTx(() -> models.Memory.count());
+        var left = Tx.run(() -> models.Memory.count());
         assertEquals(1L, left.longValue());
     }
 
@@ -687,13 +664,13 @@ class ApiMemoryControllerTest extends FunctionalTest {
     void bulkDeleteByAgentLeavesOtherAgentsIntact() {
         var keepOld = seedMemory("main", "main old", "fact", 0.5);
         var keepNew = seedMemory("main", "main new", "fact", 0.5);
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             models.Memory.<models.Memory>findById(Long.valueOf(keepOld)).supersede(Long.valueOf(keepNew));
             return null;
         });
         var goOld = seedMemory("__loadtest__", "loadtest old", "fact", 0.5);
         var goNew = seedMemory("__loadtest__", "loadtest new", "fact", 0.5);
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             models.Memory.<models.Memory>findById(Long.valueOf(goOld)).supersede(Long.valueOf(goNew));
             return null;
         });
@@ -703,11 +680,11 @@ class ApiMemoryControllerTest extends FunctionalTest {
                 "{\"filter\": {\"agent\": \"__loadtest__\"}}");
         assertIsOk(resp);
 
-        assertNotNull(fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(keepOld))),
+        assertNotNull(Tx.run(() -> models.Memory.findById(Long.parseLong(keepOld))),
                 "other agent's superseded row must survive an agent-filtered delete");
-        assertNotNull(fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(keepNew))),
+        assertNotNull(Tx.run(() -> models.Memory.findById(Long.parseLong(keepNew))),
                 "other agent's active row must survive an agent-filtered delete");
-        assertNull(fetchInFreshTx(() -> models.Memory.findById(Long.parseLong(goNew))),
+        assertNull(Tx.run(() -> models.Memory.findById(Long.parseLong(goNew))),
                 "the filtered agent's active row is deleted");
     }
 
@@ -738,7 +715,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
             var resp = deleteWithJsonBody("/api/memories", "{\"filter\": {\"q\": \"anything\"}}");
             assertIsOk(resp);
             assertTrue(getContent(resp).contains("\"deleted\":0"), getContent(resp));
-            assertEquals(3L, fetchInFreshTx(() -> models.Memory.count()).longValue(),
+            assertEquals(3L, Tx.run(() -> models.Memory.count()).longValue(),
                     "a search failure must not be read as an empty filter");
 
             var listed = GET("/api/memories?q=anything");
@@ -784,7 +761,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         seedMemory("alice", "Shared subject sailing concerns the mainsail rigging", "fact", 0.5);
         seedMemory("alice", "Shared subject sailing concerns the keel ballast", "fact", 0.5);
         login();
-        var agentId = fetchInFreshTx(() -> models.Agent.find("name = ?1", "alice").<models.Agent>first().id);
+        var agentId = Tx.run(() -> models.Agent.find("name = ?1", "alice").<models.Agent>first().id);
 
         var resp = POST("/api/memories/evals/generate", "application/json",
                 "{\"agentId\":\"" + agentId + "\",\"dryRun\":true,\"clusterBy\":\"lexical\",\"clusterThreshold\":0.3}");
@@ -800,7 +777,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         // to write the questions with, and a half-written suite is worse than none.
         seedMemory("alice", "Some fact about kayaking rivers", "fact", 0.5);
         login();
-        var agentId = fetchInFreshTx(() -> {
+        var agentId = Tx.run(() -> {
             var a = models.Agent.find("name = ?1", "alice").<models.Agent>first();
             a.modelProvider = "no-such-provider";
             a.save();
@@ -817,7 +794,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
     void evalRunForAMissingSuiteSaysGenerateOneFirst() {
         seedMemory("alice", "Some fact about welding steel", "fact", 0.5);
         login();
-        var agentId = fetchInFreshTx(() -> models.Agent.find("name = ?1", "alice").<models.Agent>first().id);
+        var agentId = Tx.run(() -> models.Agent.find("name = ?1", "alice").<models.Agent>first().id);
 
         var resp = POST("/api/memories/evals/run", "application/json",
                 "{\"agentId\":\"" + agentId + "\",\"suiteId\":\"no-such-suite\"}");
@@ -831,7 +808,7 @@ class ApiMemoryControllerTest extends FunctionalTest {
         // system prompt uses, not a reimplementation, or it measures the harness instead.
         var memId = seedMemory("alice", "The user keeps the NAS in the basement", "fact", 0.7);
         login();
-        var agentId = fetchInFreshTx(() -> models.Agent.find("name = ?1", "alice").<models.Agent>first().id);
+        var agentId = Tx.run(() -> models.Agent.find("name = ?1", "alice").<models.Agent>first().id);
 
         services.evals.MemoryEvalPaths.ensureLocalDir();
         var suiteJson = ("{\"id\":\"uatsuite\",\"description\":\"d\",\"corpusFingerprint\":\"1:0\","

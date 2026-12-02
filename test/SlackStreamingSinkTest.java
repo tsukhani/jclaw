@@ -2,7 +2,6 @@ import channels.SlackStreamingSink;
 import channels.SlackStreamingSink.Slacker;
 import llm.LlmProvider;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConversationService;
@@ -24,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  * (post → edit → final formatted edit), with a single-post fallback when no
  * token ever arrives.
  */
-class SlackStreamingSinkTest extends UnitTest {
+class SlackStreamingSinkTest extends TransactionalUnitTest {
 
     static final class FakeSlacker implements Slacker {
         final List<String> appended = new ArrayList<>();

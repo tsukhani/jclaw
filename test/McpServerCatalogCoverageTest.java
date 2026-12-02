@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.util.List;
 import java.util.Map;
@@ -23,7 +22,7 @@ import java.util.Set;
  * registry in {@code @BeforeEach}, restore in {@code @AfterEach} so the
  * test doesn't leak handles into sibling tests.
  */
-class McpServerCatalogCoverageTest extends UnitTest {
+class McpServerCatalogCoverageTest extends TransactionalUnitTest {
 
 
     @BeforeEach

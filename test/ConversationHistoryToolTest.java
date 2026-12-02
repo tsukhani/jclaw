@@ -10,7 +10,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -29,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * child conversation. The tool is then invoked directly to verify shape,
  * ordering, permission gating, and pagination.
  */
-class ConversationHistoryToolTest extends UnitTest {
+class ConversationHistoryToolTest extends TransactionalUnitTest {
 
     private Agent parentAgent;
     private Agent childAgent;

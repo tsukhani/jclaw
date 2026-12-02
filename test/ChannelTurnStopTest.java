@@ -22,7 +22,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
@@ -55,7 +54,7 @@ import java.util.function.Consumer;
  * {@code subagent_yield} kills the runs the turn waited on. Each channel's sink turns the stop into its own wire calls,
  * which its own test pins; here a recording sink stands in for it.
  */
-class ChannelTurnStopTest extends UnitTest {
+class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private static final String MODEL = "channel-stop-model";
     private static final String ASK = "What time is it?";

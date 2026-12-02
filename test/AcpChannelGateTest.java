@@ -2,7 +2,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
@@ -20,7 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * no interactive surface for the fake channel, the spawn must fail closed
  * WITHOUT launching the harness process.
  */
-class AcpChannelGateTest extends UnitTest {
+class AcpChannelGateTest extends TransactionalUnitTest {
 
     private Path harness;
     private Path sentinel;

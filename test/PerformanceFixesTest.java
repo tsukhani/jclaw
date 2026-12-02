@@ -6,7 +6,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
@@ -20,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * - N+1 query fix: bindings list with JOIN FETCH
  * - Transaction scope: concurrent runs without pool exhaustion
  */
-class PerformanceFixesTest extends UnitTest {
+class PerformanceFixesTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() throws InterruptedException {

@@ -4,7 +4,6 @@ import models.Conversation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import utils.JpqlFilter;
@@ -17,7 +16,7 @@ import utils.JpqlFilter;
  * the COUNT off one binding source, that a SELECT-only {@code JOIN FETCH}
  * never leaks into the COUNT, and that the page cap is the one named constant.
  */
-class PagedJpqlQueryTest extends UnitTest {
+class PagedJpqlQueryTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

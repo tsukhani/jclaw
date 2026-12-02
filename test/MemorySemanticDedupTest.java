@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import utils.CircuitBreaker;
 
 import java.util.Map;
@@ -21,7 +20,7 @@ import java.util.Map;
  * {@code JpaMemoryStoreVectorTest} — no provider call, and no flipping of
  * process-global config that the concurrent test lanes would see.
  */
-class MemorySemanticDedupTest extends UnitTest {
+class MemorySemanticDedupTest extends TransactionalUnitTest {
 
     /** Stored first. */
     private static final String STORED =

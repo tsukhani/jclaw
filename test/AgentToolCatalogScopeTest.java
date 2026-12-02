@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -79,7 +78,7 @@ class AgentToolCatalogScopeTest extends FunctionalTest {
         ToolRegistrySync.canonicalForTest();
         publishServer(granted);
         publishServer(withheld);
-        agentId = commit(() -> {
+        agentId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "jf293-catalog-" + suffix;
             agent.modelProvider = "openrouter";
@@ -170,11 +169,11 @@ class AgentToolCatalogScopeTest extends FunctionalTest {
     void theOperatorAndMainAreShownEveryServerAndAnyOtherAgentItsOwn() {
         var main = new Agent();
         main.name = Agent.MAIN_AGENT_NAME;
-        var custom = commit(() -> (Agent) Agent.findById(agentId));
+        var custom = Tx.run(() -> (Agent) Agent.findById(agentId));
 
         assertNull(ApiToolsController.mcpServersShownTo(false, null), "the operator: no filter");
         assertNull(ApiToolsController.mcpServersShownTo(true, main), "main: no filter");
-        assertEquals(Set.of(granted), commit(() -> ApiToolsController.mcpServersShownTo(true, custom)));
+        assertEquals(Set.of(granted), Tx.run(() -> ApiToolsController.mcpServersShownTo(true, custom)));
         assertEquals(Set.of(), ApiToolsController.mcpServersShownTo(true, null), "an agent that names itself nowhere");
     }
 
@@ -255,25 +254,5 @@ class AgentToolCatalogScopeTest extends FunctionalTest {
         var token = AuthFixture.seedBearerToken();
         request.headers.put("authorization", new Http.Header("authorization", "Bearer " + token));
         return request;
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

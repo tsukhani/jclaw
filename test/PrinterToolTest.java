@@ -4,7 +4,6 @@ import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.printing.PrinterDefaults;
 import tools.PrinterTool;
@@ -29,7 +28,7 @@ import java.util.Map;
  * a job through would depend on nothing answering there, and would stream bytes at
  * whatever did.
  */
-class PrinterToolTest extends UnitTest {
+class PrinterToolTest extends TransactionalUnitTest {
 
     private Agent agent;
 

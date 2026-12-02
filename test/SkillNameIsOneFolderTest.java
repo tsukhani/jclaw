@@ -19,8 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * A skill route's {@code {name}} is one folder directly inside the skills folder (JF-291): any other name is a
@@ -63,7 +61,7 @@ class SkillNameIsOneFolderTest extends FunctionalTest {
         seedSkill(globalSkills, "probe");
 
         agentName = "jf291-" + UUID.randomUUID().toString().substring(0, 8);
-        agentId = commit(() -> {
+        agentId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -204,7 +202,7 @@ class SkillNameIsOneFolderTest extends FunctionalTest {
 
     @Test
     void anotherAgentsIdIsRefusedBeforeTheNameIsJudged() {
-        var other = commit(() -> {
+        var other = Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName + "-other";
             agent.modelProvider = "openrouter";
@@ -385,25 +383,5 @@ class SkillNameIsOneFolderTest extends FunctionalTest {
 
     private static JsonObject json(Http.Response response) {
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

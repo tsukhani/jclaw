@@ -9,7 +9,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.transcription.PendingTranscripts;
 
@@ -27,7 +26,7 @@ import java.util.concurrent.CompletableFuture;
  * is covered indirectly by {@code play autotest} runs that touch the
  * pipeline end-to-end.
  */
-class TranscriptionPipelineTest extends UnitTest {
+class TranscriptionPipelineTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conversation;

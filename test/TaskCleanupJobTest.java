@@ -6,7 +6,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 
@@ -22,7 +21,7 @@ import java.time.temporal.ChronoUnit;
  * {@code Instant.now()} on every {@code task.save()} call and we'd
  * never get a row "old enough" to be eligible.
  */
-class TaskCleanupJobTest extends UnitTest {
+class TaskCleanupJobTest extends TransactionalUnitTest {
 
     private static final String CONFIG_KEY = "tasks.retentionDays";
 

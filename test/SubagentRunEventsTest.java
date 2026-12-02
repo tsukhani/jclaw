@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.NotificationBus;
@@ -27,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link NotificationBus}, and only once its transaction has committed. The bus is
  * process-global and test classes run concurrently, so assertions match this class's run ids.
  */
-class SubagentRunEventsTest extends UnitTest {
+class SubagentRunEventsTest extends TransactionalUnitTest {
 
     private static final String STARTED = NotificationBus.BUS_SUBAGENT_RUN_STARTED;
     private static final String ENDED = NotificationBus.BUS_SUBAGENT_RUN_ENDED;

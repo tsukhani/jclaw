@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
-import play.test.UnitTest;
 import services.AgentService;
 import services.EventLogger;
 
@@ -24,7 +23,7 @@ import java.util.stream.Collectors;
  * JF-379: the bundled task-creator skill keeps skill-creator's conventions, and every boot installs the
  * registry's copy for main, the agent that creates most tasks.
  */
-class TaskCreatorSkillTest extends UnitTest {
+class TaskCreatorSkillTest extends TransactionalUnitTest {
 
     private static final Path BUNDLED = Play.applicationPath.toPath().resolve("skills").resolve(DefaultConfigJob.TASK_CREATOR);
     private static final Pattern REFERENCE = Pattern.compile("skills/task-creator/(references/[A-Za-z0-9_.-]+)");

@@ -15,7 +15,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
@@ -47,7 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * VT and awaits a Future, which requires that parent + child rows be
  * visible from a fresh persistence context.
  */
-class SubagentSpawnToolTest extends UnitTest {
+class SubagentSpawnToolTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

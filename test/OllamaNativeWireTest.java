@@ -23,7 +23,6 @@ import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.ConfigService;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
@@ -49,7 +48,7 @@ import java.util.function.Function;
  * the two that need the provider's own stream thread use a loopback {@code HttpServer}, since a
  * {@code ScopedValue} binding does not follow {@code Thread.start()}.
  */
-class OllamaNativeWireTest extends UnitTest {
+class OllamaNativeWireTest extends TransactionalUnitTest {
 
     /** A real local answer: all six documented fields plus prompt_eval_cached_count. */
     private static final String LOCAL_REPLY = """

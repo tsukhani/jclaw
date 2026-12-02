@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
 import services.TaskExecutionHandler;
@@ -65,7 +64,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *       cleanly without producing a TaskRun.</li>
  * </ul>
  */
-class TaskExecutionHandlerTest extends UnitTest {
+class TaskExecutionHandlerTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

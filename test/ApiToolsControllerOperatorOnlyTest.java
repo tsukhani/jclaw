@@ -17,7 +17,6 @@ import utils.TokenHasher;
 
 import java.nio.file.Files;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -105,7 +104,7 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
     /** Mint a bearer row owned by someone other than the system owner — the identity a
      *  username-comparison guard would trust by default. */
     private static String seedTokenOwnedBy(String owner) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             var plaintext = TokenHasher.mint();
             var row = new ApiToken();
             row.ownerUsername = owner;
@@ -115,34 +114,12 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
         });
     }
 
-    private static <T> T fetchInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            }
-            catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long createAgent(String name) {
-        return fetchInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
     }
 
     private static boolean grantExistsFor(Long agentId, String tool) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             var config = AgentToolConfig.findByAgentAndTool(agent, tool);
             return config != null && config.enabled;
@@ -150,21 +127,21 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
     }
 
     private static boolean serviceAgentFor(Long agentId) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             return agent != null && agent.serviceAgent;
         });
     }
 
     private static boolean acpAllowedFor(Long agentId) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             return agent != null && agent.acpAllowed;
         });
     }
 
     private static boolean skillConfigExistsFor(Long agentId, String skill) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             return AgentSkillConfig.findByAgentAndSkill(agent, skill) != null;
         });
@@ -480,7 +457,7 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
     private static final String PROBE_KEY = "jclaw1022.probe.inert";
 
     private static String configValueOf(String key) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             var row = Config.findByKey(key);
             return row == null ? null : row.value;
         });
@@ -503,7 +480,7 @@ class ApiToolsControllerOperatorOnlyTest extends FunctionalTest {
         // Deleting is as good as writing: dropping a row reverts the control to its code
         // default, which for a tightened setting is the looser value.
         var key = PROBE_KEY + ".delete";
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set(key, "seeded");
             return null;
         });

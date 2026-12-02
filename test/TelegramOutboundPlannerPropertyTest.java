@@ -6,7 +6,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 
 import java.io.IOException;
@@ -22,7 +21,7 @@ import java.util.List;
  * owns the named cases. Each domain is checked whole: jetCheck never repeats an input, so it cannot
  * draw 40 from 24 photo counts.
  */
-class TelegramOutboundPlannerPropertyTest extends UnitTest {
+class TelegramOutboundPlannerPropertyTest extends TransactionalUnitTest {
 
     private static final String AGENT_NAME = "planner-chunk-property";
 

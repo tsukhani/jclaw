@@ -5,7 +5,6 @@ import models.TaskRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationService;
 import services.TaskExecutor;
 
@@ -19,7 +18,7 @@ import java.util.ArrayList;
  * is the cap enforcement, invoked right after each new run opens in
  * {@link TaskExecutor#runTask}.
  */
-class TaskRunHistoryCapTest extends UnitTest {
+class TaskRunHistoryCapTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

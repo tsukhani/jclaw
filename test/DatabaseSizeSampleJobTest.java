@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
 import services.database.DatabaseGrowth;
 import services.database.DatabaseSize;
 import utils.AppClock;
@@ -42,16 +43,16 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
     }
 
     private static List<DatabaseTableSample> tablesOn(LocalDate day) {
-        return DatabaseTableSample.find("sampledOn = ?1 ORDER BY tableName", day).fetch();
+        return Tx.run(() -> DatabaseTableSample.find("sampledOn = ?1 ORDER BY tableName", day).fetch());
     }
 
     @Test
     void theFirstRunOfADayWritesTheFileAndEveryTable() {
         DatabaseGrowth.tablesForTest = () -> List.of(new DatabaseGrowth.TableSize("MESSAGE", 259_326_923, 75_226),
                 new DatabaseGrowth.TableSize("EVENT_LOG", 45_963_441, 232_603));
-        assertTrue(DatabaseGrowth.sampleIfDue(DAY));
+        assertTrue(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY)));
 
-        DatabaseFileSample file = DatabaseFileSample.find("sampledOn = ?1", DAY).first();
+        DatabaseFileSample file = Tx.run(() -> DatabaseFileSample.find("sampledOn = ?1", DAY).first());
         assertEquals(564_826_112L, file.fileBytes);
         assertEquals(432_430_871L, file.liveBytes);
         assertEquals(132_395_241L, file.reclaimableBytes);
@@ -64,48 +65,48 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
     @Test
     void aSecondRunTheSameDayWritesNothingAndTheNextDayWritesAgain() {
         DatabaseGrowth.tablesForTest = () -> List.of(new DatabaseGrowth.TableSize("MESSAGE", 1, 1));
-        assertTrue(DatabaseGrowth.sampleIfDue(DAY));
-        assertFalse(DatabaseGrowth.sampleIfDue(DAY));
-        assertEquals(1, DatabaseFileSample.count());
-        assertEquals(1, DatabaseTableSample.count());
+        assertTrue(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY)));
+        assertFalse(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY)));
+        assertEquals(1, Tx.run(() -> DatabaseFileSample.count()));
+        assertEquals(1, Tx.run(() -> DatabaseTableSample.count()));
 
-        assertTrue(DatabaseGrowth.sampleIfDue(DAY.plusDays(1)));
-        assertEquals(2, DatabaseFileSample.count());
+        assertTrue(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY.plusDays(1))));
+        assertEquals(2, Tx.run(() -> DatabaseFileSample.count()));
     }
 
     @Test
     void theRealQueryReadsEveryTableInTheSchemaWithItsRowCount() {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set("jf496.sample.marker", "x");
             return null;
         });
-        assertTrue(DatabaseGrowth.sampleIfDue(DAY));
+        assertTrue(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY)));
         var names = tablesOn(DAY).stream().map(t -> t.tableName).toList();
         assertTrue(names.containsAll(List.of("CONFIG", "MESSAGE", "DATABASE_TABLE_SAMPLE", "DATABASE_FILE_SAMPLE")),
                 () -> "tables read: " + names);
-        DatabaseTableSample config = DatabaseTableSample.find("sampledOn = ?1 AND tableName = 'CONFIG'", DAY).first();
-        assertEquals(models.Config.count(), config.rowCount);
+        DatabaseTableSample config = Tx.run(() -> DatabaseTableSample.find("sampledOn = ?1 AND tableName = 'CONFIG'", DAY).first());
+        assertEquals(Tx.run(() -> models.Config.count()), config.rowCount);
     }
 
     @Test
     void aDatabaseThatReportsNoFileFiguresStillMarksTheDaySampled() {
         DatabaseSize.fileStatsForTest = () -> null;
         DatabaseGrowth.tablesForTest = List::of;
-        assertTrue(DatabaseGrowth.sampleIfDue(DAY));
-        DatabaseFileSample file = DatabaseFileSample.find("sampledOn = ?1", DAY).first();
+        assertTrue(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY)));
+        DatabaseFileSample file = Tx.run(() -> DatabaseFileSample.find("sampledOn = ?1", DAY).first());
         assertNull(file.fileBytes);
-        assertFalse(DatabaseGrowth.sampleIfDue(DAY));
+        assertFalse(Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY)));
     }
 
     @Test
     void samplesPastTheRetentionWindowAreDropped() {
         DatabaseGrowth.tablesForTest = () -> List.of(new DatabaseGrowth.TableSize("MESSAGE", 1, 1));
         ConfigService.set(DatabaseGrowth.KEY_RETENTION, "30");
-        DatabaseGrowth.sampleIfDue(DAY.minusDays(31));
-        DatabaseGrowth.sampleIfDue(DAY.minusDays(30));
-        DatabaseGrowth.sampleIfDue(DAY);
+        Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY.minusDays(31)));
+        Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY.minusDays(30)));
+        Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY));
 
-        List<DatabaseFileSample> kept = DatabaseFileSample.find("ORDER BY sampledOn").fetch();
+        List<DatabaseFileSample> kept = Tx.run(() -> DatabaseFileSample.find("ORDER BY sampledOn").fetch());
         assertEquals(List.of(DAY.minusDays(30), DAY), kept.stream().map(f -> f.sampledOn).toList());
         assertEquals(List.of(), tablesOn(DAY.minusDays(31)));
         assertEquals(1, tablesOn(DAY.minusDays(30)).size());
@@ -115,9 +116,9 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
     void aRetentionOfZeroKeepsEverySample() {
         DatabaseGrowth.tablesForTest = List::of;
         ConfigService.set(DatabaseGrowth.KEY_RETENTION, "0");
-        DatabaseGrowth.sampleIfDue(DAY.minusDays(4000));
-        DatabaseGrowth.sampleIfDue(DAY);
-        assertEquals(2, DatabaseFileSample.count());
+        Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY.minusDays(4000)));
+        Tx.run(() -> DatabaseGrowth.sampleIfDue(DAY));
+        assertEquals(2, Tx.run(() -> DatabaseFileSample.count()));
     }
 
     @Test
@@ -126,7 +127,7 @@ class DatabaseSizeSampleJobTest extends FunctionalTest {
         ConfigService.set("app.timezone", "Asia/Singapore");
         AppClock.runWith(Clock.fixed(Instant.parse("2026-11-16T20:30:00Z"), ZoneOffset.UTC),
                 () -> new DatabaseSizeSampleJob().doJob());
-        assertEquals(List.of(DAY), DatabaseFileSample.<DatabaseFileSample>findAll().stream().map(f -> f.sampledOn).toList(),
+        assertEquals(List.of(DAY), Tx.run(() -> DatabaseFileSample.<DatabaseFileSample>findAll()).stream().map(f -> f.sampledOn).toList(),
                 "04:30 on the 17th in Singapore, still the 16th in UTC");
     }
 }

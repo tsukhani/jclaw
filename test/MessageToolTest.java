@@ -14,7 +14,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -31,7 +30,7 @@ import java.util.stream.Stream;
  * to Telegram/Slack/WhatsApp) is exercised by the channel-specific tests
  * and by DeliveryDispatcherTest; here we pin the tool-layer contract.
  */
-class MessageToolTest extends UnitTest {
+class MessageToolTest extends TransactionalUnitTest {
 
     // JCLAW-374: action capability toggles, reset around each test so a
     // previous test's override can't leak into the next.

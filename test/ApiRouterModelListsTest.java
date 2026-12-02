@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
 
 import java.util.Arrays;
 import java.util.List;
@@ -42,7 +43,7 @@ class ApiRouterModelListsTest extends FunctionalTest {
     void seed() {
         JevBreakerTestSync.acquire();
         provider = "rml-" + UUID.randomUUID().toString().substring(0, 8);
-        customAgentId = TxFixture.commitInFreshTx(() -> {
+        customAgentId = Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models", "[{\"id\":\"m1\",\"name\":\"M1\",\"contextWindow\":1000},"
@@ -61,7 +62,7 @@ class ApiRouterModelListsTest extends FunctionalTest {
         try {
             clearCookies();
             AuthFixture.clearAdminPassword();
-            TxFixture.commitInFreshTx(() -> {
+            Tx.run(() -> {
                 for (var c : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(c));
                 for (var suffix : List.of(".baseUrl", ".apiKey", ".models")) ConfigService.delete("provider." + provider + suffix);
                 return null;

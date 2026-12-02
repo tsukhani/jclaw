@@ -2,7 +2,6 @@ import models.ApiToken;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.InternalApiTokenService;
 import utils.TokenHasher;
@@ -24,7 +23,7 @@ import utils.TokenHasher;
  *   <li>An upgrade deletes the legacy plaintext row <em>and</em> the credential it named.</li>
  * </ol>
  */
-class InternalApiTokenServiceTest extends UnitTest {
+class InternalApiTokenServiceTest extends TransactionalUnitTest {
 
     private void resetState() {
         ApiToken.deleteAll();

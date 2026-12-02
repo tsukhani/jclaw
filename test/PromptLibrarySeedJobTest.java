@@ -3,14 +3,13 @@ import models.Prompt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 /**
  * JCLAW-813: {@link PromptLibrarySeedJob} seeds sample prompts only into an
  * empty library, and no-ops once any prompt exists (so the operator's curation
  * — including deleting every sample — is never overwritten).
  */
-class PromptLibrarySeedJobTest extends UnitTest {
+class PromptLibrarySeedJobTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {

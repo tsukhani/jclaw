@@ -18,7 +18,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -53,7 +52,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Writes the process-global {@code router.*} keys, so each test holds {@link JevBreakerTestSync}, as
  * {@code ModelRouterTurnTest} does.
  */
-class RouteSpeculationTest extends UnitTest {
+class RouteSpeculationTest extends TransactionalUnitTest {
 
     private static final String MODEL = "test-model";
     private static final long HOLD_MS = 800;

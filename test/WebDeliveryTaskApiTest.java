@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -63,7 +62,7 @@ class WebDeliveryTaskApiTest extends FunctionalTest {
                     newTask(own.agentId(), name, "web:" + id)))));
         }
         assertEquals(replies.get(0), replies.get(1), "another agent's conversation and a missing one must read alike");
-        assertEquals(0L, (long) commit(() -> Task.count("name = ?1", name)));
+        assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", name)));
 
         var created = asAgent(() -> POST(agentRequest(own.agentId()), "/api/tasks", "application/json",
                 newTask(own.agentId(), name, "web:" + own.conversationId())));
@@ -81,7 +80,7 @@ class WebDeliveryTaskApiTest extends FunctionalTest {
         }
         assertEquals(replies.get(0), replies.get(1), "another agent's conversation and a missing one must read alike");
         // Refused before any field is applied: the description in the same patch is not saved either.
-        assertEquals(List.of("web:" + own.conversationId(), "the prompt"), commit(() -> {
+        assertEquals(List.of("web:" + own.conversationId(), "the prompt"), Tx.run(() -> {
             var task = (Task) Task.findById(own.taskId());
             return List.of(task.delivery, task.description);
         }));
@@ -249,7 +248,7 @@ class WebDeliveryTaskApiTest extends FunctionalTest {
 
     /** An agent with two web conversations, a task delivering into the first, and an id that names none. */
     private static Seed seedAgent(String name) {
-        return commit(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "test-provider";
@@ -282,27 +281,6 @@ class WebDeliveryTaskApiTest extends FunctionalTest {
         conversation.peerId = "jf289";
         conversation.save();
         return conversation;
-    }
-
-    /** Commit off-thread: the test body is already in a transaction this request would not see. */
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

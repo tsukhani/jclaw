@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -59,7 +60,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
 
     private Long seedBinding(String phoneNumberId, String appSecret, String verifyToken, boolean enabled,
                              WhatsAppTransport transport) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "wa-webhook-agent-" + System.nanoTime();
             agent.modelProvider = "openrouter";
@@ -197,7 +198,7 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         var response = postWithSig(body, sign(body));
         assertIsOk(response);
         // JCLAW-447: a parsed inbound opens the 24h window for (binding, sender).
-        boolean within = TxFixture.commitInFreshTx(() ->
+        boolean within = Tx.run(() ->
                 WhatsAppConversationWindow.isWithinWindow(bindingId, "15551234567", java.time.Instant.now()));
         assertTrue(within, "a parsed inbound must open the 24h customer-service window");
     }
@@ -241,14 +242,14 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static String agentIdOf(Long bindingId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             WhatsAppBinding b = WhatsAppBinding.findById(bindingId);
             return String.valueOf(b.agent.id);
         });
     }
 
     private static WhatsAppBinding reload(Long bindingId) {
-        return TxFixture.commitInFreshTx(() -> WhatsAppBinding.<WhatsAppBinding>findById(bindingId));
+        return Tx.run(() -> WhatsAppBinding.<WhatsAppBinding>findById(bindingId));
     }
 
     /** Every event logged for {@code agentId} while {@code post} ran. */
@@ -557,11 +558,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static void recordAccepted(String wamid) {
-        TxFixture.commitInFreshTx(() -> models.WhatsAppAcceptedMessage.claim(wamid, java.time.Instant.now()));
+        Tx.run(() -> models.WhatsAppAcceptedMessage.claim(wamid, java.time.Instant.now()));
     }
 
     private static boolean isRecorded(String wamid) {
-        return TxFixture.commitInFreshTx(() -> models.WhatsAppAcceptedMessage.isRecorded(wamid));
+        return Tx.run(() -> models.WhatsAppAcceptedMessage.isRecorded(wamid));
     }
 
     @Test
@@ -704,11 +705,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static java.time.Instant windowStart(Long bindingId, String from) {
-        return TxFixture.commitInFreshTx(() -> WhatsAppConversationWindow.findRow(bindingId, from).lastUserMessageAt);
+        return Tx.run(() -> WhatsAppConversationWindow.findRow(bindingId, from).lastUserMessageAt);
     }
 
     private static boolean windowOpen(Long bindingId, String from) {
-        return TxFixture.commitInFreshTx(() -> WhatsAppConversationWindow.isWithinWindow(bindingId, from, java.time.Instant.now()));
+        return Tx.run(() -> WhatsAppConversationWindow.isWithinWindow(bindingId, from, java.time.Instant.now()));
     }
 
     @Test
@@ -786,14 +787,14 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
     }
 
     private static boolean hasWindowRow(Long bindingId, String from) {
-        return TxFixture.commitInFreshTx(() -> WhatsAppConversationWindow.findRow(bindingId, from) != null);
+        return Tx.run(() -> WhatsAppConversationWindow.findRow(bindingId, from) != null);
     }
 
     /** The bindings whose agent holds a WhatsApp conversation with {@code peer}, polled: the dispatch thread opens it. */
     private static java.util.List<Long> bindingsConversingWith(String peer) {
         var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
         while (true) {
-            java.util.List<Long> ids = TxFixture.commitInFreshTx(() -> {
+            java.util.List<Long> ids = Tx.run(() -> {
                 java.util.List<models.Conversation> rows =
                         models.Conversation.find("channelType = ?1 and peerId = ?2", "whatsapp", peer).fetch();
                 var out = new java.util.ArrayList<Long>();

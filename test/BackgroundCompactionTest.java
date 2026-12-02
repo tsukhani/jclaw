@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.NotificationBus;
@@ -50,7 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * token window whose trigger each test sets with {@link SessionCompactor#TRIGGER_TOKENS_KEY}. It counts each prompt as the
  * client's own estimate unless a test sets {@link #reportedPrompt}: the trigger counts on from that count (JF-420).
  */
-class BackgroundCompactionTest extends UnitTest {
+class BackgroundCompactionTest extends TransactionalUnitTest {
 
     private static final String MODEL = "jf367-model";
     private static final String SECTION = SummaryFixture.SUMMARY_REQUEST_MARK;

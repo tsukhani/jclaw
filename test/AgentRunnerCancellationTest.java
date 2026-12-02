@@ -3,7 +3,6 @@ import agents.CancellationManager;
 import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Phase 1 commit; this unit test covers the boolean / callback contract
  * the integration test then composes with.
  */
-class AgentRunnerCancellationTest extends UnitTest {
+class AgentRunnerCancellationTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

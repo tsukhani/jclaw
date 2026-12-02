@@ -6,10 +6,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import utils.CircuitBreaker;
 
-class MemoryAutoCaptureTest extends UnitTest {
+class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

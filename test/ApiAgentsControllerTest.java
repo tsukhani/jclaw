@@ -60,43 +60,22 @@ class ApiAgentsControllerTest extends FunctionalTest {
 
     /**
      * Seed the singleton "main" agent directly via the model, bypassing the
-     * controller's create-time reservation. Runs inside a separate virtual
-     * thread so the inner {@link services.Tx#run} starts a fresh transaction
-     * and commits — mirrors {@link TxFixture#commitInFreshTx}.
-     * The FunctionalTest carrier thread already has a JPA transaction open,
-     * so an inline {@code Tx.run} would just join that uncommitted transaction
-     * and the subsequent HTTP request wouldn't see the row.
+     * controller's create-time reservation.
      */
     private Long createMainAgent() {
         return createAgentNamed(Agent.MAIN_AGENT_NAME);
     }
 
     private Long createAgentNamed(String name) {
-        var holder = new java.util.concurrent.atomic.AtomicLong(0);
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var main = new Agent();
-                    main.name = name;
-                    main.modelProvider = "openrouter";
-                    main.modelId = "gpt-4.1";
-                    main.enabled = true;
-                    main.save();
-                    holder.set(main.id);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        return services.Tx.run(() -> {
+            var main = new Agent();
+            main.name = name;
+            main.modelProvider = "openrouter";
+            main.modelId = "gpt-4.1";
+            main.enabled = true;
+            main.save();
+            return main.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 
     private String extractId(String json) {
@@ -370,29 +349,20 @@ class ApiAgentsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void theEffectiveAllowlistListsSkillCommandsAndNoMcpToolNames() throws InterruptedException {
+    void theEffectiveAllowlistListsSkillCommandsAndNoMcpToolNames() {
         login();
         var id = Long.valueOf(createAgent("shell-allowlist-mcp-agent"));
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    Agent agent = Agent.findById(id);
-                    for (var grant : java.util.List.of(new String[] {"mcp:jf26server", "jf26mcpcmd"},
-                            new String[] {"mcp-builder", "jf26skillcmd"})) {
-                        var row = new models.AgentSkillAllowedTool();
-                        row.agent = agent;
-                        row.skillName = grant[0];
-                        row.toolName = grant[1];
-                        row.save();
-                    }
-                });
-            } catch (Throwable e) {
-                err.set(e);
+        services.Tx.run(() -> {
+            Agent agent = Agent.findById(id);
+            for (var grant : java.util.List.of(new String[] {"mcp:jf26server", "jf26mcpcmd"},
+                    new String[] {"mcp-builder", "jf26skillcmd"})) {
+                var row = new models.AgentSkillAllowedTool();
+                row.agent = agent;
+                row.skillName = grant[0];
+                row.toolName = grant[1];
+                row.save();
             }
         });
-        t.join();
-        if (err.get() != null) throw new AssertionError("seeding the grant rows failed", err.get());
         var response = GET("/api/agents/" + id + "/shell/effective-allowlist");
         assertIsOk(response);
         assertEquals(JsonParser.parseString("{\"mcp-builder\":[\"jf26skillcmd\"]}"),
@@ -1127,40 +1097,19 @@ class ApiAgentsControllerTest extends FunctionalTest {
                 "subagent child must be filtered from list: " + body);
     }
 
-    /**
-     * Seed a subagent row (parentAgent set) directly via JPA. Same
-     * virtual-thread + Tx.run pattern as {@link #createMainAgent} since
-     * the FunctionalTest carrier thread is already inside an uncommitted
-     * JPA transaction.
-     */
+    /** Seed a subagent row (parentAgent set) directly via JPA. */
     private Long createChildAgent(String name, String parentIdStr) {
         var parentId = Long.parseLong(parentIdStr);
-        var holder = new java.util.concurrent.atomic.AtomicLong(0);
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var parent = Agent.<Agent>findById(parentId);
-                    var child = new Agent();
-                    child.name = name;
-                    child.modelProvider = "openrouter";
-                    child.modelId = "gpt-4.1";
-                    child.enabled = true;
-                    child.parentAgent = parent;
-                    child.save();
-                    holder.set(child.id);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        return services.Tx.run(() -> {
+            var parent = Agent.<Agent>findById(parentId);
+            var child = new Agent();
+            child.name = name;
+            child.modelProvider = "openrouter";
+            child.modelId = "gpt-4.1";
+            child.enabled = true;
+            child.parentAgent = parent;
+            child.save();
+            return child.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return holder.get();
     }
 }

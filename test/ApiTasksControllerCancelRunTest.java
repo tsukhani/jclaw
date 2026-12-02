@@ -67,43 +67,21 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /**
-     * Seed one TaskRun with the given status in a fresh tx (fresh VT) so the
-     * controller — running on TestEngine.functionalTestsExecutor — sees it.
-     * Mirrors the seed pattern documented in project_functionaltest_tx_isolation.
-     * Returns the new run's id.
-     */
+    /** Seed one TaskRun with the given status and return its id. */
     private static Long seedRun(Long taskId, TaskRun.Status status) {
-        var idRef = new AtomicReference<Long>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    var r = new TaskRun();
-                    r.task = task;
-                    r.startedAt = Instant.now();
-                    if (status != TaskRun.Status.RUNNING) {
-                        r.completedAt = Instant.now();
-                        r.durationMs = 0L;
-                    }
-                    r.status = status;
-                    r.save();
-                    idRef.set(r.id);
-                    return null;
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
+        return services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            var r = new TaskRun();
+            r.task = task;
+            r.startedAt = Instant.now();
+            if (status != TaskRun.Status.RUNNING) {
+                r.completedAt = Instant.now();
+                r.durationMs = 0L;
             }
+            r.status = status;
+            r.save();
+            return r.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return idRef.get();
     }
 
     @Test

@@ -17,7 +17,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import utils.HttpFactories;
 import utils.SsrfGuard;
@@ -44,7 +43,7 @@ import java.util.function.Supplier;
  * host passes the allowlist. Also covers the CDN-host allowlist refusal and the
  * pure host/wiring helpers.
  */
-class WhatsAppMediaDownloaderTest extends UnitTest {
+class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
 
     private static final Field DOWNLOAD_CLIENT_FIELD;
     static {

@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import utils.SsrfGuard;
 
@@ -40,7 +39,7 @@ import java.nio.file.Path;
  * leg uses the unguarded {@code HttpFactories.general()} client and is
  * unchanged.
  */
-class TelegramFileDownloaderTest extends UnitTest {
+class TelegramFileDownloaderTest extends TransactionalUnitTest {
 
     private static final Field DOWNLOAD_CLIENT_FIELD;
     static {

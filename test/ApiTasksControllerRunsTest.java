@@ -51,41 +51,21 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /**
-     * Seed TaskRun rows in a fresh tx so the controller (running on
-     * TestEngine.functionalTestsExecutor) sees them. Mirrors the
-     * mutateAndCommit pattern documented in
-     * project_functionaltest_tx_isolation memory.
-     */
     private static void seedRuns(Long taskId, int count) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    for (int i = 0; i < count; i++) {
-                        var r = new TaskRun();
-                        r.task = task;
-                        // Stagger so ORDER BY startedAt DESC is deterministic.
-                        r.startedAt = Instant.now().minusSeconds(60L * (count - i));
-                        r.completedAt = r.startedAt.plusSeconds(5);
-                        r.durationMs = 5000L;
-                        r.status = TaskRun.Status.COMPLETED;
-                        r.outputSummary = "run-" + i + " output";
-                        r.save();
-                    }
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            for (int i = 0; i < count; i++) {
+                var r = new TaskRun();
+                r.task = task;
+                // Stagger so ORDER BY startedAt DESC is deterministic.
+                r.startedAt = Instant.now().minusSeconds(60L * (count - i));
+                r.completedAt = r.startedAt.plusSeconds(5);
+                r.durationMs = 5000L;
+                r.status = TaskRun.Status.COMPLETED;
+                r.outputSummary = "run-" + i + " output";
+                r.save();
             }
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     @Test
@@ -173,34 +153,22 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
         var agent = seedAgent();
         var taskId = seedTask(agent, "payload-task");
         // Seed one run with rich fields.
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    var r = new TaskRun();
-                    r.task = task;
-                    r.startedAt = Instant.now();
-                    r.completedAt = Instant.now();
-                    r.durationMs = 1234L;
-                    r.status = TaskRun.Status.FAILED;
-                    r.error = "boom";
-                    r.outputSummary = "partial output";
-                    r.deliveryStatus = TaskRun.DeliveryStatus.NOT_DELIVERED;
-                    r.deliveryTarget = "telegram:42";
-                    r.deliveryError = "channel down";
-                    r.traceJson = "{\"step\":\"x\"}";
-                    r.save();
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            var r = new TaskRun();
+            r.task = task;
+            r.startedAt = Instant.now();
+            r.completedAt = Instant.now();
+            r.durationMs = 1234L;
+            r.status = TaskRun.Status.FAILED;
+            r.error = "boom";
+            r.outputSummary = "partial output";
+            r.deliveryStatus = TaskRun.DeliveryStatus.NOT_DELIVERED;
+            r.deliveryTarget = "telegram:42";
+            r.deliveryError = "channel down";
+            r.traceJson = "{\"step\":\"x\"}";
+            r.save();
         });
-        try { t.join(); } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(ie);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
 
         var resp = GET("/api/tasks/" + taskId + "/runs");
         assertIsOk(resp);
@@ -234,35 +202,21 @@ class ApiTasksControllerRunsTest extends FunctionalTest {
 
     /** Seed one RUNNING run carrying the given turns (turnIndex ascending). */
     private static void seedRunningRunWithTurns(Long taskId, String... turns) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    var run = new TaskRun();
-                    run.task = task;
-                    run.startedAt = Instant.now();
-                    run.status = TaskRun.Status.RUNNING;
-                    run.save();
-                    for (int i = 0; i < turns.length; i++) {
-                        var m = new models.TaskRunMessage();
-                        m.taskRun = run;
-                        m.role = models.MessageRole.ASSISTANT;
-                        m.content = turns[i];
-                        m.turnIndex = i;
-                        m.save();
-                    }
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = Instant.now();
+            run.status = TaskRun.Status.RUNNING;
+            run.save();
+            for (int i = 0; i < turns.length; i++) {
+                var m = new models.TaskRunMessage();
+                m.taskRun = run;
+                m.role = models.MessageRole.ASSISTANT;
+                m.content = turns[i];
+                m.turnIndex = i;
+                m.save();
             }
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 }

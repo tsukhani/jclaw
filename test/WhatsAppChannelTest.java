@@ -14,7 +14,6 @@ import okio.Buffer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.EventLogger;
 import utils.HttpFactories;
@@ -39,7 +38,7 @@ import java.util.List;
  * and the window-gating decision, whose branch taken is asserted through the
  * event lines each branch emits.
  */
-class WhatsAppChannelTest extends UnitTest {
+class WhatsAppChannelTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {

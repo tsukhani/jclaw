@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 
@@ -27,7 +26,7 @@ import java.util.UUID;
  * There is no remote-URL ingestion path, so the SSRF / disk-full / MIME
  * mismatch ACs are inapplicable as written; see the test report.
  */
-class AttachmentServiceTest extends UnitTest {
+class AttachmentServiceTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conversation;

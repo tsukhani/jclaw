@@ -12,7 +12,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import utils.SsrfGuard;
 
@@ -34,7 +33,7 @@ import java.util.function.Function;
  * Covers the happy path, the {@code slack_audio} MIME remap, size + host + HTML
  * rejections, and the CDN redirect (auth dropped cross-origin).
  */
-class SlackFileDownloaderTest extends UnitTest {
+class SlackFileDownloaderTest extends TransactionalUnitTest {
 
     private static final Field DOWNLOAD_CLIENT_FIELD;
     static {

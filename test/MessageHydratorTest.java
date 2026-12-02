@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationService;
 import tools.SubagentSpawnTool;
 import utils.GsonHolder;
@@ -39,7 +38,7 @@ import java.util.Map;
  * static helpers ({@code buildMessages}, {@code contentAsString},
  * {@code parseToolCalls}) on {@link MessageHydrator} directly.
  */
-class MessageHydratorTest extends UnitTest {
+class MessageHydratorTest extends TransactionalUnitTest {
 
     private Agent agent;
 

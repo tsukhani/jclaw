@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
+import services.Tx;
 import utils.TokenHasher;
 
 
@@ -12,11 +13,11 @@ class ApiChromeBridgeControllerTest extends FunctionalTest {
     private static final String PASSWORD = "testpass-chrome-bridge";
 
     private static void clearTokens() {
-        TxFixture.commitInFreshTx(() -> ChromeBridgeToken.deleteAll());
+        Tx.run(() -> ChromeBridgeToken.deleteAll());
     }
 
     private static boolean tokenIsActive(String token) {
-        return TxFixture.commitInFreshTx(() -> ChromeBridgeToken.findActiveByPlaintext(token) != null);
+        return Tx.run(() -> ChromeBridgeToken.findActiveByPlaintext(token) != null);
     }
 
     @BeforeEach
@@ -42,7 +43,7 @@ class ApiChromeBridgeControllerTest extends FunctionalTest {
     void anUnauthenticatedCallerIsRefusedAndNothingIsMinted() {
         assertStatus(401, POST("/api/chrome-bridge/pairing", "application/json", "{}"));
         assertStatus(401, GET("/api/chrome-bridge"));
-        assertFalse(TxFixture.commitInFreshTx(() -> ChromeBridgeToken.count() > 0));
+        assertFalse(Tx.run(() -> ChromeBridgeToken.count() > 0));
     }
 
     @Test

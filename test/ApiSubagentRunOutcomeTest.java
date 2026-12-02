@@ -16,8 +16,6 @@ import tools.JClawApiTool;
 import utils.AppClock;
 
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 /**
  * A list row carries an excerpt of a run's outcome, and {@code GET /api/subagent-runs/{id}} returns it whole (JF-140).
@@ -139,7 +137,7 @@ class ApiSubagentRunOutcomeTest extends FunctionalTest {
      * lengths.
      */
     private static Seeded seedRuns(int count, SubagentRun.Status status, String outcome) {
-        return commit(() -> {
+        return Tx.run(() -> {
             var parent = agent(padded("jf140-p-", 64));
             var child = agent(parent.name + "-sub-" + padded("", 12));
             var childConversation = new Conversation();
@@ -199,26 +197,5 @@ class ApiSubagentRunOutcomeTest extends FunctionalTest {
         run.status = TaskRun.Status.COMPLETED;
         run.save();
         return run;
-    }
-
-    /** Commit off-thread: the test body is already in a transaction this request would not see. */
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 }

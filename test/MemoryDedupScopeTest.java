@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import utils.CircuitBreaker;
 
 
@@ -15,7 +14,7 @@ import utils.CircuitBreaker;
  * LIKE fallback only matches whole substrings, which would not exercise the
  * paraphrase path at all.
  */
-class MemoryDedupScopeTest extends UnitTest {
+class MemoryDedupScopeTest extends TransactionalUnitTest {
 
     /** Above the default memory.autocapture.dedup.scanLimit, so filler evicts the target. */
     private static final int FILLER_ROWS = 105;

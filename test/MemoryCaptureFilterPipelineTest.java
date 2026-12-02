@@ -4,7 +4,6 @@ import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import utils.CircuitBreaker;
 
@@ -25,7 +24,7 @@ import java.util.stream.Collectors;
  * returns {@code all_filtered} before the capture lock, the plan Tx or any embedding call.
  * That is why this fixture needs no Lucene index and no embedder stub.
  */
-class MemoryCaptureFilterPipelineTest extends UnitTest {
+class MemoryCaptureFilterPipelineTest extends TransactionalUnitTest {
 
     /** Long enough to clear MemoryAttentionGate's triviality floor. */
     private static final String TURN =

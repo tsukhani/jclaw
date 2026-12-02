@@ -2,7 +2,6 @@ import models.Agent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 
@@ -13,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-class ConversationQueueTest extends UnitTest {
+class ConversationQueueTest extends TransactionalUnitTest {
 
     private Agent agent;
 

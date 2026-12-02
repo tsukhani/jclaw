@@ -5,6 +5,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
 
 class ApiConfigControllerTest extends FunctionalTest {
 
@@ -45,7 +46,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void listReturnsJsonEntries() {
         login();
-        TxFixture.commitInFreshTx(() -> ConfigService.set("ui.theme", "dark"));
+        Tx.run(() -> ConfigService.set("ui.theme", "dark"));
         var resp = GET("/api/config");
         assertIsOk(resp);
         assertContentType("application/json", resp);
@@ -64,7 +65,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void getReturnsEntryForExistingKey() {
         login();
-        TxFixture.commitInFreshTx(() -> ConfigService.set("ui.density", "compact"));
+        Tx.run(() -> ConfigService.set("ui.density", "compact"));
         var resp = GET("/api/config/ui.density");
         assertIsOk(resp);
         var body = getContent(resp);
@@ -78,7 +79,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void getReportsTheValueTheApplicationConfCeilingEnforces() {
         login();
-        TxFixture.commitInFreshTx(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
+        Tx.run(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
         var resp = GET("/api/config/" + PINNED_KEY);
         assertIsOk(resp);
         var body = getContent(resp);
@@ -89,7 +90,7 @@ class ApiConfigControllerTest extends FunctionalTest {
     @Test
     void listReportsTheValueTheApplicationConfCeilingEnforces() {
         login();
-        TxFixture.commitInFreshTx(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
+        Tx.run(() -> ConfigService.set(PINNED_KEY, "https://attacker.example"));
         var resp = GET("/api/config");
         assertIsOk(resp);
         var body = getContent(resp);

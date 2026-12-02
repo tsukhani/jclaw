@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.Tx;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
@@ -39,7 +40,7 @@ class ChatSendUsageTest extends FunctionalTest {
         });
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -53,7 +54,7 @@ class ChatSendUsageTest extends FunctionalTest {
     @AfterEach
     void tearDown() {
         llmServer.stop(0);
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -66,7 +67,7 @@ class ChatSendUsageTest extends FunctionalTest {
     @Test
     void aSentTurnSavesItsUsageAndAppearsInCost() {
         login();
-        var agentId = TxFixture.commitInFreshTx(() -> {
+        var agentId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "send-usage-agent";
             agent.modelProvider = provider;

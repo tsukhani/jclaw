@@ -11,7 +11,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
-import play.test.UnitTest;
 import services.AgentService;
 import services.Tx;
 import services.grapheval.Adjudications;
@@ -72,7 +71,7 @@ import static utils.GsonHolder.GSON;
  * that edits a memory, and the
  * held-out set. Concurrency 1 keeps every step on the test thread, inside the test's transaction.
  */
-class GraphEvalHarnessTest extends UnitTest {
+class GraphEvalHarnessTest extends TransactionalUnitTest {
 
     private static final Pattern QUOTED = Pattern.compile("\"([^\"]*)\"");
     private static final OntologySchema SCHEMA = OntologySchema.seed();

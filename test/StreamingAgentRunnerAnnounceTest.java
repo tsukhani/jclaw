@@ -10,7 +10,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -35,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * since that page has no stream of it; a turn streamed to the web tab does not, whatever the conversation's channel,
  * since the tab already shows its rows.
  */
-class StreamingAgentRunnerAnnounceTest extends UnitTest {
+class StreamingAgentRunnerAnnounceTest extends TransactionalUnitTest {
 
     private static final String MODEL = "announce-stream-model";
 

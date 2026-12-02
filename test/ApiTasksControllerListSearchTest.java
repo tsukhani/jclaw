@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.Tx;
 import services.search.LuceneIndexer;
 
 import java.time.Instant;
@@ -61,7 +62,7 @@ class ApiTasksControllerListSearchTest extends FunctionalTest {
         // {@code name + " " + description} as a single virtual doc, so
         // a query for the keyword must match both row 1 and row 2 but
         // not row 3.
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var agent = AgentService.create("task-search-agent", "openrouter", "gpt-4.1");
             var inName = persistTask(agent, "summarytasktoken-cron", "unrelated description");
             var inDesc = persistTask(agent, "plain-name", "this is a summarytasktoken in description");
@@ -86,7 +87,7 @@ class ApiTasksControllerListSearchTest extends FunctionalTest {
         // ACTIVE. q + status=PENDING returns only the PENDING row,
         // proving the intersection rather than the q result overriding
         // the status equality predicate.
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var agent = AgentService.create("task-search-agent-2", "openrouter", "gpt-4.1");
             // PENDING is the default for IMMEDIATE tasks.
             var pending = persistTask(agent, "intersecttoken-immediate", "matches keyword");
@@ -118,7 +119,7 @@ class ApiTasksControllerListSearchTest extends FunctionalTest {
         // JCLAW-707: the empty-FTS branch of list() — a non-blank q that runs
         // through Lucene and matches nothing renders "[]" with X-Total-Count 0,
         // rather than falling through to an unfiltered "return everything".
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var agent = AgentService.create("task-empty-fts-agent", "openrouter", "gpt-4.1");
             persistTask(agent, "present-task", "a task that exists");
             return new long[]{0L};

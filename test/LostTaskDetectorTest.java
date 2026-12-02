@@ -5,7 +5,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.DB;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.LostTaskDetector;
 import services.TaskExecutionHandler;
@@ -33,7 +32,7 @@ import java.util.List;
  * {@code Fixtures.deleteDatabase}, so each test cleans up its own
  * rows in {@code @AfterEach}.
  */
-class LostTaskDetectorTest extends UnitTest {
+class LostTaskDetectorTest extends TransactionalUnitTest {
 
     private Agent agent;
 

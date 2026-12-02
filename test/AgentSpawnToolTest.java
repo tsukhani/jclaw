@@ -22,7 +22,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -58,7 +57,7 @@ import java.util.function.Supplier;
  * of its own and answers through {@code subagent_spawn}'s pipeline. The model is a stub routed by the task each
  * conversation was given; each test reads what that stub was offered and what the caller got back.
  */
-class AgentSpawnToolTest extends UnitTest {
+class AgentSpawnToolTest extends TransactionalUnitTest {
 
     private static final String MODEL = "agent-spawn-model";
     private static final String STATIC_DESCRIPTION = """

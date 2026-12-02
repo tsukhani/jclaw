@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import utils.CircuitBreaker;
 
 /**
@@ -23,7 +22,7 @@ import utils.CircuitBreaker;
  * carries tool output, so without this whatever a fetch returns can become a durable fact
  * about the operator.
  */
-class MemoryAssistantSourceCaptureTest extends UnitTest {
+class MemoryAssistantSourceCaptureTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

@@ -15,7 +15,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.zip.ZipInputStream;
 
@@ -61,34 +60,12 @@ class ApiAgentsWorkspaceBackupTest extends FunctionalTest {
         }
     }
 
-    private static <T> T fetchInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            }
-            catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private static String uniqueName(String stem) {
         return "jclaw1251-" + stem + "-" + System.nanoTime();
     }
 
     private static Agent createAgent(String name) {
-        return fetchInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
     }
 
     private static Map<String, String> unzip(byte[] archive) throws IOException {

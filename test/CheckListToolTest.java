@@ -9,7 +9,6 @@ import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import tools.CheckListTool;
@@ -21,7 +20,7 @@ import java.util.List;
 import java.util.UUID;
 
 /** JCLAW-1569: the checklist is stored per conversation and put back in front of the model. */
-class CheckListToolTest extends UnitTest {
+class CheckListToolTest extends TransactionalUnitTest {
 
     private static final String TWO_ITEMS = """
             {"items":[

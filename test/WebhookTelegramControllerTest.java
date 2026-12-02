@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import java.nio.charset.StandardCharsets;
 
@@ -66,7 +67,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     }
 
     private Long seedBinding(boolean enabled) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "tg-webhook-agent";
             agent.modelProvider = "openrouter";
@@ -415,7 +416,7 @@ class WebhookTelegramControllerTest extends FunctionalTest {
     }
 
     private Long seedBindingWithNullSecret() {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "tg-null-secret-agent";
             agent.modelProvider = "openrouter";

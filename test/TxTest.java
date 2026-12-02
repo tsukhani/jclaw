@@ -90,9 +90,6 @@ class TxTest extends UnitTest {
         }));
         assertEquals("boom", thrown.getMessage());
         assertNull(thrown.getCause(), "RuntimeException must not be wrapped");
-        // Rollback visibility of a persist-then-throw sequence is a JPA
-        // property, not a Tx.run property — and it can't be observed inside
-        // this test's own ambient transaction. Covered by integration tests.
     }
 
     // --- afterCommit: eviction ordering (JCLAW-1042) ---

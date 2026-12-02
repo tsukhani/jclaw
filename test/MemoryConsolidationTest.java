@@ -9,7 +9,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.Tx;
 import utils.AppClock;
@@ -29,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code MemoryAutoCaptureTest}: index forced closed (LuceneTestSync), recall
  * assertions ride the deterministic agent-bounded LIKE fallback.
  */
-class MemoryConsolidationTest extends UnitTest {
+class MemoryConsolidationTest extends TransactionalUnitTest {
 
     private static final String BERLIN = "The user lives in Berlin";
     private static final String PORTO = "The user lives in Porto";

@@ -15,7 +15,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -46,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * and the full chain is exercised by the resume-from-yielded-flag tests
  * below.
  */
-class SubagentYieldToolTest extends UnitTest {
+class SubagentYieldToolTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

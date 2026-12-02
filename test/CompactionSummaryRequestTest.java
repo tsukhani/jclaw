@@ -18,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -50,7 +49,7 @@ import java.util.function.IntFunction;
  * default (JF-159) is its 150,000-token cap, which the long seeded histories pass; the keys are held absent under
  * {@link CompactionTriggerSync}.
  */
-class CompactionSummaryRequestTest extends UnitTest {
+class CompactionSummaryRequestTest extends TransactionalUnitTest {
 
     private static final String PROVIDER = "jf154-compaction";
     private static final String MODEL = "jf154-model";

@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.evals.MemoryEvalGenerator;
 import services.evals.MemoryEvalGenerator.Clustering;
 import services.evals.MemoryEvalGenerator.QuestionWriter;
@@ -22,7 +21,7 @@ import java.util.List;
  * indexing, and the generator itself reads through JPQL, so the index is irrelevant to
  * what is under test and holding it open would only contend with the search lane.
  */
-class MemoryEvalGeneratorTest extends UnitTest {
+class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 
     private Agent agent;
 

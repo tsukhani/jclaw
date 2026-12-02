@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
@@ -41,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * The harness stand-in is the same tiny POSIX marker+echo script the acp smoke
  * test uses, so a completed batch run's outcome is {@code MARKER + task}.
  */
-class AcpHarnessConfigValidationTest extends UnitTest {
+class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
 
     private static final String MARKER = "HARNESS_SAW:";
     private Path harness;

@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import java.util.regex.Pattern;
 
@@ -128,7 +129,7 @@ class ApiTasksControllerLifecycleTest extends FunctionalTest {
     void resumeClearsTheFailedRunCountAndThePauseReason() {
         var agentId = seedAgent();
         var taskId = seedTask(agentId, "paused-by-failures", "every 1h");
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var t = (Task) Task.findById(taskId);
             t.failedOccurrences = 3;
             t.paused = true;
@@ -144,7 +145,7 @@ class ApiTasksControllerLifecycleTest extends FunctionalTest {
         assertFalse(body.get("paused").getAsBoolean());
         assertEquals(0, body.get("failedOccurrences").getAsInt());
         assertTrue(body.get("pauseReason").isJsonNull(), body::toString);
-        var stored = TxFixture.commitInFreshTx(() -> {
+        var stored = Tx.run(() -> {
             var t = (Task) Task.findById(taskId);
             return t.failedOccurrences + ":" + t.paused + ":" + t.pauseReason;
         });

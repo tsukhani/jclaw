@@ -3,7 +3,6 @@ import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.JClawCronUtils;
 import utils.AppClock;
 
@@ -13,7 +12,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
-class TaskSchedulingTest extends UnitTest {
+class TaskSchedulingTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

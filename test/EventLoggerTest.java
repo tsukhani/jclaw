@@ -3,7 +3,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.telemetry.TelemetryDataSource;
 import utils.AppClock;
@@ -24,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * only its own rows via {@link #mine(String)}, so concurrent cross-talk (which
  * uses other categories) can't perturb the count.
  */
-class EventLoggerTest extends UnitTest {
+class EventLoggerTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

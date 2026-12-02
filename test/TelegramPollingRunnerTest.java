@@ -26,6 +26,7 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -103,7 +104,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     }
 
     private Long seedPollingBinding(String agentName, String token, String tgUserId, boolean enabled) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -123,7 +124,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     }
 
     private Long seedWebhookBinding(String agentName, String token, String tgUserId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -313,7 +314,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
         // Delete the row in a committed transaction so reconcile()'s read
         // sees it gone.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             if (b != null) b.delete();
             return null;
@@ -331,7 +332,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.enabled = false;
             b.save();
@@ -351,23 +352,12 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.botToken = tokenB;
             b.save();
             return null;
         });
-        // L1-cache eviction: the prior reconcile() loaded `binding(tokenA)`
-        // into the test thread's EntityManager. commitInFreshTx mutated the
-        // row in a separate-thread Tx, but JPA's L1 cache on this thread
-        // still has the old entity. Without clear(), the next reconcile()'s
-        // findAllEnabledByTransport returns the cached binding (still
-        // tokenA), so the rotation branch never trips. delete- and
-        // disable-flavored tests don't hit this because their filters
-        // exclude the row entirely after the mutation, so cache hit is
-        // moot.
-        play.db.jpa.JPA.em().clear();
-
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id),
                 "binding should still be active under the rotated token");
@@ -438,7 +428,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
         assertFalse(TelegramPollingRunner.activeBindingIds().contains(id),
                 "a binding with a rejected token must be unregistered");
-        assertFalse(TelegramBinding.<TelegramBinding>findById(id).enabled,
+        assertFalse(Tx.run(() -> TelegramBinding.<TelegramBinding>findById(id).enabled),
                 "a binding with a rejected token must be disabled so reconcile won't re-register it");
         // Keyed to the binding id rather than pinned wording (JCLAW-1135): the operator alert must
         // name the binding it concerns, and a sentence match breaks on any rewording.
@@ -649,7 +639,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
 
     /** Seed a (chatId, threadId) override row mapping the topic to {@code overrideAgent}. */
     private void seedTopicOverride(Long bindingId, String chatId, Integer threadId, String overrideAgentName) {
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var overrideAgent = new Agent();
             overrideAgent.name = overrideAgentName;
             overrideAgent.modelProvider = "openrouter";
@@ -673,7 +663,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         Long bindingId = seedPollingBinding("poll-topic-default", token, "11", true);
         seedTopicOverride(bindingId, "-100377", 7, "poll-topic-override");
 
-        Agent defaultAgent = TxFixture.commitInFreshTx(() ->
+        Agent defaultAgent = Tx.run(() ->
                 ((TelegramBinding) TelegramBinding.findById(bindingId)).agent);
         Agent resolved = invokeResolveTopicAgent(token, "-100377", 7, defaultAgent);
 
@@ -687,7 +677,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         Long bindingId = seedPollingBinding("poll-fallback-default", token, "12", true);
         seedTopicOverride(bindingId, "-100377", 7, "poll-fallback-override");
 
-        Agent defaultAgent = TxFixture.commitInFreshTx(() ->
+        Agent defaultAgent = Tx.run(() ->
                 ((TelegramBinding) TelegramBinding.findById(bindingId)).agent);
 
         // Same chat, different (unmapped) topic → default.
@@ -705,7 +695,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
     void resolveTopicAgentFallsBackToSuppliedDefaultWhenBindingMissing() {
         // If the binding was removed between receive and dispatch, the helper
         // must not NPE — it returns the agent the caller already has in scope.
-        Agent supplied = TxFixture.commitInFreshTx(() -> {
+        Agent supplied = Tx.run(() -> {
             var a = new Agent();
             a.name = "poll-missing-binding-default";
             a.modelProvider = "openrouter";
@@ -848,7 +838,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         assertFalse(exec.isShutdown(), "executor is live while the binding is registered");
 
         // Disable the binding so the next reconcile unregisters it.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(bindingId);
             b.enabled = false;
             b.save();

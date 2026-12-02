@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
@@ -24,7 +23,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
-class ShellExecToolTest extends UnitTest {
+class ShellExecToolTest extends TransactionalUnitTest {
 
     private ShellExecTool tool;
     private Agent agent;

@@ -6,7 +6,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
@@ -24,7 +23,7 @@ import java.time.Instant;
  * spawn pipeline) and asserts the response text + side effects on the
  * audit row, event log, and registry.
  */
-class SubagentSlashCommandsTest extends UnitTest {
+class SubagentSlashCommandsTest extends TransactionalUnitTest {
 
     private Agent parentAgent;
     private Agent childAgent;

@@ -9,6 +9,7 @@ import play.Play;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -191,7 +192,7 @@ class WebhookControllerTest extends FunctionalTest {
     // ===== Helpers =====
 
     private Long seedTelegramBinding(String secret, boolean enabled) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "binding-agent";
             agent.modelProvider = "openrouter";
@@ -212,7 +213,7 @@ class WebhookControllerTest extends FunctionalTest {
     }
 
     private Long seedSlackBinding(boolean enabled) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "slack-binding-agent-" + System.nanoTime();
             agent.modelProvider = "openrouter";

@@ -6,11 +6,10 @@ import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.util.UUID;
 
-class MessageAttachmentTest extends UnitTest {
+class MessageAttachmentTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conversation;

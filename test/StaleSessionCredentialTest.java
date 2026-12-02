@@ -5,7 +5,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-1121: a session cookie is usable only while it matches the live credential
@@ -43,16 +42,8 @@ class StaleSessionCredentialTest extends FunctionalTest {
         ConfigService.clearCache();
     }
 
-    /** Commit in a fresh tx so the row is visible to the HTTP calls that follow. */
     private static void commitConfig(String key, String value) {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try { services.Tx.run(() -> ConfigService.set(key, value)); }
-            catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
+        services.Tx.run(() -> ConfigService.set(key, value));
         ConfigService.clearCache();
     }
 

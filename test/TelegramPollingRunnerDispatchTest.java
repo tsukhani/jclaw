@@ -20,6 +20,7 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.EventLogger;
+import services.Tx;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -97,7 +98,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
     // ===== helpers (mirroring TelegramPollingRunnerTest) =====
 
     private Long seedPollingBinding(String agentName, String token, String tgUserId, boolean enabled) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -288,7 +289,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             if (b != null) b.delete();
             return null;
@@ -316,13 +317,12 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
 
         // Disable AFTER registration: the live consumer must re-read the binding
         // per update and drop, not serve, the stale session.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             b.enabled = false;
             b.save();
             return null;
         });
-        play.db.jpa.JPA.em().clear(); // evict the L1-cached (still-enabled) entity
 
         EventLogger.clear();
         var logged = new ArrayList<EventLogger.Captured>();
@@ -336,12 +336,11 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
                 "the offset still advances for a dropped update (it was consumed)");
 
         // Delete the row entirely: same drop path via the null-Ctx branch.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             TelegramBinding b = TelegramBinding.findById(id);
             if (b != null) b.delete();
             return null;
         });
-        play.db.jpa.JPA.em().clear();
         logged.addAll(EventLogger.captureForTest(() -> consumer.consume(updateFromJson(
                 "{\"update_id\":11,\"message\":{\"message_id\":2,"
                 + "\"date\":1,\"from\":{\"id\":1,\"is_bot\":false,\"first_name\":\"O\"},"
@@ -430,7 +429,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
 
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(id),
                 "an accepted token's session must stay registered");
-        assertTrue(TelegramBinding.<TelegramBinding>findById(id).enabled,
+        assertTrue(Tx.run(() -> TelegramBinding.<TelegramBinding>findById(id).enabled),
                 "an accepted token's binding must stay enabled");
         // Negative assertion: it must key to the live wording. Against the retired sentence it
         // would pass vacuously — green even if a healthy token did trigger a disable alert.
@@ -454,11 +453,11 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
         EventLogger.clear();
         var logged = EventLogger.captureForTest(TelegramPollingRunnerTestHooks::runTokenHealthProbe); // must not throw
 
-        assertTrue(TelegramBinding.<TelegramBinding>findById(idA).enabled,
+        assertTrue(Tx.run(() -> TelegramBinding.<TelegramBinding>findById(idA).enabled),
                 "a binding whose probe merely errored must NOT be disabled");
         assertTrue(TelegramPollingRunner.activeBindingIds().contains(idA),
                 "the errored binding's session stays registered");
-        assertFalse(TelegramBinding.<TelegramBinding>findById(idB).enabled,
+        assertFalse(Tx.run(() -> TelegramBinding.<TelegramBinding>findById(idB).enabled),
                 "one bad probe must not abort the sweep — the rejected token is still disabled");
         assertFalse(TelegramPollingRunner.activeBindingIds().contains(idB),
                 "the rejected token's session is unregistered");
@@ -482,7 +481,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
                     "{\"ok\":true,\"result\":{\"id\":8801,\"is_bot\":true,"
                             + "\"first_name\":\"JClaw\",\"username\":\"jclawbot\"}}");
             TelegramPollingRunnerTestHooks.runTokenHealthProbe();
-            assertTrue(TelegramBinding.<TelegramBinding>findById(id).enabled,
+            assertTrue(Tx.run(() -> TelegramBinding.<TelegramBinding>findById(id).enabled),
                     "a 200 getMe must not disable the binding");
             assertTrue(TelegramPollingRunner.activeBindingIds().contains(id));
 
@@ -492,7 +491,7 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
             EventLogger.clear();
             var logged = EventLogger.captureForTest(TelegramPollingRunnerTestHooks::runTokenHealthProbe);
 
-            assertFalse(TelegramBinding.<TelegramBinding>findById(id).enabled,
+            assertFalse(Tx.run(() -> TelegramBinding.<TelegramBinding>findById(id).enabled),
                     "a 401 getMe means a revoked/invalid token → the binding is disabled");
             assertFalse(TelegramPollingRunner.activeBindingIds().contains(id),
                     "the live session is unregistered after the disable");

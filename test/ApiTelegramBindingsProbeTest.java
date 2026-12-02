@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 
 /**
@@ -66,7 +67,7 @@ class ApiTelegramBindingsProbeTest extends FunctionalTest {
     }
 
     private Long seedAgent(String name) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -78,7 +79,7 @@ class ApiTelegramBindingsProbeTest extends FunctionalTest {
     }
 
     private Long seedBinding(Long agentId, String token, ChannelTransport transport) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = (Agent) Agent.findById(agentId);
             var b = new TelegramBinding();
             b.agent = agent;

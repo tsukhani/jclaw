@@ -8,7 +8,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -56,42 +55,24 @@ class ApiTasksControllerRunMessagesTest extends FunctionalTest {
     }
 
     /**
-     * Seed a TaskRun (plus two task_run_message rows when {@code withMessages})
-     * in a fresh tx so the controller thread sees them — the FunctionalTest
-     * tx-isolation pattern (see project_functionaltest_tx_isolation). Returns
-     * the TaskRun id.
+     * Seed a TaskRun (plus two task_run_message rows when {@code withMessages}).
+     * Returns the TaskRun id.
      */
     private static long seedRun(Long taskId, boolean withMessages) {
-        var ref = new AtomicReference<Long>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    var run = new TaskRun();
-                    run.task = task;
-                    run.startedAt = Instant.now();
-                    run.completedAt = Instant.now();
-                    run.status = TaskRun.Status.COMPLETED;
-                    run.save();
-                    if (withMessages) {
-                        saveMsg(run, 0, MessageRole.USER, "the user prompt");
-                        saveMsg(run, 1, MessageRole.ASSISTANT, "the assistant reply");
-                    }
-                    ref.set(run.id);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
+        return services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = Instant.now();
+            run.completedAt = Instant.now();
+            run.status = TaskRun.Status.COMPLETED;
+            run.save();
+            if (withMessages) {
+                saveMsg(run, 0, MessageRole.USER, "the user prompt");
+                saveMsg(run, 1, MessageRole.ASSISTANT, "the assistant reply");
             }
+            return run.id;
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 
     private static void saveMsg(TaskRun run, int turn, MessageRole role, String content) {

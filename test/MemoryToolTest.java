@@ -5,8 +5,8 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import tools.MemoryTool;
 
 /**
@@ -16,7 +16,7 @@ import tools.MemoryTool;
  * is what answers. That is the configuration to pin: it is the fail-open path, and a tool
  * that only works with a vector backend configured would be broken on a fresh install.
  */
-class MemoryToolTest extends UnitTest {
+class MemoryToolTest extends TransactionalUnitTest {
 
     private final MemoryTool tool = new MemoryTool();
     private Agent agent;
@@ -682,19 +682,18 @@ class MemoryToolTest extends UnitTest {
      * capture re-learn the fact on the same turn.
      *
      * <p>The direct {@code tool.execute} calls every other test in this class makes run on
-     * the test thread, which Play's invocation always binds a context to — which is exactly
-     * why the whole class passed against the broken code.
+     * the test thread, inside the transaction {@code TransactionalUnitTest} holds — which is
+     * exactly why the whole class passed against the broken code.
      */
     @Test
     void everyActionWorksOnADispatchThreadWithNoAmbientTransaction() {
-        var dispatchAgent = TxFixture.commitInFreshTx(() -> {
-            var a = new Agent();
-            a.name = "memtool-dispatch-agent";
-            a.modelProvider = "openrouter";
-            a.modelId = "gpt-4.1";
-            a.save();
-            return a;
-        });
+        var dispatchAgent = new Agent();
+        dispatchAgent.name = "memtool-dispatch-agent";
+        dispatchAgent.modelProvider = "openrouter";
+        dispatchAgent.modelId = "gpt-4.1";
+        dispatchAgent.save();
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
         var id = String.valueOf(dispatchAgent.id);
 
         var stored = offDispatchThread(() -> tool.execute(
@@ -717,11 +716,11 @@ class MemoryToolTest extends UnitTest {
     }
 
     private static long committedCount(String agentId) {
-        return TxFixture.commitInFreshTx(() -> models.Memory.count("agent.id = ?1", Long.valueOf(agentId)));
+        return models.Memory.count("agent.id = ?1", Long.valueOf(agentId));
     }
 
     /** Runs {@code block} on a fresh platform thread that has no JPA context bound —
-     *  the dispatch-thread shape. Mirrors {@link TxFixture#commitInFreshTx} without the {@code Tx}. */
+     *  the dispatch-thread shape. */
     private static <T> T offDispatchThread(java.util.function.Supplier<T> block) {
         var ref = new java.util.concurrent.atomic.AtomicReference<T>();
         var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();

@@ -5,7 +5,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationService;
 
 import java.time.Instant;
@@ -16,7 +15,7 @@ import java.time.temporal.ChronoUnit;
  * conversations but not the agent itself, leaving rows nothing could reach. The
  * sweep clears the backlog; these pin what it may and may not delete.
  */
-class OrphanSubagentSweepJobTest extends UnitTest {
+class OrphanSubagentSweepJobTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

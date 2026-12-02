@@ -8,13 +8,12 @@ import org.junit.jupiter.api.Test;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
-import play.test.UnitTest;
 
 /**
  * Unit tests for {@link TelegramChannel} outbound paths (photo upload
  * timeouts, inline keyboard rendering) against {@link MockTelegramServer}.
  */
-class TelegramChannelTest extends UnitTest {
+class TelegramChannelTest extends TransactionalUnitTest {
 
     private MockTelegramServer mock;
 

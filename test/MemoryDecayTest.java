@@ -5,7 +5,6 @@ import models.Memory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -21,7 +20,7 @@ import java.util.Set;
  * move the decay anchor without bumping {@code updatedAt} (content-change
  * semantics) — the "recently-accessed memories decay more slowly" AC.
  */
-class MemoryDecayTest extends UnitTest {
+class MemoryDecayTest extends TransactionalUnitTest {
 
     private static final Instant NOW = Instant.parse("2026-07-03T00:00:00Z");
     private static final double HALF_LIFE = 30.0;

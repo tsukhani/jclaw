@@ -14,7 +14,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
@@ -28,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * JF-237: commands parse in Telegram and WhatsApp groups, and a member's {@code /queue} and {@code /stop} act on
  * that member's own messages only.
  */
-class GroupChatCommandsTest extends UnitTest {
+class GroupChatCommandsTest extends TransactionalUnitTest {
 
     private static final String NOT_YOURS = "In group chats, you can only stop a reply to your own message.";
 

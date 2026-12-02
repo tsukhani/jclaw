@@ -7,7 +7,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -28,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * the first test seeds runs across two parents and asserts only the caller's
  * rows surface.
  */
-class ConversationListToolTest extends UnitTest {
+class ConversationListToolTest extends TransactionalUnitTest {
 
     private Agent parentAgent;
     private Agent otherParent;

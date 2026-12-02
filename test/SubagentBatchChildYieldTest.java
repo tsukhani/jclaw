@@ -16,7 +16,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -42,7 +41,7 @@ import java.util.function.Supplier;
  * JF-169: a single-run {@code subagent_yield} on a {@code tasks[]} batch child, which posts no announce and resumes
  * nothing, block-awaits it and returns its outcome inline instead of suspending the turn for good.
  */
-class SubagentBatchChildYieldTest extends UnitTest {
+class SubagentBatchChildYieldTest extends TransactionalUnitTest {
 
     private static final String MODEL = "batch-yield-model";
     private static final String PARENT_ASK = "Research both topics.";

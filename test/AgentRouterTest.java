@@ -4,9 +4,8 @@ import models.AgentBinding;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 
-class AgentRouterTest extends UnitTest {
+class AgentRouterTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

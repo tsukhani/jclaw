@@ -27,7 +27,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import utils.CircuitBreakers;
@@ -55,7 +54,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>The model is {@code gpt-4o} so the token estimate runs on its own encoding with no safety
  * multiplier, which {@code ContextWindowSafetyMultiplierTest} flips process-wide.
  */
-class ContextOverflowRecoveryTest extends UnitTest {
+class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private static final String MODEL = "gpt-4o";
     private static final int WINDOW = 100_000;

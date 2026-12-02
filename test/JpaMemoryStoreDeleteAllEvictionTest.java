@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.UnitTest;
+import services.Tx;
 import services.search.LuceneIndexer;
 
 import java.util.Map;
@@ -59,7 +60,7 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
     @Test
     void deleteAllEvictsTheAgentsMemoryDocsOnceCommitted() {
         var suffix = String.valueOf(System.nanoTime());
-        var ids = TxFixture.commitInFreshTx(() -> {
+        var ids = Tx.run(() -> {
             var m = agentId("evict-mine-" + suffix);
             var o = agentId("evict-other-" + suffix);
             store.store(m, BERLIN, "fact", 0.6);
@@ -70,12 +71,12 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         var other = ids[1];
 
         // Both agents are recallable before the delete.
-        assertFalse(store.search(mine, NONSENSE_QUERY, 5).isEmpty(),
+        assertFalse(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
                 "precondition: the target agent's memory is recallable");
-        assertFalse(store.search(other, NONSENSE_QUERY, 5).isEmpty(),
+        assertFalse(Tx.run(() -> store.search(other, NONSENSE_QUERY, 5)).isEmpty(),
                 "precondition: the other agent's memory is recallable");
 
-        var deleted = TxFixture.commitInFreshTx(() -> store.deleteAll(mine));
+        var deleted = Tx.run(() -> store.deleteAll(mine));
 
         assertEquals(1, deleted, "one Memory row removed for the target agent");
         // The contract is agent-isolated eviction: the deleted agent's MEMORY docs
@@ -84,9 +85,9 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         // two indexes (FTS + vector) with independent NRT-commit visibility and are
         // an implementation detail, not the contract. If removeByAgent over-deleted
         // across agents, the second assertion below catches it.
-        assertTrue(store.search(mine, NONSENSE_QUERY, 5).isEmpty(),
+        assertTrue(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
                 "deleteAll must evict the deleted agent's orphaned MEMORY docs");
-        assertFalse(store.search(other, NONSENSE_QUERY, 5).isEmpty(),
+        assertFalse(Tx.run(() -> store.search(other, NONSENSE_QUERY, 5)).isEmpty(),
                 "another agent's memory must be untouched");
     }
 
@@ -96,20 +97,20 @@ class JpaMemoryStoreDeleteAllEvictionTest extends UnitTest {
         // threw after this point left the rows alive in the DB with their documents gone for
         // good — unreachable, because init() only backfills a scope whose docCount() is 0.
         var suffix = String.valueOf(System.nanoTime());
-        var mine = TxFixture.commitInFreshTx(() -> {
+        var mine = Tx.run(() -> {
             var m = agentId("evict-rollback-" + suffix);
             store.store(m, BERLIN, "fact", 0.6);
             return m;
         });
-        assertFalse(store.search(mine, NONSENSE_QUERY, 5).isEmpty(),
+        assertFalse(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
                 "precondition: the agent's memory is recallable");
 
-        assertThrows(RuntimeException.class, () -> TxFixture.commitInFreshTx(() -> {
+        assertThrows(RuntimeException.class, () -> Tx.run(() -> {
             store.deleteAll(mine);
             throw new IllegalStateException("cascade failed after the memory delete");
         }), "the seeded failure must roll the transaction back");
 
-        assertFalse(store.search(mine, NONSENSE_QUERY, 5).isEmpty(),
+        assertFalse(Tx.run(() -> store.search(mine, NONSENSE_QUERY, 5)).isEmpty(),
                 "a rolled-back delete must leave the agent's documents in place");
     }
 }

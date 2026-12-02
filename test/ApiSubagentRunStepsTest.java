@@ -13,6 +13,7 @@ import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
+import services.Tx;
 import tools.SubagentSpawnTool;
 
 import java.time.Instant;
@@ -53,7 +54,7 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
     @Test
     void stepsReturnsOrderedTranscriptForCodingRun() {
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-steps-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-steps-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");
@@ -102,7 +103,7 @@ class ApiSubagentRunStepsTest extends FunctionalTest {
         // Proves the messageKind filter narrows correctly rather than the
         // conversation merely being empty.
         login();
-        var runId = TxFixture.commitInFreshTx(() -> {
+        var runId = Tx.run(() -> {
             var p = AgentService.create("api-steps-empty-p", "openrouter", "gpt-4.1");
             var c = AgentService.create("api-steps-empty-c", "openrouter", "gpt-4.1");
             var pc = ConversationService.create(p, "web", "u");

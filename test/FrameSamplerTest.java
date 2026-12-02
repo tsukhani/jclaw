@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
@@ -25,7 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * config) plus a guarded end-to-end sample of a real clip generated with ffmpeg's
  * lavfi {@code testsrc} (skipped when ffmpeg isn't on PATH).
  */
-class FrameSamplerTest extends UnitTest {
+class FrameSamplerTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() {

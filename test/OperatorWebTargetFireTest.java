@@ -75,7 +75,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
         });
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commit(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -93,7 +93,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
     void cleanUp() {
         clearCookies();
         llmServer.stop(0);
-        commit(() -> {
+        Tx.run(() -> {
             for (var key : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + key);
             }
@@ -133,7 +133,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
     @Test
     void aTargetSavedBeforeTheRuleIsRefusedAtTheFireUntilTheOperatorSavesItAgain() throws Exception {
         // Written straight to the row: what a task saved before the column existed holds, at the column's default.
-        commit(() -> {
+        Tx.run(() -> {
             var task = (Task) Task.findById(worker.taskId());
             task.delivery = "web:" + other.conversationId();
             task.save();
@@ -207,7 +207,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
         var changed = asAgent(() -> patch(agentRequest(family.childId()), path, delivery(family.startedConversationId())));
         assertStatus(200, changed);
         assertEquals("web:" + family.startedConversationId(), body(changed).get("delivery").getAsString());
-        commit(() -> {
+        Tx.run(() -> {
             ((SubagentRun) SubagentRun.findById(family.runId())).delete();
             return null;
         });
@@ -237,7 +237,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
 
     /** The newest run of {@code taskId}: its status, delivery status, target and error. */
     private static List<String> lastRun(Long taskId) {
-        return commit(() -> {
+        return Tx.run(() -> {
             TaskRun run = TaskRun.find("task.id = ?1 ORDER BY id DESC", taskId).first();
             assertNotNull(run, "the fire opened a run");
             return List.of(String.valueOf(run.status), String.valueOf(run.deliveryStatus),
@@ -247,7 +247,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
 
     /** What web delivery appended to the conversation, oldest first. */
     private static List<String> deliveredInto(Long conversationId) {
-        return commit(() -> {
+        return Tx.run(() -> {
             var contents = new ArrayList<String>();
             for (var row : Message.find("conversation.id = ?1 AND messageKind = ?2 ORDER BY id ASC",
                     conversationId, "subagent_send").fetch()) {
@@ -267,7 +267,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
 
     /** An agent on the stub provider with one web conversation and a task that delivers into it. */
     private Seed seedAgent(String name) {
-        return commit(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = provider;
@@ -292,7 +292,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
     /** A parent's chat and a subagent, with a task of its own, whose session run that chat started. */
     private Family seedFamily() {
         var parent = seedAgent("jf305-parent-" + suffix);
-        return commit(() -> {
+        return Tx.run(() -> {
             var parentAgent = (Agent) Agent.findById(parent.agentId());
             var started = (Conversation) Conversation.findById(parent.conversationId());
             var child = new Agent();
@@ -348,27 +348,6 @@ class OperatorWebTargetFireTest extends FunctionalTest {
         thread.join(30_000);
         assertFalse(thread.isAlive(), "the fire should finish within 30s");
         if (error.get() != null) throw error.get();
-    }
-
-    /** Commit off-thread: the test body is already in a transaction this request would not see. */
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

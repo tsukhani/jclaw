@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import tools.HarnessSandbox;
@@ -42,7 +41,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * on macOS LaunchServices starts no app for it. {@code main}'s {@code exec} makes the same attempt as the
  * control, and every server and app here is a throwaway the test makes, never a real service's.
  */
-class SandboxLocalServiceTest extends UnitTest {
+class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     private static final String AGENT = "sock-agent";
     private static final String CURL = OS.MAC.isCurrentOs() ? "/usr/bin/curl" : "curl";

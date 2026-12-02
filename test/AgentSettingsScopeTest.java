@@ -15,7 +15,6 @@ import services.Tx;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -97,7 +96,7 @@ class AgentSettingsScopeTest extends FunctionalTest {
             assertStatus(403, resp);
             assertEquals(List.of(AGENT_SCOPE, "Only the operator or the main agent may change an agent's settings."),
                     List.of(json(resp).get("code").getAsString(), json(resp).get("message").getAsString()));
-            assertNull(commit(() -> Agent.<Agent>findById(target).description));
+            assertNull(Tx.run(() -> Agent.<Agent>findById(target).description));
         }
     }
 
@@ -177,7 +176,7 @@ class AgentSettingsScopeTest extends FunctionalTest {
     /** An agent with one Cloud API WhatsApp binding. */
     private static Seed seedAgent(String prefix) {
         var name = prefix + UUID.randomUUID().toString().substring(0, 8);
-        var ids = commit(() -> {
+        var ids = Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -194,26 +193,6 @@ class AgentSettingsScopeTest extends FunctionalTest {
             return new Long[]{agent.id, binding.id};
         });
         return new Seed(ids[0], name, ids[1]);
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

@@ -18,18 +18,7 @@ class ApiAuthControllerTest extends FunctionalTest {
     }
 
     private void seedPassword(String plain) {
-        // Mirror AuthFixture.seedAdminPassword in a fresh tx so the row commits
-        // before subsequent HTTP calls in the same test.
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try { services.Tx.run(() ->
-                ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY,
-                        utils.PasswordHasher.hash(plain)));
-            } catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
+        services.Tx.run(() -> ConfigService.set(ApiAuthController.PASSWORD_HASH_KEY, utils.PasswordHasher.hash(plain)));
     }
 
     @Test

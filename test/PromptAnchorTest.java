@@ -17,7 +17,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.SessionCompactor;
@@ -37,7 +36,7 @@ import java.util.UUID;
  * no such count, another model answered it, or a summary was stored meanwhile. The usage record's {@code compactAt} is
  * the same point, so the chat's meter fills toward where the gate fires.
  */
-class PromptAnchorTest extends UnitTest {
+class PromptAnchorTest extends TransactionalUnitTest {
 
     /** o200k_base is gpt-4o's own encoding, so its estimate is taken as it is. */
     private static final String MATCHED = "gpt-4o";

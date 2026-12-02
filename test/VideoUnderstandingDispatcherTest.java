@@ -10,7 +10,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
@@ -34,7 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * strategy's caption/summarize HTTP is covered by {@code TextSummaryVideoAdapterTest}, so the
  * dispatch tests here exercise native-video / multi-image (no network).
  */
-class VideoUnderstandingDispatcherTest extends UnitTest {
+class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {

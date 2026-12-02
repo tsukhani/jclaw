@@ -136,7 +136,7 @@ class McpProtocolFallbackTest extends UnitTest {
     @Test
     void aServerFromBeforeTheSettingReadsAutomaticAndIsProbed() throws Exception {
         var server = seed("legacy", "", McpServer.Protocol.AUTOMATIC);
-        TxFixture.commitInFreshTx(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocol = NULL WHERE s.id = :id")
+        Tx.run(() -> JPA.em().createQuery("UPDATE McpServer s SET s.protocol = NULL WHERE s.id = :id")
                 .setParameter("id", server.id).executeUpdate());
         var row = reload(server.id);
         assertNull(row.protocol, "precondition: the column is empty, as on a row from before it existed");
@@ -417,7 +417,7 @@ class McpProtocolFallbackTest extends UnitTest {
 
     private static McpServer seedRow(String name, McpServer.Transport transport, String cfgJson,
                                      McpServer.Protocol protocol) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var srv = new McpServer();
             srv.name = name;
             srv.enabled = true;
@@ -430,12 +430,12 @@ class McpProtocolFallbackTest extends UnitTest {
     }
 
     private static McpServer reload(Long id) {
-        return TxFixture.commitInFreshTx(() -> McpServer.<McpServer>findById(id));
+        return Tx.run(() -> McpServer.<McpServer>findById(id));
     }
 
     /** One column read past the entity cache, which the manager's partial updates do not go through. */
     private static Object column(Long id, String field) {
-        var value = TxFixture.commitInFreshTx(() -> JPA.em()
+        var value = Tx.run(() -> JPA.em()
                 .createQuery("SELECT s." + field + " FROM McpServer s WHERE s.id = :id")
                 .setParameter("id", id).getSingleResult());
         return value instanceof Enum<?> e ? e.name() : value;

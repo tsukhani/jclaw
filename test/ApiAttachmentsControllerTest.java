@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.Tx;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -62,8 +63,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     private String seedAttachment(String agentName, String uuid, String originalFilename,
                                    String mimeType, String kind, byte[] bytes,
                                    boolean writeFile) throws Exception {
-        // Materialise agent + conversation + message + attachment in one fresh tx.
-        var convId = TxFixture.commitInFreshTx(() -> {
+        var convId = Tx.run(() -> {
             var agent = new Agent();
             agent.name = agentName;
             agent.modelProvider = "openrouter";
@@ -286,7 +286,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         // storagePath that doesn't start with "<agent.name>/" trips the
         // prefix check before the workspace resolver runs.
         var uuid = java.util.UUID.randomUUID().toString();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "prefix-agent";
             agent.modelProvider = "openrouter";
@@ -332,7 +332,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         // segments that escape the workspace. The prefix check passes; the
         // workspace resolver then raises SecurityException → 403.
         var uuid = java.util.UUID.randomUUID().toString();
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var agent = new Agent();
             agent.name = "traversal-agent";
             agent.modelProvider = "openrouter";
@@ -415,9 +415,8 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         var del = DELETE("/api/attachments/" + uuid);
         assertIsOk(del);
 
-        // The row is retained and flagged deleted (read in a fresh tx so the
-        // HTTP-committed change is visible).
-        var deleted = TxFixture.commitInFreshTx(() -> {
+        // The row is retained and flagged deleted.
+        var deleted = Tx.run(() -> {
             var att = MessageAttachment.findByUuid(uuid);
             return att != null && att.deleted;
         });

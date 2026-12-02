@@ -6,7 +6,6 @@ import models.MessageRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 
 import java.nio.file.Files;
@@ -22,7 +21,7 @@ import java.util.UUID;
  * which is why the assembler is exposed as {@code public} rather than
  * package-private.
  */
-class VisionAudioAssemblyTest extends UnitTest {
+class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
     private Agent agent;
     private Conversation conversation;

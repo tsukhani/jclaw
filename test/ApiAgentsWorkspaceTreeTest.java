@@ -14,7 +14,6 @@ import services.WorkspaceFiles;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.attribute.FileTime;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -59,34 +58,12 @@ class ApiAgentsWorkspaceTreeTest extends FunctionalTest {
         }
     }
 
-    private static <T> T fetchInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            }
-            catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private static String uniqueName(String stem) {
         return "jclaw1247-" + stem + "-" + System.nanoTime();
     }
 
     private static Agent createAgent(String name) {
-        return fetchInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
     }
 
     private static JsonObject entryNamed(JsonArray entries, String name) {
@@ -149,7 +126,7 @@ class ApiAgentsWorkspaceTreeTest extends FunctionalTest {
         login();
         var parent = createAgent(uniqueName("parent"));
         WorkspaceFiles.writeWorkspaceFile(parent.name, "shared.txt", "shared");
-        var child = fetchInFreshTx(() -> AgentService.create(uniqueName("child"), "openrouter",
+        var child = Tx.run(() -> AgentService.create(uniqueName("child"), "openrouter",
                 "gpt-4.1", null, null, false, parent));
 
         var response = GET("/api/agents/" + child.id + "/workspace-tree");

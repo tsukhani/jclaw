@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import play.db.DB;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.EventLogger;
 import services.OperatorAlerts;
 import services.RestartCutOff;
@@ -52,7 +51,7 @@ import java.util.Set;
  * other Task-related tests use, generalised to also serve as the
  * "already-scheduled" data source.
  */
-class BootConsistencyCheckTest extends UnitTest {
+class BootConsistencyCheckTest extends TransactionalUnitTest {
 
     private Agent agent;
     private RecordingSchedulerStub stub;

@@ -33,7 +33,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -73,7 +72,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
     void cleanUp() throws Exception {
         clearCookies();
         for (var seed : List.of(own, alien)) {
-            commit(() -> {
+            Tx.run(() -> {
                 LatencyMetric.delete("agentId = ?1", String.valueOf(seed.agentId()));
                 CompressionMetric.delete("agentId = ?1", String.valueOf(seed.agentId()));
                 return null;
@@ -115,13 +114,13 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         var theirs = asAgent(() -> POST(agentRequest(own.agentId()),
                 "/api/notifications/" + alien.notificationId() + "/ack", "application/json", "{}"));
         assertRefused("Notification " + alien.notificationId() + " belongs to another agent.", theirs);
-        assertNull(commit(() -> Notification.<Notification>findById(alien.notificationId()).acknowledgedAt));
+        assertNull(Tx.run(() -> Notification.<Notification>findById(alien.notificationId()).acknowledgedAt));
 
         var mine = asAgent(() -> POST(agentRequest(own.agentId()),
                 "/api/notifications/" + own.notificationId() + "/ack", "application/json", "{}"));
         assertStatus(200, mine);
         assertEquals(own.notificationId(), (Long) json(mine).get("id").getAsLong());
-        assertNotNull(commit(() -> Notification.<Notification>findById(own.notificationId()).acknowledgedAt));
+        assertNotNull(Tx.run(() -> Notification.<Notification>findById(own.notificationId()).acknowledgedAt));
 
         assertStatus(404, asAgent(() -> POST(agentRequest(own.agentId()), "/api/notifications/999999999/ack",
                 "application/json", "{}")));
@@ -132,7 +131,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         login();
         var acked = POST("/api/notifications/" + alien.notificationId() + "/ack", "application/json", "{}");
         assertStatus(200, acked);
-        assertNotNull(commit(() -> Notification.<Notification>findById(alien.notificationId()).acknowledgedAt));
+        assertNotNull(Tx.run(() -> Notification.<Notification>findById(alien.notificationId()).acknowledgedAt));
     }
 
     @Test
@@ -179,7 +178,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
 
     @Test
     void aVideoJobIsItsConversationsAgentsWhenItNamesNoAgentAndTheOperatorsWhenItNamesNeither() {
-        var seeded = commit(() -> {
+        var seeded = Tx.run(() -> {
             var byConversation = new VideoGenerationJob();
             byConversation.conversation = Conversation.findById(own.conversationId());
             byConversation.provider = "jf292";
@@ -206,14 +205,14 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
             assertStatus(200, all);
             assertEquals(List.of(seeded[0], seeded[1]), ids(rows(all)));
         } finally {
-            commit(() -> VideoGenerationJob.delete("id = ?1", seeded[1]));
+            Tx.run(() -> VideoGenerationJob.delete("id = ?1", seeded[1]));
         }
     }
 
     @Test
     void anAgentsRecentVideoJobsHoldAJobOfItsConversationThatNamesNoAgentAndNoOwnerlessJob() {
         var provider = "jf292-recent-" + UUID.randomUUID().toString().substring(0, 8);
-        var byConversation = commit(() -> {
+        var byConversation = Tx.run(() -> {
             var job = new VideoGenerationJob();
             job.conversation = Conversation.findById(own.conversationId());
             job.provider = provider;
@@ -235,14 +234,14 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
             assertStatus(200, theirs);
             assertEquals(List.of(alien.jobId()), ids(rows(theirs)));
         } finally {
-            commit(() -> VideoGenerationJob.delete("provider = ?1", provider));
+            Tx.run(() -> VideoGenerationJob.delete("provider = ?1", provider));
         }
     }
 
     @Test
     void asManyNewerJobsOfAnotherAgentAsTheRecentCapLeaveAnAgentsOwnJobInItsList() {
         var provider = "jf292-cap-" + UUID.randomUUID().toString().substring(0, 8);
-        commit(() -> {
+        Tx.run(() -> {
             Agent other = Agent.findById(alien.agentId());
             for (int i = 0; i < 20; i++) {
                 var job = new VideoGenerationJob();
@@ -258,7 +257,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
             assertStatus(200, mine);
             assertEquals(List.of(own.jobId()), ids(rows(mine)));
         } finally {
-            commit(() -> VideoGenerationJob.delete("provider = ?1", provider));
+            Tx.run(() -> VideoGenerationJob.delete("provider = ?1", provider));
         }
     }
 
@@ -276,7 +275,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
     @Test
     void anAppsFileIsItsAgentsAndNotAnotherAgents() {
         var slug = "jf292" + UUID.randomUUID().toString().substring(0, 8);
-        var uuid = commit(() -> {
+        var uuid = Tx.run(() -> {
             Agent agent = Agent.findById(own.agentId());
             var conversation = ConversationService.create(agent, "app", slug);
             var message = ConversationService.appendAssistantMessage(conversation, "here is your file", null);
@@ -456,7 +455,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
         var channel = "c" + suffix;
         var at = AppClock.now().minus(secondsAgo, ChronoUnit.SECONDS);
         boolean first = secondsAgo > 60;
-        var ids = commit(() -> {
+        var ids = Tx.run(() -> {
             var agent = new Agent();
             agent.name = name;
             agent.modelProvider = "openrouter";
@@ -533,26 +532,6 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
             return new Long[]{agent.id, conversation.id, notification.id, job.id};
         });
         return new Seed(ids[0], name, ids[1], ids[2], ids[3], channel);
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     private static Http.Request agentRequest(Long agentId) {

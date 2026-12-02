@@ -35,25 +35,17 @@ class ApiOnboardingControllerTest extends FunctionalTest {
         clearTourState();
     }
 
-    /** Commit Config writes on a fresh virtual thread so they're visible to
-     *  the in-process HTTP handler — the carrier thread is already inside a
-     *  JPA tx (see project_functionaltest_tx_isolation memory). */
-    private static void runInFreshTx(Runnable block) {
-        var t = Thread.ofVirtual().start(() -> Tx.run(block));
-        try { t.join(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
+    private static void commit(Runnable block) {
+        Tx.run(block);
         ConfigService.clearCache();
     }
 
     private static void clearTourState() {
-        runInFreshTx(() -> ConfigService.delete(ApiOnboardingController.CONFIG_KEY));
+        commit(() -> ConfigService.delete(ApiOnboardingController.CONFIG_KEY));
     }
 
     private static void seedTourMaxStep(int step) {
-        runInFreshTx(() -> ConfigService.set(ApiOnboardingController.CONFIG_KEY, String.valueOf(step)));
+        commit(() -> ConfigService.set(ApiOnboardingController.CONFIG_KEY, String.valueOf(step)));
     }
 
     private void logout() {
@@ -169,7 +161,7 @@ class ApiOnboardingControllerTest extends FunctionalTest {
 
     private static Long seedCustomAgent() {
         var id = new AtomicReference<Long>();
-        runInFreshTx(() -> {
+        commit(() -> {
             var agent = new Agent();
             agent.name = "jf293-tour-" + UUID.randomUUID().toString().substring(0, 8);
             agent.modelProvider = "openrouter";
@@ -183,7 +175,7 @@ class ApiOnboardingControllerTest extends FunctionalTest {
 
     private static int readTourMaxStep() {
         var step = new AtomicReference<Integer>();
-        runInFreshTx(() -> step.set(ConfigService.getInt(ApiOnboardingController.CONFIG_KEY, 0)));
+        commit(() -> step.set(ConfigService.getInt(ApiOnboardingController.CONFIG_KEY, 0)));
         return step.get();
     }
 

@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AtomicDirSwap;
 import services.EventLogger;
@@ -57,7 +56,7 @@ import java.util.function.Consumer;
  * <p>Permission-based tests use POSIX file permissions (chmod) and always
  * restore them in {@code finally} so teardown can clean the temp trees.
  */
-class SkillPromotionServiceEdgeTest extends UnitTest {
+class SkillPromotionServiceEdgeTest extends TransactionalUnitTest {
 
     private Path globalSkillsDir;
     private final java.util.List<String> seededAgentNames = new java.util.ArrayList<>();

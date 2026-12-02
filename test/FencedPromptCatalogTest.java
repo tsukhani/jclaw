@@ -18,7 +18,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
@@ -54,7 +53,7 @@ import java.util.regex.Pattern;
  *
  * <p>Holds {@link ToolRegistrySync}: what is checked is what the native registry offers.
  */
-class FencedPromptCatalogTest extends UnitTest {
+class FencedPromptCatalogTest extends TransactionalUnitTest {
 
     private static final String REPLY = """
             {"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],

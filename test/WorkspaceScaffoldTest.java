@@ -1,6 +1,5 @@
 import models.Agent;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.WorkspaceFiles;
 
@@ -21,7 +20,7 @@ import java.util.List;
  * <p>Scaffolding runs against {@code workspace-test} in test mode
  * ({@code %test.jclaw.workspace.path}), never the operator's real workspace.
  */
-class WorkspaceScaffoldTest extends UnitTest {
+class WorkspaceScaffoldTest extends TransactionalUnitTest {
 
     private static String read(String agentName, String filename) throws Exception {
         Path file = WorkspaceFiles.workspacePath(agentName).resolve(filename);

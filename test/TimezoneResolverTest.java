@@ -3,7 +3,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.TimezoneResolver;
@@ -18,7 +17,7 @@ import java.time.ZoneId;
  * <p>Each scenario isolates one layer by setting/clearing the others
  * so the assertion pins the exact branch under test.
  */
-class TimezoneResolverTest extends UnitTest {
+class TimezoneResolverTest extends TransactionalUnitTest {
 
     private static final String CONFIG_KEY = "tasks.defaultTimezone";
     private static final String APP_KEY = TimezoneResolver.APP_CONFIG_KEY;

@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.SessionCompactor;
@@ -38,7 +37,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * then crosses the {@link services.SessionCompactor#shouldCompact} gate on
  * the first LLM round and the gate fires.
  */
-class AgentRunnerCompactionTest extends UnitTest {
+class AgentRunnerCompactionTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;

@@ -8,7 +8,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.Tx;
@@ -30,7 +29,7 @@ import java.util.stream.Collectors;
  * that actually matters (new row creation, reset watermark, history
  * filter) lives in this test class.
  */
-class SlashCommandsTest extends UnitTest {
+class SlashCommandsTest extends TransactionalUnitTest {
 
     private Agent agent;
 

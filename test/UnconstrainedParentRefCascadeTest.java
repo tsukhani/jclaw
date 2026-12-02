@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import play.db.DB;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AttachmentService;
 import services.ConversationService;
 
@@ -25,7 +24,7 @@ import java.time.Instant;
  * the boot migration — {@code OrphanFkMigratorTest} covers the migration path for a database
  * that predates them.
  */
-class UnconstrainedParentRefCascadeTest extends UnitTest {
+class UnconstrainedParentRefCascadeTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

@@ -25,6 +25,7 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
+import services.Tx;
 import services.evals.EvalCapture;
 import services.evals.EvalCase;
 import services.evals.EvalCheck;
@@ -58,28 +59,8 @@ class ApiToolsControllerTest extends FunctionalTest {
         assertIsOk(response);
     }
 
-    private static <T> T fetchInFreshTx(java.util.function.Supplier<T> block) {
-        var ref = new java.util.concurrent.atomic.AtomicReference<T>();
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
-    }
-
     private Long createAgent(String name) {
-        return fetchInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
     }
 
     // --- Auth gate ---
@@ -266,7 +247,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         // disable row written at creation. The tool is listed, so the operator has a switch for it (JF-293).
         login();
         var id = createAgent("tools-jclaw-api-norow-agent");
-        fetchInFreshTx(() -> models.AgentToolConfig.delete("agent.id = ?1", id));
+        Tx.run(() -> models.AgentToolConfig.delete("agent.id = ?1", id));
         agents.ToolRegistry.clearDisabledToolsCache();
 
         assertEquals(false, enabledInList(id, "jclaw_api"), "listed, and off until the operator switches it on");
@@ -294,7 +275,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     @Test
     void aSubagentNeverGetsJclawApiWhateverItOrItsParentWasGranted() {
         var parentId = createAgent("tools-jclaw-api-parent");
-        var childId = fetchInFreshTx(() -> {
+        var childId = Tx.run(() -> {
             Agent parent = Agent.findById(parentId);
             grant(parent, "jclaw_api");
             var child = AgentService.create("tools-jclaw-api-child", "openrouter", "gpt-4.1", null, null, false, parent);
@@ -311,13 +292,13 @@ class ApiToolsControllerTest extends FunctionalTest {
     void theEvalAgentNeverGetsJclawApiWhateverGrantRowOrSuiteNamesIt() {
         login();
         // Provisioned as a first capture provisions it: no test stores or deletes a fixed-name agent.
-        var id = fetchInFreshTx(() -> EvalCapture.provision("openrouter", "gpt-4.1").id);
+        var id = Tx.run(() -> EvalCapture.provision("openrouter", "gpt-4.1").id);
         try {
             agents.ToolRegistry.clearDisabledToolsCache();
             assertEquals(java.util.Set.of(), offeredTo(id), "premise: every tool is opt-in for the eval agent (JCLAW-883)");
 
-            fetchInFreshTx(() -> grant(Agent.findById(id), "jclaw_api"));
-            fetchInFreshTx(() -> grant(Agent.findById(id), "datetime"));
+            Tx.run(() -> grant(Agent.findById(id), "jclaw_api"));
+            Tx.run(() -> grant(Agent.findById(id), "datetime"));
             agents.ToolRegistry.clearDisabledToolsCache();
             assertEquals(java.util.Set.of("datetime"), offeredTo(id), "a grant row of its own gives it datetime and not jclaw_api");
             assertEquals(true, disabledFor(id).contains("jclaw_api"));
@@ -327,7 +308,7 @@ class ApiToolsControllerTest extends FunctionalTest {
             var suite = new EvalSuite("eval-jclaw-api-fixture", "fixture", List.of("jclaw_api", "datetime"),
                     List.of(new EvalCase("a-case", "hello", "a case",
                             List.of(EvalCheck.of(EvalCheck.Kind.CONTAINS_ALL, List.of("hi"))))));
-            fetchInFreshTx(() -> {
+            Tx.run(() -> {
                 EvalCapture.calibrate(suite, Agent.findById(id));
                 return null;
             });
@@ -336,14 +317,14 @@ class ApiToolsControllerTest extends FunctionalTest {
             assertEquals(false, enabledInList(id, "jclaw_api"));
         } finally {
             // The rows are this test's; the agent stays as the code provisioned it.
-            fetchInFreshTx(() -> AgentToolConfig.delete("agent.id = ?1", id));
+            Tx.run(() -> AgentToolConfig.delete("agent.id = ?1", id));
             agents.ToolRegistry.clearDisabledToolsCache();
         }
     }
 
     /** The tools a turn of the agent may be offered. */
     private static java.util.Set<String> offeredTo(Long agentId) {
-        return fetchInFreshTx(() -> {
+        return Tx.run(() -> {
             var names = new java.util.TreeSet<String>();
             for (var def : ToolRegistry.getToolDefsForAgent(Agent.findById(agentId))) names.add(def.function().name());
             return names;
@@ -352,7 +333,7 @@ class ApiToolsControllerTest extends FunctionalTest {
 
     /** The agent's stored tool rows as {@code tool=enabled}, sorted. */
     private static List<String> toolRows(Long agentId) {
-        return fetchInFreshTx(() -> AgentToolConfig.findByAgent(Agent.findById(agentId)).stream()
+        return Tx.run(() -> AgentToolConfig.findByAgent(Agent.findById(agentId)).stream()
                 .map(r -> r.handle() + "=" + r.enabled).sorted().toList());
     }
 
@@ -363,7 +344,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     }
 
     private static java.util.Set<String> disabledFor(Long agentId) {
-        return fetchInFreshTx(() -> agents.ToolRegistry.loadDisabledTools(Agent.findById(agentId)));
+        return Tx.run(() -> agents.ToolRegistry.loadDisabledTools(Agent.findById(agentId)));
     }
 
     @Test
@@ -396,7 +377,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     @Test
     void aSubagentNeverGetsAgentSpawnEvenWithAGrant() {
         var parentId = createAgent("tools-agent-spawn-parent");
-        var childId = fetchInFreshTx(() -> {
+        var childId = Tx.run(() -> {
             var child = AgentService.create("tools-agent-spawn-child", "openrouter", "gpt-4.1");
             child.parentAgent = models.Agent.findById(parentId);
             child.save();
@@ -407,7 +388,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         });
         agents.ToolRegistry.clearDisabledToolsCache();
 
-        assertTrue(fetchInFreshTx(() -> agents.ToolRegistry.loadDisabledTools(models.Agent.findById(childId))).contains("agent_spawn"));
+        assertTrue(Tx.run(() -> agents.ToolRegistry.loadDisabledTools(models.Agent.findById(childId))).contains("agent_spawn"));
     }
 
     /** Whether {@code tool} is listed as enabled in the agent's own tool list; null when it is not listed at all. */
@@ -445,7 +426,7 @@ class ApiToolsControllerTest extends FunctionalTest {
                 "{\"enabled\":false}");
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"status\":\"ok\""));
-        Boolean persisted = fetchInFreshTx(() -> {
+        Boolean persisted = Tx.run(() -> {
             Agent agent = Agent.findById(id);
             var config = AgentToolConfig.findByAgentAndTool(agent, "filesystem");
             return config != null && !config.enabled;
@@ -464,7 +445,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         var resp = PUT("/api/agents/" + id + "/tools/filesystem", "application/json",
                 "{\"enabled\":true}");
         assertIsOk(resp);
-        Boolean persisted = fetchInFreshTx(() -> {
+        Boolean persisted = Tx.run(() -> {
             Agent agent = Agent.findById(id);
             var config = AgentToolConfig.findByAgentAndTool(agent, "filesystem");
             return config != null && config.enabled;
@@ -511,7 +492,7 @@ class ApiToolsControllerTest extends FunctionalTest {
         // server-level row is what keeps it out of the delete.
         login();
         var id = createAgent("bulk-delete-agent");
-        Integer deleted = fetchInFreshTx(() -> {
+        Integer deleted = Tx.run(() -> {
             Agent agent = Agent.findById(id);
             var server = new McpServer();
             server.name = "jira";
@@ -536,7 +517,7 @@ class ApiToolsControllerTest extends FunctionalTest {
                     agent, server);
         });
         assertEquals(2, deleted.intValue(), "both per-action rows must go in one statement");
-        Boolean survivorsIntact = fetchInFreshTx(() -> {
+        Boolean survivorsIntact = Tx.run(() -> {
             Agent agent = Agent.findById(id);
             return AgentToolConfig.count("agent = ?1 AND mcpAction = ?2", agent, "") == 1
                     && AgentToolConfig.findByAgentAndTool(agent, "keep_me") != null;
@@ -563,7 +544,7 @@ class ApiToolsControllerTest extends FunctionalTest {
     }
 
     private static void deleteAgent(Long id) {
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             Agent agent = Agent.findById(id);
             if (agent != null) AgentService.delete(agent);
             return null;
@@ -574,14 +555,14 @@ class ApiToolsControllerTest extends FunctionalTest {
     @MustBeClosed
     @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private static @Nullable SecretGrant commandGrant(Long id, String name, SecretProxyFixture stub) {
-        return fetchInFreshTx(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants.forCommand(
+        return Tx.run(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants.forCommand(
                 Agent.findById(id), "bash skills/demo/run.sh", AgentService.workspacePath(name), false)));
     }
 
     private static void assertTheSwitchStopsTheSkillAndItsSecrets(Long id, String name, SecretProxyFixture stub,
                                                                   Runnable switchOff) throws Exception {
         // Read once first, so cached scans are what the switch has to replace.
-        assertEquals(Set.of("demo"), fetchInFreshTx(() -> SkillLoader.enabledSkillFolders(name)));
+        assertEquals(Set.of("demo"), Tx.run(() -> SkillLoader.enabledSkillFolders(name)));
         try (var running = commandGrant(id, name, stub)) {
             assertNotNull(running, "the fixture must give the command its secret, or the test proves nothing");
             var placeholder = running.environment().get("API_KEY");
@@ -591,8 +572,8 @@ class ApiToolsControllerTest extends FunctionalTest {
 
             switchOff.run();
 
-            assertEquals(Set.of(), fetchInFreshTx(() -> SkillLoader.enabledSkillFolders(name)));
-            assertEquals(List.of(), fetchInFreshTx(() -> SkillLoader.loadSkills(name).stream()
+            assertEquals(Set.of(), Tx.run(() -> SkillLoader.enabledSkillFolders(name)));
+            assertEquals(List.of(), Tx.run(() -> SkillLoader.loadSkills(name).stream()
                     .map(SkillLoader.SkillInfo::name).toList()));
             try (var next = commandGrant(id, name, stub)) {
                 assertNull(next, "a new command gets none of the skill's secrets");
@@ -673,7 +654,7 @@ class ApiToolsControllerTest extends FunctionalTest {
             http.start();
             var cfg = new JsonObject();
             cfg.addProperty("url", http.url("/mcp").toString());
-            var row = fetchInFreshTx(() -> {
+            var row = Tx.run(() -> {
                 var srv = new McpServer();
                 srv.name = server;
                 srv.enabled = true;

@@ -20,7 +20,6 @@ import org.junit.jupiter.api.Test;
 import org.telegram.telegrambots.meta.TelegramUrl;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
@@ -59,7 +58,7 @@ import java.util.stream.IntStream;
  * <p>Rows are moved to just after the JVM started and the sweep cut off a moment later: no other class
  * has written by then, and the boot job's own cutoff, the start itself, falls before them.
  */
-class InboundRecoverySweepTest extends UnitTest {
+class InboundRecoverySweepTest extends TransactionalUnitTest {
 
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String REPLY = """

@@ -17,9 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * A loopback chat-completions server, registered as a provider of its own (JF-202), that a functional test can hold:
@@ -83,7 +81,7 @@ public final class HeldModel implements AutoCloseable {
             }
         });
         server.start();
-        inFreshTx(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models", "[{\"id\":\"" + MODEL
@@ -126,7 +124,7 @@ public final class HeldModel implements AutoCloseable {
         release.countDown();
         server.stop(0);
         handlers.shutdown();
-        inFreshTx(() -> {
+        Tx.run(() -> {
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                 ConfigService.delete("provider." + provider + suffix);
             }
@@ -142,26 +140,5 @@ public final class HeldModel implements AutoCloseable {
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    /** Committed on its own thread: a functional test's body is already in a transaction, which Tx.run would join. */
-    private static <T> T inFreshTx(Supplier<T> body) {
-        var result = new AtomicReference<T>();
-        var failure = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().start(() -> {
-            try {
-                result.set(Tx.run(body::get));
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        });
-        try {
-            thread.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (failure.get() != null) throw new IllegalStateException(failure.get());
-        return result.get();
     }
 }

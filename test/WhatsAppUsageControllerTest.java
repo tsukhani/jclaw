@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.time.YearMonth;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -54,7 +55,7 @@ class WhatsAppUsageControllerTest extends FunctionalTest {
 
     private Long seedBinding(WhatsAppTransport transport, String phoneNumberId, String accessToken,
                              String displayNumber) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = new Agent();
             agent.name = "wa-usage-agent-" + SEQ.incrementAndGet();
             agent.modelProvider = "openrouter";

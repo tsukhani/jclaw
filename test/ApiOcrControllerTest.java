@@ -21,7 +21,7 @@ class ApiOcrControllerTest extends FunctionalTest {
     @BeforeEach
     void seedAndLogin() {
         AuthFixture.seedAdminPassword(TEST_PASSWORD);
-        runInFreshTx(() -> ConfigService.delete(CONFIG_KEY));
+        commit(() -> ConfigService.delete(CONFIG_KEY));
         var loginBody = """
                 {"username":"admin","password":"%s"}
                 """.formatted(TEST_PASSWORD);
@@ -32,16 +32,11 @@ class ApiOcrControllerTest extends FunctionalTest {
     @AfterEach
     void cleanup() {
         AuthFixture.clearAdminPassword();
-        runInFreshTx(() -> ConfigService.delete(CONFIG_KEY));
+        commit(() -> ConfigService.delete(CONFIG_KEY));
     }
 
-    private static void runInFreshTx(Runnable block) {
-        var t = Thread.ofVirtual().start(() -> Tx.run(block));
-        try { t.join(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
+    private static void commit(Runnable block) {
+        Tx.run(block);
         ConfigService.clearCache();
     }
 
@@ -61,13 +56,13 @@ class ApiOcrControllerTest extends FunctionalTest {
 
     @Test
     void statusReflectsConfigEnabledRow() {
-        runInFreshTx(() -> ConfigService.set(CONFIG_KEY, "false"));
+        commit(() -> ConfigService.set(CONFIG_KEY, "false"));
         var response = GET("/api/ocr/status");
         assertIsOk(response);
         assertTrue(getContent(response).contains("\"enabled\":false"),
                 "got: " + getContent(response));
 
-        runInFreshTx(() -> ConfigService.set(CONFIG_KEY, "true"));
+        commit(() -> ConfigService.set(CONFIG_KEY, "true"));
         var response2 = GET("/api/ocr/status");
         assertTrue(getContent(response2).contains("\"enabled\":true"),
                 "got: " + getContent(response2));

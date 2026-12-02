@@ -2,7 +2,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 
@@ -18,7 +17,7 @@ import java.util.stream.Stream;
  * rename doesn't strand them and a reused name doesn't inherit them. Sibling to
  * {@code MemoryAgentIdentityTest} (JCLAW-531), which covers the memory side.
  */
-class AgentRenameMigrationTest extends UnitTest {
+class AgentRenameMigrationTest extends TransactionalUnitTest {
 
     private static final String[] NAMES = {"ren-src", "ren-dst", "reuse-ws", "reuse-ws-old"};
 

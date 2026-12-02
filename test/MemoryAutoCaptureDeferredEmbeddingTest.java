@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import utils.CircuitBreaker;
 
 import java.util.Map;
@@ -22,7 +21,7 @@ import java.util.Map;
  * (JCLAW-428): every {@code MemoryStoreFactory}-touching test holds that JVM-global
  * lock, so the pinned store is never observed by a sibling test.
  */
-class MemoryAutoCaptureDeferredEmbeddingTest extends UnitTest {
+class MemoryAutoCaptureDeferredEmbeddingTest extends TransactionalUnitTest {
 
     private static final String FACT = "The user relocated to Lisbon in March 2026";
     /** Zero lexical overlap with FACT — only a written vector can recall via it. */

@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.JClawFailureHandler;
 import services.JClawFailureHandler.Decision;
@@ -30,7 +29,7 @@ import java.util.List;
  * {@code tasks.pauseAfterFailedOccurrences} of them fail in a row; a completed run or a resume starts
  * the count again.
  */
-class JClawFailureHandlerPauseTest extends UnitTest {
+class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
 
     private static final Clock FIXED_NOW = Clock.fixed(Instant.parse("2026-10-27T03:00:00Z"), ZoneOffset.UTC);
     private static final String ERROR = "HTTP 401 Unauthorized";

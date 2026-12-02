@@ -3,7 +3,6 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ChromeBridgePolicy;
 import services.ConfigService;
@@ -30,7 +29,7 @@ import java.util.function.Function;
 
 import static com.google.gson.JsonParser.parseString;
 
-class ChromeRecordingTest extends UnitTest {
+class ChromeRecordingTest extends TransactionalUnitTest {
 
     private static final Map<String, String> HOSTS = Map.of("example.com", "93.184.216.34", "evil.com", "1.1.1.1");
     private static final Clock CLOCK = Clock.fixed(Instant.ofEpochMilli(1_700_000_000_000L), ZoneOffset.UTC);

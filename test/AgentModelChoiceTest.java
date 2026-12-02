@@ -15,7 +15,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -36,7 +35,7 @@ class AgentModelChoiceTest extends FunctionalTest {
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
-        var ids = commit(() -> {
+        var ids = Tx.run(() -> {
             var agent = new Agent();
             agent.name = "jf286-" + UUID.randomUUID().toString().substring(0, 8);
             agent.modelProvider = "openrouter";
@@ -85,7 +84,7 @@ class AgentModelChoiceTest extends FunctionalTest {
                     response);
         }
 
-        assertEquals(List.of("openrouter", "set-by-the-operator", "low"), commit(() -> {
+        assertEquals(List.of("openrouter", "set-by-the-operator", "low"), Tx.run(() -> {
             var convo = (Conversation) Conversation.findById(conversationId);
             return List.of(convo.modelProviderOverride, convo.modelIdOverride, convo.thinkingModeOverride);
         }));
@@ -98,25 +97,25 @@ class AgentModelChoiceTest extends FunctionalTest {
                 asAgent(() -> POST(agentRequest(), "/api/tasks", "application/json",
                         "{\"agentId\":%d,\"name\":\"%s\",\"schedule\":\"1d\",\"modelProvider\":\"openrouter\",\"modelId\":\"gpt-4.1\"}"
                                 .formatted(agentId, chosen))));
-        assertEquals(0L, (long) commit(() -> Task.count("name = ?1", chosen)));
+        assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", chosen)));
 
         var plain = "jf286-plain-" + UUID.randomUUID();
         assertStatus(200, asAgent(() -> POST(agentRequest(), "/api/tasks", "application/json",
                 "{\"agentId\":%d,\"name\":\"%s\",\"schedule\":\"1d\"}".formatted(agentId, plain))));
-        assertEquals(1L, (long) commit(() -> Task.count("name = ?1", plain)));
+        assertEquals(1L, (long) Tx.run(() -> Task.count("name = ?1", plain)));
     }
 
     @Test
     void aCustomAgentCannotChangeItsTasksModelButAnUnchangedEchoIsNoChange() {
         assertRefused("Only the operator or the main agent may choose the model a task runs on.",
                 asAgent(() -> patch("/api/tasks/" + taskId, "{\"modelId\":\"gpt-4.1\",\"description\":\"after\"}")));
-        assertEquals(Arrays.asList(null, "before"), commit(() -> {
+        assertEquals(Arrays.asList(null, "before"), Tx.run(() -> {
             var task = (Task) Task.findById(taskId);
             return Arrays.asList(task.modelId, task.description);
         }));
 
         assertStatus(200, asAgent(() -> patch("/api/tasks/" + taskId, "{\"modelId\":null,\"description\":\"after\"}")));
-        assertEquals("after", commit(() -> ((Task) Task.findById(taskId)).description));
+        assertEquals("after", Tx.run(() -> ((Task) Task.findById(taskId)).description));
     }
 
     // --- helpers ------------------------------------------------------------------------
@@ -146,26 +145,6 @@ class AgentModelChoiceTest extends FunctionalTest {
         request.querystring = "";
         request.body = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
         return makeRequest(request);
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     /** A bearer call answers with a Set-Cookie carrying the agent principal, and FunctionalTest's

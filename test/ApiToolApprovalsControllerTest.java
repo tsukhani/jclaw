@@ -10,7 +10,6 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.Tx;
 
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -177,39 +176,17 @@ class ApiToolApprovalsControllerTest extends FunctionalTest {
     }
 
     private Long createAgent(String name) {
-        return fetchInFreshTx(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
+        return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1").id);
     }
 
     private void seedGrant(Long agentId, String toolName) {
-        fetchInFreshTx(() -> {
+        Tx.run(() -> {
             ToolApprovalGrant.upsert(Agent.findById(agentId), toolName, "telegram", "555");
             return null;
         });
     }
 
     private static boolean grantExists(Long agentId, String toolName) {
-        return fetchInFreshTx(() -> ToolApprovalGrant.exists(agentId, toolName));
-    }
-
-    private static <T> T fetchInFreshTx(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            }
-            catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
+        return Tx.run(() -> ToolApprovalGrant.exists(agentId, toolName));
     }
 }

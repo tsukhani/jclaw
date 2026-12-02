@@ -3,7 +3,6 @@ import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.Tx;
 
 import java.time.Instant;
@@ -11,7 +10,7 @@ import java.time.Instant;
 /**
  * Tests that Tx.run() provides JPA transaction context on virtual threads.
  */
-class TaskPollerTxTest extends UnitTest {
+class TaskPollerTxTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

@@ -9,7 +9,6 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import play.Play;
-import play.test.UnitTest;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -24,7 +23,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
 
-class ChannelTest extends UnitTest {
+class ChannelTest extends TransactionalUnitTest {
 
     // === Telegram ===
 

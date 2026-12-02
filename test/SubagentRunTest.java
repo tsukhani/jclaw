@@ -4,7 +4,6 @@ import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 
@@ -16,7 +15,7 @@ import java.time.Instant;
  * nullable {@code parent_agent_id} / {@code parent_conversation_id} columns
  * on {@link Agent} and {@link Conversation}.
  */
-class SubagentRunTest extends UnitTest {
+class SubagentRunTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

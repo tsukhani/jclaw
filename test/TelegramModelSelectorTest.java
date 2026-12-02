@@ -10,7 +10,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 
@@ -22,7 +21,7 @@ import services.ConversationService;
  * on the wire for each step of the drill-down flow (summary → browse →
  * provider → select).
  */
-class TelegramModelSelectorTest extends UnitTest {
+class TelegramModelSelectorTest extends TransactionalUnitTest {
 
     private static final String BOT_TOKEN = "mock-bot-token";
     private static final String CHAT_ID = "77777";

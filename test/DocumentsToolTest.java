@@ -4,7 +4,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.OcrHealthProbe;
 import tools.DocumentsTool;
@@ -22,7 +21,7 @@ import java.nio.file.Path;
  * Exercises the pure path logic against a real tmp dir — no Agent, workspace, or
  * DocumentWriter plumbing needed. Rendering paths are validated in manual UAT.
  */
-class DocumentsToolTest extends UnitTest {
+class DocumentsToolTest extends TransactionalUnitTest {
 
     private Path tmp;
 

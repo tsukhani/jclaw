@@ -12,6 +12,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.SubagentRegistry;
+import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
@@ -70,14 +71,14 @@ class McpElicitationsTest extends UnitTest {
     // ==================== fixtures ====================
 
     private static long conversation(String channel) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             var agent = AgentService.create("elicit-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
             return ConversationService.create(agent, channel, channel.equals("web") ? "admin" : "peer-1").id;
         });
     }
 
     private static long childOf(long parentId) {
-        return TxFixture.commitInFreshTx(() -> {
+        return Tx.run(() -> {
             Conversation parent = Conversation.findById(parentId);
             var child = ConversationService.create(parent.agent, "web", "admin");
             child.parentConversation = parent;
@@ -309,7 +310,7 @@ class McpElicitationsTest extends UnitTest {
     @Test
     void aDrainedWebTurnIsOfferedAndATurnNoPersonWatchesIsNot() throws Exception {
         var web = conversation("web");
-        var owner = TxFixture.commitInFreshTx(() -> ((Conversation) Conversation.findById(web)).agent);
+        var owner = Tx.run(() -> ((Conversation) Conversation.findById(web)).agent);
         long gen = ConversationQueue.tryAcquireOwnership(web, new ConversationQueue.QueuedMessage("A", "web", "admin", owner),
                 null);
         try {

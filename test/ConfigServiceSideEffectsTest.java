@@ -5,7 +5,6 @@ import memory.MemoryStoreFactory;
 import memory.MemoryVectorSettings;
 import models.Agent;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
@@ -16,7 +15,7 @@ import utils.CircuitBreakers;
  * The side effects {@link ConfigService#setWithSideEffects} runs once a write is stored: each test writes through
  * it and observes one effect, so a change that drops one, or gates it on the wrong key, fails here.
  */
-class ConfigServiceSideEffectsTest extends UnitTest {
+class ConfigServiceSideEffectsTest extends TransactionalUnitTest {
 
     @Test
     void anOtelWriteReappliesTheTelemetryConfigAtOnce() {

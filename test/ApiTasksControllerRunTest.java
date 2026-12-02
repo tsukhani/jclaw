@@ -11,8 +11,8 @@ import play.test.FunctionalTest;
 import services.ConversationService;
 import services.EventLogger;
 import services.TaskRunReports;
+import services.Tx;
 
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -76,47 +76,26 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         return m.group(1);
     }
 
-    /**
-     * Apply a Task mutation in a fresh transaction so it commits before the
-     * next HTTP call sees it. FunctionalTest's carrier thread is already
-     * inside a JPA tx; an inline {@code task.save()} would nest in that tx
-     * and stay uncommitted, so the controller's HTTP handler (running on
-     * {@code TestEngine.functionalTestsExecutor}) wouldn't see the change.
-     * Pattern documented in CLAUDE memory project_functionaltest_tx_isolation.
-     */
+    /** Apply a Task mutation and commit it before the next HTTP call. */
     private static void mutateAndCommit(Long taskId, java.util.function.Consumer<Task> mutator) {
-        var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var task = (Task) Task.findById(taskId);
-                    mutator.accept(task);
-                    task.save();
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+        services.Tx.run(() -> {
+            var task = (Task) Task.findById(taskId);
+            mutator.accept(task);
+            task.save();
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     @Test
     void anAgentRunningATaskFromItsOwnChatIsToldThereHowTheRunEnds() {
         var agentId = seedAgent();
         var taskId = seedTask(agentId, "report-me", "every 1h");
-        var chat = committed(() -> ConversationService.create(Agent.findById(agentId), "web", null).id);
+        var chat = Tx.run(() -> ConversationService.create(Agent.findById(agentId), "web", null).id);
 
         var resp = asAgent(() -> POST(agentRequest(agentId, chat), "/api/tasks/" + taskId + "/run", "application/json", "{}"));
 
         assertIsOk(resp);
         assertEquals(TaskRunReports.AGENT_NOTE, resp.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
-        var task = committed(() -> (Task) Task.findById(taskId));
+        var task = Tx.run(() -> (Task) Task.findById(taskId));
         assertEquals(chat, task.reportConversationId);
         assertEquals(Boolean.FALSE, task.reportOwnerInitiated, "the request carries no channel sender");
     }
@@ -126,7 +105,7 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         var agentId = seedAgent();
         var otherId = seedAgent("task-run-other-agent");
         var taskId = seedTask(agentId, "not-yours", "every 1h");
-        var othersChat = committed(() -> ConversationService.create(Agent.findById(otherId), "web", null).id);
+        var othersChat = Tx.run(() -> ConversationService.create(Agent.findById(otherId), "web", null).id);
 
         var naming = asAgent(() -> POST(agentRequest(agentId, othersChat), "/api/tasks/" + taskId + "/run", "application/json", "{}"));
         var unnamed = asAgent(() -> POST(agentRequest(agentId, null), "/api/tasks/" + taskId + "/run", "application/json", "{}"));
@@ -135,7 +114,7 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         assertIsOk(unnamed);
         assertNull(naming.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
         assertNull(unnamed.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
-        assertNull(committed(() -> ((Task) Task.findById(taskId)).reportConversationId));
+        assertNull(Tx.run(() -> ((Task) Task.findById(taskId)).reportConversationId));
     }
 
     @Test
@@ -143,14 +122,14 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         var agentId = seedAgent();
         var taskId = seedTask(agentId, "held-run", "every 1h");
         mutateAndCommit(taskId, t -> t.paused = true);
-        var chat = committed(() -> ConversationService.create(Agent.findById(agentId), "web", null).id);
+        var chat = Tx.run(() -> ConversationService.create(Agent.findById(agentId), "web", null).id);
 
         var resp = asAgent(() -> POST(agentRequest(agentId, chat), "/api/tasks/" + taskId + "/run", "application/json", "{}"));
 
         assertIsOk(resp);
         assertEquals("Task 'held-run' is paused, so nothing runs until it is resumed.",
                 resp.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
-        assertNull(committed(() -> ((Task) Task.findById(taskId)).reportConversationId));
+        assertNull(Tx.run(() -> ((Task) Task.findById(taskId)).reportConversationId));
     }
 
     @Test
@@ -158,7 +137,7 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         var ownerId = seedAgent();
         var otherId = seedAgent("task-run-other-agent");
         var taskId = seedTask(ownerId, "someone-elses", "every 1h");
-        var otherChat = committed(() -> ConversationService.create(Agent.findById(otherId), "web", null).id);
+        var otherChat = Tx.run(() -> ConversationService.create(Agent.findById(otherId), "web", null).id);
 
         var resp = asAgent(() -> POST(agentRequest(otherId, otherChat), "/api/tasks/" + taskId + "/run", "application/json", "{}"));
 
@@ -166,7 +145,7 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         assertEquals("Task " + taskId + " belongs to another agent.",
                 JsonParser.parseString(getContent(resp)).getAsJsonObject().get("message").getAsString());
         assertNull(resp.getHeader(RequestPrincipal.AGENT_NOTE_HEADER));
-        assertNull(committed(() -> ((Task) Task.findById(taskId)).reportConversationId));
+        assertNull(Tx.run(() -> ((Task) Task.findById(taskId)).reportConversationId));
     }
 
     private static Http.Request agentRequest(Long agentId, Long conversationId) {
@@ -188,26 +167,6 @@ class ApiTasksControllerRunTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
-    }
-
-    private static <T> T committed(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(services.Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        if (err.get() != null) throw new IllegalStateException(err.get());
-        return ref.get();
     }
 
     @Test

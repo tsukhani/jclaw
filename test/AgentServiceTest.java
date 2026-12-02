@@ -8,7 +8,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 
@@ -26,7 +25,7 @@ import java.time.Instant;
  * (cascade-delete reach, three-layer path validation, file cache behavior)
  * live here.
  */
-class AgentServiceTest extends UnitTest {
+class AgentServiceTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

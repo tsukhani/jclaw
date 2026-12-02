@@ -7,7 +7,6 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Functional HTTP tests for {@code GET /api/tasks/stats} (JCLAW-22 slice K):
@@ -30,8 +29,7 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
     }
 
     /**
-     * Seed an agent, four tasks and four of-today runs in a fresh tx so the
-     * controller thread sees them. The "running" signal lives on the TaskRun,
+     * Seed an agent, four tasks and four of-today runs. The "running" signal lives on the TaskRun,
      * not the Task: the ACTIVE recurring task carries the one in-flight RUNNING
      * run (the realistic case that must count), while the Status.RUNNING task
      * carries only terminal runs — it must NOT inflate runningCount. The two
@@ -39,42 +37,28 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
      * avgDurationMs.
      */
     private static void seedAll() {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new Agent();
-                    agent.name = "stats-agent";
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
+        services.Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "stats-agent";
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
 
-                    mkTask(agent, "pending-task", Task.Status.PENDING);
-                    mkTask(agent, "failed-task", Task.Status.FAILED);
-                    var active = mkTask(agent, "active-task", Task.Status.ACTIVE);
-                    var running = mkTask(agent, "running-task", Task.Status.RUNNING);
+            mkTask(agent, "pending-task", Task.Status.PENDING);
+            mkTask(agent, "failed-task", Task.Status.FAILED);
+            var active = mkTask(agent, "active-task", Task.Status.ACTIVE);
+            var running = mkTask(agent, "running-task", Task.Status.RUNNING);
 
-                    // The realistic in-flight case: a recurring ACTIVE task with
-                    // a RUNNING run. This — not the Status.RUNNING task below — is
-                    // what runningCount must count.
-                    mkRun(active, TaskRun.Status.RUNNING, null);
+            // The realistic in-flight case: a recurring ACTIVE task with
+            // a RUNNING run. This — not the Status.RUNNING task below — is
+            // what runningCount must count.
+            mkRun(active, TaskRun.Status.RUNNING, null);
 
-                    mkRun(running, TaskRun.Status.COMPLETED, 1000L);
-                    mkRun(running, TaskRun.Status.COMPLETED, 3000L);
-                    mkRun(running, TaskRun.Status.FAILED, null);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+            mkRun(running, TaskRun.Status.COMPLETED, 1000L);
+            mkRun(running, TaskRun.Status.COMPLETED, 3000L);
+            mkRun(running, TaskRun.Status.FAILED, null);
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     private static Task mkTask(Agent agent, String name, Task.Status status) {
@@ -190,34 +174,20 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
      * a FAILED task carrying a stale paused flag (only re-enable clears it).
      */
     private static void seedPaused() {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new Agent();
-                    agent.name = "paused-agent";
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
+        services.Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "paused-agent";
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
 
-                    mkPausedTask(agent, "active-paused", Task.Status.ACTIVE);
-                    mkPausedTask(agent, "pending-paused", Task.Status.PENDING);
-                    mkPausedTask(agent, "failed-stale-flag", Task.Status.FAILED);
-                    mkTask(agent, "active-live", Task.Status.ACTIVE);
-                    mkTask(agent, "pending-live", Task.Status.PENDING);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+            mkPausedTask(agent, "active-paused", Task.Status.ACTIVE);
+            mkPausedTask(agent, "pending-paused", Task.Status.PENDING);
+            mkPausedTask(agent, "failed-stale-flag", Task.Status.FAILED);
+            mkTask(agent, "active-live", Task.Status.ACTIVE);
+            mkTask(agent, "pending-live", Task.Status.PENDING);
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 
     private static void mkPausedTask(Agent agent, String name, Task.Status status) {
@@ -232,37 +202,23 @@ class ApiTasksControllerStatsTest extends FunctionalTest {
      * COMPLETED run today). Lets the scoping test pin each filter independently.
      */
     private static void seedMixed() {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try {
-                services.Tx.run(() -> {
-                    var agent = new Agent();
-                    agent.name = "mixed-agent";
-                    agent.modelProvider = "openrouter";
-                    agent.modelId = "gpt-4.1";
-                    agent.enabled = true;
-                    agent.save();
+        services.Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "mixed-agent";
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
 
-                    // Automation tasks (payloadType null)
-                    mkTask(agent, "task-pending", Task.Status.PENDING);
-                    var taskRunning = mkTask(agent, "task-running", Task.Status.RUNNING);
-                    mkRun(taskRunning, TaskRun.Status.COMPLETED, 1000L);
+            // Automation tasks (payloadType null)
+            mkTask(agent, "task-pending", Task.Status.PENDING);
+            var taskRunning = mkTask(agent, "task-running", Task.Status.RUNNING);
+            mkRun(taskRunning, TaskRun.Status.COMPLETED, 1000L);
 
-                    // Reminders (payloadType = reminder)
-                    mkTask(agent, "rem-pending", Task.Status.PENDING, "reminder");
-                    var remFired = mkTask(agent, "rem-fired", Task.Status.COMPLETED, "reminder");
-                    mkRun(remFired, TaskRun.Status.COMPLETED, 4L);
-                });
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
+            // Reminders (payloadType = reminder)
+            mkTask(agent, "rem-pending", Task.Status.PENDING, "reminder");
+            var remFired = mkTask(agent, "rem-fired", Task.Status.COMPLETED, "reminder");
+            mkRun(remFired, TaskRun.Status.COMPLETED, 4L);
         });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
     }
 }

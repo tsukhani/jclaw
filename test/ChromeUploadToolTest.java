@@ -4,7 +4,6 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ChromeBridgePolicy;
 import services.ConfigService;
@@ -21,7 +20,7 @@ import java.util.UUID;
 
 import static com.google.gson.JsonParser.parseString;
 
-class ChromeUploadToolTest extends UnitTest {
+class ChromeUploadToolTest extends TransactionalUnitTest {
 
     private static final Map<String, String> HOSTS = Map.of("example.com", "93.184.216.34", "evil.com", "1.1.1.1");
     private static final String GLOBAL_PATHS = "agent.main.shell.allowGlobalPaths";

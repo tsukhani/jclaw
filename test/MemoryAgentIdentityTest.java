@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 
@@ -17,7 +16,7 @@ import services.ConfigService;
  * / delete ({@link AgentService}) and recall ({@link SystemPromptAssembler})
  * paths.
  */
-class MemoryAgentIdentityTest extends UnitTest {
+class MemoryAgentIdentityTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setup() {

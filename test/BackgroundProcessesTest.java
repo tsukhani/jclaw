@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.BackgroundProcesses;
 import services.ConfigService;
@@ -30,7 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-class BackgroundProcessesTest extends UnitTest {
+class BackgroundProcessesTest extends TransactionalUnitTest {
 
     private static final String AGENT = "bg-process-agent";
 

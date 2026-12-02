@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConversationService;
 import services.TimezoneResolver;
 import utils.AppClock;
@@ -22,7 +21,7 @@ import java.time.ZonedDateTime;
 import java.util.function.Supplier;
 
 /** JCLAW-1383: capture stores relative dates as absolute ones, anchored on the source turn. */
-class MemoryAutoCaptureDatesTest extends UnitTest {
+class MemoryAutoCaptureDatesTest extends TransactionalUnitTest {
 
     private static final String SUPERSEDE_JSON = "{\"supersessions\":[{\"new\":0,\"old\":[0]}]}";
     private static final LocalDate D = LocalDate.of(2026, 10, 3);

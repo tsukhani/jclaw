@@ -14,8 +14,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.function.Supplier;
 
 /**
  * JCLAW-1520: {@link WhatsAppAcceptedMessageCleanupJob} prunes accepted WhatsApp message ids, never
@@ -26,55 +24,33 @@ class WhatsAppAcceptedMessageCleanupJobTest extends UnitTest {
 
     private static final String CONFIG_KEY = "whatsapp.acceptedMessages.retentionDays";
 
-    private static <T> T onFreshThread(Supplier<T> block) {
-        var result = new CompletableFuture<T>();
-        Thread.ofPlatform().start(() -> {
-            try {
-                result.complete(block.get());
-            } catch (Throwable t) {
-                result.completeExceptionally(t);
-            }
-        });
-        return result.join();
-    }
-
     private static void setRetention(String value) {
-        onFreshThread(() -> {
-            ConfigService.set(CONFIG_KEY, value);
-            return null;
-        });
+        ConfigService.set(CONFIG_KEY, value);
     }
 
     @BeforeEach
     @AfterEach
     void clearRetention() {
-        onFreshThread(() -> {
-            ConfigService.delete(CONFIG_KEY);
-            return null;
-        });
+        ConfigService.delete(CONFIG_KEY);
     }
 
     private static String seedAcceptedAt(Instant at) {
         var id = "wamid.prune-" + System.nanoTime();
-        onFreshThread(() -> Tx.run(() -> {
+        Tx.run(() -> {
             var row = new WhatsAppAcceptedMessage();
             row.wamid = id;
             row.acceptedAt = at;
             row.save();
-            return null;
-        }));
+        });
         return id;
     }
 
     private static boolean isRecorded(String id) {
-        return onFreshThread(() -> Tx.run(() -> WhatsAppAcceptedMessage.isRecorded(id)));
+        return Tx.run(() -> WhatsAppAcceptedMessage.isRecorded(id));
     }
 
     private static void runJobAt(Instant now) {
-        onFreshThread(() -> {
-            AppClock.runWith(Clock.fixed(now, ZoneOffset.UTC), () -> new WhatsAppAcceptedMessageCleanupJob().doJob());
-            return null;
-        });
+        AppClock.runWith(Clock.fixed(now, ZoneOffset.UTC), () -> new WhatsAppAcceptedMessageCleanupJob().doJob());
     }
 
     private static Instant daysBefore(Instant now, long days) {

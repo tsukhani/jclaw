@@ -38,7 +38,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /** A turn that suspends on {@code subagent_yield} sends nothing to its channel; the resumed turn replies later (JF-166). */
 class YieldedTurnDeliveryTest extends UnitTest {
@@ -70,7 +69,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
         var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
-        commit(() -> {
+        Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models",
@@ -83,7 +82,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
             if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
         }
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
-        agentId = commit(() -> {
+        agentId = Tx.run(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
             agent.enabled = true;
             agent.save();
@@ -95,7 +94,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
     void tearDown() {
         try {
             if (llmServer != null) llmServer.stop(0);
-            commit(() -> {
+            Tx.run(() -> {
                 for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                     ConfigService.delete("provider." + provider + suffix);
                 }
@@ -122,7 +121,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
     @Test
     void aYieldedWebhookTurnSendsNothing() throws Exception {
-        commit(() -> {
+        Tx.run(() -> {
             var binding = new AgentBinding();
             binding.agent = Agent.findById(agentId);
             binding.channelType = "slack";
@@ -185,7 +184,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
                 var deliver = AgentRunner.class.getDeclaredMethod("deliverResumed",
                         Agent.class, Conversation.class, AgentRunner.RunResult.class);
                 deliver.setAccessible(true);
-                Conversation chat = commit(() -> Conversation.findById(conversationId));
+                Conversation chat = Tx.run(() -> Conversation.findById(conversationId));
 
                 deliver.invoke(null, agent(), chat, new AgentRunner.RunResult(AgentRunner.YIELDED_RESPONSE, chat, false));
                 assertEquals(0, telegram.countRequests("sendMessage"), "a yielded resume has no reply to send");
@@ -206,7 +205,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
             var token = bindTelegram(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
-                Conversation chat = commit(() -> Conversation.findById(conversationId));
+                Conversation chat = Tx.run(() -> Conversation.findById(conversationId));
 
                 stopWhileTheModelIsCalled(conversationId, () -> AgentRunner.resumeAndDeliver(agent(), chat));
 
@@ -230,7 +229,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
     @Test
     void aStoppedWebhookTurnSendsNothing() throws Exception {
-        commit(() -> {
+        Tx.run(() -> {
             var binding = new AgentBinding();
             binding.agent = Agent.findById(agentId);
             binding.channelType = "slack";
@@ -300,7 +299,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
     @Test
     void anOperatorStopOfAWebhookTurnSendsTheNoticeAlone() throws Exception {
-        commit(() -> {
+        Tx.run(() -> {
             var binding = new AgentBinding();
             binding.agent = Agent.findById(agentId);
             binding.channelType = "slack";
@@ -326,7 +325,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
             try {
                 var conversationId = conversation("telegram", PEER);
                 // The yielded run's announce: the request the resumed turn answers.
-                Conversation chat = commit(() -> {
+                Conversation chat = Tx.run(() -> {
                     Conversation found = Conversation.findById(conversationId);
                     ConversationService.appendUserMessage(found, "[subagent result] the report is ready");
                     return found;
@@ -530,7 +529,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
     private String bindTelegram(MockTelegramServer telegram) {
         var token = "deliver-yield-" + System.nanoTime();
-        commit(() -> {
+        Tx.run(() -> {
             var binding = new TelegramBinding();
             binding.agent = Agent.findById(agentId);
             binding.botToken = token;
@@ -546,16 +545,16 @@ class YieldedTurnDeliveryTest extends UnitTest {
     }
 
     private Agent agent() {
-        return commit(() -> Agent.findById(agentId));
+        return Tx.run(() -> Agent.findById(agentId));
     }
 
     private Long conversation(String channelType, String peerId) {
-        return commit(() -> ConversationService.findOrCreate(Agent.findById(agentId), channelType, peerId).id);
+        return Tx.run(() -> ConversationService.findOrCreate(Agent.findById(agentId), channelType, peerId).id);
     }
 
     /** A run this agent started from {@code conversationId}, still running. */
     private Long seedRunningRun(Long conversationId) {
-        return commit(() -> {
+        return Tx.run(() -> {
             Agent agent = Agent.findById(agentId);
             Conversation parent = Conversation.findById(conversationId);
             var child = AgentService.create(provider + "-child", provider, MODEL);
@@ -576,7 +575,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
     }
 
     private boolean yielded(Long runId) {
-        return commit(() -> ((SubagentRun) SubagentRun.findById(runId)).yielded);
+        return Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).yielded);
     }
 
     private void answer(HttpExchange exchange) throws IOException {
@@ -656,25 +655,5 @@ class YieldedTurnDeliveryTest extends UnitTest {
         thread.join(30_000);
         assertFalse(thread.isAlive(), "the turn ends within 30s");
         if (error.get() != null) throw new AssertionError(error.get());
-    }
-
-    private static <T> T commit(Supplier<T> block) {
-        var ref = new AtomicReference<T>();
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofPlatform().start(() -> {
-            try {
-                ref.set(Tx.run(block::get));
-            } catch (Throwable ex) {
-                err.set(ex);
-            }
-        });
-        try {
-            t.join();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        }
-        if (err.get() != null) throw new RuntimeException(err.get());
-        return ref.get();
     }
 }

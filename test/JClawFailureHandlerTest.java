@@ -3,7 +3,6 @@ import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.JClawFailureHandler;
 import services.JClawFailureHandler.Decision;
 import services.Tx;
@@ -37,7 +36,7 @@ import java.time.ZoneOffset;
  *       when operators set it that way.</li>
  * </ul>
  */
-class JClawFailureHandlerTest extends UnitTest {
+class JClawFailureHandlerTest extends TransactionalUnitTest {
 
     private Agent agent;
 

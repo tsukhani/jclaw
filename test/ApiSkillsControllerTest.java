@@ -15,6 +15,7 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.KeptSkillFiles;
 import services.SkillPromotionService;
+import services.Tx;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -106,12 +107,6 @@ class ApiSkillsControllerTest extends FunctionalTest {
     private String extractId(String json) {
         var matcher = java.util.regex.Pattern.compile("\"id\":(\\d+)").matcher(json);
         return matcher.find() ? matcher.group(1) : null;
-    }
-
-    private static <T> T fetchInFreshTx(java.util.function.Supplier<T> block) {
-        var holder = new java.util.concurrent.atomic.AtomicReference<T>();
-        TxFixture.commitInFreshTx(() -> holder.set(block.get()));
-        return holder.get();
     }
 
     /**
@@ -466,9 +461,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var agentId = Long.parseLong(idStr);
         seedAgentWorkspaceSkill("list-skills-agent2", "alpha", "alpha");
 
-        // Disable via the config table on a fresh tx so the row is committed
-        // and visible to the subsequent HTTP request handler.
-        TxFixture.commitInFreshTx(() -> {
+        // Disable via the config table.
+        Tx.run(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
             cfg.skillName = "alpha";
@@ -682,11 +676,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var agentId = Long.parseLong(idStr);
         var dir = seedAgentWorkspaceSkill("delete-agent-skill", "alpha", "alpha");
 
-        // Seed an allowlist row on a fresh tx so the controller's revoke can
-        // observe it; without commitInFreshTx the test-side row would sit
-        // uncommitted and the controller's bulk delete (in its own tx) would
-        // be a no-op against an empty table.
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var agent = Agent.<Agent>findById(agentId);
             var row = new AgentSkillAllowedTool();
             row.agent = agent;
@@ -694,7 +684,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
             row.toolName = "echo";
             row.save();
         });
-        var before = fetchInFreshTx(() ->
+        var before = Tx.run(() ->
                 AgentSkillAllowedTool.findByAgentAndSkill(Agent.<Agent>findById(agentId), "alpha").size());
         assertEquals(1, (int) before, "allowlist row visible to fresh tx before delete");
 
@@ -702,7 +692,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(resp);
         assertFalse(Files.exists(dir), "skill directory removed from workspace");
 
-        var after = fetchInFreshTx(() ->
+        var after = Tx.run(() ->
                 AgentSkillAllowedTool.findByAgentAndSkill(Agent.<Agent>findById(agentId), "alpha").size());
         assertEquals(0, (int) after,
                 "allowlist rows revoked alongside the skill folder");
@@ -930,8 +920,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var agentId = Long.parseLong(idStr);
         seedGlobalSkill("widget-skill", "widget", "A widget");
 
-        // Pre-seed a disabled config row. Fresh tx so the HTTP handler sees it.
-        TxFixture.commitInFreshTx(() -> {
+        // Pre-seed a disabled config row.
+        Tx.run(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
             cfg.skillName = "widget-skill";
@@ -943,7 +933,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "application/json", "{}");
         assertIsOk(resp);
 
-        var enabled = fetchInFreshTx(() -> {
+        var enabled = Tx.run(() -> {
             var cfg = AgentSkillConfig.findByAgentAndSkill(
                     Agent.findById(agentId), "widget-skill");
             return cfg != null && cfg.enabled;
@@ -1301,7 +1291,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         seedAgentWorkspaceSkill("toggle-reuse-config", "alpha", "alpha");
 
         // Pre-seed a disabled config row (committed so the handler sees it).
-        TxFixture.commitInFreshTx(() -> {
+        Tx.run(() -> {
             var cfg = new AgentSkillConfig();
             cfg.agent = Agent.findById(agentId);
             cfg.skillName = "alpha";
@@ -1316,12 +1306,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(resp);
         assertTrue(getContent(resp).contains("\"enabled\":true"));
 
-        var rowCount = fetchInFreshTx(() ->
+        var rowCount = Tx.run(() ->
                 (int) AgentSkillConfig.findByAgent(Agent.<Agent>findById(agentId)).stream()
                         .filter(c -> "alpha".equals(c.skillName)).count());
         assertEquals(1, (int) rowCount,
                 "the pre-existing config row must be reused, not duplicated");
-        var enabled = fetchInFreshTx(() -> {
+        var enabled = Tx.run(() -> {
             var cfg = AgentSkillConfig.findByAgentAndSkill(Agent.findById(agentId), "alpha");
             return cfg != null && cfg.enabled;
         });
@@ -1626,7 +1616,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertTrue(Files.isExecutable(dir.resolve("tools/wacli")), "the command still runs after the round trip");
         assertEquals(MASKED_JSON, Files.readString(dir.resolve("credentials/api.json")));
         assertEquals(java.util.List.of("wacli"),
-                SkillRegistryTool.findBySkill("wa-notifier").stream().map(r -> r.toolName).toList());
+                Tx.run(() -> SkillRegistryTool.findBySkill("wa-notifier").stream().map(r -> r.toolName).toList()));
     }
 
     @Test
@@ -1950,7 +1940,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
             services.ConfigService.set("shell.allowlist", "sh");
             var args = new com.google.gson.JsonObject();
             args.addProperty("command", "sh skills/nas/run.sh");
-            var text = new tools.ShellExecTool().execute(args.toString(), Agent.findByName("carry-creds"));
+            var text = new tools.ShellExecTool().execute(args.toString(), Tx.run(() -> Agent.findByName("carry-creds")));
             var result = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
             assertEquals("0 read " + NAS_KEY, result.get("exitCode").getAsInt() + " " + result.get("output").getAsString().strip(), text);
         } finally {

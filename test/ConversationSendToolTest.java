@@ -9,7 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -29,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * the inner {@code Tx.run} opens its own JPA transaction and observes
  * setup-thread writes.
  */
-class ConversationSendToolTest extends UnitTest {
+class ConversationSendToolTest extends TransactionalUnitTest {
 
     private Agent parentAgent;
     private Agent childAgent;

@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.TaskExecutionHandler;
 import services.TaskSchedulingService;
 import services.Tx;
@@ -41,7 +40,7 @@ import java.util.List;
  * {@code DbSchedulerBootstrapJob.scheduler()} unreliable at
  * test-method time.
  */
-class TaskIntervalAndPausedTest extends UnitTest {
+class TaskIntervalAndPausedTest extends TransactionalUnitTest {
 
     private Agent agent;
     private RecordingStub stub;

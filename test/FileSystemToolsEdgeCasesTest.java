@@ -4,7 +4,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.AgentService;
 import tools.FileSystemTools;
 import utils.BuiltInSkills;
@@ -23,7 +22,7 @@ import java.util.Locale;
  * happy-path coverage in ToolSystemTest and the CRLF-splice regression tests
  * in FileSystemToolsTest.
  */
-class FileSystemToolsEdgeCasesTest extends UnitTest {
+class FileSystemToolsEdgeCasesTest extends TransactionalUnitTest {
 
     private static final String AGENT_NAME = "fstools-edge-agent";
 

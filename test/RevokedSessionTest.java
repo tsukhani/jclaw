@@ -12,7 +12,6 @@ import services.ConfigService;
 import utils.AppClock;
 
 import java.util.HashMap;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-1159: signing out revokes the session by id, so a copy of the cookie that survives
@@ -55,16 +54,8 @@ class RevokedSessionTest extends FunctionalTest {
         return GET(request, url);
     }
 
-    /** Commit in a fresh tx so the row is visible to the HTTP calls that follow. */
     private static void commitConfig(String key, String value) {
-        var err = new AtomicReference<Throwable>();
-        var t = Thread.ofVirtual().start(() -> {
-            try { services.Tx.run(() -> ConfigService.set(key, value)); }
-            catch (Throwable ex) { err.set(ex); }
-        });
-        try { t.join(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
-        if (err.get() != null) throw new RuntimeException(err.get());
+        services.Tx.run(() -> ConfigService.set(key, value));
         ConfigService.clearCache();
     }
 

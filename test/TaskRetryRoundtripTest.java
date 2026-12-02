@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
-import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
 import services.JClawFailureHandler;
@@ -78,7 +77,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * code path byte-for-byte without fighting the autotest lifecycle
  * around the live scheduler.
  */
-class TaskRetryRoundtripTest extends UnitTest {
+class TaskRetryRoundtripTest extends TransactionalUnitTest {
 
     private static final Clock FIXED_NOW = Clock.fixed(Instant.parse("2026-09-22T03:00:00Z"), ZoneOffset.UTC);
 
