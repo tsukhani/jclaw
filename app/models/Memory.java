@@ -625,7 +625,7 @@ public class Memory extends Model {
             // (FullTextSearchInitJob), so the !isOpen() arm only diverges under a
             // test's closed-mode window (JCLAW-737): recall stays on the DB scan
             // there instead of an empty Lucene result, regardless of the
-            // process-global activeDialect a concurrent search lane may have set.
+            // process-global activeDialect an earlier test's MessageSearch.init() left set.
             return likeFallback(pk, query, limit, scope);
         }
         List<MessageSearchRepository.ScoredId> scored;

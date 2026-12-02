@@ -393,8 +393,8 @@ class ApiMetricsControllerTest extends FunctionalTest {
     }
 
     // ---- JCLAW-515: end-to-end verification of GET /api/metrics/latency/rows ----
-    // Unique "verify*" channel/segment markers isolate these rows from any latency
-    // samples a concurrent agent-turn test might persist into the shared table.
+    // Unique "verify*" channel/segment markers isolate these rows from the latency
+    // samples other tests' agent turns persist into the same table.
 
     private static void seedLatency(String agentId, String channel, String segment,
                                     Instant createdAt, long... valuesMs) {

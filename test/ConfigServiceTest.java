@@ -549,7 +549,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
     @Test
     void setWithSideEffectsAcceptsOcrTuning() {
-        // The defaults: document-reading tests running beside this one read these keys.
+        // The defaults: the document-reading classes its JVM runs after this one read these keys.
         assertNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_LANGUAGES, "eng"));
         assertNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_TIMEOUT, "60"));
         assertNull(ConfigService.setWithSideEffects(tools.DocumentsTool.KEY_OCR_PDF_STRATEGY, "auto"));
@@ -635,7 +635,7 @@ class ConfigServiceTest extends TransactionalUnitTest {
 
     @Test
     void setWithSideEffectsAcceptsValidCrawlLimits() {
-        // The tool defaults: the scrape test classes running beside this one read these keys.
+        // The tool defaults: the scrape test classes its JVM runs after this one read these keys.
         assertNull(ConfigService.setWithSideEffects(WebScrapeSettings.MAX_PAGES, "25"));
         assertNull(ConfigService.setWithSideEffects(WebScrapeSettings.MAX_DEPTH, "2"));
         assertEquals("25", ConfigService.get(WebScrapeSettings.MAX_PAGES));

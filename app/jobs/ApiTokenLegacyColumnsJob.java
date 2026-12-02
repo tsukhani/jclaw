@@ -80,9 +80,9 @@ public class ApiTokenLegacyColumnsJob extends Job<Void> {
      * The migration against a caller-supplied connection, without committing.
      *
      * <p>Split out so a test can drive it against a throwaway database carrying the pre-JCLAW-282
-     * schema. Building that schema on the shared test database instead would add NOT NULL columns
-     * to {@code api_token} for every class the fork is running concurrently, which is a flake
-     * rather than a fixture.
+     * schema. Building that schema on the test database instead would add NOT NULL columns to
+     * {@code api_token} that {@code Fixtures.deleteDatabase} leaves in place, for every class the
+     * test JVM runs after it, which is a flake rather than a fixture.
      */
     // Public because Play's tests live in the default package.
     public static int relaxAbandonedColumns(Connection conn) throws SQLException {

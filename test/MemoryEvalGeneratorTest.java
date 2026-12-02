@@ -19,7 +19,7 @@ import java.util.List;
  *
  * <p>Runs with the Lucene index closed — seeding memories fires {@code @PostPersist}
  * indexing, and the generator itself reads through JPQL, so the index is irrelevant to
- * what is under test and holding it open would only contend with the search lane.
+ * what is under test; closing it only fixes the state an earlier class may have left.
  */
 class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 

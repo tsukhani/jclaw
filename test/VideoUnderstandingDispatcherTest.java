@@ -37,7 +37,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        Thread.sleep(200); // settle concurrent-lane VT tails before resetting shared DB/config
+        Thread.sleep(200); // settle earlier tests' VT tails before resetting the DB and config
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         ConfigService.set("provider.test.baseUrl", "http://127.0.0.1:1");

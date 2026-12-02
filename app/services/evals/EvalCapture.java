@@ -129,9 +129,9 @@ public final class EvalCapture {
     /**
      * Create and COMMIT the eval agent with the given provider and model, returning a
      * managed instance. Split from {@link #ensureEvalAgent} so the commit behavior is
-     * testable without a {@code main} agent: several test classes create one under
-     * that exact name and this suite runs classes concurrently, so a test that seeded
-     * or deleted {@code main} would be racing them.
+     * testable without a {@code main} agent: whether one exists depends on the classes
+     * its test JVM ran before, several of which create one under that exact name, and a
+     * test that seeded or deleted {@code main} would change what the later ones find.
      *
      * <p>Public for the same reason {@link #calibrate} is — Play's tests live in the
      * default package.
@@ -163,8 +163,8 @@ public final class EvalCapture {
      * everything else routed through the sink.
      *
      * <p>A parameter rather than a static test seam so a test can substitute a turn
-     * without mutating process-global provider state — this suite runs its classes
-     * concurrently, and a global the tests flip would make them order-dependent.
+     * without mutating process-global provider state — a global a test flipped and
+     * left would reach the later classes in its JVM and make them order-dependent.
      */
     @FunctionalInterface
     public interface TurnRunner {

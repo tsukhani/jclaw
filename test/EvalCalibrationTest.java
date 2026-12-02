@@ -169,8 +169,8 @@ class EvalCalibrationTest extends UnitTest {
         // "auto-provisioned on first capture" was false in every doc promising it.
         //
         // Driven through provision() rather than ensureEvalAgent() on purpose: the
-        // latter needs a 'main' agent to copy from, and several test classes create one
-        // under that exact name while this suite runs classes concurrently.
+        // latter needs a 'main' agent to copy from, and whether one exists depends on the
+        // classes this JVM ran before: several create one under that exact name.
         var agent = Tx.run(() -> EvalCapture.provision("openrouter", "gpt-4.1"));
         try {
             assertNotNull(agent, "provisioning must return a managed instance");

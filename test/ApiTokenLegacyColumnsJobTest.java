@@ -21,8 +21,9 @@ import java.sql.Statement;
  * exist. 590 green classes could not have caught it; only an upgrade could. So this test builds
  * the old schema itself.
  *
- * <p>On a throwaway database rather than the shared one: adding NOT NULL columns to
- * {@code api_token} would break every class the fork is running beside this one.
+ * <p>On a throwaway database rather than the test JVM's own: NOT NULL columns added to
+ * {@code api_token} outlive {@code Fixtures.deleteDatabase} and would break every class the JVM
+ * runs after this one.
  */
 class ApiTokenLegacyColumnsJobTest extends UnitTest {
 

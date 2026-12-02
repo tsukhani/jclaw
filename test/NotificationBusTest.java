@@ -30,7 +30,7 @@ class NotificationBusTest extends UnitTest {
         return unsub;
     }
 
-    /** {@code listener} on {@code type}'s events alone: every turn in a class running beside this one publishes too. */
+    /** {@code listener} on {@code type}'s events alone: every turn in the JVM publishes too, an earlier class's still finishing included. */
     private Runnable subscribe(String type, java.util.function.Consumer<String> listener) {
         return subscribe(msg -> {
             if (msg.contains("\"type\":\"" + type + "\"")) listener.accept(msg);

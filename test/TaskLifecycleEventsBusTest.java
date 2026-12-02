@@ -28,7 +28,7 @@ class TaskLifecycleEventsBusTest extends UnitTest {
         unsubs.clear();
     }
 
-    /** Hears only {@code task.*} events for {@code taskId}: any turn in a class running beside this one publishes too. */
+    /** Hears only {@code task.*} events for {@code taskId}: any turn in the JVM publishes too, an earlier class's still finishing included. */
     private void subscribe(long taskId, Consumer<String> listener) {
         unsubs.add(NotificationBus.subscribe(sse -> {
             var id = "\"taskId\":" + taskId;

@@ -11,8 +11,8 @@ import java.sql.Statement;
 /**
  * The upgrade a run with no parent conversation needs. The test database is built from the current
  * entity, where the column is already optional, so only a schema this test builds can show the
- * migration working. It runs on a throwaway database: a NOT NULL on the shared {@code subagent_run}
- * would break every class running beside this one.
+ * migration working. It runs on a throwaway database: a NOT NULL on the test JVM's {@code subagent_run}
+ * outlives {@code Fixtures.deleteDatabase} and would break every class the JVM runs after this one.
  */
 class SubagentRunParentColumnJobTest extends UnitTest {
 

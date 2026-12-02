@@ -4,10 +4,10 @@ A property is an ordinary JUnit `@Test` that calls jetCheck through `PropertyInp
 generator, property)` in `test/PropertyInputs.java`. Each subject has its own `<Subject>PropertyTest`
 class (`SafeTokenPropertyTest`, `ApplyPatchPropertyTest`, `AbsoluteDatesPropertyTest`, …). jetCheck
 keeps no static mutable state and prints nothing under `silent()`, which `check` sets, so a property
-class runs on the fork's parallel lane like any other pure class, and one that needs a workspace
-agent runs on the database lane like any other. jqwik, which jetCheck replaced (JF-500), forced every
-property into one class because its engine kept process-global state, and it printed a line
-addressed to AI agents on every run.
+class needs nothing another test class does not: it leaves nothing behind for the classes its test
+JVM runs after it, and one that needs a workspace agent seeds one like any other. jqwik, which
+jetCheck replaced (JF-500), forced every property into one class because its engine kept
+process-global state, and it printed a line addressed to AI agents on every run.
 
 **Reach for a property when the invariant is easier to state than the examples are to enumerate** —
 a round trip (`render → parse → apply` reproduces the input), an idempotence (`f(f(x)) == f(x)`), a

@@ -17,7 +17,7 @@ import services.ConfigService;
  */
 class ProviderLocalityTest extends TransactionalUnitTest {
 
-    /** Unique to this class — config rows are shared state and the suite runs concurrently. */
+    /** Unique to this class — config rows outlive a class in its JVM's database, so a shared name could find another class's. */
     private static final String PROVIDER = "jclaw1102-vpn-probe";
     private static final String BASE_URL_KEY = "provider." + PROVIDER + ".baseUrl";
     private static final String DECLARED_KEY = "provider." + PROVIDER + ProviderLocality.DECLARED_LOCAL_SUFFIX;

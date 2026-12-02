@@ -6,8 +6,8 @@ import services.AppInvokeLimits;
  * JCLAW-766 / AD-5: the per-app invoke rate-limit core. Both halves are pure — the
  * effective-limit clamp takes default+ceiling as arguments, and {@code tryAcquire}
  * takes an explicit {@code nowMillis} — so the window roll is tested deterministically
- * with no wall clock. Each test uses a unique slug, so the shared counter map can't
- * bleed across the concurrently-run suite.
+ * with no wall clock. Each test uses a unique slug, so the process-global counter map,
+ * which keeps the counts of every earlier test in the JVM, can't bleed into it.
  */
 class AppInvokeLimitsTest extends UnitTest {
 
