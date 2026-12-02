@@ -43,7 +43,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aHelloWithTheRightTokenMakesTheSocketTheLiveBridge() throws Exception {
+    void aHelloWithTheRightTokenMakesTheSocketTheLiveBridge() {
         var token = ChromeBridgePairing.mint();
         var wire = new Recording();
         var session = new ChromeBridgeSession(wire);
@@ -59,7 +59,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aWrongTokenIsRefusedAndTheSocketClosed() throws Exception {
+    void aWrongTokenIsRefusedAndTheSocketClosed() {
         ChromeBridgePairing.mint();
         var wire = new Recording();
         var session = new ChromeBridgeSession(wire);
@@ -73,7 +73,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRevokedTokenIsRefused() throws Exception {
+    void aRevokedTokenIsRefused() {
         var token = ChromeBridgePairing.mint();
         ChromeBridgePairing.revoke();
         var wire = new Recording();
@@ -85,7 +85,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFirstFrameThatIsNotAHelloClosesTheSocketWithoutAnswering() throws Exception {
+    void aFirstFrameThatIsNotAHelloClosesTheSocketWithoutAnswering() {
         var token = ChromeBridgePairing.mint();
         var wire = new Recording();
         var session = new ChromeBridgeSession(wire);
@@ -98,7 +98,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void malformedJsonClosesTheSocket() throws Exception {
+    void malformedJsonClosesTheSocket() {
         var wire = new Recording();
 
         new ChromeBridgeSession(wire).onText("not json");
@@ -108,7 +108,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aTokenThatIsNotAStringIsRefused() throws Exception {
+    void aTokenThatIsNotAStringIsRefused() {
         ChromeBridgePairing.mint();
         var wire = new Recording();
 
@@ -119,7 +119,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anAuthenticatedPingGetsAPong() throws Exception {
+    void anAuthenticatedPingGetsAPong() {
         var token = ChromeBridgePairing.mint();
         var wire = new Recording();
         var session = new ChromeBridgeSession(wire);
@@ -154,7 +154,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void expiryClosesASocketThatNeverSaidHelloAndSparesOneThatDid() throws Exception {
+    void expiryClosesASocketThatNeverSaidHelloAndSparesOneThatDid() {
         var token = ChromeBridgePairing.mint();
         var silent = new Recording();
         new ChromeBridgeSession(silent).expireIfUnauthenticated();

@@ -15,21 +15,20 @@ class MemoryVectorSettingsTest extends UnitTest {
 
     @BeforeEach
     void setup() {
-        clearKeys();
-        MemoryStoreFactory.reset();
+        resetSettings();
     }
 
     @AfterEach
     void teardown() {
-        clearKeys();
-        MemoryStoreFactory.reset();
+        resetSettings();
     }
 
-    private static void clearKeys() {
+    private static void resetSettings() {
         for (var k : new String[] {MemoryVectorSettings.KEY_ENABLED, MemoryVectorSettings.KEY_PROVIDER,
                 MemoryVectorSettings.KEY_MODEL, MemoryVectorSettings.KEY_DIMENSIONS}) {
             ConfigService.delete(k);
         }
+        MemoryStoreFactory.reset();
     }
 
     @Test

@@ -559,7 +559,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopThatLandsAfterTheReplyIsSavedLeavesTheReplyAsTheTurnsResult() throws Exception {
+    void aStopThatLandsAfterTheReplyIsSavedLeavesTheReplyAsTheTurnsResult() {
         var convo = seedConversation("web", "web-stopped-after-reply-" + UUID.randomUUID());
         toolRounds = 0;
         var saved = new CountDownLatch(1);

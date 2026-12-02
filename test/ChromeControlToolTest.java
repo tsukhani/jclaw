@@ -318,7 +318,7 @@ class ChromeControlToolTest extends TransactionalUnitTest {
     }
 
     @Test
-    void withNoExtensionTheModelIsToldSo() throws Exception {
+    void withNoExtensionTheModelIsToldSo() {
         assertEquals("Error: The Chrome extension is not connected.", run(helper(), "{\"action\":\"tabs_list\"}"));
     }
 

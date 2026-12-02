@@ -149,7 +149,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopThatLandsAtTheRepliesCommitSendsTheNoticeAndNotTheReply() throws Exception {
+    void aStopThatLandsAtTheRepliesCommitSendsTheNoticeAndNotTheReply() {
         var convo = seedConversation("telegram");
         var reached = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -199,7 +199,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterTheReplyIsSavedDeliversTheReplyAndNoNotice() throws Exception {
+    void aStopAfterTheReplyIsSavedDeliversTheReplyAndNoNotice() {
         var convo = seedConversation("telegram");
         var saved = new CountDownLatch(1);
         var stopped = new CountDownLatch(1);

@@ -57,7 +57,7 @@ class ChromeBridgeTest extends UnitTest {
     }
 
     @Test
-    void withNoExtensionAttachedACallSaysSo() throws Exception {
+    void withNoExtensionAttachedACallSaysSo() {
         assertFalse(ChromeBridge.isConnected());
         assertEquals("The Chrome extension is not connected.",
                 message(() -> ChromeBridge.call("tabs_list", new JsonObject())));

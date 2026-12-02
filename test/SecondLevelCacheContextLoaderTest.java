@@ -37,7 +37,7 @@ class SecondLevelCacheContextLoaderTest extends UnitTest {
     private @Nullable String cacheName;
 
     @AfterEach
-    void dropCache() throws Exception {
+    void dropCache() {
         var name = cacheName;
         if (name != null) cacheManager().destroyCache(name);
     }
