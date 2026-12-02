@@ -835,7 +835,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 new ToolCall("t2", "function", new FunctionCall("safe_x", "{}")),
                 new ToolCall("t3", "function", new FunctionCall("safe_x", "{}")));
 
-        // The test method itself runs inside Play's per-invocation transaction, which
+        // The test method itself runs inside TransactionalUnitTest's transaction, which
         // would swallow the distinction (Tx.run joins an ambient one). Seed AND run on
         // a thread that has none, which is also the production shape. The unique agent
         // name keeps the committed row clear of concurrently-running test classes.

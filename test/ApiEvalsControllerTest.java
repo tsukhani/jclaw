@@ -42,11 +42,6 @@ class ApiEvalsControllerTest extends FunctionalTest {
         return loadtestRequest("127.0.0.1", Play.configuration.getProperty("application.secret"));
     }
 
-    /**
-     * Seed an agent on its own virtual thread so the inner transaction commits — the
-     * FunctionalTest carrier already holds an open one, so an inline save would not be
-     * visible to the request under test. Mirrors {@code ApiAgentsControllerTest}.
-     */
     private void seedAgent() {
         var id = new AtomicLong();
         services.Tx.run(() -> {

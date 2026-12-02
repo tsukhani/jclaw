@@ -454,7 +454,6 @@ class AgentScopedAccessTest extends FunctionalTest {
         return makeRequest(request);
     }
 
-    /** Committed read: the test body's own transaction cannot see what the request committed. */
     private record RunOwner(Long agentId, Long runId) {}
 
     /** An agent with exactly one run, so a list can be compared with it exactly. */

@@ -30,9 +30,9 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * The graph follows its memories only once their change commits. Every mutation runs on a
- * fresh thread so its transaction really commits or rolls back, and every assertion reads
- * this class's own agents only.
+ * The graph follows its memories only once their change commits. Every mutation runs in a
+ * {@code Tx.run} of its own, which commits or rolls back when its block ends, and every
+ * assertion reads this class's own agents only.
  */
 class MemoryGraphLifecycleTest extends UnitTest {
 
