@@ -28,6 +28,8 @@ import java.util.function.Supplier;
 /**
  * {@code /api/processes} (JCLAW-1565): the operator reaches every agent's background processes, an
  * agent only its own. No {@code Fixtures.deleteDatabase}: every row here belongs to an agent this class names.
+ * Its sleep commands are its own: {@code BackgroundProcessesTest} kills {@code sleep 4751} to {@code 4763} in any
+ * JVM, and Gradle's test task can run the two classes at once.
  */
 class ApiProcessesControllerTest extends FunctionalTest {
 
@@ -51,14 +53,14 @@ class ApiProcessesControllerTest extends FunctionalTest {
             agentNamed(alienName);
             return agentNamed(callerName).id;
         });
-        callerPid = startInBackground(callerName, "sleep 4761");
-        alienPid = startInBackground(alienName, "sleep 4762");
+        callerPid = startInBackground(callerName, "sleep 4771");
+        alienPid = startInBackground(alienName, "sleep 4772");
     }
 
     @AfterEach
     void cleanUp() {
         clearCookies();
-        sleepers("sleep 4761", "sleep 4762", "sleep 4763").forEach(ProcessHandle::destroyForcibly);
+        sleepers("sleep 4771", "sleep 4772", "sleep 4773").forEach(ProcessHandle::destroyForcibly);
         for (var name : agentNames) {
             commit(() -> {
                 var agent = Agent.findByName(name);
@@ -78,7 +80,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
         assertTrue(listed.contains(callerPid) && listed.contains(alienPid), "both agents' processes: " + listed);
 
         assertIsOk(POST("/api/processes/" + alienPid + "/stop", "application/json", ""));
-        awaitGone("sleep 4762");
+        awaitGone("sleep 4772");
         assertIsNotFound(POST("/api/processes/" + alienPid + "/stop", "application/json", ""));
         assertIsNotFound(POST("/api/processes/" + ProcessHandle.current().pid() + "/stop", "application/json", ""));
     }
@@ -92,20 +94,20 @@ class ApiProcessesControllerTest extends FunctionalTest {
         var refused = asAgent(() -> POST(agentRequest(callerId), "/api/processes/" + alienPid + "/stop",
                 "application/json", ""));
         assertIsNotFound(refused);
-        assertEquals(1, sleepers("sleep 4762").size(), "a refused stop stops nothing");
+        assertEquals(1, sleepers("sleep 4772").size(), "a refused stop stops nothing");
     }
 
     @Test
     void deletingAConversationStopsWhatItsCommandsLeftRunning() throws Exception {
         var callerName = agentNames.getFirst();
         Long conversationId = commit(() -> ConversationService.create(Agent.findByName(callerName), "web", "procapi").id);
-        startInBackground(callerName, "sleep 4763", conversationId);
+        startInBackground(callerName, "sleep 4773", conversationId);
 
         // The stop runs after the delete commits, on the committing thread.
         commit(() -> ConversationDeletionCascade.deleteByIds(List.of(conversationId)));
 
-        awaitGone("sleep 4763");
-        assertEquals(1, sleepers("sleep 4761").size(), "a process from no deleted conversation keeps running");
+        awaitGone("sleep 4773");
+        assertEquals(1, sleepers("sleep 4771").size(), "a process from no deleted conversation keeps running");
     }
 
     private static long startInBackground(String agentName, String command) throws InterruptedException {
