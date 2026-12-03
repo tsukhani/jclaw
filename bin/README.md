@@ -33,6 +33,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `retired-release-files.test.mjs` | Its tests, a stale table among them: `node --test bin/retired-release-files.test.mjs` |
 | `secret-scan-range.mjs` | The lines a pattern matches that the commits since the last release added, and those commits' messages, for `/secret-scan` — see below |
 | `secret-scan-range.test.mjs` | Its tests, a pattern the release matched nothing for among them: `node --test bin/secret-scan-range.test.mjs` |
+| `third-party-outside-bundle.mjs` | Writes `gradle/third-party-outside-bundle.json`, the licenses of what an install puts in place outside the release bundle — see below |
+| `third-party-outside-bundle.test.mjs` | Its tests, the committed inventory's checks among them: `node --test bin/third-party-outside-bundle.test.mjs` |
 | `eslint.config.mjs` | ESLint's recommended rules for these scripts, which `./jclaw.sh check` runs; it loads ESLint from `frontend/`'s dependencies |
 | `coverage-blend.mjs` | SonarQube-style blended coverage from `jacoco.xml` + `lcov.info` |
 | `llms-full.mjs` | Writes the gitignored `docs/user-guide/llms-full.txt`, the guide's `llms.txt` followed by every page it lists: `node bin/llms-full.mjs`. Tested in `frontend/test/llms-txt.test.ts` |
@@ -478,6 +480,64 @@ either. A path the index ships stays out. Rerun it when a commit stops shipping 
 
 Exit 0 wrote the table or found it current, exit 1 `--check` found it stale, exit 2 git failed or the clone has no
 `v*` tag up to v1.0.23.
+
+## third-party-outside-bundle.mjs
+
+```bash
+node bin/third-party-outside-bundle.mjs                      # rewrite gradle/third-party-outside-bundle.json, every section
+node bin/third-party-outside-bundle.mjs --only sidecars      # one or more of sidecars, image, playwright; the rest kept
+node bin/third-party-outside-bundle.mjs --only image --image ghcr.io/tsukhani/jclaw:v1.0.37
+node bin/third-party-outside-bundle.mjs --check              # offline: exit 1 when the file is malformed or misses a dependency
+```
+
+`THIRD-PARTY-NOTICES.md` covers the release bundle. What an install adds outside it is copyleft where it must be, and
+the notices list it apart (JF-519, JF-594), from this inventory, which the notices task reads offline. Its three
+sections each rewrite their own components:
+
+- `sidecars`: `uv lock --refresh` on a copy of each sidecar's `pyproject.toml`, and `uv lock --script --refresh` on a
+  copy of each script with a PEP 723 block. The sidecars commit no lock and each machine resolves its own on first
+  start, so this is uv's universal resolution on the day it runs, not what this Mac has installed. Each package's
+  license comes from PyPI's JSON metadata (License-Expression, then License, then classifiers), else from the license
+  file its wheel or sdist ships, else from `RECORDED_LICENSES`; a git package's from its `pyproject.toml` or the
+  repository's license file. The macOS arm64 and Linux x86_64 wheels of every locked version are read through HTTP
+  range requests of their zip directory, never downloaded whole, and each native library or program they carry is
+  matched against `BINARIES`: a package's own code, or a library under a license of its own, which becomes a
+  `bundled-binary`. An FFmpeg build's license is read from the binary itself.
+- `image`: the published image, both platforms, copied out of a created container that never starts (Ubuntu 26.04's
+  `tar` fails under amd64 emulation). Each package's license is its `/usr/share/doc/<pkg>/copyright`'s `Files: *`
+  stanza, the other stanzas' licenses kept apart; a free-form file is read by hand into `IMAGE_LICENSES`. The packages
+  FFmpeg's source builds take the license `libavutil` reports.
+- `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for both platforms,
+  and the builds in this machine's Playwright cache run with `-L`.
+
+A component is `copyleftOnly` when every way to take its license includes a GPL, LGPL or AGPL license, any version,
+with or without an exception, and then it carries a `reason`, made from its place in the dependency graph or the
+image's build. The file's shape:
+
+```json
+{
+  "comment": "...", "copyleftRule": "...",
+  "sources": { "sidecars": { "resolved": "2026-12-03", "resolver": "uv 0.9.9", "environments": { "tts/synth.py": { "declares": ["numpy"], "packages": 174 } } },
+               "image": { "read": "2026-12-03", "ref": "ghcr.io/tsukhani/jclaw:v1.0.36", "os": "Ubuntu 26.04.1 LTS", "platforms": { "linux/amd64": "sha256:..." } },
+               "playwright": { "read": "2026-12-03", "driver": "1.65.1", "revision": "1013" } },
+  "components": [
+    { "kind": "sidecar-package | bundled-binary | image-package | first-use-download", "name": "...", "versions": ["..."],
+      "license": "SPDX-style expression", "licenseFrom": "where it was read", "source": "URL", "usedBy": ["tts"],
+      "install": "how it gets onto an install", "copyleftOnly": true, "reason": "only when copyleftOnly",
+      "bundledIn": ["bundled-binary: package version"], "files": ["bundled-binary: package version: path"],
+      "otherLicenses": ["image-package: other copyright stanzas"], "platforms": ["image-package on one platform only"], "note": "..." }
+  ]
+}
+```
+
+`third-party-outside-bundle.test.mjs` fails when a sidecar declares a dependency, or gains a script, the inventory
+does not list, when a component has no license or a copyleft-only one no reason, and when the file differs from what
+the tool renders. Rerun the tool after changing a sidecar's dependencies and after a release publishes a new image.
+A run that finds a native file `BINARIES` does not name, a free-form copyright file `IMAGE_LICENSES` does not, or a
+package with no license still writes the file, and lists each under `needs a look`.
+
+Exit 0 wrote the file or `--check` found it valid, exit 1 something needs a look or `--check` found a problem, exit 2
+uv, docker or a network call failed.
 
 ## secret-scan-range.mjs
 
