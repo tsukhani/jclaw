@@ -26,8 +26,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -383,6 +385,89 @@ class DocumentWriterTest extends UnitTest {
 
         assertEquals(1, pdf.imageCount());
         assertEquals(List.of("uri https://example.com/home"), pdf.links());
+    }
+
+    @Test
+    void aLineNeverBreaksInsideACodeSpanOrInsideATokenAtADotHyphenOrSlash() throws IOException {
+        var sentence = "Run `git commit -m fix` with **acp.workdir** and **acp.sandbox** set, pass `-m`, and read "
+                + "THIRD-PARTY-NOTICES.md and docs/user-guide/tasks.md before you start.";
+        var words = List.of(sentence.replace("`", "").replace("**", "").split(" "));
+        // Each extra word moves every token about 9 pt along the line, so across the sweep a line ends inside each.
+        for (int lead = 0; lead <= 60; lead++) {
+            var markdown = "a ".repeat(lead) + sentence;
+
+            var pdf = renderPdf(markdown);
+
+            var expected = new ArrayList<>(Collections.nCopies(lead, "a"));
+            expected.addAll(words);
+            assertEquals(expected, List.of(pdf.words().split(" ")), "lead " + lead);
+            assertTrue(pdf.lines().stream().anyMatch(l -> l.text().contains("git commit -m fix")),
+                    "lead " + lead + ": the code span stays on one line in\n" + pdf.text());
+        }
+    }
+
+    @Test
+    void aTokenWiderThanTheLineBreaksAtItsSlashes() throws IOException {
+        var path = new StringBuilder("/srv");
+        for (int i = 1; i <= 30; i++) path.append("/segment").append(i);
+        path.append("/report-final.txt");
+
+        var pdf = renderPdf("Path: " + path + "\n");
+
+        var lines = pdf.lines().stream().map(PdfProbe.TextLine::text).toList();
+        assertEquals(List.of("Path: /srv/segment1/segment2/segment3/segment4/segment5/segment6/segment7/segment8/",
+                "segment9/segment10/segment11/segment12/segment13/segment14/segment15/segment16/",
+                "segment17/segment18/segment19/segment20/segment21/segment22/segment23/segment24/",
+                "segment25/segment26/segment27/segment28/segment29/segment30/report-final.txt"), lines);
+    }
+
+    @Test
+    void aCodeSpanWiderThanTheLineBreaksAtItsSpacesBeforeItsHyphens() throws IOException {
+        var command = "deploy " + "--flag-number-one value ".repeat(8) + "--last";
+
+        var pdf = renderPdf("Then `" + command + "` runs.\n");
+
+        assertEquals(List.of("Then deploy " + "--flag-number-one value ".repeat(3).strip(),
+                "--flag-number-one value ".repeat(3).strip(),
+                "--flag-number-one value ".repeat(2) + "--last runs."),
+                pdf.lines().stream().map(PdfProbe.TextLine::text).toList());
+    }
+
+    /** {@code fillers} one-line paragraphs, then a three-line paragraph of "tri" and a five-line one of "penta". */
+    private static String widowCase(int fillers) {
+        var sb = new StringBuilder();
+        for (int i = 1; i <= fillers; i++) sb.append("Filler ").append(i).append(".\n\n");
+        sb.append("tri ".repeat(100).strip()).append("\n\n");
+        sb.append("penta ".repeat(72).strip()).append('\n');
+        return sb.toString();
+    }
+
+    /** How many lines of {@code word} each page holds, as {@code "p<page>:<lines>"}, pages without one left out. */
+    private static List<String> linesPerPage(PdfProbe pdf, String word) {
+        var counts = new ArrayList<String>();
+        for (int page = 1; page <= pdf.pageCount(); page++) {
+            final int p = page;
+            long n = pdf.lines().stream().filter(l -> l.page() == p && l.text().startsWith(word + " ")).count();
+            if (n > 0) counts.add("p" + p + ":" + n);
+        }
+        return counts;
+    }
+
+    @Test
+    void aParagraphCrossingAPageKeepsTwoLinesOnEachSideAndAShortOneMovesWhole() throws IOException {
+        // Each filler moves both paragraphs 20.9 pt down, so across the sweep the page ends at every line of each.
+        for (int fillers = 28; fillers <= 40; fillers++) {
+            var pdf = renderPdf(widowCase(fillers));
+
+            assertEquals(List.of(fillers <= 33 ? "p1:3" : "p2:3"), linesPerPage(pdf, "tri"), fillers + " fillers");
+            var expected = switch (fillers) {
+                case 28 -> List.of("p1:5");
+                case 29, 30 -> List.of("p1:3", "p2:2");
+                case 31 -> List.of("p1:2", "p2:3");
+                default -> List.of("p2:5");
+            };
+            assertEquals(expected, linesPerPage(pdf, "penta"), fillers + " fillers");
+        }
     }
 
     @Test

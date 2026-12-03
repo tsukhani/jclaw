@@ -153,7 +153,8 @@ public final class MarkdownPdf {
     private void heading(int level, List<Object> items) throws IOException {
         float size = HEADING_SIZES[level - 1];
         canvas.gap(size * 0.8f);
-        canvas.keepTogether(size * HEADING_LEADING + BODY_SIZE * BODY_LEADING * 2);
+        // Room for three body lines, so a paragraph that orphan control would move whole never strands the heading.
+        canvas.keepTogether(size * HEADING_LEADING + Math.max(size * 0.4f, PARAGRAPH_GAP) + BODY_SIZE * BODY_LEADING * 3);
         canvas.heading(title(items), level);
         place(items, HEADING_LEADING);
         canvas.headingDone();
@@ -238,18 +239,57 @@ public final class MarkdownPdf {
         drawText(spans, leading, null);
     }
 
+    /**
+     * Draws the spans' lines, keeping at least two on each side of a page break: a paragraph that would leave
+     * one line behind or carry one over breaks a line earlier, or moves whole when it has three lines or fewer.
+     */
     private void drawText(List<InlineText.Span> spans, float leading, @Nullable Color background) throws IOException {
         if (spans.isEmpty()) return;
         var text = InlineText.of(spans, fonts, false);
         if (text.isEmpty()) return;
-        for (var line : text.lines(canvas.width())) {
-            float h = line.size() * leading;
-            float top = canvas.reserve(h);
-            if (background != null) canvas.fillRect(canvas.left(), top - h, canvas.width(), h, background);
-            float baseline = baseline(top, h, line.size());
-            canvas.paintMarker(baseline);
-            text.draw(canvas, line, canvas.left(), canvas.width(), baseline, InlineText.Align.LEFT);
+        var lines = text.lines(canvas.width());
+        int next = 0;
+        while (next < lines.size()) {
+            int rest = lines.size() - next;
+            int count = rest;
+            int fit = fitting(lines, next, leading);
+            if (fit < rest) {
+                count = Math.min(fit, rest - 2);
+                if (count < 2) {
+                    if (!canvas.atTop()) {
+                        canvas.newPage();
+                        continue;
+                    }
+                    count = Math.max(fit, 1);
+                }
+            }
+            for (int k = next; k < next + count; k++) drawLine(text, lines.get(k), leading, background);
+            next += count;
+            if (next < lines.size()) canvas.newPage();
         }
+    }
+
+    /** How many lines from {@code from} fit in the height left on this page, a hair short of exact so that
+     *  {@link PdfCanvas#reserve} never disagrees and breaks the page among them. */
+    private int fitting(List<InlineText.Line> lines, int from, float leading) {
+        float left = canvas.remaining() - 0.01f;
+        int n = 0;
+        for (int k = from; k < lines.size(); k++) {
+            left -= lines.get(k).size() * leading;
+            if (left < 0) break;
+            n++;
+        }
+        return n;
+    }
+
+    private void drawLine(InlineText text, InlineText.Line line, float leading, @Nullable Color background)
+            throws IOException {
+        float h = line.size() * leading;
+        float top = canvas.reserve(h);
+        if (background != null) canvas.fillRect(canvas.left(), top - h, canvas.width(), h, background);
+        float baseline = baseline(top, h, line.size());
+        canvas.paintMarker(baseline);
+        text.draw(canvas, line, canvas.left(), canvas.width(), baseline, InlineText.Align.LEFT);
     }
 
     /** The baseline of a line box of height {@code h} whose text is {@code size} points, centered as CSS centers it. */

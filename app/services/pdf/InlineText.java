@@ -16,8 +16,9 @@ import java.util.Objects;
 
 /**
  * One paragraph's styled text, with a font and an advance width for every character, broken into
- * lines at the opportunities {@link BreakIterator} finds (spaces, and between CJK characters) and drawn
- * in visual order, right-to-left runs reversed by {@link Bidi}.
+ * lines at the opportunities {@link BreakIterator} finds (spaces, and between CJK characters) outside
+ * an inline code span and a token's {@code .}, {@code -} and {@code /}, and drawn in visual order,
+ * right-to-left runs reversed by {@link Bidi}.
  */
 final class InlineText {
 
@@ -38,15 +39,18 @@ final class InlineText {
     private final String text;
     private final char[] chars;
     private final Style[] styles;
+    /** The span each character came from, so a break can tell the inside of a code span from its edge. */
+    private final int[] spans;
     private final PdfFonts.@Nullable Face[] faces;
     /** {@code offsets[i]} is the advance of the characters before index {@code i}, so a width is one subtraction. */
     private final double[] offsets;
     private final boolean rightToLeft;
 
-    private InlineText(String text, Style[] styles, PdfFonts.@Nullable Face[] faces, float[] advances) {
+    private InlineText(String text, Style[] styles, int[] spans, PdfFonts.@Nullable Face[] faces, float[] advances) {
         this.text = text;
         this.chars = text.toCharArray();
         this.styles = styles;
+        this.spans = spans;
         this.faces = faces;
         this.offsets = new double[advances.length + 1];
         for (int i = 0; i < advances.length; i++) offsets[i + 1] = offsets[i] + advances[i];
@@ -72,6 +76,7 @@ final class InlineText {
 
         var text = new StringBuilder();
         var styles = new ArrayList<Style>();
+        var spanOf = new ArrayList<Integer>();
         var faces = new ArrayList<PdfFonts.@Nullable Face>();
         var advances = new ArrayList<Float>();
         for (int k = 0; k < cps.length; k++) {
@@ -80,6 +85,7 @@ final class InlineText {
             if (cp == '\n') {
                 text.append('\n');
                 styles.add(style);
+                spanOf.add(owners[k]);
                 faces.add(null);
                 advances.add(0f);
                 continue;
@@ -94,10 +100,12 @@ final class InlineText {
             }
             text.appendCodePoint(cp);
             styles.add(style);
+            spanOf.add(owners[k]);
             faces.add(face);
             advances.add(fonts.advance(face, cp, style.size()));
             if (Character.isSupplementaryCodePoint(cp)) {
                 styles.add(style);
+                spanOf.add(owners[k]);
                 faces.add(face);
                 advances.add(0f);
             }
@@ -105,7 +113,7 @@ final class InlineText {
         var adv = new float[advances.size()];
         for (int i = 0; i < adv.length; i++) adv[i] = advances.get(i);
         return new InlineText(text.toString(), styles.toArray(Style[]::new),
-                faces.toArray(PdfFonts.Face[]::new), adv);
+                spanOf.stream().mapToInt(Integer::intValue).toArray(), faces.toArray(PdfFonts.Face[]::new), adv);
     }
 
     /** The spans' code points, whitespace collapsed or kept, each paired with the index of its span. */
@@ -155,8 +163,10 @@ final class InlineText {
     }
 
     /**
-     * Breaks the text into lines no wider than {@code maxWidth}, splitting a word only when it alone is wider.
-     * A width of zero or less puts each character on a line of its own.
+     * Breaks the text into lines no wider than {@code maxWidth}. A token wider than a line on its own is split
+     * at the opportunities {@link #breakable} withholds: spaces inside a code span first, then after a
+     * {@code .}, {@code -} or {@code /}, then between characters. A width of zero or less puts each character
+     * on a line of its own.
      */
     List<Line> lines(float maxWidth) {
         var lines = new ArrayList<Line>();
@@ -179,16 +189,27 @@ final class InlineText {
         return widest;
     }
 
-    /** The width of its widest unbreakable word. */
+    /** The width of its widest unbreakable token. */
     float minimumWidth() {
         float widest = 0;
-        var it = BreakIterator.getLineInstance(Locale.ROOT);
-        it.setText(text);
-        int start = it.first();
-        for (int end = it.next(); end != BreakIterator.DONE; start = end, end = it.next()) {
-            widest = Math.max(widest, width(start, visibleEnd(start, end)));
+        int groupStart = 0;
+        for (int i = 0; i <= text.length(); i++) {
+            if (i < text.length() && text.charAt(i) != '\n') continue;
+            int start = groupStart;
+            for (int end : boundaries(groupStart, i)) {
+                if (end < i && !breakable(end)) continue;
+                widest = Math.max(widest, width(start, visibleEnd(start, end)));
+                start = end;
+            }
+            groupStart = i + 1;
         }
         return widest;
+    }
+
+    /** The line being filled: where it starts, or -1 before it holds anything, and its width so far. */
+    private static final class Cursor {
+        int start = -1;
+        float width;
     }
 
     private void breakGroup(int start, int end, float max, List<Line> out) {
@@ -196,34 +217,102 @@ final class InlineText {
             out.add(new Line(start, end, 0, sizeAt(start)));
             return;
         }
+        var all = boundaries(start, end);
+        var cursor = new Cursor();
+        int tokenStart = start;
+        for (int b : all) {
+            if (b < end && !breakable(b)) continue;
+            place(tokenStart, b, max, 0, all, cursor, out);
+            tokenStart = b;
+        }
+        if (cursor.start >= 0 && cursor.start < end) out.add(line(cursor.start, end));
+    }
+
+    /** The line break opportunities {@link BreakIterator} finds in {@code [start, end)}, ending with {@code end}. */
+    private int[] boundaries(int start, int end) {
+        if (start == end) return new int[0];
         var it = BreakIterator.getLineInstance(Locale.ROOT);
         it.setText(new StringCharacterIterator(text, start, end, start));
-        int lineStart = -1;
-        float lineWidth = 0;
-        int segStart = start;
-        for (int segEnd = it.next(); segEnd != BreakIterator.DONE; segEnd = it.next()) {
-            while (true) {
-                if (lineStart < 0) {
-                    int a = segStart;
-                    while (width(a, visibleEnd(a, segEnd)) > max) {
-                        int cut = fit(a, segEnd, max);
-                        out.add(line(a, cut));
-                        a = cut;
-                    }
-                    lineStart = a;
-                    lineWidth = width(a, segEnd);
-                    break;
-                }
-                if (lineWidth + width(segStart, visibleEnd(segStart, segEnd)) <= max) {
-                    lineWidth += width(segStart, segEnd);
-                    break;
-                }
-                out.add(line(lineStart, segStart));
-                lineStart = -1;
-            }
-            segStart = segEnd;
+        var out = new int[8];
+        int n = 0;
+        for (int b = it.next(); b != BreakIterator.DONE; b = it.next()) {
+            if (n == out.length) out = Arrays.copyOf(out, n * 2);
+            out[n++] = b;
         }
-        if (lineStart >= 0 && lineStart < end) out.add(line(lineStart, end));
+        return Arrays.copyOf(out, n);
+    }
+
+    /** Whether a line may break before {@code index}: not inside an inline code span, nor inside a token. */
+    private boolean breakable(int index) {
+        boolean insideCode = spans[index - 1] == spans[index] && styles[index].codeBackground();
+        return !insideCode && !splitsToken(index);
+    }
+
+    /**
+     * Whether a break before {@code index} falls inside a token at a {@code .}, {@code -} or {@code /}, which
+     * {@link BreakIterator} allows and which would split {@code -m} from its dash or {@code acp.workdir} at
+     * its dot.
+     */
+    private boolean splitsToken(int index) {
+        char before = chars[index - 1];
+        return !Character.isWhitespace(before) && (joins(before) || joins(chars[index]));
+    }
+
+    private static boolean joins(char c) {
+        return c == '.' || c == '-' || c == '/';
+    }
+
+    /**
+     * Adds {@code [a, b)} to the line being filled, or starts the next line with it when it does not fit. A
+     * piece wider than a whole line is split at the opportunities of the next {@code level}, its first parts
+     * filling the current line: 1, the spaces inside a code span; 2, after a {@code .}, {@code -} or
+     * {@code /}; past that, between characters, from a line of its own.
+     */
+    private void place(int a, int b, float max, int level, int[] all, Cursor cursor, List<Line> out) {
+        if (width(a, visibleEnd(a, b)) > max) {
+            if (level < 2) {
+                int s = a;
+                for (int k : opportunities(a, b, level + 1, all)) {
+                    place(s, k, max, level + 1, all, cursor, out);
+                    s = k;
+                }
+                return;
+            }
+            if (cursor.start >= 0) out.add(line(cursor.start, a));
+            int x = a;
+            while (width(x, visibleEnd(x, b)) > max) {
+                int cut = fit(x, b, max);
+                out.add(line(x, cut));
+                x = cut;
+            }
+            cursor.start = x;
+            cursor.width = width(x, b);
+            return;
+        }
+        if (cursor.start >= 0 && cursor.width + width(a, visibleEnd(a, b)) > max) {
+            out.add(line(cursor.start, a));
+            cursor.start = -1;
+        }
+        if (cursor.start < 0) {
+            cursor.start = a;
+            cursor.width = width(a, b);
+        } else {
+            cursor.width += width(a, b);
+        }
+    }
+
+    /** The opportunities of {@code level} inside {@code (a, b)}, then {@code b}. */
+    private int[] opportunities(int a, int b, int level, int[] all) {
+        var out = new int[8];
+        int n = 0;
+        for (int k = a + 1; k <= b; k++) {
+            boolean take = k == b || (level == 1 ? Arrays.binarySearch(all, k) >= 0 && !splitsToken(k)
+                    : Arrays.binarySearch(all, k) >= 0 || joins(chars[k - 1]));
+            if (!take) continue;
+            if (n == out.length) out = Arrays.copyOf(out, n * 2);
+            out[n++] = k;
+        }
+        return Arrays.copyOf(out, n);
     }
 
     /** The end of the longest run of whole characters from {@code start} that fits, never less than one. */
