@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.CompressionMetrics;
 import services.Tx;
 import tools.JClawApiTool;
 
@@ -17,6 +18,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Functional tests for ApiMetricsController's persisted-row endpoints: the Chat
@@ -61,14 +63,17 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
             m.tokensAfter = tokensAfter;
             m.ccrHit = ccrHit;
             m.createdAt = createdAt;
-            m.save();
+            CompressionMetrics.record(m);
         });
     }
 
-    /** Saves the rows in one transaction, in order, so their ids rise in the order given. */
+    /**
+     * Records the rows in one transaction, in order, so their ids rise in the order given, and through the
+     * service, so the totals read them from the rollup.
+     */
     private static List<Long> seedAll(CompressionMetric... rows) {
         Tx.run(() -> {
-            for (var m : rows) m.save();
+            for (var m : rows) CompressionMetrics.record(m);
         });
         return Arrays.stream(rows).map(m -> m.id).toList();
     }
@@ -313,6 +318,71 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
                 [{"algorithm": null, "count": 1, "tokensBefore": 800, "tokensAfter": 200},
                  {"algorithm": "json-smartcrush", "count": 1, "tokensBefore": 500, "tokensAfter": 100}]
                 """), totals.get("byAlgorithm"));
+    }
+
+    // ──────── the rollup's whole hours and the partial first hour's raw rows (JF-659) ────────
+
+    /**
+     * One agent's events either side of 00:30 and of 01:00: a window from 00:30 reads 00:40 to 00:55 from the
+     * raw rows and 01:05 on from the rollup. Result h1 is compressed in both parts and fetched back in the
+     * rollup's, and h3 the other way round.
+     */
+    private static void seedAcrossTheHour(String p) {
+        seedAll(compression(p, p + "-web", "JSON", "json-smartcrush", 1_000, 100, "exec", "h2", 10),
+                retrieval(p, false, null, null, 20),
+                guard(p, p + "-web", "JSON", 300, 40),
+                compression(p, p + "-web", "JSON", "json-smartcrush", 2_000, 200, "exec", "h1", 50),
+                retrieval(p, true, "web_fetch", "h3", 55),
+                compression(p, p + "-tg", "CODE", "code-structural", 4_000, 400, "web_fetch", "h3", 65),
+                compression(p, p + "-web", "JSON", "json-smartcrush", 8_000, 800, "exec", "h1", 70),
+                guard(p, p + "-tg", "CODE", 500, 90),
+                retrieval(p, true, "exec", "h1", 130));
+    }
+
+    @Test
+    void aWindowStartingMidHourAddsThePartialHoursRowsToTheWholeHoursAfterIt() {
+        login();
+        seedAcrossTheHour("jf659-mid");
+
+        assertEquals(json("""
+                {"since": "2100-01-01T00:30:00Z",
+                 "agents": ["jf659-mid"],
+                 "channels": ["jf659-mid-tg", "jf659-mid-web"],
+                 "compressions": 3, "tokensBefore": 14000, "tokensAfter": 1400,
+                 "inflationGuards": 2, "ccrRetrievals": 2, "ccrHits": 2,
+                 "byType": [
+                   {"contentType": "CODE", "tokensBefore": 4000, "tokensAfter": 400},
+                   {"contentType": "JSON", "tokensBefore": 10000, "tokensAfter": 1000}],
+                 "byAlgorithm": [
+                   {"algorithm": "code-structural", "count": 1, "tokensBefore": 4000, "tokensAfter": 400},
+                   {"algorithm": "json-smartcrush", "count": 2, "tokensBefore": 10000, "tokensAfter": 1000}],
+                 "byTool": [
+                   {"tool": "exec", "compressed": 1, "fetched": 1},
+                   {"tool": "web_fetch", "compressed": 1, "fetched": 1}]}
+                """), read("/api/metrics/compression?since=" + WINDOW.plus(30, ChronoUnit.MINUTES)));
+    }
+
+    @Test
+    void theWindowStartsExactlyAtSinceOnEitherSideOfAnHour() {
+        login();
+        seedAcrossTheHour("jf659-edge");
+        var c1 = WINDOW.plus(50, ChronoUnit.MINUTES);
+        var hour = WINDOW.plus(1, ChronoUnit.HOURS);
+
+        // since -> compressions, guards, fetch-backs, tokens before
+        for (var row : List.of(
+                Map.entry(c1.minusNanos(1), List.of(3L, 1L, 2L, 14_000L)),
+                Map.entry(c1, List.of(3L, 1L, 2L, 14_000L)),
+                Map.entry(c1.plusNanos(1), List.of(2L, 1L, 2L, 12_000L)),
+                Map.entry(hour.minusNanos(1), List.of(2L, 1L, 1L, 12_000L)),
+                Map.entry(hour, List.of(2L, 1L, 1L, 12_000L)),
+                Map.entry(hour.plusNanos(1), List.of(2L, 1L, 1L, 12_000L)),
+                Map.entry(hour.plus(5, ChronoUnit.MINUTES).plusNanos(1), List.of(1L, 1L, 1L, 8_000L)))) {
+            var totals = read("/api/metrics/compression?since=" + row.getKey());
+            assertEquals(row.getValue(), List.of(totals.get("compressions").getAsLong(),
+                    totals.get("inflationGuards").getAsLong(), totals.get("ccrRetrievals").getAsLong(),
+                    totals.get("tokensBefore").getAsLong()), "since " + row.getKey());
+        }
     }
 
     @Test

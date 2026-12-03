@@ -20,6 +20,7 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.AttachmentService;
+import services.CompressionMetrics;
 import services.ConversationService;
 import services.Tx;
 import utils.AppClock;
@@ -527,7 +528,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
             compression.tokensBefore = first ? 1000 : 2000;
             compression.tokensAfter = first ? 400 : 900;
             compression.createdAt = at;
-            compression.save();
+            CompressionMetrics.record(compression);
 
             return new Long[]{agent.id, conversation.id, notification.id, job.id};
         });

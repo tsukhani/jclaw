@@ -334,8 +334,8 @@ public class ApiMetricsController extends Controller {
 
     /**
      * GET /api/metrics/compression — the Chat Compression panel's totals since {@code since} (ISO-8601,
-     * default 30 days back), computed by grouped queries, so the response grows with content types,
-     * algorithms, tools, agents and channels rather than with events (JF-139).
+     * default 30 days back), summed from the hourly rollup and the raw rows of the window's partial first
+     * hour, so the work grows with hours and groups rather than with events (JF-139, JF-659).
      *
      * <p>{@code agentId} filters everything; {@code channel} filters compressions and inflation guards
      * only, because a fetch-back records no channel. A tool's fetch-backs are the distinct results its
@@ -392,7 +392,35 @@ public class ApiMetricsController extends Controller {
         renderJSON(GSON.toJson(new CompressionRowsPage(since.toString(), rows, nextBefore)));
     }
 
-    private record CompressionFilter(Instant since, @Nullable String agentId, @Nullable String channel) {}
+    private record CompressionFilter(Instant since, @Nullable String agentId, @Nullable String channel) {
+
+        /** The window's first whole hour: the rollup answers from it on, and the raw rows before it. */
+        Instant wholeHours() {
+            var hour = since.truncatedTo(ChronoUnit.HOURS);
+            return hour.equals(since) ? since : hour.plus(1, ChronoUnit.HOURS);
+        }
+    }
+
+    /** Where a total's rows come from: the rollup's whole hours, or the raw rows of the window's partial first hour. */
+    private enum CompressionSource {
+        ROLLUP("CompressionRollup", "SUM(r.events)", "r.hourStart >= :from"),
+        PARTIAL_HOUR("CompressionMetric", "COUNT(r)", "r.createdAt >= :since AND r.createdAt < :from");
+
+        final String entity;
+        final String count;
+        final String window;
+
+        CompressionSource(String entity, String count, String window) {
+            this.entity = entity;
+            this.count = count;
+            this.window = window;
+        }
+
+        void bindWindow(Query query, CompressionFilter f) {
+            query.setParameter("from", f.wholeHours());
+            if (this == PARTIAL_HOUR) query.setParameter(KEY_SINCE, f.since());
+        }
+    }
 
     private static final Comparator<@Nullable String> NULLS_FIRST = Comparator.nullsFirst(Comparator.naturalOrder());
 
@@ -414,38 +442,41 @@ public class ApiMetricsController extends Controller {
     private static CompressionResponse compressionTotals(CompressionFilter f, @Nullable String own) {
         var agents = new TreeSet<String>();
         var channels = new TreeSet<String>();
-        var choices = JPA.em().createQuery("SELECT DISTINCT m.agentId, m.channel FROM CompressionMetric m"
-                        + " WHERE m.createdAt >= :since" + (own != null ? " AND m.agentId = :agentId" : ""),
-                        Object[].class)
-                .setParameter(KEY_SINCE, f.since());
-        if (own != null) choices.setParameter("agentId", own);
-        for (var r : choices.getResultList()) {
-            if (r[0] != null) agents.add((String) r[0]);
-            if (r[1] != null) channels.add((String) r[1]);
-        }
-
         var byType = new HashMap<@Nullable String, CompressionSums>();
         var byAlgorithm = new HashMap<@Nullable String, CompressionSums>();
         var all = new CompressionSums();
-        for (var o : compressionQuery("SELECT m.contentType, m.algorithm, COUNT(m), SUM(m.tokensBefore),"
-                + " SUM(m.tokensAfter)", CompressionMetric.Kind.COMPRESSION, f, true,
-                " GROUP BY m.contentType, m.algorithm").getResultList()) {
-            var r = (Object[]) o;
-            all.add(r[2], r[3], r[4]);
-            byType.computeIfAbsent((String) r[0], _ -> new CompressionSums()).add(r[2], r[3], r[4]);
-            byAlgorithm.computeIfAbsent((String) r[1], _ -> new CompressionSums()).add(r[2], r[3], r[4]);
-        }
-
-        long guards = asLong(compressionQuery("SELECT COUNT(m)", CompressionMetric.Kind.INFLATION_GUARD, f, true, "")
-                .getSingleResult());
-
+        long guards = 0;
         long retrievals = 0;
         long hits = 0;
-        for (var o : compressionQuery("SELECT m.ccrHit, COUNT(m)", CompressionMetric.Kind.CCR_RETRIEVAL, f, false,
-                " GROUP BY m.ccrHit").getResultList()) {
-            var r = (Object[]) o;
-            retrievals += asLong(r[1]);
-            if (Boolean.TRUE.equals(r[0])) hits += asLong(r[1]);
+        for (var source : CompressionSource.values()) {
+            var choices = JPA.em().createQuery("SELECT DISTINCT r.agentId, r.channel FROM " + source.entity + " r"
+                            + " WHERE " + source.window + (own != null ? " AND r.agentId = :agentId" : ""),
+                    Object[].class);
+            source.bindWindow(choices, f);
+            if (own != null) choices.setParameter("agentId", own);
+            for (var r : choices.getResultList()) {
+                if (r[0] != null) agents.add((String) r[0]);
+                if (r[1] != null) channels.add((String) r[1]);
+            }
+
+            for (var o : compressionQuery(source, "SELECT r.contentType, r.algorithm, %s, SUM(r.tokensBefore),"
+                    + " SUM(r.tokensAfter)", CompressionMetric.Kind.COMPRESSION, f, true,
+                    " GROUP BY r.contentType, r.algorithm").getResultList()) {
+                var r = (Object[]) o;
+                all.add(r[2], r[3], r[4]);
+                byType.computeIfAbsent((String) r[0], _ -> new CompressionSums()).add(r[2], r[3], r[4]);
+                byAlgorithm.computeIfAbsent((String) r[1], _ -> new CompressionSums()).add(r[2], r[3], r[4]);
+            }
+
+            guards += asLong(compressionQuery(source, "SELECT %s", CompressionMetric.Kind.INFLATION_GUARD, f, true, "")
+                    .getSingleResult());
+
+            for (var o : compressionQuery(source, "SELECT r.ccrHit, %s", CompressionMetric.Kind.CCR_RETRIEVAL, f,
+                    false, " GROUP BY r.ccrHit").getResultList()) {
+                var r = (Object[]) o;
+                retrievals += asLong(r[1]);
+                if (Boolean.TRUE.equals(r[0])) hits += asLong(r[1]);
+            }
         }
 
         return new CompressionResponse(f.since().toString(), List.copyOf(agents), List.copyOf(channels),
@@ -461,44 +492,52 @@ public class ApiMetricsController extends Controller {
                 compressionToolTotals(f));
     }
 
-    /** One kind's rows in the window; {@code byChannel} false leaves the channel filter out. */
+    /**
+     * One kind's rows in {@code source}'s part of the window; {@code select} takes the source's count for its
+     * {@code %s}, and {@code byChannel} false leaves the channel filter out.
+     */
     @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
-    private static Query compressionQuery(String select, CompressionMetric.Kind kind, CompressionFilter f,
-                                          boolean byChannel, String groupBy) {
+    private static Query compressionQuery(CompressionSource source, String select, CompressionMetric.Kind kind,
+                                          CompressionFilter f, boolean byChannel, String groupBy) {
         var channel = byChannel ? f.channel() : null;
-        var query = JPA.em().createQuery(select + " FROM CompressionMetric m WHERE m.kind = :kind"
-                + " AND m.createdAt >= :since"
-                + (f.agentId() != null ? " AND m.agentId = :agentId" : "")
-                + (channel != null ? " AND m.channel = :channel" : "")
+        var query = JPA.em().createQuery(select.formatted(source.count) + " FROM " + source.entity + " r"
+                + " WHERE r.kind = :kind AND " + source.window
+                + (f.agentId() != null ? " AND r.agentId = :agentId" : "")
+                + (channel != null ? " AND r.channel = :channel" : "")
                 + groupBy);
         query.setParameter("kind", kind);
-        query.setParameter(KEY_SINCE, f.since());
+        source.bindWindow(query, f);
         if (f.agentId() != null) query.setParameter("agentId", f.agentId());
         if (channel != null) query.setParameter("channel", channel);
         return query;
     }
 
     /**
-     * Distinct (tool, result) pairs among the compressions, each tested against the fetch-back hits:
-     * 150-350 ms for every window and filter on a 225,000-row copy. Joining the pairs to the distinct
-     * hit results took over 60 s with an agent filter, because H2 reruns a joined derived table per
-     * outer row and the agent index makes each rerun scan that agent's whole window.
+     * Distinct (tool, result) pairs among the compressions, each tested against the fetch-back hits, from the
+     * rollup's whole hours and the raw rows of the partial first one. Joining the pairs to the distinct hit
+     * results took over 60 s with an agent filter, because H2 reruns a joined derived table per outer row and
+     * the agent index makes each rerun scan that agent's whole window; an {@code IN} over a {@code UNION} of the
+     * two sources' hits is rerun per pair too (6.2 s for 30 days on 723,400 events, against 48 ms for two
+     * {@code IN}s), so each source's hits get their own.
      */
     @SuppressWarnings("java:S2077") // the SQL is constant fragments; every value is bound
     private static List<CompressionToolTotal> compressionToolTotals(CompressionFilter f) {
         var agent = f.agentId() != null ? " AND agent_id = :agentId" : "";
         var channel = f.channel() != null ? " AND channel = :channel" : "";
-        var query = JPA.em().createNativeQuery("SELECT tool_name, COUNT(*), SUM(CASE WHEN result_hash IN"
-                + " (SELECT result_hash FROM compression_metrics"
-                + " WHERE kind = :retrieval AND ccr_hit = TRUE AND created_at >= :since"
-                + " AND result_hash IS NOT NULL" + agent + ") THEN 1 ELSE 0 END)"
-                + " FROM (SELECT DISTINCT tool_name, result_hash FROM compression_metrics"
-                + " WHERE kind = :compression AND created_at >= :since"
-                + " AND tool_name IS NOT NULL AND result_hash IS NOT NULL" + agent + channel + ") pairs"
+        var rollup = " FROM compression_rollups WHERE hour_start >= :from";
+        var partialHour = " FROM compression_metrics WHERE created_at >= :since AND created_at < :from";
+        var hits = " AND kind = :retrieval AND ccr_hit = TRUE AND result_hash IS NOT NULL" + agent;
+        var pairs = " AND kind = :compression AND tool_name IS NOT NULL AND result_hash IS NOT NULL" + agent + channel;
+        var query = JPA.em().createNativeQuery("SELECT tool_name, COUNT(*), SUM(CASE"
+                + " WHEN result_hash IN (SELECT result_hash" + rollup + hits + ")"
+                + " OR result_hash IN (SELECT result_hash" + partialHour + hits + ") THEN 1 ELSE 0 END)"
+                + " FROM (SELECT tool_name, result_hash" + rollup + pairs
+                + " UNION SELECT tool_name, result_hash" + partialHour + pairs + ") pairs"
                 + " GROUP BY tool_name");
         query.setParameter("retrieval", CompressionMetric.Kind.CCR_RETRIEVAL.name());
         query.setParameter("compression", CompressionMetric.Kind.COMPRESSION.name());
         query.setParameter(KEY_SINCE, f.since());
+        query.setParameter("from", f.wholeHours());
         if (f.agentId() != null) query.setParameter("agentId", f.agentId());
         if (f.channel() != null) query.setParameter("channel", f.channel());
 

@@ -6,9 +6,8 @@ import play.test.Fixtures;
 import services.CompressionMetrics;
 
 /**
- * JCLAW-467: CompressionMetrics recording + reset. Aggregation is done client-side
- * over the raw rows the metrics endpoint returns (like the Chat Cost dashboard),
- * so the service only writes and clears — that's what this exercises.
+ * JCLAW-467: what CompressionMetrics records for each kind of event, and its reset. The hourly rollup it keeps
+ * beside the rows is {@code CompressionRollupTest}'s.
  */
 class CompressionMetricsTest extends TransactionalUnitTest {
 
