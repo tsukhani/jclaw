@@ -112,10 +112,18 @@ val gplFamilyRx = Regex("\\b[al]?gpl(?=$|[^a-z]|v\\d)|(general|gnu) public licen
 fun isGplFamily(license: String) = gplFamilyRx.containsMatchIn(license.lowercase())
 
 // SPDX gives a LicenseRef- id to any license it does not list, open or not, so one is read as commercial; npm's
-// UNLICENSED grants no use at all. A name spdx() keeps as declared counts as open unless it says otherwise.
-val commercialRx = Regex("licenseref-|\\b(commercial|proprietary|unlicensed)\\b")
+// UNLICENSED grants no use at all, and noncommercial and source-available licenses none JClaw can ship under unpaid.
+// A name spdx() keeps as declared counts as open unless it says otherwise.
+val commercialRx = Regex(
+    "licenseref-|\\b(commercial|proprietary|unlicensed)\\b|non-?commercial|\\bcc-by-nc\\b|\\bbusl\\b|business source|polyform|" +
+        "\\bsspl\\b|server side public|\\belastic(-\\d| license)|source[- ]available|oracle technology network",
+)
 
-/** Whether one license is commercial or proprietary, which lets a component in only where JClaw holds it (operator, 2026-12-04). */
+/**
+ * Whether one license is commercial, proprietary, noncommercial or source-available, which beside a GPL-family license
+ * lets a component in only where JClaw holds it (operator, 2026-12-04, JF-593). The copyleft rule does not judge a
+ * component that offers no GPL-family license, so it lets in one whose only licenses are commercial.
+ */
 fun isCommercial(license: String) = commercialRx.containsMatchIn(license.lowercase())
 
 /** Whether text is an SPDX expression: single-word ids alternating with AND, OR and WITH, parentheses aside. */
@@ -273,6 +281,13 @@ fun strings(value: Any?): List<String> = (value as? List<Any?>).orEmpty().mapNot
 /** A record's "license": one SPDX id or expression, or a list of alternatives, as a POM's `<licenses>` means one; parts under several licenses are joined with AND. */
 fun licensesOf(value: Any?): List<String> = if (value is List<*>) strings(value) else listOf(value.toString())
 
+/** The licenses a package.json declares, as alternatives: its `license`, or each type in npm's legacy `licenses` list; UNLICENSED and SEE LICENSE IN name none. */
+fun npmLicenses(pkg: Map<String, Any?>): List<String> = when (val l = pkg["license"]) {
+    is String -> listOf(l)
+    is Map<*, *> -> listOfNotNull(l["type"]?.toString())
+    else -> (pkg["licenses"] as? List<*>)?.mapNotNull { (it as? Map<*, *>)?.get("type")?.toString() }.orEmpty()
+}.filterNot { it.isBlank() || it.equals("unlicensed", true) || it.startsWith("SEE LICENSE", true) }
+
 fun pnpmLicenses(): Map<String, List<Map<String, Any?>>> {
     val cmd = listOf("pnpm", "licenses", "list", "--json")
     val process = ProcessBuilder(cmd).directory(frontendDir).redirectError(ProcessBuilder.Redirect.INHERIT).start()
@@ -380,24 +395,19 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
         val name = pkg["name"].toString()
         val (licenseText, noticeText) = dirTexts(dir)
         @Suppress("UNCHECKED_CAST") val o = jsOverrides[name] as? Map<String, Any?>
-        val declared = when (val l = pkg["license"]) {
-            is String -> l
-            is Map<*, *> -> l["type"]?.toString()
-            else -> (pkg["licenses"] as? List<*>)?.mapNotNull { (it as? Map<*, *>)?.get("type")?.toString() }?.joinToString(" OR ")
-        }
-        val ownLicense = declared?.takeUnless { it.isBlank() || it.equals("unlicensed", true) || it.startsWith("SEE LICENSE", true) }
+        val ownLicenses = npmLicenses(pkg)
         val licenses = when {
             o != null -> { used += "js.$name"; licensesOf(o["license"]) }
-            ownLicense == null -> {
+            ownLicenses.isEmpty() -> {
                 unrecorded += "JavaScript package $name (${dir.path}): no license in its package.json; record it under \"js\""; return
             }
-            else -> listOf(ownLicense)
+            else -> ownLicenses
         }
         val repo = (pkg["repository"] as? Map<*, *>)?.get("url")?.toString() ?: pkg["repository"] as? String
         val source = pkg["homepage"]?.toString() ?: repo?.removePrefix("git+")?.removeSuffix(".git") ?: "https://www.npmjs.com/package/$name"
         val version = pkg["version"].toString()
         val c = Component(name, setOf(version), source, licenses, copyrightLines(licenseText, noticeText), licenseText, noticeText, note,
-            textShipped = false, declared = listOfNotNull(ownLicense))
+            textShipped = false, declared = ownLicenses)
         shipped += "JavaScript package" to c
         val prior = js[name]
         js[name] = prior?.copy(versions = prior.versions + version) ?: c
@@ -465,9 +475,12 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     }.forEach { unrecorded += "file $it: a license file of third-party content; record that content under \"files\"" }
 
     // A bundle for no -PtargetArch drops each platform's native jar (build.gradle.kts, JF-188), so a record marked
-    // targetOnly can be stale only in a bundle built for one target, the Docker image's, which ships that jar.
+    // targetOnly, and a held license for its jar, can be stale only in a bundle built for one target, the Docker
+    // image's, which ships that jar.
     val forOneTarget = (findProperty("targetArch") as String?)?.isNotBlank() == true
-    val targetOnly = jarOverrides.filterValues { (it as? Map<*, *>)?.get("targetOnly") == true }.keys.map { "jars.$it" }.toSet()
+    val targetOnlyRecords = jarOverrides.filterValues { (it as? Map<*, *>)?.get("targetOnly") == true }
+    val targetOnly = targetOnlyRecords.keys.map { "jars.$it" }.toSet()
+    val targetOnlyNames = if (forOneTarget) emptySet() else targetOnlyRecords.values.mapNotNull { (it as? Map<*, *>)?.get("name")?.toString() }.toSet()
     val outsideComponents = outsideBundleComponents()
     val (outside, unreasoned, unlicensed) = copyleftOutside(outsideComponents, reasons, held)
     unrecorded += unlicensed
@@ -475,7 +488,7 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     val stale = (jarOverrides.keys.map { "jars.$it" } + moduleOverrides.keys.map { "modules.$it" } + jsOverrides.keys.map { "js.$it" } +
         jsAlsoShipped.keys.map { "jsAlsoShipped.$it" } + skillOverrides.keys.map { "skills.$it" } + fileOverrides.keys.map { "files.$it" } +
         reasons.map { "copyleftOutsideBundle.${it.key}" })
-        .filter { it !in used && (forOneTarget || it !in targetOnly) } + staleHeld(held, shipped, outsideComponents)
+        .filter { it !in used && (forOneTarget || it !in targetOnly) } + staleHeld(held, shipped, outsideComponents, targetOnlyNames)
     noticesFailure(unrecorded, bundledCopyleft(shipped, held), unreasoned, stale)?.let { throw GradleException(it) }
     noticesOut.writeText(render(java.values.sortedBy { it.name.lowercase() }, js.values.sortedBy { it.name.lowercase() }, skills, files, outside))
     logger.lifecycle("Wrote ${noticesOut.name}: ${java.size} Java libraries, ${js.size} JavaScript packages, ${skills.size} skills, ${files.size} other files, " +
@@ -499,11 +512,11 @@ fun heldCommercial(records: Map<String, Any?>): Set<String> = records.onEach { (
     if (evidence !is String || evidence.isBlank()) throw GradleException("gradle/third-party-licenses.json: commercialLicensesHeld.$name needs the evidence that JClaw holds its commercial license")
 }.keys
 
-/** Each held-license record no component uses, since none by that name offers a commercial license. */
-fun staleHeld(held: Set<String>, shipped: List<Pair<String, Component>>, outside: List<OutsideComponent>): List<String> {
+/** Each held-license record no component uses, since none by that name offers a commercial license; [unchecked] names those this build cannot judge. */
+fun staleHeld(held: Set<String>, shipped: List<Pair<String, Component>>, outside: List<OutsideComponent>, unchecked: Set<String> = emptySet()): List<String> {
     val offering = shipped.map { it.second }.filter { offersCommercial(it.declared) || offersCommercial(it.licenses) }.map { it.name } +
         outside.filter { offersCommercial(it.licenses) }.map { it.name }
-    return held.filter { it !in offering }.map { "commercialLicensesHeld.$it" }
+    return held.filter { it !in offering && it !in unchecked }.map { "commercialLicensesHeld.$it" }
 }
 
 /** Each shipped component, labelled with its kind, whose only licenses are GPL-family by what it declares or by what is recorded for it. */
@@ -535,11 +548,11 @@ fun noticesFailure(unrecorded: List<String>, copyleft: List<String>, unreasoned:
     if (unrecorded.isEmpty() && copyleft.isEmpty() && unreasoned.isEmpty() && stale.isEmpty()) null else buildString {
         if (unrecorded.isNotEmpty()) appendLine("${unrecorded.size} component(s) have no recorded license:").also { unrecorded.forEach { appendLine("  - $it") } }
         if (copyleft.isNotEmpty()) {
-            appendLine("${copyleft.size} bundled component(s) have only GPL-family licenses (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:")
+            appendLine("${copyleft.size} bundled component(s) have no license JClaw may ship them under but GPL-family ones (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:")
             copyleft.forEach { appendLine("  - $it") }
         }
         if (unreasoned.isNotEmpty()) {
-            appendLine("${unreasoned.size} component(s) an install puts in place outside the bundle have only GPL-family licenses and no recorded reason; record one under \"copyleftOutsideBundle\" in gradle/third-party-licenses.json:")
+            appendLine("${unreasoned.size} component(s) an install puts in place outside the bundle have no license JClaw may use them under but GPL-family ones, and no recorded reason; record one under \"copyleftOutsideBundle\" in gradle/third-party-licenses.json:")
             unreasoned.forEach { appendLine("  - $it") }
         }
         if (stale.isNotEmpty()) appendLine("gradle/third-party-licenses.json records what the build no longer finds: ${stale.joinToString()}")
@@ -732,8 +745,22 @@ fun licenseRuleFailures(): List<String> {
         Triple("GPL or an open license spdx() keeps as declared", listOfNotNull(spdx("GNU General Public License v2", null), spdx("JAMon License (BSD)", null)), false),
         Triple("GPL or an open license described rather than named",
             listOf("GPL-2.0-only", "Similar to Apache License but with the acknowledgment clause removed"), false),
+        Triple("GPL or the Business Source License", listOf("GPL-3.0-only OR BUSL-1.1"), true),
+        Triple("GPL or a PolyForm noncommercial license", listOf("GPL-3.0-only OR PolyForm-Noncommercial-1.0.0"), true),
+        Triple("GPL or a noncommercial Creative Commons license", listOf("GPL-3.0-only OR CC-BY-NC-4.0"), true),
+        Triple("AGPL, SSPL or the Elastic License", listOf("AGPL-3.0-only OR SSPL-1.0 OR Elastic-2.0"), true),
+        Triple("GPL or the Business Source License, as a POM names them",
+            listOfNotNull(spdx("GNU General Public License v3", null), spdx("Business Source License 1.1", null)), true),
+        Triple("GPL or a noncommercial license, its name unhyphenated",
+            listOfNotNull(spdx("GNU General Public License v3", null), spdx("Creative Commons Attribution-NonCommercial 4.0", null)), true),
+        Triple("GPL or a noncommercial license, its name hyphenated",
+            listOfNotNull(spdx("GNU General Public License v3", null), spdx("Creative Commons Attribution-Non-Commercial 4.0", null)), true),
+        Triple("GPL or a vendor's proprietary license, as a POM names them",
+            listOfNotNull(spdx("GNU General Public License v3", null), spdx("Oracle Technology Network License", null)), true),
+        Triple("GPL or the Unlicense, a public-domain grant", listOf("GPL-3.0-only OR Unlicense"), false),
     ).forEach { (case, licenses, expected) -> expect("copyleft-only: $case", copyleftOnly(licenses), expected) }
     expect("copyleft-only: AGPL or a commercial license JClaw holds", copyleftOnly(listOf("AGPL-3.0-only OR LicenseRef-Commercial"), holdsCommercial = true), false)
+    expect("copyleft-only: GPL or the Business Source License, JClaw holding a license under it", copyleftOnly(listOf("GPL-3.0-only OR BUSL-1.1"), holdsCommercial = true), false)
     expect("copyleft-only: GPL only, whatever commercial license JClaw holds", copyleftOnly(listOf("GPL-3.0-only"), holdsCommercial = true), true)
 
     listOf(
@@ -757,7 +784,7 @@ fun licenseRuleFailures(): List<String> {
         listOf(
             "1 component(s) have no recorded license:",
             "  - jar unknown.jar: no Maven coordinates; record it under \"jars\"",
-            "2 bundled component(s) have only GPL-family licenses (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:",
+            "2 bundled component(s) have no license JClaw may ship them under but GPL-family ones (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:",
             "  - Java library org.example:gpl-only 1.0: GPL-3.0-only",
             "  - Java library org.example:recorded-as-mit 1.0: LGPL-2.1",
         ).joinToString("\n", postfix = "\n"))
@@ -770,7 +797,7 @@ fun licenseRuleFailures(): List<String> {
     expect("a bundled component offering AGPL or a commercial license JClaw does not hold fails the task, and one offering MIT beside it does not",
         noticesFailure(emptyList(), bundledCopyleft(offering, emptySet()), emptyList(), staleHeld(emptySet(), offering, emptyList())),
         listOf(
-            "1 bundled component(s) have only GPL-family licenses (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:",
+            "1 bundled component(s) have no license JClaw may ship them under but GPL-family ones (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:",
             "  - JavaScript package agpl-or-commercial 1.0: AGPL-3.0-only OR LicenseRef-Commercial; its commercial license counts once \"commercialLicensesHeld\" records that JClaw holds it",
         ).joinToString("\n", postfix = "\n"))
     val heldForAgpl = heldCommercial(mapOf("agpl-or-commercial" to "The license agreement on file, in force for this version"))
@@ -782,6 +809,33 @@ fun licenseRuleFailures(): List<String> {
         "gradle/third-party-licenses.json records what the build no longer finds: commercialLicensesHeld.org.example:mit-only\n")
     expect("a held-license record without its evidence is refused", runCatching { heldCommercial(mapOf("agpl-or-commercial" to " ")) }.exceptionOrNull()?.message,
         "gradle/third-party-licenses.json: commercialLicensesHeld.agpl-or-commercial needs the evidence that JClaw holds its commercial license")
+    val heldForNative = heldCommercial(mapOf("native library" to "The license agreement on file"))
+    expect("a held-license record for a jar only a one-target bundle ships is not judged in a bundle without that jar",
+        staleHeld(heldForNative, offering, emptyList(), unchecked = setOf("native library")), emptyList<String>())
+    expect("a held-license record naming no shipped component is stale where it is judged",
+        staleHeld(heldForNative, offering, emptyList()), listOf("commercialLicensesHeld.native library"))
+
+    listOf<Pair<Map<String, Any?>, List<String>>>(
+        mapOf("license" to "MIT") to listOf("MIT"),
+        mapOf("license" to "(GPL-2.0-only OR LicenseRef-Commercial)") to listOf("(GPL-2.0-only OR LicenseRef-Commercial)"),
+        mapOf("license" to mapOf("type" to "ISC")) to listOf("ISC"),
+        mapOf("licenses" to listOf(mapOf("type" to "GPL v2"), mapOf("type" to "Commercial License"))) to listOf("GPL v2", "Commercial License"),
+        mapOf("license" to "UNLICENSED") to emptyList(),
+        mapOf("license" to "SEE LICENSE IN LICENSE.md") to emptyList(),
+        mapOf("license" to " ") to emptyList(),
+        emptyMap<String, Any?>() to emptyList(),
+    ).forEach { (pkg, expected) -> expect("npmLicenses($pkg)", npmLicenses(pkg), expected) }
+    val legacyLicenses = npmLicenses(mapOf("licenses" to listOf(mapOf("type" to "GPL v2"), mapOf("type" to "Commercial License"))))
+    val legacy = listOf("JavaScript package" to component("legacy-dual", legacyLicenses, declared = legacyLicenses))
+    val heldForLegacy = heldCommercial(mapOf("legacy-dual" to "The license agreement on file"))
+    expect("a package offering GPL or a commercial license in npm's legacy list fails while JClaw does not hold that license",
+        noticesFailure(emptyList(), bundledCopyleft(legacy, emptySet()), emptyList(), staleHeld(emptySet(), legacy, emptyList())),
+        listOf(
+            "1 bundled component(s) have no license JClaw may ship them under but GPL-family ones (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:",
+            "  - JavaScript package legacy-dual 1.0: GPL v2 / Commercial License; its commercial license counts once \"commercialLicensesHeld\" records that JClaw holds it",
+        ).joinToString("\n", postfix = "\n"))
+    expect("the same package passes once JClaw is recorded as holding that commercial license, and the record is not stale",
+        noticesFailure(emptyList(), bundledCopyleft(legacy, heldForLegacy), emptyList(), staleHeld(heldForLegacy, legacy, emptyList())), null)
 
     val gplTool = OutsideComponent("gpl-tool", "4.1", listOf("GPL-3.0-or-later"), "https://example.org/gpl-tool", "the example sidecar")
     val permissive = OutsideComponent("mit-lib", "2.0", listOf("MIT"), null, "the example sidecar")
@@ -790,7 +844,7 @@ fun licenseRuleFailures(): List<String> {
     expect("a copyleft-only component outside the bundle with no reason covering it fails the task",
         noticesFailure(emptyList(), emptyList(), copyleftOutside(listOf(gplTool, permissive), listOf(baseImage), emptySet()).second, emptyList()),
         listOf(
-            "1 component(s) an install puts in place outside the bundle have only GPL-family licenses and no recorded reason; record one under \"copyleftOutsideBundle\" in gradle/third-party-licenses.json:",
+            "1 component(s) an install puts in place outside the bundle have no license JClaw may use them under but GPL-family ones, and no recorded reason; record one under \"copyleftOutsideBundle\" in gradle/third-party-licenses.json:",
             "  - gpl-tool 4.1 (GPL-3.0-or-later), used by the example sidecar",
         ).joinToString("\n", postfix = "\n"))
     val (listed, unreasoned) = copyleftOutside(listOf(gplTool, gplTool.copy(usedBy = "the other sidecar"), permissive), listOf(baseImage, sidecar), emptySet())
