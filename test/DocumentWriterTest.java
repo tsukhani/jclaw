@@ -595,6 +595,27 @@ class DocumentWriterTest extends UnitTest {
         assertEquals("Glass " + "□".repeat(PdfCorpus.CJK.length()) + " end\n", pdf.text());
     }
 
+    /** The first filler count, from 30, at which the heading after the fillers starts page 2, its paragraph with it. */
+    private int firstFillersMovingHeading(String paragraph) throws IOException {
+        for (int fillers = 30; fillers <= 40; fillers++) {
+            var markdown = new StringBuilder();
+            for (int i = 1; i <= fillers; i++) markdown.append("Filler ").append(i).append(".\n\n");
+            var pdf = renderPdf(markdown + "## Kept heading\n\n" + paragraph + "\n");
+            var heading = pdf.line("Kept heading");
+            int next = pdf.lines().indexOf(heading) + 1;
+            assertEquals(heading.page(), pdf.lines().get(next).page(), fillers + " fillers: the heading ends a page alone");
+            if (heading.page() == 2) return fillers;
+        }
+        throw new AssertionError("the heading never moved");
+    }
+
+    @Test
+    void aHeadingMovesWithItsParagraphOnlyWhenTheLinesItMustKeepDoNotFit() throws IOException {
+        // A one-line paragraph keeps one line under the heading; three lines keep all three, five keep two.
+        assertEquals(List.of(33, 32, 32), List.of(firstFillersMovingHeading("One line."),
+                firstFillersMovingHeading("tri ".repeat(100).strip()), firstFillersMovingHeading("penta ".repeat(72).strip())));
+    }
+
     @Test
     void anEmojiNoFontHasIsLeftOutWithoutAMarkOrADoubledSpace() throws IOException {
         var pdf = renderPdf("""

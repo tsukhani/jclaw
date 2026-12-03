@@ -86,6 +86,7 @@ public final class MarkdownPdf {
     private static final Color HEADER_BACKGROUND = new Color(0xEE, 0xEE, 0xEE);
     private static final Pattern BR = Pattern.compile("(?i)<br\\s*/?>");
     private static final Pattern CLOSE_TAG = Pattern.compile("</([A-Za-z][A-Za-z0-9]*)\\s*>");
+    private static final Pattern IMG = Pattern.compile("(?i)<img\\b");
     /** An HTML width or height in pixels; six digits keep a scaled size finite. */
     private static final Pattern PX = Pattern.compile("(?i)(\\d{1,6}(?:\\.\\d{1,3})?)(?:px)?");
 
@@ -149,19 +150,51 @@ public final class MarkdownPdf {
         int level = Math.clamp(h.getLevel(), 1, 6);
         var items = new ArrayList<Object>();
         inlines(h, headingStyle(level), items);
-        heading(level, items, InlineText.Align.LEFT);
+        heading(level, items, InlineText.Align.LEFT, keptBelow(h.getNext()));
+    }
+
+    /**
+     * The height a heading keeps on its page below it, so it never ends a page alone: what the paragraph after
+     * it may not leave behind under {@link #drawText}'s rule, all of three lines or fewer and two of a longer
+     * one, or two body lines before anything else.
+     */
+    private float keptBelow(@Nullable Node next) {
+        float twoLines = 2 * BODY_SIZE * BODY_LEADING;
+        if (!(next instanceof Paragraph paragraph) || loadsImages(paragraph)) return twoLines;
+        var items = new ArrayList<Object>();
+        inlines(paragraph, base, items);
+        var spans = items.stream().filter(InlineText.Span.class::isInstance).map(InlineText.Span.class::cast).toList();
+        var lines = InlineText.of(spans, fonts, false).lines(canvas.width());
+        if (lines.isEmpty()) return twoLines;
+        int kept = lines.size() <= 3 ? lines.size() : 2;
+        float height = 0;
+        for (int k = 0; k < kept; k++) height += lines.get(k).size() * BODY_LEADING;
+        return height;
+    }
+
+    /** Whether laying out {@code node} would load an image, which measuring it ahead must not do twice. */
+    private static boolean loadsImages(Node node) {
+        for (Node child = node.getFirstChild(); child != null; child = child.getNext()) {
+            if (child instanceof Image || child instanceof ImageRef || loadsImages(child)
+                    || child instanceof HtmlInline h && IMG.matcher(h.getChars()).find()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Style headingStyle(int level) {
         return Style.body(HEADING_SIZES[level - 1]).withBold().withColor(base.color());
     }
 
-    /** Draws a heading's text and pictures, recording it for the outline and for {@code #fragment} links. */
-    private void heading(int level, List<Object> items, InlineText.Align align) throws IOException {
+    /**
+     * Draws a heading's text and pictures, recording it for the outline and for {@code #fragment} links, on the
+     * next page unless {@code below} points of what follows fit under it.
+     */
+    private void heading(int level, List<Object> items, InlineText.Align align, float below) throws IOException {
         float size = HEADING_SIZES[level - 1];
         canvas.gap(size * 0.8f);
-        // Room for three body lines, so a paragraph that orphan control would move whole never strands the heading.
-        canvas.keepTogether(size * HEADING_LEADING + Math.max(size * 0.4f, PARAGRAPH_GAP) + BODY_SIZE * BODY_LEADING * 3);
+        canvas.keepTogether(size * HEADING_LEADING + Math.max(size * 0.4f, PARAGRAPH_GAP) + below);
         canvas.heading(title(items), level);
         place(items, HEADING_LEADING, align);
         canvas.headingDone();
@@ -276,7 +309,7 @@ public final class MarkdownPdf {
         }
         while (items.getLast() instanceof InlineText.Span span && span.text().isBlank()) items.removeLast();
         if (level > 0) {
-            heading(level, items, align);
+            heading(level, items, align, 2 * BODY_SIZE * BODY_LEADING);
         } else {
             canvas.gap(PARAGRAPH_GAP);
             place(items, BODY_LEADING, align);
