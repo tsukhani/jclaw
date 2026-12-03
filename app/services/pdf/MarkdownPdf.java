@@ -153,23 +153,44 @@ public final class MarkdownPdf {
         heading(level, items, InlineText.Align.LEFT, keptBelow(h.getNext()));
     }
 
+    /** What a heading keeps on its page below it: the gap the next block opens with, then the height of its start. */
+    private record Kept(float gap, float height) {}
+
     /**
-     * The height a heading keeps on its page below it, so it never ends a page alone: what the paragraph after
-     * it may not leave behind under {@link #drawText}'s rule, all of three lines or fewer and two of a longer
-     * one, or two body lines before anything else.
+     * What a heading keeps below it so it never ends a page alone: as much of the next block as that block may
+     * not leave behind. For a paragraph, or a list's first item, that is all of three lines or fewer and two lines
+     * of a longer one, under {@link #drawText}'s rule; for a table, its header rows and first body row; before
+     * anything else, or a block holding an image, which must not load twice, two body lines.
      */
-    private float keptBelow(@Nullable Node next) {
-        float twoLines = 2 * BODY_SIZE * BODY_LEADING;
-        if (!(next instanceof Paragraph paragraph) || loadsImages(paragraph)) return twoLines;
+    private Kept keptBelow(@Nullable Node next) {
+        var twoLines = new Kept(PARAGRAPH_GAP, 2 * BODY_SIZE * BODY_LEADING);
+        if (next == null || loadsImages(next)) return twoLines;
+        return switch (next) {
+            case Paragraph p -> new Kept(PARAGRAPH_GAP, keptLines(p, canvas.width()));
+            case ListBlock l when l.getFirstChild() instanceof ListItem item && item.getFirstChild() instanceof Paragraph p ->
+                    new Kept(PARAGRAPH_GAP, keptLines(p, canvas.width() - LIST_INDENT));
+            case TableBlock t -> {
+                var layout = tableLayout(t);
+                yield layout == null ? twoLines : new Kept(BODY_SIZE * 0.6f, leadHeight(layout));
+            }
+            default -> twoLines;
+        };
+    }
+
+    /** The height of the lines a paragraph laid out {@code width} wide may not leave behind at a page break. */
+    private float keptLines(Paragraph paragraph, float width) {
         var items = new ArrayList<Object>();
         inlines(paragraph, base, items);
-        var spans = items.stream().filter(InlineText.Span.class::isInstance).map(InlineText.Span.class::cast).toList();
-        var lines = InlineText.of(spans, fonts, false).lines(canvas.width());
-        if (lines.isEmpty()) return twoLines;
+        var lines = InlineText.of(spans(items), fonts, false).lines(width);
+        if (lines.isEmpty()) return 2 * BODY_SIZE * BODY_LEADING;
         int kept = lines.size() <= 3 ? lines.size() : 2;
         float height = 0;
         for (int k = 0; k < kept; k++) height += lines.get(k).size() * BODY_LEADING;
         return height;
+    }
+
+    private static List<InlineText.Span> spans(List<Object> items) {
+        return items.stream().filter(InlineText.Span.class::isInstance).map(InlineText.Span.class::cast).toList();
     }
 
     /** Whether laying out {@code node} would load an image, which measuring it ahead must not do twice. */
@@ -189,12 +210,16 @@ public final class MarkdownPdf {
 
     /**
      * Draws a heading's text and pictures, recording it for the outline and for {@code #fragment} links, on the
-     * next page unless {@code below} points of what follows fit under it.
+     * next page unless all its lines and what it keeps {@code below} fit on this one.
      */
-    private void heading(int level, List<Object> items, InlineText.Align align, float below) throws IOException {
+    private void heading(int level, List<Object> items, InlineText.Align align, Kept below) throws IOException {
         float size = HEADING_SIZES[level - 1];
+        float height = 0;
+        for (var line : InlineText.of(spans(items), fonts, false).lines(canvas.width())) {
+            height += line.size() * HEADING_LEADING;
+        }
         canvas.gap(size * 0.8f);
-        canvas.keepTogether(size * HEADING_LEADING + Math.max(size * 0.4f, PARAGRAPH_GAP) + below);
+        canvas.keepTogether(Math.max(height, size * HEADING_LEADING) + Math.max(size * 0.4f, below.gap()) + below.height());
         canvas.heading(title(items), level);
         place(items, HEADING_LEADING, align);
         canvas.headingDone();
@@ -309,7 +334,7 @@ public final class MarkdownPdf {
         }
         while (items.getLast() instanceof InlineText.Span span && span.text().isBlank()) items.removeLast();
         if (level > 0) {
-            heading(level, items, align, 2 * BODY_SIZE * BODY_LEADING);
+            heading(level, items, align, keptBelow(null));
         } else {
             canvas.gap(PARAGRAPH_GAP);
             place(items, BODY_LEADING, align);
@@ -648,8 +673,21 @@ public final class MarkdownPdf {
 
     private record ImageLine(Picture picture, float width, float height) implements CellLine {}
 
+    /** A table's rows, how many of them its head holds, and its column widths. */
+    private record TableLayout(List<List<Cell>> rows, int headRows, float[] widths) {}
+
     private void table(TableBlock table) throws IOException {
+        var layout = tableLayout(table);
+        if (layout == null) return;
+        canvas.gap(BODY_SIZE * 0.6f);
+        if (layout.headRows() > 0 && layout.rows().size() > layout.headRows()) canvas.keepTogether(leadHeight(layout));
+        for (var row : layout.rows()) tableRow(row, layout.widths());
+        canvas.gap(BODY_SIZE * 0.6f);
+    }
+
+    private @Nullable TableLayout tableLayout(TableBlock table) {
         var rows = new ArrayList<List<Cell>>();
+        int headRows = 0;
         int columns = 0;
         for (Node section = table.getFirstChild(); section != null; section = section.getNext()) {
             if (!(section instanceof TableHead) && !(section instanceof TableBody)) continue;
@@ -662,14 +700,35 @@ public final class MarkdownPdf {
                 }
                 columns = Math.max(columns, cells.size());
                 rows.add(cells);
+                if (header) headRows++;
             }
         }
-        if (rows.isEmpty() || columns == 0) return;
+        if (rows.isEmpty() || columns == 0) return null;
+        return new TableLayout(rows, headRows, columnWidths(rows, columns, canvas.width()));
+    }
 
-        var widths = columnWidths(rows, columns, canvas.width());
-        canvas.gap(BODY_SIZE * 0.6f);
-        for (var row : rows) tableRow(row, widths);
-        canvas.gap(BODY_SIZE * 0.6f);
+    /**
+     * The height of the head rows and the first body row, which the head is kept with as {@link #tableRow} keeps a
+     * row whole that fits on a page; a first row that does not fit under the head counts one line.
+     */
+    private static float leadHeight(TableLayout layout) {
+        float head = 0;
+        for (int r = 0; r < layout.headRows(); r++) head += rowHeight(rowLines(layout.rows().get(r), layout.widths()));
+        if (layout.rows().size() == layout.headRows()) return head;
+        float first = rowHeight(rowLines(layout.rows().get(layout.headRows()), layout.widths()));
+        return head + (head + first <= PdfCanvas.pageHeight() ? first : BODY_SIZE * CELL_LEADING + 2 * CELL_PAD_Y);
+    }
+
+    private static List<List<CellLine>> rowLines(List<Cell> row, float[] widths) {
+        var lines = new ArrayList<List<CellLine>>();
+        for (int c = 0; c < widths.length; c++) {
+            lines.add(c < row.size() ? cellLines(row.get(c), widths[c] - 2 * CELL_PAD_X) : List.of());
+        }
+        return lines;
+    }
+
+    private static float rowHeight(List<List<CellLine>> lines) {
+        return sliceHeight(lines, new int[lines.size()]);
     }
 
     private Cell cell(TableCell tc, boolean header) {
@@ -775,10 +834,7 @@ public final class MarkdownPdf {
 
     /** Draws one row, continuing it on the next page when it is taller than the space left. */
     private void tableRow(List<Cell> row, float[] widths) throws IOException {
-        var lines = new ArrayList<List<CellLine>>();
-        for (int c = 0; c < widths.length; c++) {
-            lines.add(c < row.size() ? cellLines(row.get(c), widths[c] - 2 * CELL_PAD_X) : List.of());
-        }
+        var lines = rowLines(row, widths);
         var next = new int[widths.length];
         boolean first = true;
         while (first || remainingLines(lines, next)) {

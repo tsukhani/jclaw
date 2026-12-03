@@ -616,6 +616,47 @@ class DocumentWriterTest extends UnitTest {
                 firstFillersMovingHeading("tri ".repeat(100).strip()), firstFillersMovingHeading("penta ".repeat(72).strip())));
     }
 
+    /** {@code fillers} one-line paragraphs, then {@code rest}. */
+    private static String afterFillers(int fillers, String rest) {
+        var markdown = new StringBuilder();
+        for (int i = 1; i <= fillers; i++) markdown.append("Filler ").append(i).append(".\n\n");
+        return markdown + rest;
+    }
+
+    /** The pages of the lines whose text is one of {@code texts}, in the order they are drawn. */
+    private static List<Integer> pagesOf(PdfProbe pdf, String... texts) {
+        return pdf.lines().stream().filter(l -> List.of(texts).contains(l.text())).map(PdfProbe.TextLine::page).toList();
+    }
+
+    @Test
+    void aHeadingThatWrapsKeepsBothItsLinesWithItsParagraph() throws IOException {
+        var heading = "## Handing work to another agent with agent_spawn and its many options";
+        var moved = new ArrayList<Integer>();
+        for (int fillers = 28; fillers <= 40; fillers++) {
+            var pdf = renderPdf(afterFillers(fillers, heading + "\n\nThe paragraph under it.\n"));
+
+            var pages = pagesOf(pdf, "Handing work to another agent with agent_spawn and its", "many options",
+                    "The paragraph under it.");
+            assertEquals(3, pages.size(), fillers + " fillers:\n" + pdf.text());
+            assertEquals(1, Set.copyOf(pages).size(), fillers + " fillers: " + pages);
+            if (pages.getFirst() == 2) moved.add(fillers);
+        }
+        assertEquals(32, moved.getFirst());
+    }
+
+    @Test
+    void aTableKeepsItsHeaderRowWithItsFirstRowAndAHeadingWithBoth() throws IOException {
+        var table = "| Key | Meaning |\n|---|---|\n| one | first row |\n| two | second row |\n";
+        for (int fillers = 28; fillers <= 40; fillers++) {
+            var pdf = renderPdf(afterFillers(fillers, table));
+            var withHeading = renderPdf(afterFillers(fillers, "### Keys\n\n" + table));
+
+            assertEquals(1, Set.copyOf(pagesOf(pdf, "Key Meaning", "one first row")).size(), fillers + " fillers");
+            assertEquals(1, Set.copyOf(pagesOf(withHeading, "Keys", "Key Meaning", "one first row")).size(),
+                    fillers + " fillers");
+        }
+    }
+
     @Test
     void anEmojiNoFontHasIsLeftOutWithoutAMarkOrADoubledSpace() throws IOException {
         var pdf = renderPdf("""
