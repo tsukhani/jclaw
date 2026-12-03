@@ -23,11 +23,10 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | BSD-3-Clause | 14 | 1 | 0 | 0 |
 | BSD | 8 | 0 | 0 | 0 |
 | MIT-0 | 1 | 0 | 6 | 0 |
-| LGPL-2.1 | 5 | 0 | 0 | 0 |
 | EPL-2.0 | 4 | 0 | 0 | 0 |
 | EPL-1.0 | 3 | 0 | 0 | 0 |
 | GPL-2.0-with-classpath-exception | 2 | 0 | 0 | 0 |
-| MPL-2.0 | 2 | 0 | 0 | 0 |
+| LGPL-2.1 | 2 | 0 | 0 | 0 |
 | OFL-1.1 | 0 | 2 | 0 | 0 |
 | Public Domain | 2 | 0 | 0 | 0 |
 | (MPL-2.0 OR Apache-2.0) | 0 | 1 | 0 | 0 |
@@ -36,6 +35,7 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | JAMon License (BSD) | 1 | 0 | 0 | 0 |
 | MIT OR Apache-2.0 | 1 | 0 | 0 | 0 |
 | MPL-1.1 | 1 | 0 | 0 | 0 |
+| MPL-2.0 | 1 | 0 | 0 | 0 |
 | Similar to Apache License but with the acknowledgment clause removed | 1 | 0 | 0 | 0 |
 
 ## Java libraries
@@ -76,7 +76,6 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | com.github.javaparser:javaparser-core | 3.28.2 | LGPL-2.1 / Apache-2.0 | below | https://github.com/javaparser |
 | com.github.kagkarlsson:db-scheduler | 17.2.0 | Apache-2.0 | below | https://github.com/kagkarlsson/db-scheduler |
 | com.github.kokorin.jaffree:jaffree | 2023.09.10 | Apache-2.0 | below | https://github.com/kokorin/Jaffree |
-| com.github.librepdf:openpdf | 1.3.35 | LGPL-2.1 / MPL-2.0 | below | https://github.com/LibrePDF/OpenPDF |
 | com.github.mangstadt:vinnie | 2.0.2 | MIT | below | http://github.com/mangstadt/vinnie |
 | com.github.virtuald:curvesapi | 1.08 | BSD | below | https://github.com/virtuald/curvesapi |
 | com.google.code.gson:gson | 2.15.0 | Apache-2.0 | below | https://central.sonatype.com/artifact/com.google.code.gson/gson |
@@ -312,8 +311,6 @@ bundle ships. Do not edit it by hand: record what a component cannot say for its
 | org.telegram:telegrambots-longpolling | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.telegram:telegrambots-meta | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.tukaani:xz | 1.12 | 0BSD | below | https://tukaani.org/xz/java.html |
-| org.xhtmlrenderer:flying-saucer-core | 9.4.0 | LGPL-2.1 | in the jar | https://central.sonatype.com/artifact/org.xhtmlrenderer/flying-saucer-core |
-| org.xhtmlrenderer:flying-saucer-pdf | 9.4.0 | LGPL-2.1 | in the jar | https://central.sonatype.com/artifact/org.xhtmlrenderer/flying-saucer-pdf |
 | org.yaml:snakeyaml | 2.7 | Apache-2.0 | below | https://codeberg.org/snakeyaml/snakeyaml |
 | Play Framework 1.x (tsukhani/play1 fork) | 1.13.127 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
 | tools.jackson.core:jackson-core | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
@@ -5911,15 +5908,7 @@ Full text: https://spdx.org/licenses/EPL-1.0.html
 Full text: https://spdx.org/licenses/LGPL-2.1.html
 
 - com.github.javaparser:javaparser-core
-- com.github.librepdf:openpdf
 - org.javassist:javassist
-
-### MPL-2.0
-
-Full text: https://spdx.org/licenses/MPL-2.0.html
-
-- com.github.librepdf:openpdf
-- com.h2database:h2
 
 ### OFL-1.1
 
@@ -6298,6 +6287,12 @@ Full text: https://spdx.org/licenses/MIT-OR-Apache-2.0.html
 Full text: https://spdx.org/licenses/MPL-1.1.html
 
 - org.javassist:javassist
+
+### MPL-2.0
+
+Full text: https://spdx.org/licenses/MPL-2.0.html
+
+- com.h2database:h2
 
 ### Public Domain
 

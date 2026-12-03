@@ -32,7 +32,7 @@ Current version: see `application.version` in `conf/application.conf` (the sourc
 | DI / model pattern | Play `Model` + static finders, `@With(AuthCheck.class)` interceptors | Vue Composition API, `useState`-based singletons (no Pinia) |
 | LLM | Sealed `LlmProvider` hierarchy: OpenAI, Ollama, OpenRouter, TogetherAI (OpenAI-compatible) + local probes (Ollama, LM Studio, vLLM) | — |
 | Browser automation | Microsoft Playwright for Java | Playwright (E2E tests only) |
-| Document handling | Apache Tika 4, flexmark, flying-saucer PDF, Tesseract OCR | `marked` + `DOMPurify` for markdown rendering |
+| Document handling | Apache Tika 4, flexmark, PDFBox PDF, Tesseract OCR | `marked` + `DOMPurify` for markdown rendering |
 | Tokenization | JTokkit (`llm.TokenUsageEstimator`, Caffeine-memoized) | — |
 | Styling | Play Groovy templates (error pages only) | Tailwind CSS v4 (via `@tailwindcss/vite`), shadcn-nuxt on Reka UI |
 | Package manager | Gradle (`build.gradle.kts`, `org.playframework.play1` plugin) | pnpm (exact version pinned in `frontend/package.json`'s `packageManager`) |

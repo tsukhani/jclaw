@@ -1,6 +1,5 @@
 package services;
 
-import com.lowagie.text.DocumentException;
 import com.vladsch.flexmark.ast.BlockQuote;
 import com.vladsch.flexmark.ast.BulletList;
 import com.vladsch.flexmark.ast.BulletListItem;
@@ -40,12 +39,12 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
-import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
 import org.jspecify.annotations.Nullable;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
-import org.xhtmlrenderer.pdf.ITextRenderer;
+import services.pdf.FontLibrary;
+import services.pdf.MarkdownPdf;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
@@ -59,8 +58,8 @@ import java.util.List;
  *
  * <p>All public entry points take a workspace-resolved target {@link Path} and
  * a markdown string and write the rendered document to disk. Flexmark parses
- * the markdown; POI XWPF handles DOCX; Flying Saucer + OpenPDF handles PDF via
- * an intermediate XHTML representation shared with the HTML output path.
+ * the markdown; POI XWPF handles DOCX; {@link MarkdownPdf} lays out PDF over
+ * Apache PDFBox from the same parsed document.
  *
  * <p>XLSX and PPTX are explicitly out of scope for this iteration — their
  * natural input is structured data, not markdown.
@@ -101,17 +100,17 @@ public class DocumentWriter {
         Files.writeString(target, renderFullHtml(markdown), StandardCharsets.UTF_8);
     }
 
-    public static void writePdf(Path target, String markdown) throws IOException {
+    /** Writes {@code markdown} as a PDF; an image path in it resolves inside {@code workspace}. */
+    public static void writePdf(Path target, String markdown, Path workspace) throws IOException {
+        writePdf(target, markdown, workspace, FontLibrary.system());
+    }
+
+    /** {@link #writePdf(Path, String, Path)} drawing non-WinAnsi text with the fonts of {@code fonts}. */
+    public static void writePdf(Path target, String markdown, Path workspace, FontLibrary fonts) throws IOException {
         Files.createDirectories(target.getParent());
-        var xhtml = toXhtml(renderFullHtml(markdown));
-        try (var fos = new FileOutputStream(target.toFile())) {
-            var renderer = new ITextRenderer();
-            renderer.setDocumentFromString(xhtml);
-            renderer.layout();
-            renderer.createPDF(fos);
-        } catch (DocumentException e) {
-            throw new IOException("PDF rendering failed: " + e.getMessage(), e);
-        }
+        var pdf = new ByteArrayOutputStream();
+        MarkdownPdf.write(PARSER.parse(markdown), pdf, workspace, fonts);
+        Files.write(target, pdf.toByteArray());
     }
 
     public static void writeDocx(Path target, String markdown) throws IOException {
@@ -144,17 +143,6 @@ public class DocumentWriter {
                 </body>
                 </html>
                 """.formatted(DEFAULT_CSS, body);
-    }
-
-    private static String toXhtml(String html) {
-        // Flying Saucer requires well-formed XHTML. Jsoup re-serializes with
-        // self-closing void elements and properly escaped entities.
-        Document parsed = Jsoup.parse(html);
-        parsed.outputSettings()
-                .syntax(Document.OutputSettings.Syntax.xml)
-                .charset(StandardCharsets.UTF_8)
-                .prettyPrint(false);
-        return parsed.outerHtml();
     }
 
     // ------------------------------------------------------------------

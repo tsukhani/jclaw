@@ -1,18 +1,39 @@
+import okhttp3.Interceptor;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 import play.test.UnitTest;
 import services.DocumentWriter;
+import services.pdf.FontLibrary;
+import utils.HttpFactories;
+import utils.SsrfGuard;
 
+import javax.imageio.ImageIO;
+
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Smoke tests for DocumentWriter rendering methods. Verifies that each output
- * format produces a non-empty file from simple markdown input.
+ * DocumentWriter's three formats: HTML and DOCX by their markup, PDF by what PDFBox reads back from the
+ * rendered file (text, link targets, images, fonts and pages).
  */
 class DocumentWriterTest extends UnitTest {
 
@@ -160,15 +181,354 @@ class DocumentWriterTest extends UnitTest {
         }
     }
 
-    // --- PDF ---
+    // --- PDF (JF-592: rendered over PDFBox; the documents come from PdfCorpus) ---
+
+    private Path workspace() throws IOException {
+        return Files.createDirectories(tempDir.resolve("workspace"));
+    }
+
+    private PdfProbe renderPdf(String markdown) throws IOException {
+        return renderPdf(markdown, FontLibrary.system());
+    }
+
+    private PdfProbe renderPdf(String markdown, FontLibrary fonts) throws IOException {
+        var target = tempDir.resolve("out/document.pdf");
+        DocumentWriter.writePdf(target, markdown, workspace(), fonts);
+        return PdfProbe.of(target);
+    }
+
+    private static void writePng(Path path) throws IOException {
+        Files.createDirectories(path.getParent());
+        var image = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+        var g = image.createGraphics();
+        g.setColor(Color.RED);
+        g.fillRect(0, 0, 400, 200);
+        g.dispose();
+        ImageIO.write(image, "png", path.toFile());
+    }
+
+    private static byte[] pngBytes() throws IOException {
+        var out = new ByteArrayOutputStream();
+        var image = new BufferedImage(40, 20, BufferedImage.TYPE_INT_RGB);
+        ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
+    /** A transport answering every request with {@code status}, {@code body} and {@code location}, counting them. */
+    private static OkHttpClient transport(AtomicInteger requests, int status, byte[] body, String location) {
+        Interceptor canned = chain -> {
+            requests.incrementAndGet();
+            var response = new Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(status)
+                    .message("canned")
+                    .body(ResponseBody.create(body, MediaType.get("image/png")));
+            if (location != null) response.header("Location", location);
+            return response.build();
+        };
+        return new OkHttpClient.Builder().addInterceptor(canned).build();
+    }
+
+    private PdfProbe renderWithRemote(String markdown, OkHttpClient client) throws IOException {
+        return SsrfGuard.callWithHostsForTest(
+                Map.of("images.example.com", "93.184.216.34", "www.python.org", "151.101.0.223"),
+                () -> HttpFactories.callWith(client, () -> {
+                    try {
+                        return renderPdf(markdown);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }));
+    }
 
     @Test
-    void writePdfCreatesFile() throws IOException {
-        var target = tempDir.resolve("output.pdf");
-        DocumentWriter.writePdf(target, SIMPLE_MARKDOWN);
+    void simpleMarkdownExtractsAsWritten() throws IOException {
+        var pdf = renderPdf(SIMPLE_MARKDOWN);
 
-        assertTrue(Files.exists(target), "PDF file should exist");
-        assertTrue(Files.size(target) > 0, "PDF file should not be empty");
+        assertEquals("""
+                Test Document
+                This is a bold and italic test.
+                Section Two
+                • Item one
+                • Item two
+                • Item three
+                Some inline code here.
+                code block
+                """, pdf.text());
+        assertEquals(1, pdf.pageCount());
+    }
+
+    @Test
+    void emptyMarkdownWritesOneBlankPage() throws IOException {
+        var pdf = renderPdf("");
+
+        assertEquals("\n", pdf.text(), "PDFTextStripper ends even a page with no text with a line separator");
+        assertEquals(1, pdf.pageCount());
+    }
+
+    @Test
+    void headingsAreDrawnInBoldInTheirOrder() throws IOException {
+        var pdf = renderPdf(PdfCorpus.HEADINGS);
+
+        assertEquals("Heading one\nHeading two\nHeading three\nHeading four\nHeading five\nHeading six\n", pdf.text());
+        assertEquals(List.of("Helvetica-Bold"), pdf.fonts());
+    }
+
+    @Test
+    void inlineStylesPickTheirFacesAndLinksBecomeUriAnnotations() throws IOException {
+        var pdf = renderPdf(PdfCorpus.INLINE);
+
+        assertEquals("Plain text with bold, italic, bold italic, struck and inline code. A link to example and an "
+                + "autolink https://example.org/auto here. A long paragraph that keeps going so the renderer has to "
+                + "wrap it across several lines of the page, because nobody writes a report in one short line and the "
+                + "wrap point has to fall between words rather than inside one, even when a word is "
+                + "aVeryLongIdentifierWithoutAnySpacesThatRunsOnAndOnAndOnAndOnAndOnAndOnAndOnAndOn ToTheMargin.",
+                pdf.words());
+        assertEquals(List.of("https://example.com/page?q=1", "https://example.org/auto"), pdf.linkUris());
+        assertEquals(List.of("Courier", "Helvetica", "Helvetica-Bold", "Helvetica-BoldOblique", "Helvetica-Oblique"),
+                pdf.fonts());
+    }
+
+    @Test
+    void aLinkToAnythingButTheWebOrMailIsNotClickable() throws IOException {
+        var pdf = renderPdf("[run](javascript:alert(1)) [mail](mailto:ops@example.com) [page](relative/page.html)");
+
+        assertEquals("run mail page", pdf.words());
+        assertEquals(List.of("mailto:ops@example.com"), pdf.linkUris());
+    }
+
+    @Test
+    void listsKeepTheirMarkersNumbersAndCheckMarks() throws IOException {
+        var pdf = renderPdf(PdfCorpus.LISTS);
+
+        assertEquals("""
+                • Bullet one
+                • Bullet two
+                • Nested bullet A
+                • Nested bullet B
+                • Third level
+                • Bullet three
+                1. First
+                2. Second
+                1. Second point one
+                2. Second point two
+                3. Third
+                ✔ Done task
+                Open task
+                """, pdf.text());
+        assertEquals(List.of("Helvetica", "ZapfDingbats"), pdf.fonts());
+    }
+
+    @Test
+    void anOrderedListCountsFromItsFirstNumber() throws IOException {
+        var pdf = renderPdf("7. Seventh\n8. Eighth\n");
+
+        assertEquals("7. Seventh\n8. Eighth\n", pdf.text());
+    }
+
+    @Test
+    void aBlockQuoteKeepsItsParagraphs() throws IOException {
+        var pdf = renderPdf(PdfCorpus.QUOTE);
+
+        assertEquals("Before the quote. A quoted paragraph that is long enough to wrap onto a second line inside the "
+                + "quote's indent, so the bar beside it has to run the full height. A second quoted paragraph. After "
+                + "the quote.", pdf.words());
+    }
+
+    @Test
+    void codeBlocksKeepTheirSpacesAndWrapLongLines() throws IOException {
+        var pdf = renderPdf(PdfCorpus.CODE);
+
+        assertEquals("""
+                Fenced:
+                public class Wide {
+                    void method() { String s = "a code line far longer than the page is wide,
+                which the renderer has to wrap or clip somewhere"; }
+                }
+                Indented:
+                indented   code    keeps   its   spaces
+                second line
+                """, pdf.text());
+        assertEquals(List.of("Courier", "Helvetica"), pdf.fonts());
+    }
+
+    @Test
+    void aTableKeepsItsCellsRowByRow() throws IOException {
+        var pdf = renderPdf(PdfCorpus.TABLE);
+
+        assertEquals("Name Description Count Alpha A short cell 1 Beta A much longer cell whose text cannot fit on "
+                + "one line of its column and has to wrap inside the cell 22 Gamma Third 333", pdf.words());
+        assertEquals(List.of("Helvetica", "Helvetica-Bold"), pdf.fonts());
+    }
+
+    @Test
+    void aThematicBreakAddsNoText() throws IOException {
+        assertEquals("Above the rule.\nBelow the rule.\n", renderPdf(PdfCorpus.RULE).text());
+    }
+
+    @Test
+    void aLongDocumentBreaksAcrossPagesInsideItsTableAndCodeBlock() throws IOException {
+        var pdf = renderPdf(PdfCorpus.longDocument());
+
+        var expected = new StringBuilder("Long document");
+        for (int i = 1; i <= 40; i++) {
+            expected.append(" Paragraph ").append(i).append(" of the long document, written long enough to take two "
+                    + "lines of the page so that forty of them fill more than one page on their own.");
+        }
+        expected.append(" Row Value");
+        for (int i = 1; i <= 60; i++) expected.append(" Row ").append(i).append(" Value ").append(i);
+        for (int i = 1; i <= 80; i++) expected.append(" line ").append(i).append(" of the code block");
+        assertEquals(expected.toString(), pdf.words());
+        assertEquals(6, pdf.pageCount());
+    }
+
+    @Test
+    void latinGreekAndCyrillicExtractAsWrittenOnEveryHost() throws IOException {
+        var markdown = String.join("\n\n", PdfCorpus.LATIN, PdfCorpus.LATIN_EXTENDED, PdfCorpus.CYRILLIC,
+                PdfCorpus.GREEK);
+
+        var pdf = renderPdf(markdown, FontLibrary.bundledOnly());
+
+        assertEquals(String.join("\n", PdfCorpus.LATIN, PdfCorpus.LATIN_EXTENDED, PdfCorpus.CYRILLIC,
+                PdfCorpus.GREEK) + "\n", pdf.text());
+        assertEquals(List.of("AAAAAA+LiberationSans (embedded)", "Helvetica"), pdf.fonts().stream()
+                .map(f -> f.replaceFirst("^[A-Z]{6}\\+", "AAAAAA+")).toList());
+    }
+
+    @Test
+    void chineseExtractsAsWrittenWhereTheHostHasAFont() throws IOException {
+        Assumptions.assumeTrue(FontLibrary.system().covers(PdfCorpus.CJK),
+                "no font this host has covers Chinese, so the PDF draws a missing-glyph mark instead; "
+                        + "aCharacterNoFontHasIsDrawnAsAMissingGlyphMark covers that path");
+
+        assertEquals(PdfCorpus.CJK + "\n", renderPdf(PdfCorpus.CJK).text());
+    }
+
+    @Test
+    void arabicExtractsAsWrittenWhereTheHostHasAFont() throws IOException {
+        Assumptions.assumeTrue(FontLibrary.system().covers(PdfCorpus.ARABIC),
+                "no font this host has covers Arabic, so the PDF draws a missing-glyph mark instead");
+
+        assertEquals(PdfCorpus.ARABIC + "\n", renderPdf(PdfCorpus.ARABIC).text());
+    }
+
+    @Test
+    void aCharacterNoFontHasIsDrawnAsAMissingGlyphMark() throws IOException {
+        var pdf = renderPdf("Glass " + PdfCorpus.CJK + " end", FontLibrary.bundledOnly());
+
+        assertEquals("Glass " + "□".repeat(PdfCorpus.CJK.length()) + " end\n", pdf.text());
+    }
+
+    @Test
+    void anImageInTheWorkspaceIsEmbeddedByRelativePath() throws IOException {
+        writePng(workspace().resolve("images/chart.png"));
+
+        var pdf = renderPdf(PdfCorpus.IMAGE_RELATIVE);
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals("\n", pdf.text());
+    }
+
+    @Test
+    void anImageOutsideTheWorkspaceByDotDotIsRefusedAndItsAltTextDrawn() throws IOException {
+        writePng(tempDir.resolve("outside.png"));
+
+        var pdf = renderPdf(PdfCorpus.IMAGE_DOT_DOT);
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("escape\n", pdf.text());
+    }
+
+    @Test
+    void aFileUrlIsRefusedEvenForAReadableImage() throws IOException {
+        var outside = tempDir.resolve("elsewhere/secret.png");
+        writePng(outside);
+
+        var pdf = renderPdf(PdfCorpus.imageFileUrl(outside.toUri().toString()));
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("local\n", pdf.text());
+    }
+
+    @Test
+    void anAbsolutePathOutsideTheWorkspaceIsRefused() throws IOException {
+        var outside = tempDir.resolve("elsewhere/secret.png");
+        writePng(outside);
+
+        var pdf = renderPdf("![abs](" + outside + ")\n");
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("abs\n", pdf.text());
+    }
+
+    @Test
+    void aLinkInTheWorkspacePointingOutsideIsRefused() throws IOException {
+        var outside = tempDir.resolve("elsewhere/secret.png");
+        writePng(outside);
+        Files.createSymbolicLink(workspace().resolve("link.png"), outside);
+
+        var pdf = renderPdf("![linked](link.png)\n");
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("linked\n", pdf.text());
+    }
+
+    @Test
+    void aDataUriImageIsEmbedded() throws IOException {
+        var uri = "data:image/png;base64," + Base64.getEncoder().encodeToString(pngBytes());
+
+        var pdf = renderPdf("![inline](" + uri + ")\n");
+
+        assertEquals(1, pdf.imageCount());
+    }
+
+    @Test
+    void aRemoteImageIsFetchedThroughTheGuardedClientAndEmbedded() throws IOException {
+        var requests = new AtomicInteger();
+
+        var pdf = renderWithRemote(PdfCorpus.IMAGE_HTTPS, transport(requests, 200, pngBytes(), null));
+
+        assertEquals(1, requests.get());
+        assertEquals(1, pdf.imageCount());
+        assertEquals("\n", pdf.text());
+    }
+
+    @Test
+    void aRemoteImageOnALoopbackAddressIsNeverRequested() throws IOException {
+        var requests = new AtomicInteger();
+
+        var pdf = renderWithRemote("![internal](http://127.0.0.1:9000/logo.png)\n",
+                transport(requests, 200, pngBytes(), null));
+
+        assertEquals(0, requests.get());
+        assertEquals(0, pdf.imageCount());
+        assertEquals("internal\n", pdf.text());
+    }
+
+    @Test
+    void aRedirectToALoopbackAddressIsNotFollowed() throws IOException {
+        var requests = new AtomicInteger();
+
+        var pdf = renderWithRemote("![moved](https://images.example.com/logo.png)\n",
+                transport(requests, 302, new byte[0], "http://127.0.0.1:9000/logo.png"));
+
+        assertEquals(1, requests.get());
+        assertEquals(0, pdf.imageCount());
+        assertEquals("moved\n", pdf.text());
+    }
+
+    @Test
+    void aRemoteImageOverTheSizeCapIsRefused() throws IOException {
+        var requests = new AtomicInteger();
+        var oversized = Arrays.copyOf(pngBytes(), 10 * 1024 * 1024 + 1);
+
+        var pdf = renderWithRemote("![huge](https://images.example.com/huge.png)\n",
+                transport(requests, 200, oversized, null));
+
+        assertEquals(1, requests.get());
+        assertEquals(0, pdf.imageCount());
+        assertEquals("huge\n", pdf.text());
     }
 
     // --- Edge cases ---

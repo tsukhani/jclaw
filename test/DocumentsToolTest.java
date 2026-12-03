@@ -451,6 +451,24 @@ class DocumentsToolTest extends TransactionalUnitTest {
         assertEquals("%PDF", magic, "written file must be a real PDF");
     }
 
+    @Test
+    void execute_writePdfEmbedsAnImageFromTheAgentsWorkspace() throws Exception {
+        var tool = new DocumentsTool();
+        var agent = freshAgent("docs-pdf-image");
+        var workspace = services.AgentService.workspacePath("docs-pdf-image");
+        var chart = workspace.resolve("charts/q4.png");
+        Files.createDirectories(chart.getParent());
+        javax.imageio.ImageIO.write(renderTextPng("Q4", 200, 100), "png", chart.toFile());
+
+        var result = tool.execute("{\"action\":\"writeDocument\",\"path\":\"report.pdf\","
+                + "\"content\":\"# Q4\\n\\n![chart](charts/q4.png)\"}", agent);
+
+        assertFalse(result.startsWith("Error"), "write failed: " + result);
+        var pdf = PdfProbe.of(workspace.resolve("report.pdf"));
+        assertEquals(1, pdf.imageCount());
+        assertEquals("Q4\n", pdf.text());
+    }
+
     // ----- JCLAW-765: executeRich carries the produced document -----------------
 
     @Test

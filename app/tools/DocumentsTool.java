@@ -181,7 +181,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
             case ACTION_WRITE -> {
                 var content = JsonArgs.optString(args, ARG_CONTENT, "");
                 var format = JsonArgs.optString(args, ARG_FORMAT);
-                yield richResult(writeDocument(target, relativePath, content, format));
+                yield richResult(writeDocument(target, relativePath, content, format, workspace));
             }
             case ACTION_RENDER -> {
                 if (!args.has(ARG_SOURCE_PATH) || args.get(ARG_SOURCE_PATH).isJsonNull()) {
@@ -209,7 +209,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
                     yield ToolRegistry.ToolResult.text("Error reading sourcePath: %s".formatted(e.getMessage()));
                 }
                 var format = JsonArgs.optString(args, ARG_FORMAT);
-                yield richResult(writeDocument(target, relativePath, content, format));
+                yield richResult(writeDocument(target, relativePath, content, format, workspace));
             }
             default -> ToolRegistry.ToolResult.text("Error: Unknown action '%s'. Valid actions: %s"
                     .formatted(action, String.join(", ", ACTIONS)));
@@ -254,7 +254,8 @@ public class DocumentsTool implements ToolRegistry.Tool {
         };
     }
 
-    private Written writeDocument(Path target, String relativePath, @Nullable String content, @Nullable String format) {
+    private Written writeDocument(Path target, String relativePath, @Nullable String content, @Nullable String format,
+                                  Path workspace) {
         if (content == null || content.isEmpty()) {
             return Written.error("Error: writeDocument requires 'content' (markdown).");
         }
@@ -298,7 +299,7 @@ public class DocumentsTool implements ToolRegistry.Tool {
         try {
             switch (resolved) {
                 case "html" -> DocumentWriter.writeHtml(target, content);
-                case "pdf" -> DocumentWriter.writePdf(target, content);
+                case "pdf" -> DocumentWriter.writePdf(target, content, workspace);
                 case "docx" -> DocumentWriter.writeDocx(target, content);
                 default -> throw new IllegalStateException(
                         "unreachable: resolved was validated against WRITE_FORMATS: " + resolved);

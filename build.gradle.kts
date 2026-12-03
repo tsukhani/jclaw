@@ -552,15 +552,8 @@ dependencies {
         }
     }
 
-    // flying-saucer-pdf-openpdf — narrow plausible transitive sources.
-    implementation("org.xhtmlrenderer:flying-saucer-pdf-openpdf:9.4.0") {
-        exclude(group = "com.codeborne", module = "pdf-test")
-        exclude(group = "org.assertj")
-        exclude(group = "org.hamcrest", module = "hamcrest-core")
-        exclude(group = "org.mockito")
-        exclude(group = "org.projectlombok")
-        exclude(group = "org.slf4j", module = "slf4j-simple")
-    }
+    // JF-592: PDF export (services.pdf) draws with PDFBox, Apache-2.0, at the version Tika resolves.
+    implementation("org.apache.pdfbox:pdfbox:3.0.8")
 
     // JCLAW-307: OpenAI/tiktoken-compatible tokenizer used for provider-facing
     // prompt measurement and fallback usage accounting when a provider omits

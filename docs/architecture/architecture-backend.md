@@ -29,7 +29,7 @@ The architectural style is **service-oriented with a static-method convention** 
 | Browser automation | Playwright for Java | pinned in `build.gradle.kts` | Chromium downloaded on first browser use into `PLAYWRIGHT_BROWSERS_PATH=/app/data/pw-browsers` in Docker. |
 | Document parsing | Apache Tika | 4 | Tika parsers package with several excludes (lucene, mail) to slim the deploy; Tesseract OCR subprocess. |
 | Markdown | flexmark | 0.64.x | Plus extensions: tables, strikethrough, tasklist, autolink, typographic. |
-| PDF | flying-saucer | 9 | PDF output for exports. |
+| PDF | Apache PDFBox | 3 | PDF output for exports, laid out by `services.pdf.MarkdownPdf`. |
 | Tokenization | JTokkit | 1.x | `llm.TokenUsageEstimator`, Caffeine-memoized prompt measurement. |
 | Histograms | HdrHistogram | 2.x | In-memory latency metrics (`/api/metrics/latency`). |
 | JSON | Gson | bundled | Single `GsonHolder.GSON` used everywhere for stable serialization. |
