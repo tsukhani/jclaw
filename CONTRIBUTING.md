@@ -99,18 +99,17 @@ channel.
 ### Third-party content
 
 Check a project's license with the team lead before copying anything from it, and never copy code under the GPL, the
-AGPL or an unknown license. Anything from another author that ships in JClaw, whether code, data, a skill or a
-document, must have its license recorded. `THIRD-PARTY-NOTICES.md` is generated from what the bundle ships; record what
-a component cannot say for itself in `gradle/third-party-licenses.json`. The release build fails until it is
-recorded, and fails on any component the bundle ships whose only licenses are the GPL, the LGPL or the AGPL: replace it
-with one under a permissive license. A commercial license it offers beside them counts only once
-`commercialLicensesHeld` in that file records the evidence that JClaw holds it; no other record lets it in. The build
-also fails on a component usable only under licenses that charge for it or restrict its use (commercial, noncommercial
-or source-available), whatever JClaw holds. A free proprietary one is fine when its license restricts no use: record
-the evidence under `unrestrictedLicenses` in that file, since a proprietary or `LicenseRef-` license name cannot say
-so. What an install adds outside the bundle (a sidecar's Python packages, the Docker image's Ubuntu packages, the
-ffmpeg build Playwright downloads on first use) is listed apart from `gradle/third-party-outside-bundle.json`: after
-changing a sidecar's dependencies or its `[tool.uv]` settings, run `node bin/third-party-outside-bundle.mjs --only
-sidecars`, which the release build otherwise fails on, record in that tool the license of a component that states none,
-and record why JClaw needs each copyleft-only component it lists under `copyleftOutsideBundle` in
-`gradle/third-party-licenses.json`.
+AGPL or an unknown license. Anything from another author that ships in JClaw, whether code, data, a skill or a document,
+must have its license recorded. `THIRD-PARTY-NOTICES.md` is generated from what the bundle ships; record what a
+component cannot say for itself in `gradle/third-party-licenses.json`. The release build fails until it is recorded, and
+fails on any component the bundle ships whose only licenses are the GPL, the LGPL or the AGPL: replace it with one under
+a permissive license. A commercial license it offers beside them does not count, even one JClaw has bought: no record
+lets such a component in. The build also fails on a component usable only under a license that restricts its use,
+noncommercial or source-available. A commercial or proprietary component, paid or free, is fine when its license is
+permissive: record the evidence under `permissiveLicenses` in that file, since a commercial, proprietary or
+`LicenseRef-` license name cannot say so. What an install adds outside the bundle (a sidecar's Python packages, the
+Docker image's Ubuntu packages, the ffmpeg build Playwright downloads on first use) is listed apart from
+`gradle/third-party-outside-bundle.json`: after changing a sidecar's dependencies or its `[tool.uv]` settings, run `node
+bin/third-party-outside-bundle.mjs --only sidecars`, which the release build otherwise fails on, record in that tool the
+license of a component that states none, and record why JClaw needs each copyleft-only component it lists under
+`copyleftOutsideBundle` in `gradle/third-party-licenses.json`.
