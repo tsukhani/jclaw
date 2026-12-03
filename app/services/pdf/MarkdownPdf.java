@@ -86,8 +86,9 @@ public final class MarkdownPdf {
     /** An HTML width or height in pixels; six digits keep a scaled size finite. */
     private static final Pattern PX = Pattern.compile("(?i)(\\d{1,6}(?:\\.\\d{1,3})?)(?:px)?");
 
-    /** An image and the size it asks for in points, before it is fitted to the space it is drawn in. */
-    private record Picture(PDImageXObject image, float width, float height) {}
+    /** An image, the size it asks for in points before it is fitted to the space it is drawn in, and the link
+     *  it sits in. */
+    private record Picture(PDImageXObject image, float width, float height, @Nullable String link) {}
 
     private final PdfFonts fonts;
     private final PdfImages images;
@@ -142,11 +143,30 @@ public final class MarkdownPdf {
     }
 
     private void heading(Heading h) throws IOException {
-        float size = HEADING_SIZES[Math.clamp(h.getLevel(), 1, 6) - 1];
+        int level = Math.clamp(h.getLevel(), 1, 6);
+        var items = new ArrayList<Object>();
+        inlines(h, Style.body(HEADING_SIZES[level - 1]).withBold().withColor(base.color()), items);
+        heading(level, items);
+    }
+
+    /** Draws a heading's text and pictures, recording it for the outline and for {@code #fragment} links. */
+    private void heading(int level, List<Object> items) throws IOException {
+        float size = HEADING_SIZES[level - 1];
         canvas.gap(size * 0.8f);
         canvas.keepTogether(size * HEADING_LEADING + BODY_SIZE * BODY_LEADING * 2);
-        flow(h, Style.body(size).withBold().withColor(base.color()), HEADING_LEADING);
+        canvas.heading(title(items), level);
+        place(items, HEADING_LEADING);
+        canvas.headingDone();
         canvas.gap(size * 0.4f);
+    }
+
+    /** The text a heading shows, whitespace collapsed, for its outline entry and its slug. */
+    private static String title(List<Object> items) {
+        var sb = new StringBuilder();
+        for (var item : items) {
+            if (item instanceof InlineText.Span span) sb.append(span.text());
+        }
+        return sb.toString().replaceAll("\\s+", " ").strip();
     }
 
     private void paragraph(Paragraph p) throws IOException {
@@ -306,7 +326,7 @@ public final class MarkdownPdf {
                 w *= heightPx / h;
                 h = heightPx;
             }
-            out.add(new Picture(image, w * PX_TO_PT, h * PX_TO_PT));
+            out.add(new Picture(image, w * PX_TO_PT, h * PX_TO_PT, style.link()));
         } else if (!alt.isBlank()) {
             out.add(new InlineText.Span(alt, style.withItalic().withColor(MUTED)));
         }
@@ -329,6 +349,8 @@ public final class MarkdownPdf {
         float top = canvas.reserve(h);
         canvas.paintMarker(top - BODY_SIZE);
         canvas.image(picture.image(), canvas.left(), top - h, w, h);
+        var link = picture.link();
+        if (link != null) canvas.link(canvas.left(), top - h, w, h, link);
         canvas.gap(PARAGRAPH_GAP);
     }
 
@@ -632,6 +654,8 @@ public final class MarkdownPdf {
                     case RIGHT -> left + width - i.width();
                 };
                 canvas.image(i.picture().image(), x, top - i.height(), i.width(), i.height());
+                var link = i.picture().link();
+                if (link != null) canvas.link(x, top - i.height(), i.width(), i.height(), link);
             }
         }
     }

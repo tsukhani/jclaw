@@ -4,6 +4,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -29,6 +30,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -303,11 +305,84 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
-    void aLinkToAnythingButTheWebOrMailIsNotClickable() throws IOException {
-        var pdf = renderPdf("[run](javascript:alert(1)) [mail](mailto:ops@example.com) [page](relative/page.html)");
+    void aScriptOrFileLinkIsNotClickable() throws IOException {
+        var pdf = renderPdf("[run](javascript:alert(1)) [local](file:///etc/hosts) [mail](mailto:ops@example.com) "
+                + "[page](relative/page.html)");
 
-        assertEquals("run mail page", pdf.words());
-        assertEquals(List.of("mailto:ops@example.com"), pdf.linkUris());
+        assertEquals("run local mail page", pdf.words());
+        assertEquals(List.of("uri mailto:ops@example.com", "uri relative/page.html"), pdf.links());
+    }
+
+    /** Forty one-line paragraphs, more than one page holds, so what follows lands on page 2. */
+    private static String filler() {
+        var sb = new StringBuilder();
+        for (int i = 1; i <= 40; i++) sb.append("Filler paragraph ").append(i).append(".\n\n");
+        return sb.toString();
+    }
+
+    @Test
+    void headingsBecomeAnOutlineNestedByLevel() throws IOException {
+        var pdf = renderPdf("# Guide\n\n## Install\n\n### Linux\n\n### macOS\n\n## Use\n\n#### Deep under Use\n\n"
+                + filler() + "# Appendix\n\n### Skipped a level\n");
+
+        assertEquals(List.of("1 Guide p1", "2 Install p1", "3 Linux p1", "3 macOS p1", "2 Use p1", "3 Deep under Use p1",
+                "1 Appendix p2", "2 Skipped a level p2"), pdf.outline().stream().map(e -> e.replaceFirst("@\\d+$", ""))
+                .toList());
+    }
+
+    @Test
+    void eachOutlineEntryOpensItsPageAtTheTopOfItsHeading() throws IOException {
+        var pdf = renderPdf("# Guide\n\nIntro.\n\n## Install\n\n" + filler() + "### Linux\n");
+
+        assertEquals(List.of("1 Guide", "2 Install", "3 Linux"),
+                pdf.outline().stream().map(e -> e.replaceFirst(" p\\d+@\\d+$", "")).toList());
+        float[] sizes = {22f, 18f, 15f};
+        String[] titles = {"Guide", "Install", "Linux"};
+        for (int i = 0; i < titles.length; i++) {
+            var entry = pdf.outline().get(i);
+            var line = pdf.line(titles[i]);
+            int top = Integer.parseInt(entry.substring(entry.lastIndexOf('@') + 1));
+            assertTrue(entry.endsWith(" p" + line.page() + "@" + top), entry + " opens the page its heading is on");
+            // The line box is 1.3 em tall and its text centered in it, so the baseline sits 0.93 em below its top;
+            // the destination's top is a whole number of points.
+            float belowTop = line.baseline() - (PDRectangle.A4.getHeight() - top);
+            assertEquals(0.93f * sizes[i], belowTop, 0.5f, titles[i] + " baseline below its destination's top");
+        }
+        assertEquals(2, pdf.line("Linux").page());
+    }
+
+    @Test
+    void everyLinkIsClickableAsWrittenAndAFragmentOpensItsHeading() throws IOException {
+        var pdf = renderPdf("# Setup\n\nSee [install](INSTALL.md), [guide](/guide#tasks), [site](https://example.com/a?b=1), "
+                + "[mail](mailto:ops@example.com), [later](#next-steps) and [gone](#nowhere).\n\n" + filler()
+                + "## Next steps\n");
+
+        assertEquals(List.of("1 Setup p1", "2 Next steps p2"),
+                pdf.outline().stream().map(e -> e.replaceFirst("@\\d+$", "")).toList());
+        var nextSteps = pdf.outline().get(1);
+        assertEquals(List.of("uri INSTALL.md", "uri /guide#tasks", "uri https://example.com/a?b=1",
+                "uri mailto:ops@example.com", "goto " + nextSteps.substring(nextSteps.lastIndexOf(' ') + 1),
+                "uri #nowhere"), pdf.links());
+    }
+
+    @Test
+    void aFragmentMatchesItsHeadingsGitHubSlugCountingRepeatsInOrder() throws IOException {
+        var pdf = renderPdf("[faq](#faq-whats-new-in-v2) [first](#notes) [second](#notes-1) [code](#the-exec_tool-flag)\n\n"
+                + "## FAQ: What's new in v2?\n\n## Notes\n\n## Notes\n\n## The `exec_tool` flag\n");
+
+        assertEquals(List.of("1 FAQ: What's new in v2?", "1 Notes", "1 Notes", "1 The exec_tool flag"),
+                pdf.outline().stream().map(e -> e.replaceFirst(" p\\d+@\\d+$", "")).toList());
+        var targets = pdf.outline().stream().map(e -> "goto " + e.substring(e.lastIndexOf(' ') + 1)).toList();
+        assertEquals(List.of(targets.get(0), targets.get(1), targets.get(2), targets.get(3)), pdf.links());
+        assertEquals(4, Set.copyOf(targets).size(), "each heading lands at its own place");
+    }
+
+    @Test
+    void anImageInsideALinkIsClickable() throws IOException {
+        var pdf = renderPdf("[![logo](" + dataUri(pngBytes()) + ")](https://example.com/home)\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals(List.of("uri https://example.com/home"), pdf.links());
     }
 
     @Test

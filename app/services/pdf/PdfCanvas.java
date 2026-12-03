@@ -6,23 +6,37 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
+import org.apache.pdfbox.pdmodel.interactive.action.PDActionGoTo;
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode;
 import org.apache.pdfbox.util.Matrix;
 import org.jspecify.annotations.Nullable;
 
 import java.awt.Color;
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * A4 pages filled top to bottom. Blocks reserve height through {@link #reserve}, which starts a new
  * page when the height does not fit, and draw in the space it returns. Vertical gaps between blocks
- * collapse to the larger one and vanish at the top of a page, as CSS margins do.
+ * collapse to the larger one and vanish at the top of a page, as CSS margins do. Headings are recorded
+ * where they land, and {@link #finish} turns them into the document outline and the targets of
+ * {@code #fragment} links.
  */
 final class PdfCanvas {
 
@@ -50,6 +64,17 @@ final class PdfCanvas {
         }
     }
 
+    /** A heading where it landed: the top of its first line on {@code page}. */
+    private record Anchor(String title, int level, PDPage page, float top) {}
+
+    /** A {@code #fragment} link, resolved once every heading has landed. */
+    private record Jump(PDAnnotationLink annotation, String href) {}
+
+    /** A scheme an annotation may open; any other, such as javascript: or file:, draws as text only. */
+    private static final Pattern CLICKABLE = Pattern.compile("(?i)(?:https?|mailto|tel|ftp):.*", Pattern.DOTALL);
+    /** RFC 3986's scheme, so an href without one is relative. */
+    private static final Pattern SCHEME = Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*:");
+
     private final PDDocument doc;
     private @Nullable PDPage page;
     private @Nullable PDPageContentStream stream;
@@ -60,6 +85,10 @@ final class PdfCanvas {
     private final float right = PAGE.getWidth() - MARGIN;
     private final Deque<Bar> bars = new ArrayDeque<>();
     private @Nullable Marker marker;
+    private @Nullable String pendingTitle;
+    private int pendingLevel;
+    private final List<Anchor> anchors = new ArrayList<>();
+    private final List<Jump> jumps = new ArrayList<>();
 
     PdfCanvas(PDDocument doc) {
         this.doc = doc;
@@ -115,6 +144,10 @@ final class PdfCanvas {
         for (var bar : bars) {
             if (Float.isNaN(bar.startY)) bar.startY = top;
         }
+        if (pendingTitle != null) {
+            anchors.add(new Anchor(pendingTitle, pendingLevel, Objects.requireNonNull(page), top));
+            pendingTitle = null;
+        }
         y -= h;
         atTop = false;
         return top;
@@ -132,11 +165,124 @@ final class PdfCanvas {
         pendingGap = 0;
     }
 
-    /** Closes the last page; a document that drew nothing still gets one blank page. */
+    /**
+     * Closes the last page, a document that drew nothing still getting one blank page, then builds the
+     * outline from the headings and points each {@code #fragment} link at its heading.
+     */
     void finish() throws IOException {
         if (page == null) newPage();
         closeBars();
         closeStream();
+        outline();
+        resolveJumps();
+    }
+
+    /** Records the next height reserved as where a heading of {@code level} titled {@code title} starts. */
+    void heading(String title, int level) {
+        pendingTitle = title.isBlank() ? null : title.strip();
+        pendingLevel = level;
+    }
+
+    /** Forgets a heading that drew nothing, so it does not claim the next block's place. */
+    void headingDone() {
+        pendingTitle = null;
+    }
+
+    /** Nests each heading under the closest earlier heading of a higher level, as the headings nest. */
+    private void outline() {
+        if (anchors.isEmpty()) return;
+        var root = new PDDocumentOutline();
+        var open = new ArrayDeque<Map.Entry<Integer, PDOutlineNode>>();
+        for (var anchor : anchors) {
+            while (!open.isEmpty() && open.peek().getKey() >= anchor.level()) open.pop();
+            PDOutlineNode parent = open.isEmpty() ? root : open.peek().getValue();
+            var item = new PDOutlineItem();
+            item.setTitle(anchor.title());
+            item.setDestination(destination(anchor));
+            parent.addLast(item);
+            open.push(Map.entry(anchor.level(), item));
+        }
+        openAll(root);
+        doc.getDocumentCatalog().setDocumentOutline(root);
+    }
+
+    private static void openAll(PDOutlineNode node) {
+        for (var child : node.children()) {
+            if (child.hasChildren()) {
+                openAll(child);
+                child.openNode();
+            }
+        }
+        node.openNode();
+    }
+
+    private static PDPageXYZDestination destination(Anchor anchor) {
+        var destination = new PDPageXYZDestination();
+        destination.setPage(anchor.page());
+        destination.setLeft(0);
+        destination.setTop(Math.round(anchor.top()));
+        return destination;
+    }
+
+    /** Points each {@code #fragment} link at the heading whose GitHub-style slug it names, or opens it as written. */
+    private void resolveJumps() {
+        var slugs = new HashMap<String, Anchor>();
+        var seen = new HashMap<String, Integer>();
+        for (var anchor : anchors) slugs.putIfAbsent(uniqueSlug(slug(anchor.title()), seen), anchor);
+        for (var jump : jumps) {
+            var fragment = decode(jump.href().substring(1));
+            var target = slugs.get(fragment);
+            if (target == null) target = slugs.get(fragment.toLowerCase(Locale.ROOT));
+            if (target != null) {
+                var action = new PDActionGoTo();
+                action.setDestination(destination(target));
+                jump.annotation().setAction(action);
+            } else {
+                jump.annotation().setAction(uri(jump.href()));
+            }
+        }
+    }
+
+    /** GitHub's heading anchor: lowercased, punctuation and symbols dropped, each space a hyphen. */
+    static String slug(String title) {
+        var out = new StringBuilder();
+        title.toLowerCase(Locale.ROOT).codePoints().forEach(cp -> {
+            int type = Character.getType(cp);
+            if (cp == ' ') {
+                out.append('-');
+            } else if (cp == '-' || Character.isLetterOrDigit(cp) || type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK || type == Character.ENCLOSING_MARK
+                    || type == Character.CONNECTOR_PUNCTUATION || type == Character.LETTER_NUMBER
+                    || type == Character.OTHER_NUMBER) {
+                out.appendCodePoint(cp);
+            }
+        });
+        return out.toString();
+    }
+
+    /** A repeated slug takes {@code -1}, {@code -2} and so on, in document order, as GitHub numbers them. */
+    private static String uniqueSlug(String base, Map<String, Integer> seen) {
+        var result = base;
+        while (seen.containsKey(result)) {
+            int n = seen.merge(base, 1, Integer::sum);
+            result = base + "-" + n;
+        }
+        seen.put(result, 0);
+        return result;
+    }
+
+    private static String decode(String fragment) {
+        try {
+            return URLDecoder.decode(fragment.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException _) {
+            return fragment;
+        }
+    }
+
+    private static PDActionURI uri(String href) {
+        var action = new PDActionURI();
+        action.setURI(href);
+        return action;
     }
 
     void pushBar(float x, Color color) {
@@ -210,18 +356,24 @@ final class PdfCanvas {
         stream().drawImage(image, x, bottom, w, h);
     }
 
-    /** A clickable area opening {@code uri}; only web and mail links are made clickable. */
-    void link(float x, float bottom, float w, float h, String uri) throws IOException {
-        var scheme = uri.toLowerCase(Locale.ROOT);
-        if (!scheme.startsWith("http://") && !scheme.startsWith("https://") && !scheme.startsWith("mailto:")) return;
+    /**
+     * A clickable area opening {@code href} as written: a web, mail, phone or FTP address, or a relative
+     * one. A {@code #fragment} opens the heading it names when {@link #finish} finds one. Any other scheme
+     * is left unclickable.
+     */
+    void link(float x, float bottom, float w, float h, String href) throws IOException {
+        var target = href.strip();
+        boolean fragment = target.startsWith("#") && target.length() > 1;
+        if (target.isEmpty() || !fragment && SCHEME.matcher(target).find() && !CLICKABLE.matcher(target).matches()) {
+            return;
+        }
         var annotation = new PDAnnotationLink();
         annotation.setRectangle(new PDRectangle(x, bottom, w, h));
         var border = new PDBorderStyleDictionary();
         border.setWidth(0);
         annotation.setBorderStyle(border);
-        var action = new PDActionURI();
-        action.setURI(uri);
-        annotation.setAction(action);
+        if (fragment) jumps.add(new Jump(annotation, target));
+        else annotation.setAction(uri(target));
         currentPage().getAnnotations().add(annotation);
     }
 
