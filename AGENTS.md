@@ -66,6 +66,7 @@ AI agent platform on a Play 1.x fork (Java 25, virtual threads) with a Nuxt 4 SP
 - `git grep -P`, never `-E`, for `\b`, `\d`, `\s` — macOS `git grep -E` drops them silently and matches nothing.
 - `jclaw.sh` targets macOS bash 3.2 under `set -euo pipefail`: brace an interpolation before a non-ASCII character, guard a command substitution that can fail (`$(cmd || true)`), use an `EXIT` trap rather than `ERR`.
 - New tool names are `<singular_noun>_<verb>` (`conversation_send`, `subagent_spawn`); older names such as `generate_image`, `task_manager` and `exec` predate the rule and keep their names.
+- The release bundle (the jars in `lib/` and `framework/lib/`, the web interface's packages, and the skills and files the zip ships) carries no component whose only licenses are GPL-family: GPL, LGPL or AGPL, any version, with or without an exception. One offering any other license is fine, and MPL and EPL are not GPL-family (the operator's rule, JF-519). `thirdPartyNotices`, which `playBundle`, `playDist` and `/release-check` run, fails naming one, and no entry in `gradle/third-party-licenses.json` lets it in; copyleft-only software an install puts in place outside the bundle is allowed, but fails the task until its reason is recorded there (JF-593).
 
 ## Known pitfalls
 

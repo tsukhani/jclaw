@@ -1,5 +1,5 @@
 {
-  "comment": "Licenses gradle/third-party-notices.gradle.kts cannot read from a POM, a package or the component itself. Each entry must match something the bundle ships, or the build fails as stale; a jars entry marked targetOnly is checked only in a bundle built for one -PtargetArch.",
+  "comment": "Licenses gradle/third-party-notices.gradle.kts cannot read from a POM, a package or the component itself. A license is an SPDX id or expression; a list offers alternatives, as a POM's <licenses> does, and a component whose parts carry different licenses joins them with AND. Each entry must match something the bundle ships, or the build fails as stale; a jars entry marked targetOnly is checked only in a bundle built for one -PtargetArch. Nothing here lets in a bundled component whose only licenses are GPL, LGPL or AGPL (JF-593). copyleftOutsideBundle gives the reason for each such component an install puts in place outside the bundle: names (* a wildcard) and an optional usedBy select the components it covers.",
   "jars": {
     "play-*.jar": {
       "name": "Play Framework 1.x (tsukhani/play1 fork)",
@@ -34,7 +34,7 @@
     },
     "sherpa-onnx-native-lib-*.jar": {
       "name": "sherpa-onnx native library, with ONNX Runtime",
-      "license": ["Apache-2.0", "MIT"],
+      "license": "Apache-2.0 AND MIT",
       "source": "https://github.com/k2-fsa/sherpa-onnx",
       "copyright": [
         "Copyright (c) Microsoft Corporation"
@@ -90,6 +90,7 @@
       "licenseFile": "skills/whatsapp-wacli-mac/tools/LICENSE"
     }
   },
+  "copyleftOutsideBundle": {},
   "ownSkillAuthors": [
     "Tarun Sukhani",
     "main"

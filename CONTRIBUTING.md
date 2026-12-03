@@ -102,4 +102,5 @@ Check a project's license with the team lead before copying anything from it, an
 AGPL or an unknown license. Anything from another author that ships in JClaw, whether code, data, a skill or a
 document, must have its license recorded. `THIRD-PARTY-NOTICES.md` is generated from what the bundle ships; record what
 a component cannot say for itself in `gradle/third-party-licenses.json`. The release build fails until it is
-recorded.
+recorded, and fails on any component the bundle ships whose only licenses are the GPL, the LGPL or the AGPL, which
+nothing recorded lets in: replace it with one under a permissive license.
