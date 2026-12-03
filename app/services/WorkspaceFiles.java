@@ -16,12 +16,14 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -123,70 +125,197 @@ public final class WorkspaceFiles {
             Set.of("SOUL.md", "IDENTITY.md", USER_MD, BOOTSTRAP_MD, "AGENT.md");
 
     /**
-     * One node of a workspace listing. {@code path} is root-relative with forward slashes;
-     * {@code children} is non-null for a directory only. {@code modified} is epoch
-     * milliseconds: a file's last-modified time, and for a directory the newest of its own
-     * and every entry's under it, since a directory's own time moves only when an entry
-     * directly in it is added, removed or renamed.
+     * One node of a workspace listing. {@code path} is root-relative with forward slashes.
+     * {@code children} is null for a file, and for a folder the listing did not open: an empty
+     * list is a folder known to hold nothing (or, in a search, nothing that matches).
+     * {@code modified} is epoch milliseconds: a file's last-modified time, and for a directory
+     * the newest of its own and every entry's under it, since a directory's own time moves only
+     * when an entry directly in it is added, removed or renamed.
      */
     public record WorkspaceEntry(String path, String name, String kind, long size, long modified,
                                  @SerializedName("protected") boolean isProtected,
                                  @Nullable List<WorkspaceEntry> children) {}
 
-    /** A workspace listing: {@code total} is the byte sum of every file under the root. */
+    /** One folder's listing: {@code total} is the byte sum of every file under that folder. */
     public record WorkspaceListing(long total, List<WorkspaceEntry> entries) {}
 
     /**
-     * Attribute-only recursive listing of an agent's workspace (JCLAW-1247): folder sizes
-     * aggregate their contents, dotfiles are listed like any other entry, and no file is
-     * opened. Symlinks are never followed — one that resolves outside the root is dropped by
-     * the guard, one inside is listed as a file of the link's own size. A workspace that was
-     * never materialized lists as empty.
+     * A name search over a whole workspace: {@code entries} holds the matches, each nested
+     * under the folders that lead to it, and {@code total} the byte sum of the whole workspace.
+     * {@code matches} counts every entry whose name matched and {@code shown} those the tree
+     * carries, which stops at the caller's limit.
+     */
+    public record WorkspaceMatches(long total, List<WorkspaceEntry> entries, int matches, int shown) {}
+
+    private static final Comparator<WorkspaceEntry> FOLDERS_FIRST_BY_NAME =
+            Comparator.comparing((WorkspaceEntry e) -> !"dir".equals(e.kind()))
+                    .thenComparing(WorkspaceEntry::name, String.CASE_INSENSITIVE_ORDER);
+
+    /** A folder's whole subtree: its byte sum and newest change, or {@code Long.MIN_VALUE} when empty. */
+    private record Subtree(long size, long newest) {}
+
+    /**
+     * Attribute-only listing of one folder of an agent's workspace (JCLAW-1247, JF-658): a
+     * folder's size and newest change cover its whole subtree, dotfiles are listed like any
+     * other entry, and no file is opened. A folder in {@code open} carries its own entries too,
+     * so a page refreshes everything it shows in one walk; any other folder's children are null.
+     * Symlinks are never followed: one that resolves outside the root is dropped by the guard,
+     * one inside is listed as a file of the link's own size. A workspace that was never
+     * materialized lists as empty.
+     *
+     * @param folder root-relative folder to list; empty lists the root
+     * @param open   root-relative folders under {@code folder} whose entries are listed too
+     * @throws SecurityException     when the folder resolves outside the workspace root
+     * @throws NoSuchFileException   when {@code folder} names no real folder (a link is not one)
+     * @throws IOException           when a directory cannot be read
+     */
+    public static WorkspaceListing listWorkspace(String agentName, String folder, Set<String> open)
+            throws IOException {
+        var root = acquireWorkspacePath(agentName, "");
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            if (folder.isEmpty()) return new WorkspaceListing(0, List.of());
+            throw new NoSuchFileException(folder);
+        }
+        var dir = root;
+        if (!folder.isEmpty()) {
+            acquireContained(root, folder);
+            dir = root.resolve(folder).normalize();
+            if (!dir.startsWith(root)) throw new SecurityException("Path escapes workspace root: " + folder);
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException(folder);
+        }
+        var entries = new ArrayList<WorkspaceEntry>();
+        var subtree = walk(root, dir, entries, open);
+        return new WorkspaceListing(subtree.size(), entries);
+    }
+
+    /**
+     * Every entry of an agent's workspace whose name contains {@code query}, ignoring case,
+     * nested under the folders that lead to it (JF-658). A matching folder lists only its
+     * matching descendants. Sizes and times are whole-subtree, as in {@link #listWorkspace}.
+     * The walk always finishes, so {@code matches} and every size count the whole workspace;
+     * the tree stops taking matches at {@code limit}.
      *
      * @throws SecurityException when the agent's workspace resolves outside the workspace root
      * @throws IOException       when a directory cannot be read
      */
-    public static WorkspaceListing listWorkspace(String agentName) throws IOException {
+    public static WorkspaceMatches searchWorkspace(String agentName, String query, int limit) throws IOException {
         var root = acquireWorkspacePath(agentName, "");
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            return new WorkspaceListing(0, List.of());
-        }
-        var entries = listDirectory(root, root);
-        var total = entries.stream().mapToLong(WorkspaceEntry::size).sum();
-        return new WorkspaceListing(total, entries);
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return new WorkspaceMatches(0, List.of(), 0, 0);
+        var search = new Search(query.strip().toLowerCase(Locale.ROOT), limit);
+        var entries = new ArrayList<WorkspaceEntry>();
+        var subtree = search.walk(root, root, entries);
+        return new WorkspaceMatches(subtree.size(), entries, search.matches, search.shown);
     }
 
-    private static List<WorkspaceEntry> listDirectory(Path root, Path dir) throws IOException {
-        var entries = new ArrayList<WorkspaceEntry>();
+    /**
+     * Sums {@code dir}'s subtree and, when {@code out} is non-null, lists its entries there,
+     * descending into the folders in {@code open}.
+     */
+    private static Subtree walk(Path root, Path dir, @Nullable List<WorkspaceEntry> out, Set<String> open)
+            throws IOException {
+        long size = 0;
+        long newest = Long.MIN_VALUE;
         try (var children = Files.newDirectoryStream(dir)) {
             for (var child : children) {
-                var relative = root.relativize(child).toString().replace('\\', '/');
-                // Each child re-enters the guard so an in-tree symlink escaping the root is dropped.
-                if (WorkspacePathGuard.resolveContained(root, relative) == null) continue;
-                BasicFileAttributes attrs;
-                try {
-                    attrs = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                } catch (IOException _) {
-                    continue; // vanished mid-walk
-                }
-                var name = child.getFileName().toString();
-                var modified = attrs.lastModifiedTime().toMillis();
-                if (attrs.isDirectory()) {
-                    var nested = listDirectory(root, child);
-                    var size = nested.stream().mapToLong(WorkspaceEntry::size).sum();
-                    var newest = nested.stream().mapToLong(WorkspaceEntry::modified).max().orElse(modified);
-                    entries.add(new WorkspaceEntry(relative, name, "dir", size, Math.max(modified, newest),
-                            false, nested));
+                var seen = see(root, child);
+                if (seen == null) continue;
+                if (seen.attrs().isDirectory()) {
+                    var nested = out != null && open.contains(seen.relative()) ? new ArrayList<WorkspaceEntry>() : null;
+                    var sub = walk(root, child, nested, open);
+                    var modified = Math.max(seen.modified(), sub.newest());
+                    size += sub.size();
+                    newest = Math.max(newest, modified);
+                    if (out != null) out.add(seen.folder(sub.size(), modified, nested));
                 } else {
-                    var isProtected = dir.equals(root) && PROTECTED_ROOT_FILES.contains(name);
-                    entries.add(new WorkspaceEntry(relative, name, "file", attrs.size(), modified, isProtected,
-                            null));
+                    size += seen.attrs().size();
+                    newest = Math.max(newest, seen.modified());
+                    if (out != null) out.add(seen.file(dir.equals(root)));
                 }
             }
         }
-        entries.sort(Comparator.comparing((WorkspaceEntry e) -> !"dir".equals(e.kind()))
-                .thenComparing(WorkspaceEntry::name, String.CASE_INSENSITIVE_ORDER));
-        return entries;
+        if (out != null) out.sort(FOLDERS_FIRST_BY_NAME);
+        return new Subtree(size, newest);
+    }
+
+    /** One entry of a walk, its attributes read without following a link. */
+    private record Seen(Path child, String relative, BasicFileAttributes attrs) {
+        String name() { return child.getFileName().toString(); }
+
+        long modified() { return attrs.lastModifiedTime().toMillis(); }
+
+        WorkspaceEntry folder(long size, long modified, @Nullable List<WorkspaceEntry> children) {
+            return new WorkspaceEntry(relative, name(), "dir", size, modified, false, children);
+        }
+
+        WorkspaceEntry file(boolean atRoot) {
+            var isProtected = atRoot && PROTECTED_ROOT_FILES.contains(name());
+            return new WorkspaceEntry(relative, name(), "file", attrs.size(), modified(), isProtected, null);
+        }
+    }
+
+    /** Null for an entry that vanished mid-walk or is a link resolving outside the root. */
+    private static @Nullable Seen see(Path root, Path child) {
+        BasicFileAttributes attrs;
+        try {
+            attrs = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException _) {
+            return null;
+        }
+        var relative = root.relativize(child).toString().replace('\\', '/');
+        // The walk descends only real folders from a contained one, so only a link can point
+        // out of the root; guarding every entry canonicalized two paths each and was 85% of a
+        // 150k-entry listing's time (JF-658).
+        if (attrs.isSymbolicLink() && WorkspacePathGuard.resolveContained(root, relative) == null) return null;
+        return new Seen(child, relative, attrs);
+    }
+
+    /** A name search's walk, counting what matched and what the tree carries. */
+    private static final class Search {
+        private final String needle;
+        private final int limit;
+        int matches;
+        int shown;
+
+        Search(String needle, int limit) {
+            this.needle = needle;
+            this.limit = limit;
+        }
+
+        /** Sums {@code dir}'s subtree and lists in {@code out} its matches and the folders leading to them. */
+        Subtree walk(Path root, Path dir, List<WorkspaceEntry> out) throws IOException {
+            long size = 0;
+            long newest = Long.MIN_VALUE;
+            try (var children = Files.newDirectoryStream(dir)) {
+                for (var child : children) {
+                    var seen = see(root, child);
+                    if (seen == null) continue;
+                    var takesIt = take(seen.name());
+                    if (seen.attrs().isDirectory()) {
+                        var nested = new ArrayList<WorkspaceEntry>();
+                        var sub = walk(root, child, nested);
+                        var modified = Math.max(seen.modified(), sub.newest());
+                        size += sub.size();
+                        newest = Math.max(newest, modified);
+                        if (takesIt || !nested.isEmpty()) out.add(seen.folder(sub.size(), modified, nested));
+                    } else {
+                        size += seen.attrs().size();
+                        newest = Math.max(newest, seen.modified());
+                        if (takesIt) out.add(seen.file(dir.equals(root)));
+                    }
+                }
+            }
+            out.sort(FOLDERS_FIRST_BY_NAME);
+            return new Subtree(size, newest);
+        }
+
+        /** Counts a matching name, and says whether the tree still has room for it. */
+        private boolean take(String name) {
+            if (!name.toLowerCase(Locale.ROOT).contains(needle)) return false;
+            matches++;
+            if (shown >= limit) return false;
+            shown++;
+            return true;
+        }
     }
 
     /** What a {@link #deleteWorkspaceEntry} call did, so the caller maps each case to its own status. */

@@ -36,6 +36,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -43,6 +44,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -902,22 +904,36 @@ public class ApiAgentsController extends Controller {
 
     // --- Workspace manager endpoints ---
 
+    /** The most matches one workspace search returns; the page renders each as a DOM row. */
+    static final int WORKSPACE_SEARCH_LIMIT = 1000;
+
     /**
-     * GET /api/agents/{id}/workspace-tree — the agent's workspace as a tree of attribute-only
-     * entries with aggregate folder sizes and a total (JCLAW-1247). A sub-agent lists its root
-     * agent's shared workspace.
+     * GET /api/agents/{id}/workspace-tree — one folder of the agent's workspace, attribute-only,
+     * with whole-subtree folder sizes and the folder's total (JCLAW-1247, JF-658). {@code path}
+     * names the folder (the root when absent), and each repeated {@code open} a folder under it
+     * whose entries are listed too. With {@code q}, the entries whose names contain it anywhere
+     * in the workspace instead, nested under the folders leading to them. A sub-agent lists its
+     * root agent's shared workspace.
      */
-    @Operation(summary = "List an agent's workspace tree with sizes, protected markers and a total")
+    @Operation(summary = "List a folder of an agent's workspace with sizes and protected markers, or search it by name")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "lists any agent's workspace, including another agent's persona files")
     public static void listWorkspaceTree(Long id) {
 
         var agent = requireAgent(id);
-        WorkspaceFiles.WorkspaceListing listing;
+        var query = params.get("q");
+        var folder = Objects.requireNonNullElse(params.get("path"), "");
+        var open = params.getAll("open");
+        Object listing;
         try {
-            listing = WorkspaceFiles.listWorkspace(agent.name);
+            listing = query != null && !query.isBlank()
+                    ? WorkspaceFiles.searchWorkspace(agent.name, query, WORKSPACE_SEARCH_LIMIT)
+                    : WorkspaceFiles.listWorkspace(agent.name, folder, open == null ? Set.of() : Set.copyOf(Arrays.asList(open)));
         } catch (SecurityException _) {
             forbidden();
+            throw ApiResponses.unreachable();
+        } catch (NoSuchFileException _) {
+            notFound();
             throw ApiResponses.unreachable();
         } catch (IOException e) {
             ApiResponses.error(500, ApiResponses.INTERNAL_ERROR,

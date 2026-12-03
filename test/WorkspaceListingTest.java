@@ -7,10 +7,14 @@ import services.WorkspaceFiles.WorkspaceEntry;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -60,7 +64,7 @@ class WorkspaceListingTest extends UnitTest {
         Files.writeString(root.resolve("data/b.txt"), "hello");
         Files.writeString(root.resolve("data/nested/a.bin"), "abc");
 
-        var listing = WorkspaceFiles.listWorkspace(agentName);
+        var listing = WorkspaceFiles.listWorkspace(agentName, "", Set.of("data", "data/nested"));
 
         assertEquals(13, listing.total(), "total is the byte sum of every file under the root");
         var data = find(listing.entries(), "data");
@@ -80,7 +84,7 @@ class WorkspaceListingTest extends UnitTest {
         Files.writeString(root.resolve("notes.md"), "plain");
         touch("notes.md", T1);
 
-        var notes = find(WorkspaceFiles.listWorkspace(agentName).entries(), "notes.md");
+        var notes = find(WorkspaceFiles.listWorkspace(agentName, "", Set.of()).entries(), "notes.md");
 
         assertEquals(T1, notes.modified());
     }
@@ -96,7 +100,7 @@ class WorkspaceListingTest extends UnitTest {
         touch("data/nested", T0);
         touch("data", T0);
 
-        var data = find(WorkspaceFiles.listWorkspace(agentName).entries(), "data");
+        var data = find(WorkspaceFiles.listWorkspace(agentName, "", Set.of("data")).entries(), "data");
 
         assertEquals(T3, data.modified(), "a file two levels down is the folder's newest change");
         assertEquals(T3, find(data.children(), "nested").modified());
@@ -112,7 +116,7 @@ class WorkspaceListingTest extends UnitTest {
         touch("data", T2);
         touch("empty", T0);
 
-        var entries = WorkspaceFiles.listWorkspace(agentName).entries();
+        var entries = WorkspaceFiles.listWorkspace(agentName, "", Set.of()).entries();
 
         assertEquals(T2, find(entries, "data").modified(),
                 "a folder's own time counts, as when an entry was deleted from it after its files changed");
@@ -127,7 +131,7 @@ class WorkspaceListingTest extends UnitTest {
         Files.createDirectories(root.resolve("sub"));
         Files.writeString(root.resolve("sub/AGENT.md"), "nested copy");
 
-        var entries = WorkspaceFiles.listWorkspace(agentName).entries();
+        var entries = WorkspaceFiles.listWorkspace(agentName, "", Set.of("sub")).entries();
 
         assertTrue(find(entries, "AGENT.md").isProtected());
         assertTrue(find(entries, "SOUL.md").isProtected());
@@ -143,7 +147,7 @@ class WorkspaceListingTest extends UnitTest {
         Files.createDirectories(root.resolve(".cache"));
         Files.createDirectories(root.resolve("alpha"));
 
-        var names = WorkspaceFiles.listWorkspace(agentName).entries().stream()
+        var names = WorkspaceFiles.listWorkspace(agentName, "", Set.of()).entries().stream()
                 .map(WorkspaceEntry::name).toList();
 
         assertEquals(List.of(".cache", "alpha", ".env", "zeta.txt"), names,
@@ -159,7 +163,7 @@ class WorkspaceListingTest extends UnitTest {
         Files.createSymbolicLink(root.resolve("escape"), root.toAbsolutePath().getParent());
         Files.createSymbolicLink(root.resolve("inner"), root.resolve("data"));
 
-        var listing = WorkspaceFiles.listWorkspace(agentName);
+        var listing = WorkspaceFiles.listWorkspace(agentName, "", Set.of());
         var names = listing.entries().stream().map(WorkspaceEntry::name).toList();
 
         assertFalse(names.contains("escape"), "a symlink escaping the root is not listed: " + names);
@@ -181,7 +185,7 @@ class WorkspaceListingTest extends UnitTest {
         Files.writeString(root.resolve(".hidden"), "abc");
         Files.createSymbolicLink(root.resolve("inner"), root.resolve("data"));
 
-        var listing = WorkspaceFiles.listWorkspace(agentName);
+        var listing = WorkspaceFiles.listWorkspace(agentName, "", Set.of());
 
         assertEquals(listing.total(), WorkspaceFiles.directorySizeBytes(root),
                 "the section total and the dashboard figure count every entry once, symlinks unfollowed");
@@ -189,8 +193,175 @@ class WorkspaceListingTest extends UnitTest {
 
     @Test
     void aWorkspaceThatWasNeverMaterializedListsAsEmpty() throws IOException {
-        var listing = WorkspaceFiles.listWorkspace("jclaw1247-missing-" + System.nanoTime());
+        var listing = WorkspaceFiles.listWorkspace("jclaw1247-missing-" + System.nanoTime(), "", Set.of());
         assertEquals(0, listing.total());
         assertTrue(listing.entries().isEmpty());
+    }
+
+    @Test
+    void aFolderNotOpenedCarriesItsWholeSubtreeSizeButNoChildren() throws IOException {
+        Files.createDirectories(root.resolve("data/nested"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        Files.writeString(root.resolve("data/nested/a.bin"), "abc");
+
+        var data = find(WorkspaceFiles.listWorkspace(agentName, "", Set.of()).entries(), "data");
+
+        assertEquals(8, data.size());
+        assertNull(data.children(), "a folder the caller did not open is listed without its entries");
+    }
+
+    @Test
+    void anOpenedFolderThatHoldsNothingListsAnEmptyList() throws IOException {
+        Files.createDirectories(root.resolve("empty"));
+
+        var empty = find(WorkspaceFiles.listWorkspace(agentName, "", Set.of("empty")).entries(), "empty");
+
+        assertEquals(List.of(), empty.children());
+    }
+
+    @Test
+    void aFolderIsListedOnItsOwnWithItsSubtreeAsTheTotal() throws IOException {
+        Files.createDirectories(root.resolve("data/nested"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        Files.writeString(root.resolve("data/nested/a.bin"), "abc");
+        Files.writeString(root.resolve("AGENT.md"), "12345");
+
+        var listing = WorkspaceFiles.listWorkspace(agentName, "data", Set.of());
+
+        assertEquals(8, listing.total(), "the total is the listed folder's, not the workspace's");
+        assertEquals(List.of("data/nested", "data/b.txt"), listing.entries().stream().map(WorkspaceEntry::path).toList());
+        assertNull(find(listing.entries(), "nested").children());
+        assertEquals(3, find(listing.entries(), "nested").size());
+    }
+
+    @Test
+    void aFolderListedOnItsOwnMarksNothingProtected() throws IOException {
+        Files.createDirectories(root.resolve("sub"));
+        Files.writeString(root.resolve("sub/AGENT.md"), "nested copy");
+
+        var entries = WorkspaceFiles.listWorkspace(agentName, "sub", Set.of()).entries();
+
+        assertFalse(find(entries, "AGENT.md").isProtected(), "the protected set is the five root files only");
+    }
+
+    @Test
+    void listingSomethingThatIsNoFolderIsNoSuchFile() throws IOException {
+        Files.createDirectories(root.resolve("data"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        Files.createSymbolicLink(root.resolve("inner"), root.resolve("data"));
+
+        for (var folder : List.of("missing", "data/b.txt", "inner")) {
+            var thrown = assertThrows(NoSuchFileException.class,
+                    () -> WorkspaceFiles.listWorkspace(agentName, folder, Set.of()));
+            assertEquals(folder, thrown.getFile(), "a link to a folder is listed as a file, so it is no folder either");
+        }
+    }
+
+    @Test
+    void listingAFolderOutsideTheWorkspaceIsRefused() throws IOException {
+        Files.createSymbolicLink(root.resolve("escape"), root.toAbsolutePath().getParent());
+
+        for (var folder : List.of("..", "data/../..", "escape")) {
+            assertThrows(SecurityException.class, () -> WorkspaceFiles.listWorkspace(agentName, folder, Set.of()),
+                    "refused: " + folder);
+        }
+    }
+
+    @Test
+    void aNestedSymlinkIsListedAsAFileOrDroppedWhenItEscapes() throws IOException {
+        Files.createDirectories(root.resolve("data"));
+        Files.createDirectories(root.resolve("notes"));
+        Files.writeString(root.resolve("notes/n.txt"), "abcd");
+        Files.createSymbolicLink(root.resolve("data/inner"), root.resolve("notes"));
+        Files.createSymbolicLink(root.resolve("data/escape"), root.toAbsolutePath().getParent());
+
+        var children = find(WorkspaceFiles.listWorkspace(agentName, "", Set.of("data")).entries(), "data").children();
+
+        assertNotNull(children);
+        assertEquals(List.of("inner"), children.stream().map(WorkspaceEntry::name).toList(),
+                "the link out of the workspace is dropped");
+        var inner = find(children, "inner");
+        assertEquals("file", inner.kind());
+        assertEquals(Files.readAttributes(root.resolve("data/inner"), BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS).size(), inner.size(), "a link counts its own bytes, not its target's");
+    }
+
+    @Test
+    void searchListsEachMatchUnderTheFoldersThatLeadToIt() throws IOException {
+        Files.createDirectories(root.resolve("notes/deep"));
+        Files.createDirectories(root.resolve("mdfolder"));
+        Files.writeString(root.resolve("notes/todo.md"), "todo");
+        Files.writeString(root.resolve("notes/other.txt"), "other");
+        Files.writeString(root.resolve("notes/deep/plan.md"), "plan");
+        Files.writeString(root.resolve("mdfolder/a.txt"), "a");
+        Files.writeString(root.resolve("readme.txt"), "readme");
+
+        var found = WorkspaceFiles.searchWorkspace(agentName, " MD ", 10);
+
+        assertEquals(20, found.total(), "the total is the whole workspace's");
+        assertEquals(3, found.matches());
+        assertEquals(3, found.shown());
+        assertEquals(List.of("mdfolder", "notes"), found.entries().stream().map(WorkspaceEntry::name).toList());
+        assertEquals(List.of(), find(found.entries(), "mdfolder").children(),
+                "a folder matching by its own name lists only its matching entries");
+        var notes = find(found.entries(), "notes");
+        assertEquals(13, notes.size(), "a folder's size still counts what did not match");
+        assertNotNull(notes.children());
+        assertEquals(List.of("notes/deep", "notes/todo.md"), notes.children().stream().map(WorkspaceEntry::path).toList());
+        var deep = find(notes.children(), "deep");
+        assertNotNull(deep.children());
+        assertEquals(List.of("notes/deep/plan.md"), deep.children().stream().map(WorkspaceEntry::path).toList());
+    }
+
+    @Test
+    void searchTakesMatchesUpToTheLimitAndCountsThemAll() throws IOException {
+        for (var name : List.of("a.md", "b.md", "c.md")) Files.writeString(root.resolve(name), "x");
+
+        var atLimit = WorkspaceFiles.searchWorkspace(agentName, "md", 3);
+        var pastLimit = WorkspaceFiles.searchWorkspace(agentName, "md", 2);
+
+        assertEquals(3, atLimit.entries().size());
+        assertEquals(3, atLimit.shown());
+        assertEquals(3, atLimit.matches());
+        assertEquals(2, pastLimit.entries().size());
+        assertEquals(2, pastLimit.shown());
+        assertEquals(3, pastLimit.matches(), "matches past the limit are still counted");
+    }
+
+    @Test
+    void searchMarksTheRootStandingOrdersFilesProtected() throws IOException {
+        Files.createDirectories(root.resolve("sub"));
+        Files.writeString(root.resolve("AGENT.md"), "root");
+        Files.writeString(root.resolve("sub/AGENT.md"), "nested copy");
+
+        var found = WorkspaceFiles.searchWorkspace(agentName, "agent", 10);
+
+        assertTrue(find(found.entries(), "AGENT.md").isProtected());
+        var sub = find(found.entries(), "sub").children();
+        assertNotNull(sub);
+        assertFalse(find(sub, "AGENT.md").isProtected());
+    }
+
+    @Test
+    void searchNeverFollowsLinksAndDropsOnesThatEscape() throws IOException {
+        Files.createDirectories(root.resolve("data"));
+        Files.writeString(root.resolve("data/md.txt"), "hello");
+        Files.createSymbolicLink(root.resolve("md-inner"), root.resolve("data"));
+        Files.createSymbolicLink(root.resolve("md-escape"), root.toAbsolutePath().getParent());
+
+        var found = WorkspaceFiles.searchWorkspace(agentName, "md", 10);
+
+        assertEquals(List.of("data", "md-inner"), found.entries().stream().map(WorkspaceEntry::name).toList());
+        assertEquals("file", find(found.entries(), "md-inner").kind());
+        assertEquals(2, found.matches(), "the linked folder's file is found once, through the real folder");
+    }
+
+    @Test
+    void searchOfAWorkspaceThatWasNeverMaterializedFindsNothing() throws IOException {
+        var found = WorkspaceFiles.searchWorkspace("jclaw1247-missing-" + System.nanoTime(), "md", 10);
+
+        assertEquals(0, found.total());
+        assertEquals(0, found.matches());
+        assertTrue(found.entries().isEmpty());
     }
 }

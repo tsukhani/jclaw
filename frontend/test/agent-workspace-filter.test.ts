@@ -2,13 +2,16 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
+import { getQuery, setResponseStatus } from 'h3'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
-import type { WorkspaceEntry, WorkspaceListing } from '~/types/api'
+import type { WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
+import { formatSize } from '~/utils/format'
 import { isTextFile, workspaceEntryStyle } from '~/utils/workspace-files'
 
 /**
- * The filter bar narrows the tree to matching names with their ancestors kept and opened, and
- * every row is coloured by kind: folders, text files, binaries.
+ * The filter bar asks the server for the entries whose names match anywhere in the workspace
+ * (JF-658) and shows each under its folders, opened; every row is coloured by kind: folders,
+ * text files, binaries.
  */
 function file(path: string, size = 10, isProtected = false): WorkspaceEntry {
   return { path, name: path.split('/').pop()!, kind: 'file', size, modified: 1_763_380_800_000, protected: isProtected, children: null }
@@ -35,8 +38,29 @@ async function settle() {
 // The query trails the input by a debounce; type, then let it elapse.
 async function typeFilter(component: VueWrapper, text: string) {
   await component.find('[data-testid="workspace-filter"]').setValue(text)
-  vi.advanceTimersByTime(200)
+  vi.advanceTimersByTime(400)
   await settle()
+}
+
+function found(entries: WorkspaceEntry[], matches: number, shown = matches): WorkspaceMatches {
+  return { total: 60, entries, matches, shown }
+}
+
+// The server's answers, in its order: folders first, each group A to Z, folder sizes whole.
+const GUIDE = found([{ ...dir('docs', [dir('docs/deep', [file('docs/deep/guide-notes.txt')]), file('docs/guide.md')]), size: 30 }], 2)
+const SEARCHES: Record<string, WorkspaceMatches> = {
+  'guide': GUIDE,
+  'gui': GUIDE,
+  'zip': found([file('archive.zip')], 1),
+  'nothing-here': found([], 0),
+}
+
+function deferred<T>() {
+  let settleWith: (value: T) => void = () => {}
+  const promise = new Promise<T>((resolve) => {
+    settleWith = resolve
+  })
+  return { promise, resolve: (value: T) => settleWith(value) }
 }
 
 function rowPaths(component: VueWrapper) {
@@ -58,9 +82,17 @@ describe('workspace entry style', () => {
 })
 
 describe('AgentWorkspaceManager filter and colours', () => {
+  let queries: string[] = []
+
   beforeEach(() => {
     clearNuxtData()
-    registerEndpoint('/api/agents/31/workspace-tree', () => LISTING)
+    queries = []
+    registerEndpoint('/api/agents/31/workspace-tree', (event) => {
+      const q = getQuery(event).q
+      if (typeof q !== 'string') return LISTING
+      queries.push(q)
+      return SEARCHES[q]
+    })
     // Only the debounce is faked: flushPromises schedules itself on setTimeout too, so fake
     // timers must not swallow it — hence the explicit advance in typeFilter.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -85,54 +117,132 @@ describe('AgentWorkspaceManager filter and colours', () => {
     component.unmount()
   })
 
-  it('narrows the tree to matching names and keeps their folders visible and open', async () => {
+  it('shows the server\'s matches under their folders, opened, and the tree again once cleared', async () => {
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 31 } })
     await settle()
     expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
 
     await typeFilter(component, 'guide')
-    expect(rowPaths(component)).toEqual(['docs', 'docs/guide.md', 'docs/deep', 'docs/deep/guide-notes.txt'])
+    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md'])
     expect(component.find('[data-testid="ws-row-docs"] button').attributes('aria-expanded')).toBe('true')
+    expect(component.find('[data-testid="ws-size-docs"]').text()).toBe(formatSize(30))
 
-    await typeFilter(component, 'ZIP')
+    await typeFilter(component, ' ZIP ')
     expect(rowPaths(component)).toEqual(['archive.zip'])
 
     await typeFilter(component, 'nothing-here')
     expect(rowPaths(component)).toEqual([])
     expect(component.find('[data-testid="workspace-empty"]').text()).toBe('Nothing matches the filter.')
+    expect(queries).toEqual(['guide', 'zip', 'nothing-here'])
 
     await component.find('[data-testid="workspace-filter-clear"]').trigger('click')
     await settle()
     expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
+    expect(queries).toHaveLength(3)
     component.unmount()
   })
 
-  it('walks the tree once for a burst of keystrokes', async () => {
+  it('asks the server once for a burst of keystrokes', async () => {
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 31 } })
     await settle()
     const input = component.find('[data-testid="workspace-filter"]')
     await input.setValue('g')
     await input.setValue('gu')
     await input.setValue('gui')
+    vi.advanceTimersByTime(250)
     await settle()
-    // Nothing has elapsed: the tree is untouched by the burst.
+    expect(queries).toEqual([])
     expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
-    vi.advanceTimersByTime(200)
+
+    vi.advanceTimersByTime(100)
     await settle()
-    expect(rowPaths(component)).toEqual(['docs', 'docs/guide.md', 'docs/deep', 'docs/deep/guide-notes.txt'])
+    expect(queries).toEqual(['gui'])
+    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md'])
     component.unmount()
   })
 
-  it('caps the rendered rows on a huge workspace and says how many are hidden', async () => {
+  it('says it is searching until the matches arrive', async () => {
+    const reply = deferred<WorkspaceMatches>()
+    registerEndpoint('/api/agents/33/workspace-tree', event => typeof getQuery(event).q === 'string' ? reply.promise : LISTING)
+    const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 33 } })
+    await settle()
+
+    await typeFilter(component, 'guide')
+    expect(rowPaths(component)).toEqual([])
+    expect(component.find('[data-testid="workspace-empty"]').text()).toBe('Searching…')
+
+    reply.resolve(GUIDE)
+    await settle()
+    expect(rowPaths(component)).toEqual(['docs', 'docs/deep', 'docs/deep/guide-notes.txt', 'docs/guide.md'])
+    component.unmount()
+  })
+
+  it('never lets a slower earlier search replace a later one\'s matches', async () => {
+    const slow = deferred<WorkspaceMatches>()
+    registerEndpoint('/api/agents/34/workspace-tree', (event) => {
+      const q = getQuery(event).q
+      if (q === 'guide') return slow.promise
+      return typeof q === 'string' ? SEARCHES[q] : LISTING
+    })
+    const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 34 } })
+    await settle()
+
+    await typeFilter(component, 'guide')
+    await typeFilter(component, 'zip')
+    expect(rowPaths(component)).toEqual(['archive.zip'])
+
+    slow.resolve(GUIDE)
+    await settle()
+    expect(rowPaths(component)).toEqual(['archive.zip'])
+    component.unmount()
+  })
+
+  it('shows why a search failed, and the tree again once the filter is cleared', async () => {
+    registerEndpoint('/api/agents/35/workspace-tree', (event) => {
+      if (typeof getQuery(event).q !== 'string') return LISTING
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error', message: 'Could not read the workspace: denied' }
+    })
+    const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 35 } })
+    await settle()
+
+    await typeFilter(component, 'guide')
+    expect(component.find('[data-testid="api-error"]').text()).toContain('Could not read the workspace: denied')
+    expect(component.find('[data-testid="workspace-empty"]').exists()).toBe(false)
+
+    await component.find('[data-testid="workspace-filter-clear"]').trigger('click')
+    await settle()
+    expect(component.find('[data-testid="api-error"]').exists()).toBe(false)
+    expect(rowPaths(component)).toEqual(['docs', 'archive.zip', 'notes.md', 'SOUL.md'])
+    component.unmount()
+  })
+
+  it('says how many matches the server left out', async () => {
+    const two = found([file('a.log'), file('b.log')], 1500, 2)
+    registerEndpoint('/api/agents/36/workspace-tree', event => typeof getQuery(event).q === 'string' ? two : LISTING)
+    const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 36 } })
+    await settle()
+
+    await typeFilter(component, 'log')
+
+    expect(rowPaths(component)).toEqual(['a.log', 'b.log'])
+    expect(component.find('[data-testid="workspace-row-cap"]').text())
+      .toBe('Showing the first 2 of 1,500 matches. Narrow the filter to see the rest.')
+    component.unmount()
+  })
+
+  it('caps the rendered rows of a huge folder and says how many are hidden', async () => {
     const many: WorkspaceListing = {
       total: 1500,
       entries: Array.from({ length: 1500 }, (_, i) => file(`bulk-${String(i).padStart(4, '0')}.log`, 1)),
     }
-    registerEndpoint('/api/agents/32/workspace-tree', () => many)
+    const narrowed = found(many.entries.filter(entry => entry.name.includes('bulk-09')), 100)
+    registerEndpoint('/api/agents/32/workspace-tree', event => typeof getQuery(event).q === 'string' ? narrowed : many)
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 32 } })
     await settle()
     expect(rowPaths(component)).toHaveLength(1000)
-    expect(component.find('[data-testid="workspace-row-cap"]').text()).toContain('first 1,000 of 1,500 rows')
+    expect(component.find('[data-testid="workspace-row-cap"]').text())
+      .toBe('Showing the first 1,000 of 1,500 rows. Collapse folders or use the filter to see the rest.')
     // The rows scroll inside a bounded viewport; the cap notice sits below it, always visible.
     const scroll = component.find('[data-testid="workspace-scroll"]')
     expect(scroll.classes()).toContain('overflow-y-auto')

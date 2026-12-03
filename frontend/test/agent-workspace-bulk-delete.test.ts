@@ -1,10 +1,10 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
-import { setResponseStatus, type H3Event } from 'h3'
+import { getQuery, setResponseStatus, type H3Event } from 'h3'
 import { clearNuxtData } from '#app'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
-import type { WorkspaceEntry, WorkspaceListing } from '~/types/api'
+import type { WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
 
 /**
  * JF-497 — ticking several workspace entries and deleting them in one confirmed run.
@@ -47,15 +47,26 @@ afterEach(() => {
   unregister = []
 })
 
-/** Serves each listing in turn, so the component's own re-read is what swaps the tree. */
-function stubTree(agentId: number, listings: WorkspaceListing[]) {
+// The server's answer to a search: `count` matches, each under the folders leading to it.
+function matches(count: number, ...entries: WorkspaceEntry[]): WorkspaceMatches {
+  return { total: LISTING.total, entries, matches: count, shown: count }
+}
+
+/**
+ * Serves each listing in turn, so the component's own re-read is what swaps the tree, and
+ * answers a search from `searches`; the spy counts the listings only.
+ */
+function stubTree(agentId: number, listings: WorkspaceListing[], searches: Record<string, WorkspaceMatches> = {}) {
   let call = 0
   const spy = vi.fn(() => {
     const listing = listings[Math.min(call, listings.length - 1)]!
     call += 1
     return listing
   })
-  unregister.push(registerEndpoint(`/api/agents/${agentId}/workspace-tree`, spy))
+  unregister.push(registerEndpoint(`/api/agents/${agentId}/workspace-tree`, (event: H3Event) => {
+    const q = getQuery(event).q
+    return typeof q === 'string' ? searches[q] : spy()
+  }))
   return spy
 }
 
@@ -277,7 +288,7 @@ describe('AgentWorkspaceManager — select and delete several', () => {
   })
 
   it('selects all matching under a filter, never a folder shown only to lead to a match', async () => {
-    stubTree(46, [LISTING])
+    stubTree(46, [LISTING], { report: matches(1, { ...dir('downloads', [file('downloads/report.pdf')]), size: 1024 }) })
 
     const component = await mountTree(46)
     await startSelecting(component)
@@ -393,7 +404,7 @@ describe('AgentWorkspaceManager — select and delete several', () => {
   })
 
   it('tallies every tick, flags the ones the list hides, and unticks from the tally', async () => {
-    stubTree(54, [LISTING])
+    stubTree(54, [LISTING], { screenshot: matches(2, file('screenshot-1.png'), file('screenshot-2.png')) })
 
     const component = await mountTree(54)
     await startSelecting(component)

@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
+import { getQuery } from 'h3'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
-import type { WorkspaceEntry, WorkspaceListing } from '~/types/api'
+import type { WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
 import { formatDateTime } from '~/utils/schedule'
 
 /**
@@ -37,6 +38,19 @@ const LISTING: WorkspaceListing = {
   ],
 }
 
+// The server's answer to q=.txt: each match under the folders leading to it, sizes whole.
+const TXT_MATCHES: WorkspaceMatches = {
+  total: 300,
+  matches: 4,
+  shown: 4,
+  entries: [
+    { ...dir('alpha', T2, [file('alpha/small.txt', 5, T2)]), size: 30 },
+    file('a.txt', 50, T3),
+    file('b.txt', 70, T1),
+    file('c.txt', 50, T4),
+  ],
+}
+
 async function settle() {
   for (let i = 0; i < 3; i++) await flushPromises()
 }
@@ -63,7 +77,7 @@ function ariaSorts(component: VueWrapper) {
 describe('AgentWorkspaceManager columns and sorting', () => {
   beforeEach(() => {
     clearNuxtData()
-    registerEndpoint('/api/agents/61/workspace-tree', () => LISTING)
+    registerEndpoint('/api/agents/61/workspace-tree', event => getQuery(event).q === '.txt' ? TXT_MATCHES : LISTING)
   })
 
   afterEach(() => {
@@ -144,7 +158,7 @@ describe('AgentWorkspaceManager columns and sorting', () => {
     await sortBy(component, 'size')
 
     await component.find('[data-testid="workspace-filter"]').setValue('.txt')
-    vi.advanceTimersByTime(200)
+    vi.advanceTimersByTime(400)
     await settle()
 
     expect(rowPaths(component)).toEqual(['alpha', 'alpha/small.txt', 'b.txt', 'a.txt', 'c.txt'])

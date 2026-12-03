@@ -950,9 +950,10 @@ export interface WorkspaceScanResponse {
 }
 
 /**
- * One node of GET /api/agents/:id/workspace-tree (JCLAW-1247). `path` is root-relative with
- * forward slashes; `children` is an array for a dir and null for a file; `protected` marks the
- * five Standing Orders files at the root, which are never delete targets.
+ * One node of GET /api/agents/:id/workspace-tree (JCLAW-1247, JF-658). `path` is root-relative
+ * with forward slashes. `children` is null for a file and for a folder the request did not open,
+ * and an array, possibly empty, for one it did. `size` and `modified` cover a folder's whole
+ * subtree. `protected` marks the five Standing Orders files at the root, never delete targets.
  */
 export interface WorkspaceEntry {
   path: string
@@ -965,10 +966,20 @@ export interface WorkspaceEntry {
   children: WorkspaceEntry[] | null
 }
 
-/** Shape returned by GET /api/agents/:id/workspace-tree: `total` is the byte sum under the root. */
+/** GET /api/agents/:id/workspace-tree, one folder: `total` is the byte sum under that folder. */
 export interface WorkspaceListing {
   total: number
   entries: WorkspaceEntry[]
+}
+
+/**
+ * GET /api/agents/:id/workspace-tree?q=: the entries whose names contain `q`, nested under the
+ * folders leading to them, with the whole workspace's `total`. `matches` counts every match and
+ * `shown` those the tree carries, which the server caps.
+ */
+export interface WorkspaceMatches extends WorkspaceListing {
+  matches: number
+  shown: number
 }
 
 /** Shape returned by GET /api/agents/:id/shell/effective-allowlist. */

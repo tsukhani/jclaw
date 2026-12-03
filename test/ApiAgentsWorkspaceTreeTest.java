@@ -81,7 +81,7 @@ class ApiAgentsWorkspaceTreeTest extends FunctionalTest {
         WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
         WorkspaceFiles.writeWorkspaceFile(agent.name, ".hidden", "xy");
 
-        var response = GET("/api/agents/" + agent.id + "/workspace-tree");
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?open=notes");
 
         assertIsOk(response);
         assertContentType("application/json", response);
@@ -111,7 +111,7 @@ class ApiAgentsWorkspaceTreeTest extends FunctionalTest {
         Files.setLastModifiedTime(root.resolve("notes/todo.txt"), FileTime.fromMillis(1_700_000_003_000L));
         Files.setLastModifiedTime(root.resolve("notes"), FileTime.fromMillis(1_700_000_000_000L));
 
-        var response = GET("/api/agents/" + agent.id + "/workspace-tree");
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?open=notes");
 
         assertIsOk(response);
         var entries = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("entries");
@@ -153,5 +153,95 @@ class ApiAgentsWorkspaceTreeTest extends FunctionalTest {
         login();
         var response = GET("/api/agents/999999999/workspace-tree");
         assertStatus(404, response);
+    }
+
+    @Test
+    void aFolderThatIsNotOpenedComesWithoutItsEntries() {
+        login();
+        var agent = createAgent(uniqueName("closed"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree");
+
+        assertIsOk(response);
+        var notes = entryNamed(JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("entries"), "notes");
+        assertEquals(4, notes.get("size").getAsLong());
+        assertTrue(notes.get("children").isJsonNull(), "the page loads a folder's entries when it is opened");
+    }
+
+    @Test
+    void aPathListsThatFolderAndEachOpenFolderUnderIt() {
+        login();
+        var agent = createAgent(uniqueName("path"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/deep/plan.txt", "plan!");
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?path=notes&open=notes%2Fdeep&open=notes%2Fdeep");
+
+        assertIsOk(response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(9, body.get("total").getAsLong(), "the total is the listed folder's");
+        var entries = body.getAsJsonArray("entries");
+        assertEquals(2, entries.size());
+        var deep = entryNamed(entries, "deep");
+        assertEquals("notes/deep", deep.get("path").getAsString());
+        assertEquals("notes/deep/plan.txt",
+                entryNamed(deep.getAsJsonArray("children"), "plan.txt").get("path").getAsString(),
+                "a repeated open folder is listed once");
+        assertEquals("notes/todo.txt", entryNamed(entries, "todo.txt").get("path").getAsString());
+    }
+
+    @Test
+    void aPathThatNamesNoFolderIs404() {
+        login();
+        var agent = createAgent(uniqueName("nofolder"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+
+        assertStatus(404, GET("/api/agents/" + agent.id + "/workspace-tree?path=missing"));
+        assertStatus(404, GET("/api/agents/" + agent.id + "/workspace-tree?path=notes%2Ftodo.txt"));
+    }
+
+    @Test
+    void aPathOutsideTheWorkspaceIs403() {
+        login();
+        var agent = createAgent(uniqueName("escape"));
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?path=..%2F..");
+
+        assertStatus(403, response);
+    }
+
+    @Test
+    void aQuerySearchesTheWholeWorkspaceByName() {
+        login();
+        var agent = createAgent(uniqueName("search"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/other.txt", "other");
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?q=TODO&path=ignored");
+
+        assertIsOk(response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(1, body.get("matches").getAsInt());
+        assertEquals(1, body.get("shown").getAsInt());
+        var notes = entryNamed(body.getAsJsonArray("entries"), "notes");
+        assertEquals(9, notes.get("size").getAsLong(), "a folder leading to a match keeps its whole size");
+        var children = notes.getAsJsonArray("children");
+        assertEquals(1, children.size());
+        assertEquals("notes/todo.txt", children.get(0).getAsJsonObject().get("path").getAsString());
+    }
+
+    @Test
+    void aBlankQueryListsTheRoot() {
+        login();
+        var agent = createAgent(uniqueName("blank"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?q=%20");
+
+        assertIsOk(response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertFalse(body.has("matches"), "a blank query is no search: " + body);
+        assertEquals(4, entryNamed(body.getAsJsonArray("entries"), "notes").get("size").getAsLong());
     }
 }

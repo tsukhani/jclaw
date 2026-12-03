@@ -8,22 +8,60 @@
  */
 import { ArchiveBoxArrowDownIcon, ArrowDownTrayIcon, CheckCircleIcon, ChevronRightIcon } from '@heroicons/vue/24/outline'
 import { CheckIcon, DocumentIcon, DocumentTextIcon, FolderIcon, TrashIcon, XMarkIcon } from '@heroicons/vue/20/solid'
-import type { ApiErrorDetails, WorkspaceEntry, WorkspaceListing } from '~/types/api'
+import type { ApiErrorDetails, WorkspaceEntry, WorkspaceListing, WorkspaceMatches } from '~/types/api'
 import { formatSize } from '~/utils/format'
 import { formatDateTime } from '~/utils/schedule'
 import { workspaceEntryStyle } from '~/utils/workspace-files'
 
 const props = defineProps<{ agentId: number | null }>()
 
-// (1) Data layer: the listing and its total, re-read whenever the agent changes.
-// Shallow: a large workspace lists tens of thousands of entries, and a deep proxy over all of
-// them turns every filter walk into a crawl. The tree is replaced whole on each load, never mutated.
+// (1) Data layer: the root folder and every open folder under it, re-read whenever the agent
+// changes. A folder's entries arrive when it is opened (JF-658): the whole tree of a large
+// workspace was 30 MB and took seconds to walk. A folder whose `children` is null is not loaded.
+// Shallow: the tree is replaced along the changed path on each load, never mutated.
 const listing = shallowRef<WorkspaceListing | null>(null)
 const loading = ref(false)
 const error = ref<ApiErrorDetails | null>(null)
+const expandError = ref<ApiErrorDetails | null>(null)
 const latest = useLatestRequest()
 // Declared here because the immediate watcher below resets it on an agent switch.
 const openDirs = ref<Record<string, boolean>>({})
+
+function treeUrl(id: number) {
+  return `/api/agents/${id}/workspace-tree`
+}
+
+// The open folders under `under` that show, each with every folder between them open too.
+function openPaths(under = ''): string[] {
+  const base = under ? `${under}/` : ''
+  return Object.keys(openDirs.value).filter((path) => {
+    if (!isOpen(path) || !path.startsWith(base)) return false
+    for (let i = path.indexOf('/', base.length); i !== -1; i = path.indexOf('/', i + 1)) {
+      if (!isOpen(path.slice(0, i))) return false
+    }
+    return true
+  })
+}
+
+// An open folder the new listing left unloaded, because it was opened while the read was on its
+// way, keeps the entries already shown until the next read brings them.
+function carryOver(next: WorkspaceEntry[], prev: WorkspaceEntry[]): WorkspaceEntry[] {
+  const before = new Map(prev.map(entry => [entry.path, entry]))
+  return next.map((entry) => {
+    const old = before.get(entry.path)
+    if (entry.kind !== 'dir' || !old?.children) return entry
+    if (entry.children) return { ...entry, children: carryOver(entry.children, old.children) }
+    return isOpen(entry.path) ? { ...entry, children: old.children } : entry
+  })
+}
+
+function graft(entries: WorkspaceEntry[], path: string, children: WorkspaceEntry[]): WorkspaceEntry[] {
+  return entries.map((entry) => {
+    if (entry.path === path) return { ...entry, children }
+    if (entry.children && path.startsWith(`${entry.path}/`)) return { ...entry, children: graft(entry.children, path, children) }
+    return entry
+  })
+}
 
 async function load(options?: { silent?: boolean }) {
   const id = props.agentId
@@ -39,12 +77,13 @@ async function load(options?: { silent?: boolean }) {
     error.value = null
   }
   try {
-    const data = await $fetch<WorkspaceListing>(`/api/agents/${id}/workspace-tree`)
+    const data = await $fetch<WorkspaceListing>(treeUrl(id), { query: { open: openPaths() } })
     if (!latest.isCurrent(token)) return
     // A poll already in flight when the pointer or focus arrived is dropped, as poll() skips one.
     if (silent && inList.value) return
-    listing.value = data
+    listing.value = listing.value ? { ...data, entries: carryOver(data.entries, listing.value.entries) } : data
     error.value = null
+    loadMissing()
   }
   catch (e) {
     if (!latest.isCurrent(token)) return
@@ -58,11 +97,79 @@ async function load(options?: { silent?: boolean }) {
   }
 }
 
+const folderLoads = new Set<string>()
+
+async function loadFolder(path: string) {
+  const id = props.agentId
+  if (!id || folderLoads.has(path)) return
+  folderLoads.add(path)
+  try {
+    const data = await $fetch<WorkspaceListing>(treeUrl(id), { query: { path, open: openPaths(path) } })
+    if (props.agentId !== id || !listing.value) return
+    listing.value = { ...listing.value, entries: graft(listing.value.entries, path, data.entries) }
+    expandError.value = null
+  }
+  catch (e) {
+    if (props.agentId !== id) return
+    openDirs.value[path] = false
+    expandError.value = apiErrorDetails(e)
+  }
+  finally {
+    folderLoads.delete(path)
+  }
+}
+
+// Each folder that shows open with its entries not loaded: opened during a search, or while a
+// read that did not ask for it was on its way.
+function loadMissing() {
+  const walk = (entries: WorkspaceEntry[]) => {
+    for (const entry of entries) {
+      if (entry.kind !== 'dir' || !isOpen(entry.path)) continue
+      if (entry.children) walk(entry.children)
+      else void loadFolder(entry.path)
+    }
+  }
+  walk(listing.value?.entries ?? [])
+}
+
+// A search walks the whole workspace on the server, so it holds the matches apart from the tree.
+const found = shallowRef<WorkspaceMatches | null>(null)
+const foundFor = ref('')
+const searchError = ref<ApiErrorDetails | null>(null)
+const latestSearch = useLatestRequest()
+
+async function search(q: string, options?: { silent?: boolean }) {
+  const id = props.agentId
+  const token = latestSearch.begin()
+  if (!id) return
+  const silent = options?.silent === true
+  try {
+    const data = await $fetch<WorkspaceMatches>(treeUrl(id), { query: { q } })
+    if (!latestSearch.isCurrent(token)) return
+    if (silent && inList.value) return
+    found.value = data
+    foundFor.value = q
+    searchError.value = null
+  }
+  catch (e) {
+    if (!latestSearch.isCurrent(token)) return
+    if (silent && foundFor.value === q) return
+    found.value = null
+    foundFor.value = q
+    searchError.value = apiErrorDetails(e)
+  }
+}
+
+async function refresh() {
+  await Promise.all([load(), query.value ? search(query.value) : undefined])
+}
+
 watch(() => props.agentId, () => {
   openDirs.value = {}
+  expandError.value = null
   void load()
 }, { immediate: true })
-defineExpose({ reload: load })
+defineExpose({ reload: refresh })
 
 // Polled so a file a running agent writes appears without the operator clicking anything.
 // The listing is an attributes-only walk, so this cadence is affordable.
@@ -73,7 +180,8 @@ let timer: ReturnType<typeof setInterval> | null = null
 // Skipped while the pointer or keyboard focus is in the list, so a refresh under a sort by
 // Modified or Size never moves a row, and its buttons, out from under a click.
 function poll() {
-  if (!progress.value && !inList.value) void load({ silent: true })
+  if (progress.value || inList.value) return
+  void (query.value ? search(query.value, { silent: true }) : load({ silent: true }))
 }
 
 const pointerInList = ref(false)
@@ -131,13 +239,14 @@ onBeforeUnmount(() => {
 })
 
 // (2) Tree rendering: the nested listing flattened to the rows currently expanded, or, while a
-// filter is typed, to every entry whose name matches plus the folders that lead to it.
+// filter is typed, the server's matches with the folders that lead to them.
 interface Row { entry: WorkspaceEntry, depth: number }
 
 const filter = ref('')
-// The query trails the input by a beat so a burst of keystrokes walks the tree once, not per key.
+// The query trails the input by a beat, so a burst of keystrokes asks the server to walk the
+// workspace once, not per key.
 const query = ref('')
-const FILTER_DEBOUNCE_MS = 150
+const FILTER_DEBOUNCE_MS = 300
 let filterTimer: ReturnType<typeof setTimeout> | null = null
 watch(filter, (value) => {
   if (filterTimer) clearTimeout(filterTimer)
@@ -157,8 +266,19 @@ watch(() => props.agentId, () => {
   filter.value = ''
   query.value = ''
 })
+watch(query, (q) => {
+  if (q) {
+    void search(q)
+    return
+  }
+  latestSearch.begin()
+  found.value = null
+  foundFor.value = ''
+  searchError.value = null
+  loadMissing()
+})
 
-// The page renders rows as plain DOM, so a bound keeps a one-letter filter over a huge workspace
+// The page renders rows as plain DOM, so a bound keeps a folder of tens of thousands of entries
 // from freezing the tab; the notice tells the operator to narrow the filter or collapse folders.
 const MAX_ROWS = 1000
 
@@ -166,8 +286,15 @@ function isOpen(path: string) {
   return openDirs.value[path] === true
 }
 
-function toggle(path: string) {
-  openDirs.value[path] = !isOpen(path)
+function toggle(entry: WorkspaceEntry) {
+  const opening = !isOpen(entry.path)
+  openDirs.value[entry.path] = opening
+  if (opening && !query.value && entry.children === null) void loadFolder(entry.path)
+}
+
+// An open folder whose entries are on their way.
+function isPending(entry: WorkspaceEntry) {
+  return !query.value && entry.kind === 'dir' && entry.children === null && isOpen(entry.path)
 }
 
 type SortKey = 'name' | 'modified' | 'size'
@@ -216,43 +343,40 @@ function isShownOpen(path: string) {
   return query.value ? true : isOpen(path)
 }
 
-// Appends the matching rows under `entries` to `out` and returns how many it added; a folder is
-// kept when it matches or anything below it does. Loops rather than spreads: a spread of a
-// large subtree's rows is quadratic and can overflow the call stack.
-function appendMatching(entries: WorkspaceEntry[], depth: number, q: string, out: Row[]): number {
-  let added = 0
-  for (const entry of ordered(entries)) {
-    const mark = out.length
-    out.push({ entry, depth })
-    const below = entry.kind === 'dir' && entry.children ? appendMatching(entry.children, depth + 1, q, out) : 0
-    if (below === 0 && !entry.name.toLowerCase().includes(q)) {
-      out.length = mark
-      continue
-    }
-    added += 1 + below
-  }
-  return added
-}
+// The matches for the query on screen, or none while that query's search is on its way.
+const shownMatches = computed(() => query.value && foundFor.value === query.value ? found.value : null)
+const searching = computed(() => !!query.value && foundFor.value !== query.value)
 
+// Loops rather than spreads: a spread of a large subtree's rows is quadratic and can overflow
+// the call stack.
 const allRows = computed<Row[]>(() => {
-  const entries = listing.value?.entries ?? []
   const out: Row[] = []
-  if (query.value) {
-    appendMatching(entries, 0, query.value, out)
-    return out
-  }
   const walk = (list: WorkspaceEntry[], depth: number) => {
     for (const entry of ordered(list)) {
       out.push({ entry, depth })
-      if (entry.kind === 'dir' && entry.children && isOpen(entry.path)) walk(entry.children, depth + 1)
+      if (entry.kind === 'dir' && entry.children && isShownOpen(entry.path)) walk(entry.children, depth + 1)
     }
   }
-  walk(entries, 0)
+  walk((query.value ? shownMatches.value?.entries : listing.value?.entries) ?? [], 0)
   return out
 })
 
 const rows = computed<Row[]>(() => allRows.value.length > MAX_ROWS ? allRows.value.slice(0, MAX_ROWS) : allRows.value)
 const hiddenRows = computed(() => Math.max(0, allRows.value.length - MAX_ROWS))
+
+const capNotice = computed(() => {
+  const matches = shownMatches.value
+  if (matches && matches.matches > matches.shown) {
+    return `Showing the first ${matches.shown.toLocaleString()} of ${matches.matches.toLocaleString()} matches. Narrow the filter to see the rest.`
+  }
+  if (!hiddenRows.value) return ''
+  const rest = query.value ? 'Narrow the filter to see the rest.' : 'Collapse folders or use the filter to see the rest.'
+  return `Showing the first ${MAX_ROWS.toLocaleString()} of ${allRows.value.length.toLocaleString()} rows. ${rest}`
+})
+
+// The header's total: the search's while one shows, since a poll then refreshes the search only.
+const total = computed(() => shownMatches.value?.total ?? listing.value?.total ?? 0)
+const listError = computed(() => error.value ?? (query.value ? searchError.value : null))
 
 // Colour and icon move together so the kind is readable without the colour.
 const STYLE_CLASS = {
@@ -332,20 +456,16 @@ function scrollLogToCurrent() {
   if (box && current) box.scrollTop = current.offsetTop - box.clientHeight / 2
 }
 
-// Drops `path` and its size from every folder above it and from the total, so the list shows the
-// delete at once; the re-read after the run then replaces it with the server's view.
-function withoutEntry(tree: WorkspaceListing, path: string): WorkspaceListing {
-  let removed = 0
+// Drops `gone` and its size from every folder above it and from the total, so the list shows the
+// delete at once; the re-read after the run then replaces it with the server's view. A folder
+// above it counts its size whether or not that folder's entries are loaded.
+function withoutEntry<T extends WorkspaceListing>(tree: T, gone: WorkspaceEntry): T {
   const prune = (list: WorkspaceEntry[]): WorkspaceEntry[] => {
     const out: WorkspaceEntry[] = []
     for (const entry of list) {
-      if (entry.path === path) {
-        removed = entry.size
-        continue
-      }
-      if (entry.children && path.startsWith(`${entry.path}/`)) {
-        const children = prune(entry.children)
-        out.push({ ...entry, children, size: entry.size - removed })
+      if (entry.path === gone.path) continue
+      if (gone.path.startsWith(`${entry.path}/`)) {
+        out.push({ ...entry, size: entry.size - gone.size, children: entry.children && prune(entry.children) })
       }
       else {
         out.push(entry)
@@ -353,8 +473,7 @@ function withoutEntry(tree: WorkspaceListing, path: string): WorkspaceListing {
     }
     return out
   }
-  const entries = prune(tree.entries)
-  return { ...tree, entries, total: tree.total - removed }
+  return { ...tree, entries: prune(tree.entries), total: tree.total - gone.size }
 }
 
 function plural(count: number, noun: string) {
@@ -393,14 +512,15 @@ async function runDeletes(id: number, entries: WorkspaceEntry[]) {
     mark(index, 'deleted')
     deleted.push(entry)
     if (props.agentId !== id) continue
-    if (listing.value) listing.value = withoutEntry(listing.value, entry.path)
+    if (listing.value) listing.value = withoutEntry(listing.value, entry)
+    if (found.value) found.value = withoutEntry(found.value, entry)
     if (selected.value.has(entry.path)) untick(entry.path)
   }
   if (run.value?.seq === seq) run.value = { ...run.value, active: false }
   if (props.agentId !== id) return
   // Before the re-read, which takes seconds on a large workspace: the run is over now.
   if (deleted.length === entries.length) stopSelecting()
-  if (deleted.length) await load()
+  if (deleted.length) await refresh()
 }
 
 function dismissRun() {
@@ -492,19 +612,25 @@ const shownPaths = computed(() => new Set(rows.value.map(row => row.entry.path))
 const tally = computed(() => [...selected.value.values()].map(entry => ({ entry, shown: shownPaths.value.has(entry.path) })))
 const hiddenTicks = computed(() => tally.value.filter(item => !item.shown).length)
 
+// True only when the tree has its folder loaded and it is not there: a tick inside a folder
+// whose entries are not loaded, as one made in a search can be, is not known to be gone.
+function isGone(path: string, entries: WorkspaceEntry[]) {
+  let list: WorkspaceEntry[] | null = entries
+  for (let end = path.indexOf('/'); ; end = path.indexOf('/', end + 1)) {
+    if (!list) return false
+    const prefix = end === -1 ? path : path.slice(0, end)
+    const hit: WorkspaceEntry | undefined = list.find(entry => entry.path === prefix)
+    if (!hit) return true
+    if (end === -1) return false
+    list = hit.children
+  }
+}
+
 // What leaves the tree, through a delete or another writer, leaves the selection. A run prunes
 // its own deletes as it goes, which spares a walk of the whole tree per entry.
 watch(listing, (next) => {
-  if (progress.value || !selected.value.size) return
-  const present = new Set<string>()
-  const walk = (list: WorkspaceEntry[]) => {
-    for (const entry of list) {
-      present.add(entry.path)
-      if (entry.children) walk(entry.children)
-    }
-  }
-  walk(next?.entries ?? [])
-  const kept = new Map([...selected.value].filter(([path]) => present.has(path)))
+  if (progress.value || !selected.value.size || !next) return
+  const kept = new Map([...selected.value].filter(([path]) => !isGone(path, next.entries)))
   if (kept.size !== selected.value.size) selected.value = kept
 })
 
@@ -610,7 +736,7 @@ watch(() => props.agentId, () => {
           v-if="listing"
           class="text-xs font-mono tabular-nums text-fg-muted"
           data-testid="workspace-total"
-        >Total {{ formatSize(listing.total) }}</span>
+        >Total {{ formatSize(total) }}</span>
       </div>
     </div>
 
@@ -813,8 +939,14 @@ watch(() => props.agentId, () => {
     />
 
     <ApiErrorAlert
-      v-if="error"
-      :error="error"
+      v-if="expandError"
+      :error="expandError"
+      class="px-4 pb-3"
+    />
+
+    <ApiErrorAlert
+      v-if="listError"
+      :error="listError"
       class="px-4 pb-3"
     />
 
@@ -823,7 +955,7 @@ watch(() => props.agentId, () => {
       class="px-4 pb-3 text-sm text-fg-muted italic"
       data-testid="workspace-empty"
     >
-      {{ query ? 'Nothing matches the filter.' : 'The workspace is empty.' }}
+      {{ query ? (searching ? 'Searching…' : 'Nothing matches the filter.') : 'The workspace is empty.' }}
     </p>
 
     <div
@@ -942,7 +1074,8 @@ watch(() => props.agentId, () => {
               type="button"
               class="flex items-center gap-1.5 min-w-0 flex-1 max-sm:basis-auto text-left text-fg-primary bg-transparent border-0"
               :aria-expanded="isShownOpen(row.entry.path)"
-              @click="toggle(row.entry.path)"
+              :aria-busy="isPending(row.entry) || undefined"
+              @click="toggle(row.entry)"
             >
               <ChevronRightIcon
                 class="w-3 h-3 shrink-0 text-fg-muted transition-transform"
@@ -959,6 +1092,12 @@ watch(() => props.agentId, () => {
                 :class="STYLE_CLASS.dir"
                 data-kind="dir"
               >{{ row.entry.name }}</span>
+              <span
+                v-if="isPending(row.entry)"
+                class="inline-block w-3 h-3 shrink-0 border-2 border-current border-t-transparent rounded-full animate-spin text-fg-muted"
+                :data-testid="`ws-pending-${row.entry.path}`"
+                aria-hidden="true"
+              />
             </button>
             <span
               v-else
@@ -1069,12 +1208,11 @@ watch(() => props.agentId, () => {
         </div>
       </div>
       <p
-        v-if="hiddenRows > 0"
+        v-if="capNotice"
         class="px-4 pt-2 text-xs text-fg-muted"
         data-testid="workspace-row-cap"
       >
-        Showing the first {{ MAX_ROWS.toLocaleString() }} of {{ allRows.length.toLocaleString() }} rows.
-        {{ query ? 'Narrow the filter to see the rest.' : 'Collapse folders or use the filter to see the rest.' }}
+        {{ capNotice }}
       </p>
     </div>
   </div>
