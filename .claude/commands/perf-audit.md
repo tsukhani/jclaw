@@ -13,7 +13,7 @@ Measure **Core Web Vitals** across the JClaw Nuxt frontend, page by page, agains
 
 **A page whose metrics are all inside "good" is a finding of "good" — not a starting point for optimization.** Say so plainly, move on, and propose nothing for it. Do not invent work on a healthy page: no speculative micro-optimizations, no "could be faster" rows, no remediation table with nothing in it. If every page passes, the deliverable is one short paragraph saying exactly that, plus the numbers.
 
-Remediation is proposed **only** for a metric measured outside the Good band in the table below.
+Remediation is proposed **only** for a metric measured outside the Good band in the table below, or for a console error (Phase 1 step 7), which is a defect whatever the page's speed.
 
 ## Thresholds (Google Core Web Vitals)
 
@@ -53,6 +53,7 @@ These bands are calibrated for real-world networks and mid-range devices. Measur
    - A green from a quality gate that prints nothing (`pnpm typecheck`) proves nothing until you have seen it fail. Inject a deliberate error once, watch it report, revert.
    - A trace whose "exit code 0" came from the last command in a pipe (`… | tail`) is not the tool's exit code.
    - The INP observer below reports nothing for an interaction it never saw. Append a button whose click handler busy-waits 300 ms, click it with the MCP `click` tool, and confirm an entry of at least 300 ms before believing a fast page.
+   - The console read in Phase 1 step 7 returns an empty list for a page that logged nothing and for one it never captured alike. Plant `console.error`, `console.warn`, a `setTimeout` throw and a `Promise.reject` with `evaluate_script` and confirm `list_console_messages` returns all four, the last two as `error` (`Uncaught …`), before believing a clean page.
 
 ---
 
@@ -94,6 +95,11 @@ For each page in scope (see the route list at the bottom):
 
 5. **Read the field INP too.** The SPA reports real interactions through `web-vitals` (`plugins/web-vitals.client.ts`). The Dashboard's Chat Performance, with channel **browser** selected, gives INP percentiles over 7d/30d/All. `/logs`, category **browser**, lists every reported interaction over 200 ms with its route, target and input/processing/presentation split. The field data finds slow interactions nobody scripted; the scripted run catches regressions on known-heavy ones. Report both, labelled.
 6. **Capture the network waterfall** (`list_network_requests`, or `performance.getEntriesByType('resource')`) for any page whose LCP is not Good. Request *start* times matter as much as durations: requests that begin only after an earlier one finished reveal a serialization the durations alone hide.
+7. **Read the console after every sample, before the next reload**: `list_console_messages` with `types: ["error", "warn", "issue"]`, and again after the INP interactions. It holds only what was logged since the last navigation and a traced reload is one, so a single read after the third sample sees the third alone; `includePreservedMessages: true` returns the last three navigations merged, with nothing saying which sample logged what.
+   - **A sample that logged an error may have measured a failure path.** A page whose API call failed or whose render threw paints an error or empty state, often faster than the real one, and records a fast LCP that describes nothing an operator sees. Check that the page rendered its real content (the LCP element, a viewport screenshot); if it did not, discard the sample, say so, and find out why before measuring again.
+   - **A `Failed to load resource` line names the status, not the URL**: `list_network_requests` for the same navigation names the request.
+   - **A 401 means the session lapsed**, and every sample since measured `/login`: the signed-out redirect logs a 401 from `/api/config` (seen 2026-12-04). Ask the user to sign in again, per Phase 0 step 3.
+   - Prod is a minified build, so a stack names a hashed chunk, not a source file, and Vue's `[Vue warn]` lines never print here (`/wcag-audit` runs on a dev server and sees them). Reproduce an error on a dev server for its source line before proposing a fix for it.
 
 **Where a metric is outside Good, find the actual cause before proposing anything:**
 
@@ -130,9 +136,9 @@ Check for these directly — each was a real, measured defect here:
 
 Lead with the verdict table — every page in scope, whether or not it passed:
 
-| Page | LCP (median) | CLS | FCP | TTFB | INP (median, interaction) | Verdict |
+| Page | LCP (median) | CLS | FCP | TTFB | INP (median, interaction) | Console (err / warn / issue) | Verdict |
 
-Verdict is **Good** / **Needs improvement** / **Poor**, set by the worst individual metric.
+Verdict is **Good** / **Needs improvement** / **Poor**, set by the worst individual metric. The console column does not set it; a sample discarded under Phase 1 step 7 is not in the medians, and the row says how many were.
 
 Then, **only if at least one metric is outside Good**, a remediation table for those metrics only:
 
@@ -141,9 +147,15 @@ Then, **only if at least one metric is outside Good**, a remediation table for t
 - **Cause** must be something you observed — a waterfall entry, a per-frame geometry change, a culprit-list element you traced to its mover. Not a guess. If you could not establish the cause, say so and propose no fix for it.
 - **Remediation options**: give the user a genuine choice where one exists, with the trade-off stated, rather than a single verdict. Layout-shift fixes in particular have distinct end states — reserve the space (which may mean internal scrolling), delay the render, or remember the previous size — and they look different on screen. Say which you recommend and why.
 
-Close with: pages covered, pages skipped and why, the field INP from the browser channel over the last 7 days, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
+Then, **only if a page logged a console error**, a console table, whether or not that page's metrics pass:
 
-**If every page is Good, that closing paragraph is the whole deliverable.** Say the numbers, say they pass, propose nothing.
+| # | Page | Message | When (sample, interaction) | Cause (as evidenced) | Remediation options |
+
+Number it on from the remediation table. One row per distinct message, naming every page that logged it. The same evidence rule applies: no established cause, no fix. The signed-out `/api/config` 401 is expected and gets no row. Warnings and issues get no table: list each distinct one once, as an observation with no fix attached, the way the outlier note below is. An `issue` about a form field or its label belongs to `/wcag-audit`; name it as such.
+
+Close with: pages covered, pages skipped and why, console messages by type across all pages, the field INP from the browser channel over the last 7 days, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
+
+**If every page is Good and none logged an error, that closing paragraph is the whole deliverable.** Say the numbers, say they pass, propose nothing.
 
 One factual observation is allowed even when everything passes, and only as an observation: if a page's LCP exceeds roughly **3× the median of its peers** while still inside Good, note the outlier and its number in a single sentence. This is worth knowing — the Dashboard's 766 ms LCP was comfortably "good" and still five times its siblings, and it was the user-visible complaint that started this work. **Do not attach a proposed fix to it, and do not enter it in the remediation table.** If the user wants it pursued, they will say so.
 
@@ -176,6 +188,7 @@ Only the rows the user named.
 - **Three samples minimum per page, report the median.** One trace is noise.
 - **INP comes from real input on the scripted interactions**, never from `dispatchEvent`, and never from an interaction that writes.
 - **Validate the harness against a known-answer case before trusting a zero.**
+- **Read the console after every sample.** A reload empties it, and a sample that logged an error may have timed an error path rather than the page.
 - **Establish the cause before proposing a fix.** A culprit-list entry may be a victim; a near-zero improvement after a "fix" means you fixed the wrong element.
 - **Never restart or stop :9000 without explicit approval** — it may be serving live work, and approval for one restart is not approval for the next.
 - **Read-only in the UI.** The prod instance is backed by the live database; never click a destructive control while auditing.

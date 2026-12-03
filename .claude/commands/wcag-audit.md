@@ -158,7 +158,14 @@ Run this from the **worktree**, against its own dev server, so the primary tree'
    - **Never provoke a failure by submitting a write.** A create that fails after partly succeeding can leave a duplicate behind — and one error ref can serve both kinds: the prompt form uses the same one for an idempotent edit and a non-idempotent create (JCLAW-1137).
    - Measure the rendered component in both themes like any other element. On 2026-09-16 the error box measured 4.64:1 in light — passing, but 0.14 over the threshold — before JCLAW-1213 gave it a background of its own. Nothing in a load-time sweep would have shown it.
 
-8. **When measured values disagree with declared tokens, trust the measured values.**
+8. **Read the console at every stop, not once at the end.** `list_console_messages` returns only what was logged since the last navigation, and a reload counts as one, so each theme switch (step 2) wipes what the other theme logged. Read it with `types: ["error", "warn", "issue"]` after each page load in each theme, after each dialog, menu or popover you open, and after each error state step 7 triggers, before you navigate away. `includePreservedMessages: true` brings back the last three navigations merged, with nothing saying which load logged what.
+   - **Validate the capture first**, as step 4 does the colour parser: plant `console.error`, `console.warn`, a `setTimeout` throw and a `Promise.reject` with `evaluate_script` and confirm all four come back. The last two arrive as `error` (`Uncaught Error: …`, `Uncaught (in promise) Error: …`).
+   - **A `Failed to load resource` line names the status, not the URL**, and `get_console_message` adds nothing to it. `list_network_requests` for the same navigation names the request.
+   - **This is the one audit that sees `[Vue warn]`.** Vue prints its warnings only in a development build, which is what :3100 serves; each points at a real defect in source that prod never shows. The app is client-rendered (`ssr: false`), so there are no hydration warnings to look for.
+   - **Classify, don't drop.** The failure step 7 provokes is expected, and so is the 401 from `/api/config` that a signed-out load logs (seen 2026-12-04): mark each as provoked and keep it in the count. A 401 on a page that should be signed in means the session lapsed, so the sweeps since then measured `/login`.
+   - An `issue` about a form field or its label is a 1.3.1 / 4.1.2 finding for the WCAG table; everything else goes in the console table (Phase 3).
+
+9. **When measured values disagree with declared tokens, trust the measured values.**
 
 If no server can be reached, **say so, continue static-only, and mark the live gap in the report** — don't silently skip it.
 
@@ -191,7 +198,18 @@ Present ONE prioritized table, grouped by the four emphasis areas (Contrast · T
 - **Proposed remediation**: minimal and specific — name the **token** to change (e.g. raise `--muted-foreground` lightness in `.dark` from X→Y in `tailwind.css`) or the class to swap. **Prefer token-level fixes** that cascade across both themes over per-component patches. Where only one theme fails, fix that half and leave the passing half alone — swapping both is a larger diff that changes a working appearance for nothing.
 - **Severity**: Critical (AA failure on primary content) → High → Medium → Low/advisory.
 
-Close with a summary: counts by area and severity, coverage (pages × themes audited), and explicitly **what could not be verified** (e.g. static-only because the app was down, transient states never triggered, pages not reached). Give the worktree path and branch. Then **stop and ask which rows to approve** — make no edits until they choose.
+Then a second table, **Console**, for every error, warning and issue Phase 2 step 8 collected that is not already a WCAG row:
+
+| # | Page | When | Type | Message | Source | Expected? | Proposed remediation |
+
+- **#**: continue the numbering from the WCAG table, so the user can approve rows of either kind by number.
+- **When**: the load and its theme, the interaction that opened something, or the step 7 error state.
+- **Source**: `file:line` from `includeStackTraces: true`, or the request `list_network_requests` names for a failed load.
+- **Expected?**: provoked (step 7, a signed-out load) or not. A provoked row gets no remediation.
+- One row per distinct message: a message logged on every page is one row naming the pages, not one row each.
+- **Proposed remediation** only where the stack or the request establishes the cause; otherwise say the cause is not established.
+
+Close with a summary: counts by area and severity, console messages by type with the pages that logged none, coverage (pages × themes audited), and explicitly **what could not be verified** (e.g. static-only because the app was down, transient states never triggered, pages not reached). Give the worktree path and branch. Then **stop and ask which rows to approve** — make no edits until they choose.
 
 ---
 
@@ -200,7 +218,7 @@ Close with a summary: counts by area and severity, coverage (pages × themes aud
 Only the rows the user named. Work in `../jclaw-wcag`; never edit the primary tree.
 
 1. **Apply in the order given**, or if none was given, cheapest-cascade first: a base-layer or token rule that fixes many call sites, then component sweeps, then per-element patches.
-2. **Re-measure on the worktree's dev server** — both themes, and at 320px for any reflow row. Report before/after numbers per row. Fixing the worst failures often **uncovers a tier that was hidden behind them** (clearing a set of 4.0:1 links exposed 4.44:1 callout titles that had never appeared in a top-N list); re-sweep until the page is clean, and say so when the tail is a pre-existing failure rather than a regression.
+2. **Re-measure on the worktree's dev server** — both themes, and at 320px for any reflow row. Report before/after numbers per row. Fixing the worst failures often **uncovers a tier that was hidden behind them** (clearing a set of 4.0:1 links exposed 4.44:1 callout titles that had never appeared in a top-N list); re-sweep until the page is clean, and say so when the tail is a pre-existing failure rather than a regression. Re-read the console (Phase 2 step 8) on every page a fix touched, in both themes: a fix that adds a message is a regression.
 3. **Confirm the desktop layout is unchanged** for any layout row — measure at 1280 as well as 320. For a containment row, re-run the Phase 2 step 5 sweep at **every** width that phase used, not just those two: the width that exposed a bleed is frequently neither, and a `min-w-` floor or a scroll wrapper can move a failure to an untested width instead of removing it. Clean at one width is not clean.
 4. **Gate in the worktree** (this is why Phase 0 step 2 exists):
    ```bash
@@ -223,6 +241,7 @@ Only the rows the user named. Work in `../jclaw-wcag`; never edit the primary tr
 - **Install and prepare the worktree's frontend before trusting any gate.** Missing `node_modules`/`.nuxt` produces a false RED that looks exactly like a real one.
 - **Measure, don't infer.** Tailwind v4 emits oklch, so hex equivalents are approximations; every number in the report and the commit body is pixel-readback or a validated computation, and the two must be reconciled when they disagree.
 - **Run axe and your own sweep.** Either alone has missed real, visible failures in this app.
+- **Read the console after every navigation, theme reload and triggered state.** A reload empties it, so one read at the end sees only the last page.
 - **Never theme by `classList.toggle('dark')`** — `localStorage['jclaw-theme']` then reload.
 - **Never start a wait-loop on a log marker.** Poll the port; an unmatched `until grep` orphans and spins for the rest of the session.
 - **Don't report disabled controls or decorative elements as contrast defects**, and don't silently drop a failing icon that is a control's only affordance.
