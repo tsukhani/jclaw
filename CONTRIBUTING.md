@@ -104,4 +104,8 @@ document, must have its license recorded. `THIRD-PARTY-NOTICES.md` is generated 
 a component cannot say for itself in `gradle/third-party-licenses.json`. The release build fails until it is
 recorded, and fails on any component the bundle ships whose only licenses are the GPL, the LGPL or the AGPL: replace it
 with one under a permissive license. A commercial license it offers beside them counts only once
-`commercialLicensesHeld` in that file records the evidence that JClaw holds it; no other record lets it in.
+`commercialLicensesHeld` in that file records the evidence that JClaw holds it; no other record lets it in. What an
+install adds outside the bundle (a sidecar's Python packages, the Docker image's Ubuntu packages, what JClaw downloads on
+first use) is listed apart from `gradle/third-party-outside-bundle.json`: after changing a sidecar's dependencies, run
+`node bin/third-party-outside-bundle.mjs --only sidecars`, which the release build otherwise fails on, and record why
+JClaw needs each copyleft-only component it lists under `copyleftOutsideBundle` in `gradle/third-party-licenses.json`.

@@ -487,12 +487,12 @@ Exit 0 wrote the table or found it current, exit 1 `--check` found it stale, exi
 node bin/third-party-outside-bundle.mjs                      # rewrite gradle/third-party-outside-bundle.json, every section
 node bin/third-party-outside-bundle.mjs --only sidecars      # one or more of sidecars, image, playwright; the rest kept
 node bin/third-party-outside-bundle.mjs --only image --image ghcr.io/tsukhani/jclaw:v1.0.37
-node bin/third-party-outside-bundle.mjs --check              # offline: exit 1 when the file is malformed or misses a dependency
+node bin/third-party-outside-bundle.mjs --check              # offline: exit 1 when the file is malformed or out of step
 ```
 
 `THIRD-PARTY-NOTICES.md` covers the release bundle. What an install adds outside it is copyleft where it must be, and
-the notices list it apart (JF-519, JF-594), from this inventory, which the notices task reads offline. Its three
-sections each rewrite their own components:
+the notices list it apart, in sections marked not in the release bundle (JF-519, JF-594), from this inventory, which
+`./gradlew thirdPartyNotices` reads offline. Its three sections each rewrite their own components:
 
 - `sidecars`: `uv lock --refresh` on a copy of each sidecar's `pyproject.toml`, and `uv lock --script --refresh` on a
   copy of each script with a PEP 723 block. The sidecars commit no lock and each machine resolves its own on first
@@ -506,33 +506,44 @@ sections each rewrite their own components:
 - `image`: the published image, both platforms, copied out of a created container that never starts (Ubuntu 26.04's
   `tar` fails under amd64 emulation). Each package's license is its `/usr/share/doc/<pkg>/copyright`'s `Files: *`
   stanza, the other stanzas' licenses kept apart; a free-form file is read by hand into `IMAGE_LICENSES`. The packages
-  FFmpeg's source builds take the license `libavutil` reports.
+  FFmpeg's source builds take the license `libavutil` reports. Each package records how the image came by it
+  (`installedAs`: the Ubuntu `base`, `named` by the image's build, or a `dependency` of the named ones in
+  `dependencyOf`), from the image's history and apt's records.
 - `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for both platforms,
   and the builds in this machine's Playwright cache run with `-L`.
 
 A component is `copyleftOnly` when every way to take its license includes a GPL, LGPL or AGPL license, any version,
-with or without an exception, and then it carries a `reason`, made from its place in the dependency graph or the
-image's build. The file's shape:
+with or without an exception. The inventory records facts only: why JClaw puts a copyleft-only component in place is
+written by hand under `copyleftOutsideBundle` in `gradle/third-party-licenses.json`, which `thirdPartyNotices` matches
+by name and by use (`usedBy`: "the tts sidecar", "the browser tool", "the Docker image's Ubuntu base", "the Docker image,
+for ffmpeg"), so a new copyleft-only component, or a new use of one, fails the task until a reason covers it. A
+sidecar package records the declared dependencies that pull it in (`dependencyOf`), which is what a reason cites. Each
+environment's `declares` keeps its requirements as written, and the task fails when a sidecar's `pyproject.toml` or
+PEP 723 block declares anything else, spacing aside, until this tool runs again. The file's shape:
 
 ```json
 {
   "comment": "...", "copyleftRule": "...",
-  "sources": { "sidecars": { "resolved": "2026-12-03", "resolver": "uv 0.9.9", "environments": { "tts/synth.py": { "declares": ["numpy"], "packages": 174 } } },
+  "sources": { "sidecars": { "resolved": "2026-12-03", "resolver": "uv 0.9.9", "environments": { "tts/synth.py": { "declares": ["soundfile>=0.12"], "packages": 174 } } },
                "image": { "read": "2026-12-03", "ref": "ghcr.io/tsukhani/jclaw:v1.0.36", "os": "Ubuntu 26.04.1 LTS", "platforms": { "linux/amd64": "sha256:..." } },
                "playwright": { "read": "2026-12-03", "driver": "1.65.1", "revision": "1013" } },
   "components": [
     { "kind": "sidecar-package | bundled-binary | image-package | first-use-download", "name": "...", "versions": ["..."],
       "license": "SPDX-style expression", "licenseFrom": "where it was read", "source": "URL", "usedBy": ["tts"],
-      "install": "how it gets onto an install", "copyleftOnly": true, "reason": "only when copyleftOnly",
+      "install": "how it gets onto an install", "copyleftOnly": true,
+      "dependencyOf": ["sidecar-package: the declared dependencies that pull it in; image-package: the named packages"],
+      "installedAs": "image-package: base | named | dependency",
       "bundledIn": ["bundled-binary: package version"], "files": ["bundled-binary: package version: path"],
       "otherLicenses": ["image-package: other copyright stanzas"], "platforms": ["image-package on one platform only"], "note": "..." }
   ]
 }
 ```
 
-`third-party-outside-bundle.test.mjs` fails when a sidecar declares a dependency, or gains a script, the inventory
-does not list, when a component has no license or a copyleft-only one no reason, and when the file differs from what
-the tool renders. Rerun the tool after changing a sidecar's dependencies and after a release publishes a new image.
+`third-party-outside-bundle.test.mjs` fails when a sidecar declares other dependencies, or gains a script, than the
+inventory resolved, when a component has no license or carries a reason, and when the file differs from what the tool
+renders; `thirdPartyNotices` fails on the same declarations, on a component with no license, and on a copyleft-only one
+no recorded reason covers. Rerun the tool after changing a sidecar's dependencies and after a release publishes a new
+image, then write a reason for each copyleft-only component or use the task names.
 A run that finds a native file `BINARIES` does not name, a free-form copyright file `IMAGE_LICENSES` does not, or a
 package with no license still writes the file, and lists each under `needs a look`.
 

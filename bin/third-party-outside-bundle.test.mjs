@@ -1,6 +1,7 @@
 // node --test bin/third-party-outside-bundle.test.mjs
 // The parsers and the license rule run on literals and on zips and tars built here; the inventory checks read the
 // committed gradle/third-party-outside-bundle.json and the sidecars' declarations, so nothing here touches the network.
+// thirdPartyNotices reads the same inventory and checks it again, with the reasons gradle/third-party-licenses.json gives.
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { readFileSync } from "node:fs";
@@ -11,9 +12,9 @@ import { deflateRawSync } from "node:zlib";
 
 import {
   INVENTORY, RemoteZip, SIDECARS, alternatives, classifierLicenses, classifyBinary, debianCopyright, debianLicense,
-  declaredDependencies, dependencyGroups, dependencyRoots, explicitPackages, ffmpegLicense, identifyLicenseText,
-  isCopyleftOnly, isExtensionModule, isNativeHeader, licenseFromMetadata, lockGraph, nativeFiles, normalizeLicenseName,
-  parseArgs, parseDpkgStatus, pickWheels, render, resolveIn, scriptBlock, sidecarEnvironments, untar, validate, wheelPlatform,
+  declaredDependencies, declaredRequirements, dependencyGroups, dependencyRoots, explicitPackages, ffmpegLicense, identifyLicenseText,
+  imageSource, isCopyleftOnly, isExtensionModule, isNativeHeader, licenseFromMetadata, lockGraph, nativeFiles, normalizeLicenseName,
+  parseArgs, parseDpkgStatus, pickWheels, render, requirementKey, resolveIn, scriptBlock, sidecarEnvironments, untar, validate, wheelPlatform,
 } from "./third-party-outside-bundle.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -150,11 +151,17 @@ test("a declared dependency is its name, whatever extras, markers or commented q
   const pyproject = `[project]\nname = "x"\ndependencies = [\n    "curl_cffi>=0.13",\n    # curl_cffi's store isn't 'enough'\n`
     + `    "imageio[ffmpeg]>=2.34",\n    "ltx-pipelines-mlx ; sys_platform == 'darwin'",\n    'Pillow',\n]\n\n[tool.ruff]\nextend = "../x.toml"\n`;
   deepStrictEqual(declaredDependencies(pyproject), ["curl-cffi", "imageio", "ltx-pipelines-mlx", "pillow"]);
+  deepStrictEqual(declaredRequirements(pyproject), ["curl_cffi>=0.13", "imageio[ffmpeg]>=2.34", "ltx-pipelines-mlx ; sys_platform == 'darwin'", "Pillow"]);
   deepStrictEqual(declaredDependencies("[project]\ndependencies = []\n"), []);
   const script = "import sys\n# /// script\n# requires-python = \">=3.11\"\n# dependencies = [\n#   \"misaki[en]; sys_platform == 'darwin'\",\n"
     + "#   # preshed 3.0.14 breaks spaCy's tokenizer\n#   \"pyannote.audio>=4.0\",\n# ]\n# ///\nprint(1)\n";
   deepStrictEqual(declaredDependencies(scriptBlock(script)), ["misaki", "pyannote-audio"]);
   strictEqual(scriptBlock("print(1)\n"), null);
+});
+
+test("a requirement compares by its normalized name and what it says, not by spacing", () => {
+  deepStrictEqual(["huggingface_hub>=0.26", "ltx-pipelines-mlx ; sys_platform == 'darwin'", "Pyannote.Audio >= 4.0", "imageio[ffmpeg]>=2.34"].map(requirementKey),
+    ["huggingface-hub>=0.26", "ltx-pipelines-mlx;sys_platform=='darwin'", "pyannote-audio>=4.0", "imageio[ffmpeg]>=2.34"]);
 });
 
 test("every sidecar is read, with each script that carries its own PEP 723 block", () => {
@@ -278,20 +285,21 @@ test("the command line takes sections and an image, and refuses anything else", 
   strictEqual(parseArgs(["--frobnicate"]).error, "unknown argument --frobnicate");
 });
 
-test("validation names a missing reason, a wrong flag, an absent field and an undeclared sidecar dependency", () => {
+test("validation names a reason, a wrong flag, an absent field, an undeclared dependency and a declaration out of step", () => {
   const base = { kind: "sidecar-package", name: "x", versions: ["1"], license: "GPL-3.0-only", licenseFrom: "License", source: "s",
-    usedBy: ["fetch"], install: "i", copyleftOnly: true, reason: "r" };
-  const others = ["bundled-binary", "image-package", "first-use-download"].map((kind) => ({ ...base, kind, license: "MIT", copyleftOnly: false, reason: undefined }));
-  const env = [{ sidecar: "fetch", env: "fetch", declared: ["x"] }];
-  const sources = { sidecars: { environments: { fetch: {} } } };
+    usedBy: ["fetch"], install: "i", copyleftOnly: true };
+  const others = ["bundled-binary", "image-package", "first-use-download"].map((kind) => ({ ...base, kind, license: "MIT", copyleftOnly: false }));
+  const env = [{ sidecar: "fetch", env: "fetch", declared: ["x"], requirements: ["x >= 1"] }];
+  const sources = { sidecars: { environments: { fetch: { declares: ["x>=1"] } } } };
   deepStrictEqual(validate({ sources, components: [base, ...others] }, env), []);
-  deepStrictEqual(validate({ sources, components: [{ ...base, reason: " " }, ...others] }, env), ["sidecar-package x: copyleft-only with no reason"]);
-  deepStrictEqual(validate({ sources, components: [{ ...base, copyleftOnly: false }, ...others] }, env),
-    ["sidecar-package x: copyleftOnly says false, its license GPL-3.0-only", "sidecar-package x: a reason on a component that is not copyleft-only"]);
-  deepStrictEqual(validate({ sources, components: [{ ...base, license: null, copyleftOnly: false, reason: undefined }, ...others] }, env),
-    ["sidecar-package x: no license"]);
+  deepStrictEqual(validate({ sources, components: [{ ...base, reason: "r" }, ...others] }, env),
+    ["sidecar-package x: a reason, which belongs under copyleftOutsideBundle in gradle/third-party-licenses.json"]);
+  deepStrictEqual(validate({ sources, components: [{ ...base, copyleftOnly: false }, ...others] }, env), ["sidecar-package x: copyleftOnly says false, its license GPL-3.0-only"]);
+  deepStrictEqual(validate({ sources, components: [{ ...base, license: null, copyleftOnly: false }, ...others] }, env), ["sidecar-package x: no license"]);
   deepStrictEqual(validate({ sources: { sidecars: { environments: {} } }, components: [{ ...base, usedBy: ["video"] }, ...others] }, env),
     ["fetch: not resolved; rerun the tool", "fetch declares x, which the inventory does not list for fetch"]);
+  deepStrictEqual(validate({ sources: { sidecars: { environments: { fetch: { declares: ["x>=2"] }, gone: { declares: [] } } } }, components: [base, ...others] }, env),
+    ["gone: resolved, but no sidecar declares it any more; rerun the tool", 'fetch: declares ["x >= 1"], resolved ["x>=2"]; rerun the tool']);
 });
 
 test("the committed inventory is valid and lists every dependency each sidecar declares", () => {
@@ -306,14 +314,22 @@ test("the committed inventory renders as the tool writes it, so a hand edit show
   strictEqual(render(sources, components), text);
 });
 
-test("the ffmpeg imageio-ffmpeg bundles is copyleft-only GPL, for the video sidecar, which runs it as a separate program", () => {
+test("the ffmpeg imageio-ffmpeg bundles is copyleft-only GPL, for the video sidecar, inside the imageio-ffmpeg wheel and with no reason here", () => {
   const builds = inventory().components.filter((c) => c.kind === "bundled-binary" && c.name.startsWith("FFmpeg (imageio-ffmpeg build)"));
   strictEqual(builds.length > 0, true);
   for (const b of builds) {
-    deepStrictEqual([b.copyleftOnly, /^GPL-[23]\.0-or-later$/.test(b.license), b.usedBy], [true, true, ["video"]]);
-    strictEqual(b.reason, "imageio runs it as a separate program to encode video, and the video sidecar installs imageio[ffmpeg] to write "
-      + "the clips it generates. It comes inside the imageio-ffmpeg wheel, which the video sidecar installs.");
+    deepStrictEqual([b.copyleftOnly, /^GPL-[23]\.0-or-later$/.test(b.license), b.usedBy, b.bundledIn.map((p) => p.split(" ")[0]), "reason" in b],
+      [true, true, ["video"], ["imageio-ffmpeg"], false]);
   }
+});
+
+test("an image package says how the image came by it, and a Zulu one points at Azul rather than Launchpad", () => {
+  const byName = new Map(inventory().components.filter((c) => c.kind === "image-package").map((c) => [c.name, c]));
+  deepStrictEqual(["bash", "ffmpeg", "libavcodec62"].map((n) => [byName.get(n).installedAs, byName.get(n).dependencyOf]),
+    [["base", undefined], ["named", undefined], ["dependency", ["ffmpeg"]]]);
+  deepStrictEqual([imageSource({ sourcePackage: "zulu25", homepage: "https://www.azul.com/products/core/" }), imageSource({ sourcePackage: "zulu25-ca" }),
+    imageSource({ sourcePackage: "glibc", homepage: "https://www.gnu.org/software/libc/libc.html" })],
+  ["https://www.azul.com/products/core/", "https://www.azul.com/downloads/", "https://launchpad.net/ubuntu/+source/glibc"]);
 });
 
 test("Playwright's ffmpeg is listed as copyleft-only and downloaded on first use", () => {

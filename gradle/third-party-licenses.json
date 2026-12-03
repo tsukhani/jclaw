@@ -1,5 +1,5 @@
 {
-  "comment": "Licenses gradle/third-party-notices.gradle.kts cannot read from a POM, a package or the component itself. A license is an SPDX id or expression; a list offers alternatives, as a POM's <licenses> does, and a component whose parts carry different licenses joins them with AND. Each entry must match something the bundle ships, or the build fails as stale; a jars entry marked targetOnly is checked only in a bundle built for one -PtargetArch. Nothing here lets in a bundled component whose only licenses are GPL, LGPL or AGPL (JF-593). copyleftOutsideBundle gives the reason for each such component an install puts in place outside the bundle: names (* a wildcard) and an optional usedBy select the components it covers. A commercial, proprietary, noncommercial or source-available alternative to a GPL-family license, such as LicenseRef-Commercial, lets a component in only once commercialLicensesHeld maps its name, as THIRD-PARTY-NOTICES.md lists it, to the evidence that JClaw holds that license; a record for a component offering no commercial license is stale.",
+  "comment": "Licenses gradle/third-party-notices.gradle.kts cannot read from a POM, a package or the component itself. A license is an SPDX id or expression; a list offers alternatives, as a POM's <licenses> does, and a component whose parts carry different licenses joins them with AND. Each entry must match something the bundle ships, or the build fails as stale; a jars entry marked targetOnly is checked only in a bundle built for one -PtargetArch. Nothing here lets in a bundled component whose only licenses are GPL, LGPL or AGPL (JF-593). copyleftOutsideBundle gives the reason for each such component an install puts in place outside the bundle, which gradle/third-party-outside-bundle.json lists: names (* a wildcard) select the components it covers, and usedBy, when given, the uses: \"the <name> sidecar\", \"the browser tool\", \"the Docker image's Ubuntu base\", or \"the Docker image, for <package>\" for a package the image's build names and for each one apt installs with it. Every use of such a component needs a reason, and a reason that covers none is stale. A commercial, proprietary, noncommercial or source-available alternative to a GPL-family license, such as LicenseRef-Commercial, lets a component in only once commercialLicensesHeld maps its name, as THIRD-PARTY-NOTICES.md lists it, to the evidence that JClaw holds that license; a record for a component offering no commercial license is stale.",
   "jars": {
     "play-*.jar": {
       "name": "Play Framework 1.x (tsukhani/play1 fork)",
@@ -90,7 +90,172 @@
       "licenseFile": "skills/whatsapp-wacli-mac/tools/LICENSE"
     }
   },
-  "copyleftOutsideBundle": {},
+  "copyleftOutsideBundle": {
+    "video-sidecar-ffmpeg": {
+      "names": [
+        "FFmpeg (imageio-ffmpeg build)*"
+      ],
+      "usedBy": [
+        "the video sidecar"
+      ],
+      "reason": "The video sidecar, which generates video clips on the operator's machine, declares imageio[ffmpeg], and the imageio-ffmpeg wheel that extra installs carries this ffmpeg build. imageio-ffmpeg runs it as a separate process, so nothing links it: neither the sidecar's Python code nor JClaw, which talks to the sidecar over HTTP. uv installs it into the sidecar's own environment the first time JClaw starts the sidecar."
+    },
+    "pyav-libraries": {
+      "names": [
+        "FFmpeg libraries (PyAV build)",
+        "x264",
+        "x265",
+        "LAME",
+        "GnuTLS",
+        "Nettle",
+        "GNU MP",
+        "GNU libunistring",
+        "ALSA library"
+      ],
+      "usedBy": [
+        "the asr sidecar",
+        "the video sidecar"
+      ],
+      "reason": "PyAV (the av package) is a dependency of faster-whisper, which the asr sidecar declares, and of ltx-pipelines, which the video sidecar declares off macOS. Its wheel carries its own FFmpeg libraries and what they link: x264 and x265 (H.264 and H.265), LAME (MP3), GnuTLS with Nettle, GNU MP and libunistring (TLS), and the ALSA library (Linux sound). They load in the sidecar's own Python process, never in JClaw's, which talks to the sidecar over HTTP."
+    },
+    "gcc-runtime": {
+      "names": [
+        "GCC runtime libraries",
+        "GCC libquadmath"
+      ],
+      "reason": "Compiled Python packages the sidecars install, such as numpy, scipy and torch, carry the GCC runtime their code was built against (libgomp, libgfortran, libgcc_s and libquadmath) and load it in the sidecar's own Python process. The runtime libraries are under the GPL with the GCC Runtime Library Exception, which lets code under any license link them; libquadmath is under the LGPL."
+    },
+    "libsndfile": {
+      "names": [
+        "libsndfile"
+      ],
+      "reason": "soundfile, which the speech sidecars read and write audio files with, carries libsndfile in its wheel and loads it in the sidecar's own Python process, never in JClaw's."
+    },
+    "tts-sidecar-speech": {
+      "names": [
+        "num2words",
+        "phonemizer-fork",
+        "eSpeak NG",
+        "pykakasi",
+        "soxr"
+      ],
+      "usedBy": [
+        "the tts sidecar"
+      ],
+      "reason": "The tts sidecar reads replies aloud on the operator's machine, and its speech libraries pull these in: misaki needs num2words, phonemizer-fork and espeakng-loader, whose wheel carries the eSpeak NG library; chatterbox-tts needs pykakasi; chatterbox-tts and mlx-audio need soxr. They live in the sidecar's own Python environment and load in its process, never in JClaw's, which talks to the sidecar over HTTP."
+    },
+    "playwright-ffmpeg": {
+      "names": [
+        "FFmpeg (Playwright build)"
+      ],
+      "usedBy": [
+        "the browser tool"
+      ],
+      "reason": "Playwright, which JClaw's browser tool drives, downloads its own ffmpeg build with Chromium, and BrowserSetup installs the two together the first time the tool runs: into Playwright's cache on a bundle install, onto the data volume in the Docker image. Playwright runs it as a separate process only to record videos of pages, which JClaw never asks for."
+    },
+    "docker-ubuntu-base": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image's Ubuntu base"
+      ],
+      "reason": "Part of the Ubuntu base system the Docker image is built on (ubuntu:26.04), there before the image's build installs anything. The image carries each package's copyright file under /usr/share/doc."
+    },
+    "docker-java-runtime": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for zulu25-jre-headless"
+      ],
+      "reason": "The Java runtime JClaw runs on, Azul's Zulu 25 build of OpenJDK, under the GPL 2 with the Classpath Exception, and what apt installs with it. The epic counts the JDK as the runtime, not a bundled library (JF-519)."
+    },
+    "docker-ffmpeg": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for ffmpeg"
+      ],
+      "reason": "JClaw converts audio for transcription and samples frames from videos by running Ubuntu's ffmpeg as a separate process. The image installs it with apt, which brings in the libraries Ubuntu builds it with."
+    },
+    "docker-tesseract": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for tesseract-ocr"
+      ],
+      "reason": "JClaw reads the text in images (OCR) by running Ubuntu's tesseract-ocr as a separate process; these are what apt installs with it."
+    },
+    "docker-bubblewrap": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for bubblewrap"
+      ],
+      "reason": "On Linux, JClaw confines the commands an agent runs inside bubblewrap (shell.sandbox), running it as a separate process."
+    },
+    "docker-chromium-libraries": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for libasound2t64",
+        "the Docker image, for libatk-bridge2.0-0t64",
+        "the Docker image, for libatk1.0-0t64",
+        "the Docker image, for libatspi2.0-0t64",
+        "the Docker image, for libcairo2",
+        "the Docker image, for libcups2t64",
+        "the Docker image, for libdbus-1-3",
+        "the Docker image, for libdrm2",
+        "the Docker image, for libgbm1",
+        "the Docker image, for libglib2.0-0t64",
+        "the Docker image, for libnspr4",
+        "the Docker image, for libnss3",
+        "the Docker image, for libpango-1.0-0",
+        "the Docker image, for libwayland-client0",
+        "the Docker image, for libx11-6",
+        "the Docker image, for libxcb1",
+        "the Docker image, for libxcomposite1",
+        "the Docker image, for libxdamage1",
+        "the Docker image, for libxext6",
+        "the Docker image, for libxfixes3",
+        "the Docker image, for libxkbcommon0",
+        "the Docker image, for libxrandr2"
+      ],
+      "reason": "The Chromium that JClaw's browser tool downloads on first use loads these shared libraries, so the image's build installs them, and apt the packages they need, for the browser tool to work in a container."
+    },
+    "docker-curl": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for curl"
+      ],
+      "reason": "The container's health check in docker-compose.yml calls JClaw with curl; these are what apt installs with it."
+    },
+    "docker-gnupg": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for gnupg"
+      ],
+      "reason": "The image's build reads the key of Azul's apt repository with gpg, to install the Java runtime from it; gnupg and what apt installs with it stay in the image."
+    },
+    "docker-ca-certificates": {
+      "names": [
+        "*"
+      ],
+      "usedBy": [
+        "the Docker image, for ca-certificates"
+      ],
+      "reason": "The certificate authorities the container trusts for outbound TLS, as Ubuntu packages them."
+    }
+  },
   "commercialLicensesHeld": {},
   "ownSkillAuthors": [
     "Tarun Sukhani",

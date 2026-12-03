@@ -36,8 +36,8 @@ const USAGE = `Usage: node bin/third-party-outside-bundle.mjs [--only <sections>
   (none)            rewrite ${INVENTORY}: every section, reading uv, PyPI, the image and Playwright's builds
   --only <list>     rewrite only these comma-separated sections (sidecars, image, playwright), keeping the others
   --image <ref>     the image to read (default ${DEFAULT_IMAGE}:v<the version in conf/application.conf>)
-  --check           read nothing outside the clone; exit 1 when ${INVENTORY} is malformed or misses a dependency
-                    a sidecar declares
+  --check           read nothing outside the clone; exit 1 when ${INVENTORY} is malformed, carries a reason, or
+                    differs from what a sidecar declares
 
 Exit: 0 written or valid, 1 a component has no license, an unknown binary, or --check found a problem, 2 a tool or
 network call failed.`;
@@ -286,8 +286,8 @@ export function scriptBlock(text) {
   return m[1].split("\n").map((l) => l.replace(/^# ?/, "")).join("\n");
 }
 
-/** The package names a pyproject.toml's or a script block's `dependencies` array declares, normalized. */
-export function declaredDependencies(toml) {
+/** The requirements a pyproject.toml's or a script block's `dependencies` array declares, each as written. */
+export function declaredRequirements(toml) {
   const text = toml.split("\n").map(stripTomlComment).join("\n");
   const start = /^dependencies\s*=\s*\[/m.exec(text);
   if (!start) return [];
@@ -298,7 +298,7 @@ export function declaredDependencies(toml) {
     const c = text[i];
     if (quote) {
       if (c === quote) {
-        strings.push(current);
+        strings.push(current.trim());
         quote = null;
         current = "";
       } else {
@@ -310,19 +310,40 @@ export function declaredDependencies(toml) {
       break;
     }
   }
-  return strings.map((req) => /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(req)?.[1]).filter(Boolean).map(normalizeName);
+  return strings;
+}
+
+const requirementName = (requirement) => /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(requirement)?.[1];
+
+/** The package names a pyproject.toml's or a script block's `dependencies` array declares, normalized. */
+export function declaredDependencies(toml) {
+  return declaredRequirements(toml).map(requirementName).filter(Boolean).map(normalizeName);
+}
+
+/**
+ * A requirement as the inventory's check compares it: PEP 503's name, the rest without whitespace, so only a change
+ * to what is declared shows. gradle/third-party-notices.gradle.kts compares the same way.
+ */
+export function requirementKey(requirement) {
+  const t = requirement.trim();
+  const name = requirementName(t);
+  return name ? `${normalizeName(name)}${t.slice(name.length).replace(/\s+/g, "")}` : t.replace(/\s+/g, "");
 }
 
 /** Every environment the sidecars resolve: each project, and each script carrying its own PEP 723 block. */
 export function sidecarEnvironments(root = PROJECT_ROOT) {
   const out = [];
+  const env = (sidecar, file, toml) => {
+    const requirements = declaredRequirements(toml);
+    return { sidecar, env: file === "pyproject.toml" ? sidecar : `${sidecar}/${file}`, file, requirements,
+      declared: requirements.map(requirementName).filter(Boolean).map(normalizeName) };
+  };
   for (const sidecar of SIDECARS) {
     const dir = join(root, "sidecar", sidecar);
-    const pyproject = readFileSync(join(dir, "pyproject.toml"), "utf8");
-    out.push({ sidecar, env: sidecar, file: "pyproject.toml", declared: declaredDependencies(pyproject) });
+    out.push(env(sidecar, "pyproject.toml", readFileSync(join(dir, "pyproject.toml"), "utf8")));
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".py")).sort()) {
       const block = scriptBlock(readFileSync(join(dir, file), "utf8"));
-      if (block !== null) out.push({ sidecar, env: `${sidecar}/${file}`, file, declared: declaredDependencies(block) });
+      if (block !== null) out.push(env(sidecar, file, block));
     }
   }
   return out;
@@ -593,16 +614,6 @@ function tomlToJson(text) {
 
 // ── Sidecars ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const SIDECAR_PURPOSE = {
-  asr: "transcribes speech on the operator's machine",
-  diarize: "tells speakers apart in a recording and labels their emotion",
-  fetch: "fetches web pages the way a browser's TLS stack does",
-  image: "generates images on the operator's machine",
-  stealth: "renders web pages in a browser that avoids bot detection",
-  tts: "reads replies aloud on the operator's machine",
-  video: "generates videos on the operator's machine",
-};
-
 // Packages that state a license nowhere PyPI's metadata or their wheel and sdist show, read by hand.
 const RECORDED_LICENSES = {
   "espeakng-loader": { license: "MIT", from: "LICENSE in its source repository, github.com/thewh1teagle/espeakng-loader (main, read 2026-12-03); its metadata and wheel state none" },
@@ -773,7 +784,8 @@ async function sidecarSection(log) {
         : `uv installs it from ${otherIndexes.length ? "these package indexes" : "PyPI"} into the sidecar's Python environment when the sidecar first starts`,
       copyleftOnly: isCopyleftOnly(found?.license),
     };
-    if (component.copyleftOnly) component.reason = dependencyReason(entry.envs);
+    const via = [...new Set([...entry.envs.values()].flatMap((e) => e.via))].sort();
+    if (via.length) component.dependencyOf = via;
     components.push(component);
 
     for (const version of versions) {
@@ -807,7 +819,7 @@ async function sidecarSection(log) {
       + "each script with a PEP 723 block: uv's universal resolution, which does not depend on the machine it runs on, "
       + "against PyPI on the day it runs. The sidecars commit no lock: each machine resolves its own on first start.",
     wheelsRead: "the macOS arm64 and Linux x86_64 wheels of each locked version, through HTTP range reads of their zip directory",
-    environments: Object.fromEntries(environments.map((e) => [e.env, { declares: e.declared, packages: e.count }])),
+    environments: Object.fromEntries(environments.map((e) => [e.env, { declares: e.requirements, packages: e.count }])),
   };
   return { components, problems, source };
 }
@@ -840,10 +852,6 @@ function binaryComponents(name, b, problems) {
     if (gpl.length && /^LGPL/.test(license ?? "")) {
       component.note = `The build reports ${license}, yet its configuration also enables ${gpl.join(" and ")}, GPL libraries the wheel carries and this inventory lists apart.`;
     }
-    if (component.copyleftOnly) {
-      component.reason = `${b.known.role ?? "The package loads it as a native library"}. It comes inside the ${listing(pkgs)} `
-        + `${pkgs.length > 1 ? "wheels" : "wheel"}, which the ${listing(sidecars)} ${sidecars.length > 1 ? "sidecars install" : "sidecar installs"}.`;
-    }
     return component;
   });
 }
@@ -869,16 +877,6 @@ async function vendoredFiles(name, pkg, problems) {
 
 const listing = (items) => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
 
-function dependencyReason(envs) {
-  const parts = [...envs].sort().map(([env, { direct, via }]) => {
-    const [sidecar, script] = env.split("/");
-    const who = `the ${sidecar} sidecar${script ? ` (${script})` : ""}, which ${SIDECAR_PURPOSE[sidecar]},`;
-    return direct ? `${who} installs it directly` : `${who} installs it as a dependency of ${listing(via)}`;
-  });
-  const text = parts.join("; ");
-  return `${text[0].toUpperCase()}${text.slice(1)}.`;
-}
-
 const LLVM = "Apache-2.0 WITH LLVM-exception";
 const NVIDIA = "LicenseRef-NVIDIA-Proprietary";
 const NUMPY_NOTICE = "numpy's wheel names this license for its copy in dist-info/licenses/LICENSE.txt";
@@ -889,25 +887,25 @@ const UPSTREAM = "the upstream project's license; the wheel carries the library 
 // the locks named; a file that matches no entry fails the run until it is added here.
 const BINARIES = [
   { packages: /^imageio-ffmpeg$/, path: /\/binaries\/ffmpeg-/, component: "FFmpeg (imageio-ffmpeg build)", probe: "ffmpeg",
-    source: "https://ffmpeg.org", role: "imageio runs it as a separate program to encode video, and the video sidecar installs imageio[ffmpeg] to write the clips it generates" },
+    source: "https://ffmpeg.org" },
   { packages: /^av$/, path: /\/libav(?:util|codec|device|filter|format)|\/libsw(?:resample|scale)/, component: "FFmpeg libraries (PyAV build)",
-    probe: "ffmpeg", probeFile: /\/libavutil/, source: "https://ffmpeg.org", role: "PyAV decodes and encodes audio and video with them" },
+    probe: "ffmpeg", probeFile: /\/libavutil/, source: "https://ffmpeg.org" },
   { packages: /^av$/, path: /\/libx264/, component: "x264", license: "GPL-2.0-or-later", from: UPSTREAM,
-    source: "https://code.videolan.org/videolan/x264", role: "PyAV's FFmpeg libraries encode H.264 video with it" },
+    source: "https://code.videolan.org/videolan/x264" },
   { packages: /^av$/, path: /\/libx265/, component: "x265", license: "GPL-2.0-or-later", from: UPSTREAM,
-    source: "https://bitbucket.org/multicoreware/x265_git", role: "PyAV's FFmpeg libraries encode H.265 video with it" },
+    source: "https://bitbucket.org/multicoreware/x265_git" },
   { packages: /^av$/, path: /\/libgnutls/, component: "GnuTLS", license: "LGPL-2.1-or-later", from: UPSTREAM,
-    source: "https://gnutls.org", role: "PyAV's FFmpeg libraries open TLS connections with it" },
+    source: "https://gnutls.org" },
   { packages: /^av$/, path: /\/lib(?:nettle|hogweed)/, component: "Nettle", license: "LGPL-3.0-or-later OR GPL-2.0-or-later", from: UPSTREAM,
-    source: "https://www.lysator.liu.se/~nisse/nettle/", role: "GnuTLS, in PyAV's wheel, does its cryptography with it" },
+    source: "https://www.lysator.liu.se/~nisse/nettle/" },
   { packages: /^av$/, path: /\/libgmp/, component: "GNU MP", license: "LGPL-3.0-or-later OR GPL-2.0-or-later", from: UPSTREAM,
-    source: "https://gmplib.org", role: "Nettle, in PyAV's wheel, does its big-number arithmetic with it" },
+    source: "https://gmplib.org" },
   { packages: /^av$/, path: /\/libunistring/, component: "GNU libunistring", license: "LGPL-3.0-or-later OR GPL-2.0-or-later", from: UPSTREAM,
-    source: "https://www.gnu.org/software/libunistring/", role: "GnuTLS, in PyAV's wheel, handles Unicode strings with it" },
+    source: "https://www.gnu.org/software/libunistring/" },
   { packages: /^av$/, path: /\/libasound/, component: "ALSA library", license: "LGPL-2.1-or-later", from: UPSTREAM,
-    source: "https://www.alsa-project.org", role: "PyAV's FFmpeg libraries reach Linux sound devices with it" },
+    source: "https://www.alsa-project.org" },
   { packages: /^av$/, path: /\/libmp3lame/, component: "LAME", license: "LGPL-2.0-or-later", from: UPSTREAM,
-    source: "https://lame.sourceforge.io", role: "PyAV's FFmpeg libraries encode MP3 audio with it" },
+    source: "https://lame.sourceforge.io" },
   { packages: /^av$/, path: /\/libopencore-amr/, component: "OpenCORE AMR", license: "Apache-2.0", from: UPSTREAM, source: "https://sourceforge.net/projects/opencore-amr/" },
   { packages: /^av$/, path: /\/libdav1d/, component: "dav1d", license: "BSD-2-Clause", from: UPSTREAM, source: "https://code.videolan.org/videolan/dav1d" },
   { packages: /^av$/, path: /\/libopus/, component: "Opus", license: "BSD-3-Clause", from: UPSTREAM, source: "https://opus-codec.org" },
@@ -919,9 +917,8 @@ const BINARIES = [
   { path: /\/lib(?:webp|webpmux|webpdemux|sharpyuv)[-.]/, component: "libwebp", license: "BSD-3-Clause", from: UPSTREAM, source: "https://chromium.googlesource.com/webm/libwebp" },
   { path: /\/lib(?:xcb|Xau)[-.]/, component: "libxcb and libXau", license: "MIT", from: UPSTREAM, source: "https://xcb.freedesktop.org" },
   { path: /\/lib(?:gomp|gfortran|gcc_s)[-.]/, component: "GCC runtime libraries", license: "GPL-3.0-or-later WITH GCC-exception-3.1", from: NUMPY_NOTICE,
-    source: "https://gcc.gnu.org", role: "Compiled code in these packages loads them as its OpenMP and Fortran runtime" },
-  { path: /\/libquadmath[-.]/, component: "GCC libquadmath", license: "LGPL-2.1-or-later", from: NUMPY_NOTICE, source: "https://gcc.gnu.org",
-    role: "The GCC Fortran runtime in these packages does quad-precision arithmetic with it" },
+    source: "https://gcc.gnu.org" },
+  { path: /\/libquadmath[-.]/, component: "GCC libquadmath", license: "LGPL-2.1-or-later", from: NUMPY_NOTICE, source: "https://gcc.gnu.org" },
   { path: /\/lib(?:scipy_)?openblas/, component: "OpenBLAS", license: "BSD-3-Clause", from: NUMPY_NOTICE, source: "https://www.openmathlib.org/OpenBLAS/" },
   { path: /\/libomp\.dylib$/, component: "LLVM OpenMP runtime", license: LLVM, from: UPSTREAM, source: "https://openmp.llvm.org" },
   { path: /\/libc\+\+\.[\d.]*dylib$/, component: "LLVM libc++", license: LLVM, from: UPSTREAM, source: "https://libcxx.llvm.org" },
@@ -945,9 +942,9 @@ const BINARIES = [
   { packages: /^sounddevice$/, path: /\/libportaudio/, component: "PortAudio", license: "MIT", from: UPSTREAM, source: "https://www.portaudio.com" },
   { packages: /^soundfile$/, path: /\/libsndfile/, component: "libsndfile", license: "LGPL-2.1-or-later", from: "_soundfile_data/COPYING in the soundfile wheel, the LGPL 2.1 text; or later is upstream's grant, not read here",
     note: "It carries libmp3lame (LGPL-2.0-or-later) and libmpg123 (LGPL-2.1) inside it, with BSD-licensed FLAC, Ogg, Opus and Vorbis, as the wheel's licensing/license_notes.md lists",
-    source: "https://github.com/libsndfile/libsndfile", role: "soundfile reads and writes audio files with it" },
+    source: "https://github.com/libsndfile/libsndfile" },
   { packages: /^espeakng-loader$/, path: /\/libespeak-ng/, component: "eSpeak NG", license: "GPL-3.0-or-later", from: UPSTREAM,
-    source: "https://github.com/espeak-ng/espeak-ng", role: "Kokoro, the tts sidecar's fallback voice on Apple silicon, turns English text into phonemes with it, through misaki and phonemizer" },
+    source: "https://github.com/espeak-ng/espeak-ng" },
   { packages: /^ctranslate2$/, path: /\/libctranslate2/, own: true },
   { packages: /^mlx-metal$/, path: /\/lib(?:mlx|jaccl)\.dylib$/, own: true },
   { packages: /^nvidia-/, path: /./, own: true },
@@ -1038,19 +1035,6 @@ export function debianCopyright(text) {
   return { license: null, candidates: found.sort((a, b) => a.at - b.at).map((f) => f.id), from: "free-form" };
 }
 
-const IMAGE_PURPOSE = {
-  "zulu25-jre-headless": "the Java runtime JClaw runs on",
-  openssl: "the container's entrypoint makes its self-signed TLS certificate with it",
-  "tesseract-ocr": "JClaw reads the text in images with it (OCR), running it as a separate program",
-  ffmpeg: "JClaw converts audio for transcription and samples video frames with it, running it as a separate program",
-  tini: "the container's init process, which forwards signals to the JVM",
-  bubblewrap: "JClaw sandboxes the programs an agent runs with it, running it as a separate program",
-  "ca-certificates": "the certificate authorities outbound TLS trusts",
-  curl: "the container's health check calls JClaw with it",
-  gnupg: "the image build reads Azul's apt repository key with it",
-};
-const CHROMIUM_PURPOSE = "Chromium, which JClaw's browser tool downloads on first use, loads it";
-
 /** The packages the image's own build installs by name, read from its history's apt-get install commands. */
 export function explicitPackages(history) {
   const out = new Set();
@@ -1061,14 +1045,6 @@ export function explicitPackages(history) {
     }
   }
   return out;
-}
-
-function imageReason(group, roots, name) {
-  if (group === "base") return "Part of the Ubuntu base system the Docker image is built on.";
-  const purpose = (r) => IMAGE_PURPOSE[r] ?? CHROMIUM_PURPOSE;
-  if (group === "explicit") return `The Docker image installs it: ${purpose(name)}.`;
-  const named = roots.slice(0, 4).map((r) => `${r} (${purpose(r)})`).join("; ");
-  return `The Docker image installs it as a dependency of ${named}${roots.length > 4 ? `; and ${roots.length - 4} more` : ""}.`;
 }
 
 // Files are copied out of a created, never started, container: the image runs nothing, so a platform this machine
@@ -1131,6 +1107,10 @@ export function dependencyRoots(packages, roots) {
   return reached;
 }
 
+// The image's build adds one apt repository besides Ubuntu's, Azul's, for Zulu; Launchpad carries none of its packages.
+export const imageSource = (entry) => (/^zulu\d+(?:-ca)?$/.test(entry.sourcePackage)
+  ? entry.homepage ?? "https://www.azul.com/downloads/" : `https://launchpad.net/ubuntu/+source/${entry.sourcePackage}`);
+
 function imageSection(ref, log) {
   const byName = new Map();
   const problems = [];
@@ -1154,7 +1134,7 @@ function imageSection(ref, log) {
       const copyright = copyrightOf(name);
       const sourcePackage = (p.Source ?? name).split(" ")[0];
       if (!byName.has(name)) {
-        byName.set(name, { name, versions: new Set(), platforms: new Set(), group, roots: new Set(), sourcePackage, copyright, problems: [] });
+        byName.set(name, { name, versions: new Set(), platforms: new Set(), group, roots: new Set(), sourcePackage, homepage: p.Homepage, copyright, problems: [] });
       }
       const entry = byName.get(name);
       entry.versions.add(p.Version);
@@ -1197,13 +1177,14 @@ function imageSection(ref, log) {
     const roots = [...entry.roots].sort();
     const component = {
       kind: "image-package", name: entry.name, versions: [...entry.versions].sort(), license, licenseFrom,
-      source: `https://launchpad.net/ubuntu/+source/${entry.sourcePackage}`, usedBy: ["Docker image"],
+      source: imageSource(entry), usedBy: ["Docker image"],
       install: `Installed in the Docker image (${entry.group === "base" ? "Ubuntu base system" : entry.group === "explicit" ? "named by the image's build" : `a dependency of ${roots.join(", ")}`})`,
+      installedAs: entry.group === "explicit" ? "named" : entry.group,
     };
+    if (entry.group === "dependency") component.dependencyOf = roots;
     if (others.length) component.otherLicenses = others;
     if (entry.platforms.size < IMAGE_PLATFORMS.length) component.platforms = [...entry.platforms].sort();
     component.copyleftOnly = isCopyleftOnly(license);
-    if (component.copyleftOnly) component.reason = imageReason(entry.group, roots, entry.name);
     components.push(component);
   }
   return { components, problems, source: { read: today(), ref, os: osName, platforms } };
@@ -1304,9 +1285,6 @@ async function playwrightSection(log) {
     install: "Downloaded on first use beside Chromium, when the browser tool first runs: into Playwright's cache on a bundle install, onto the data volume in the Docker image",
   };
   component.copyleftOnly = isCopyleftOnly(license);
-  if (component.copyleftOnly) {
-    component.reason = "Playwright, which JClaw's browser tool drives, downloads it with Chromium for recording videos of pages, which JClaw does not use.";
-  }
   return { components: [component], problems, source: { read: today(), driver, revision, cachedBuildsRead: local } };
 }
 
@@ -1334,7 +1312,8 @@ const HEADER = {
     + "the release bundle, which THIRD-PARTY-NOTICES.md lists apart: the sidecars' Python packages and the native "
     + "binaries those packages bundle, the Docker image's OS packages, and the ffmpeg Playwright downloads on first use.",
   copyleftRule: "copyleftOnly is true when every way to take the component's license includes a GPL, LGPL or AGPL "
-    + "license, any version, with or without an exception (JF-519). Each such component carries a reason.",
+    + "license, any version, with or without an exception (JF-519). Why JClaw puts each such component in place is "
+    + "written by hand under copyleftOutsideBundle in gradle/third-party-licenses.json, never here.",
 };
 
 export function render(sources, components) {
@@ -1343,7 +1322,12 @@ export function render(sources, components) {
   return `${JSON.stringify({ ...HEADER, sources, components: sorted }, null, 2)}\n`;
 }
 
-/** What is wrong with an inventory: missing fields, a reason missing or out of step, a declared dependency absent. */
+const sameKeys = (a, b) => JSON.stringify(a.map(requirementKey).sort()) === JSON.stringify(b.map(requirementKey).sort());
+
+/**
+ * What is wrong with an inventory: a missing field, a wrong copyleftOnly, a reason (those are written by hand in
+ * gradle/third-party-licenses.json), or a sidecar declaring other dependencies than the ones it resolved.
+ */
 export function validate(inventory, environments) {
   const problems = [];
   const required = ["kind", "name", "versions", "license", "licenseFrom", "source", "usedBy", "install"];
@@ -1355,12 +1339,18 @@ export function validate(inventory, environments) {
     }
     if (!KINDS.includes(c.kind)) problems.push(`${id}: unknown kind`);
     if (c.license && c.copyleftOnly !== isCopyleftOnly(c.license)) problems.push(`${id}: copyleftOnly says ${c.copyleftOnly}, its license ${c.license}`);
-    if (c.copyleftOnly && !c.reason?.trim()) problems.push(`${id}: copyleft-only with no reason`);
-    if (!c.copyleftOnly && c.reason) problems.push(`${id}: a reason on a component that is not copyleft-only`);
+    if ("reason" in c) problems.push(`${id}: a reason, which belongs under copyleftOutsideBundle in gradle/third-party-licenses.json`);
+  }
+  const resolved = inventory.sources?.sidecars?.environments ?? {};
+  for (const env of Object.keys(resolved).filter((e) => !environments.some((x) => x.env === e))) {
+    problems.push(`${env}: resolved, but no sidecar declares it any more; rerun the tool`);
   }
   const listed = new Map((inventory.components ?? []).filter((c) => c.kind === "sidecar-package").map((c) => [c.name, new Set(c.usedBy)]));
   for (const env of environments) {
-    if (!inventory.sources?.sidecars?.environments?.[env.env]) problems.push(`${env.env}: not resolved; rerun the tool`);
+    if (!resolved[env.env]) problems.push(`${env.env}: not resolved; rerun the tool`);
+    else if (!sameKeys(resolved[env.env].declares ?? [], env.requirements)) {
+      problems.push(`${env.env}: declares ${JSON.stringify(env.requirements)}, resolved ${JSON.stringify(resolved[env.env].declares ?? [])}; rerun the tool`);
+    }
     for (const dep of env.declared) {
       if (!listed.get(dep)?.has(env.sidecar)) problems.push(`${env.env} declares ${dep}, which the inventory does not list for ${env.sidecar}`);
     }
