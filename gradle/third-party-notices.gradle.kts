@@ -2,9 +2,9 @@
 // jar the release bundle ships (lib/ and framework/lib/), every JavaScript package the web interface is built
 // from, and every skill that came from another author. playBundle and playDist depend on it, so a zip always
 // carries a copy that matches what it ships. It fails the build on any component with no recorded license and on any
-// bundled component whose only licenses are GPL-family (JF-593). The same check for what an install puts in place
-// outside the bundle, which must carry a recorded reason, has nothing to check until outsideBundleComponents()
-// collects those components (JF-594).
+// bundled component whose only licenses are GPL-family, a commercial one JClaw is not recorded as holding aside
+// (JF-593). The same check for what an install puts in place outside the bundle, which must carry a recorded reason,
+// has nothing to check until outsideBundleComponents() collects those components (JF-594).
 // What a POM, a package or a skill cannot say is recorded by hand in gradle/third-party-licenses.json.
 
 import groovy.json.JsonSlurper
@@ -111,14 +111,38 @@ val gplFamilyRx = Regex("\\b[al]?gpl(?=$|[^a-z]|v\\d)|(general|gnu) public licen
 /** Whether one license, an SPDX id or a name as declared, is GPL-family: GPL, LGPL or AGPL, any version, with or without an exception (JF-519). */
 fun isGplFamily(license: String) = gplFamilyRx.containsMatchIn(license.lowercase())
 
+// SPDX gives a LicenseRef- id to any license it does not list, open or not, so one is read as commercial; npm's
+// UNLICENSED grants no use at all. A name spdx() keeps as declared counts as open unless it says otherwise.
+val commercialRx = Regex("licenseref-|\\b(commercial|proprietary|unlicensed)\\b")
+
+/** Whether one license is commercial or proprietary, which lets a component in only where JClaw holds it (operator, 2026-12-04). */
+fun isCommercial(license: String) = commercialRx.containsMatchIn(license.lowercase())
+
 /** Whether text is an SPDX expression: single-word ids alternating with AND, OR and WITH, parentheses aside. */
 fun isSpdxExpression(text: String): Boolean {
     val tokens = Regex("[^\\s()]+").findAll(text).map { it.value }.toList()
     return tokens.size % 2 == 1 && tokens.withIndex().all { (i, t) -> (i % 2 == 1) == (t in setOf("AND", "OR", "WITH")) }
 }
 
-/** Whether every choice an SPDX expression allows takes a GPL-family license: all its alternatives (OR) do, or any of its parts (AND) does. */
-fun expressionCopyleftOnly(expression: String): Boolean {
+// "or later" widens a version, as SPDX's + does; it never offers a second license.
+fun orLaterAsPlus(text: String) = text.trim().replace(Regex("(?i)\\s+or\\s+(any\\s+)?later(\\s+version)?\\b"), "+")
+
+/** The licenses an expression names, each with its WITH exception; a name as declared is one license. */
+fun leaves(expression: String): List<String> {
+    val e = orLaterAsPlus(expression)
+    if (!isSpdxExpression(e)) return listOf(e)
+    return Regex("[^\\s()]+(\\s+WITH\\s+[^\\s()]+)?").findAll(e).map { it.value }.filter { it != "AND" && it != "OR" }.toList()
+}
+
+/** Whether a component offers a commercial or proprietary license, its [Component.licenses] being alternatives. */
+fun offersCommercial(licenses: List<String>) = licenses.any { l -> leaves(l).any { isCommercial(it) && !isGplFamily(it) } }
+
+/**
+ * Whether every choice an SPDX expression allows takes a GPL-family license, or a commercial one JClaw does not hold:
+ * all its alternatives (OR) do, or any of its parts (AND) does.
+ */
+fun everyChoiceRestricted(expression: String, holdsCommercial: Boolean): Boolean {
+    fun restricted(license: String) = isGplFamily(license) || (!holdsCommercial && isCommercial(license))
     fun split(text: String, operator: String): List<String> {
         val out = mutableListOf<String>()
         var depth = 0
@@ -130,19 +154,23 @@ fun expressionCopyleftOnly(expression: String): Boolean {
         }
         return out + text.substring(start)
     }
-    // "or later" widens a version, as SPDX's + does; it never offers a second license.
-    val e = expression.trim().replace(Regex("(?i)\\s+or\\s+(any\\s+)?later(\\s+version)?\\b"), "+")
+    val e = orLaterAsPlus(expression)
     // A name as declared, such as "GPL V2 OR V3", is read whole: only SPDX ids joined by operators split.
-    if (!isSpdxExpression(e)) return isGplFamily(e)
+    if (!isSpdxExpression(e)) return restricted(e)
     // SPDX binds AND tighter than OR, so OR splits first.
-    split(e, "OR").takeIf { it.size > 1 }?.let { alternatives -> return alternatives.all { expressionCopyleftOnly(it) } }
-    split(e, "AND").takeIf { it.size > 1 }?.let { parts -> return parts.any { expressionCopyleftOnly(it) } }
-    if (e.startsWith("(") && e.endsWith(")")) return expressionCopyleftOnly(e.substring(1, e.length - 1))
-    return isGplFamily(e)
+    split(e, "OR").takeIf { it.size > 1 }?.let { alternatives -> return alternatives.all { everyChoiceRestricted(it, holdsCommercial) } }
+    split(e, "AND").takeIf { it.size > 1 }?.let { parts -> return parts.any { everyChoiceRestricted(it, holdsCommercial) } }
+    if (e.startsWith("(") && e.endsWith(")")) return everyChoiceRestricted(e.substring(1, e.length - 1), holdsCommercial)
+    return restricted(e)
 }
 
-/** Whether a component offers only GPL-family licenses, its [Component.licenses] being alternatives; one with none is the no-recorded-license rule's. */
-fun copyleftOnly(licenses: List<String>) = licenses.isNotEmpty() && licenses.all { expressionCopyleftOnly(it) }
+/**
+ * Whether a component offers only GPL-family licenses, its [Component.licenses] being alternatives, a commercial one
+ * counting only where JClaw holds it; one with none is the no-recorded-license rule's, and one with no GPL-family
+ * license is not copyleft, whatever else it needs.
+ */
+fun copyleftOnly(licenses: List<String>, holdsCommercial: Boolean = false) =
+    licenses.any { isGplFamily(it) } && licenses.all { everyChoiceRestricted(it, holdsCommercial) }
 
 /** The licenses whose texts a component needs: every part of a plain AND expression applies, so each one's text is given. */
 fun licenseTexts(license: String) = if ('(' in license || " OR " in license) listOf(license) else license.split(" AND ").map { it.trim() }
@@ -265,6 +293,7 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     val fileOverrides = section(overrides, "files")
     val ownAuthors = strings(overrides["ownSkillAuthors"]).toSet()
     val reasons = copyleftReasons(section(overrides, "copyleftOutsideBundle"))
+    val held = heldCommercial(section(overrides, "commercialLicensesHeld"))
     val used = mutableSetOf<String>()
     val unrecorded = mutableListOf<String>()
     val shipped = mutableListOf<Pair<String, Component>>()
@@ -439,14 +468,15 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     // targetOnly can be stale only in a bundle built for one target, the Docker image's, which ships that jar.
     val forOneTarget = (findProperty("targetArch") as String?)?.isNotBlank() == true
     val targetOnly = jarOverrides.filterValues { (it as? Map<*, *>)?.get("targetOnly") == true }.keys.map { "jars.$it" }.toSet()
-    val (outside, unreasoned, unlicensed) = copyleftOutside(outsideBundleComponents(), reasons)
+    val outsideComponents = outsideBundleComponents()
+    val (outside, unreasoned, unlicensed) = copyleftOutside(outsideComponents, reasons, held)
     unrecorded += unlicensed
     used += outside.map { "copyleftOutsideBundle.${it.second.key}" }
     val stale = (jarOverrides.keys.map { "jars.$it" } + moduleOverrides.keys.map { "modules.$it" } + jsOverrides.keys.map { "js.$it" } +
         jsAlsoShipped.keys.map { "jsAlsoShipped.$it" } + skillOverrides.keys.map { "skills.$it" } + fileOverrides.keys.map { "files.$it" } +
         reasons.map { "copyleftOutsideBundle.${it.key}" })
-        .filter { it !in used && (forOneTarget || it !in targetOnly) }
-    noticesFailure(unrecorded, bundledCopyleft(shipped), unreasoned, stale)?.let { throw GradleException(it) }
+        .filter { it !in used && (forOneTarget || it !in targetOnly) } + staleHeld(held, shipped, outsideComponents)
+    noticesFailure(unrecorded, bundledCopyleft(shipped, held), unreasoned, stale)?.let { throw GradleException(it) }
     noticesOut.writeText(render(java.values.sortedBy { it.name.lowercase() }, js.values.sortedBy { it.name.lowercase() }, skills, files, outside))
     logger.lifecycle("Wrote ${noticesOut.name}: ${java.size} Java libraries, ${js.size} JavaScript packages, ${skills.size} skills, ${files.size} other files, " +
         "${outside.distinctBy { it.first.name }.size} copyleft-only components outside the bundle")
@@ -464,19 +494,35 @@ fun copyleftReasons(records: Map<String, Any?>): List<CopyleftReason> = records.
     CopyleftReason(key, names, o["usedBy"]?.toString(), reason)
 }
 
+/** The components JClaw holds a commercial license for: `commercialLicensesHeld` maps each name, as the notices list it, to the evidence. */
+fun heldCommercial(records: Map<String, Any?>): Set<String> = records.onEach { (name, evidence) ->
+    if (evidence !is String || evidence.isBlank()) throw GradleException("gradle/third-party-licenses.json: commercialLicensesHeld.$name needs the evidence that JClaw holds its commercial license")
+}.keys
+
+/** Each held-license record no component uses, since none by that name offers a commercial license. */
+fun staleHeld(held: Set<String>, shipped: List<Pair<String, Component>>, outside: List<OutsideComponent>): List<String> {
+    val offering = shipped.map { it.second }.filter { offersCommercial(it.declared) || offersCommercial(it.licenses) }.map { it.name } +
+        outside.filter { offersCommercial(it.licenses) }.map { it.name }
+    return held.filter { it !in offering }.map { "commercialLicensesHeld.$it" }
+}
+
 /** Each shipped component, labelled with its kind, whose only licenses are GPL-family by what it declares or by what is recorded for it. */
-fun bundledCopyleft(shipped: List<Pair<String, Component>>): List<String> = shipped.mapNotNull { (kind, c) ->
-    listOf(c.declared, c.licenses).firstOrNull { copyleftOnly(it) }?.let { "$kind ${c.name} ${c.versions.sorted().joinToString(", ")}: ${it.joinToString(" / ")}" }
+fun bundledCopyleft(shipped: List<Pair<String, Component>>, held: Set<String>): List<String> = shipped.mapNotNull { (kind, c) ->
+    val holds = c.name in held
+    listOf(c.declared, c.licenses).firstOrNull { copyleftOnly(it, holds) }?.let {
+        "$kind ${c.name} ${c.versions.sorted().joinToString(", ")}: ${it.joinToString(" / ")}" +
+            if (!holds && offersCommercial(it)) "; its commercial license counts once \"commercialLicensesHeld\" records that JClaw holds it" else ""
+    }
 }.distinct()
 
 /**
  * The copyleft-only components outside the bundle, each with every recorded reason that covers it; each such component
  * no reason covers; and each component with no license, which no reason excuses, since it may be GPL-family.
  */
-fun copyleftOutside(components: List<OutsideComponent>, reasons: List<CopyleftReason>): Triple<List<Pair<OutsideComponent, CopyleftReason>>, List<String>, List<String>> {
+fun copyleftOutside(components: List<OutsideComponent>, reasons: List<CopyleftReason>, held: Set<String>): Triple<List<Pair<OutsideComponent, CopyleftReason>>, List<String>, List<String>> {
     val listed = mutableListOf<Pair<OutsideComponent, CopyleftReason>>()
     val unreasoned = mutableListOf<String>()
-    for (c in components.filter { copyleftOnly(it.licenses) }) {
+    for (c in components.filter { copyleftOnly(it.licenses, it.name in held) }) {
         val covering = reasons.filter { r -> (r.usedBy == null || r.usedBy == c.usedBy) && r.names.any { glob(it).matches(c.name) } }
         if (covering.isEmpty()) unreasoned += "${c.name} ${c.version} (${c.licenses.joinToString(" / ")}), used by ${c.usedBy}" else listed += covering.map { c to it }
     }
@@ -674,7 +720,21 @@ fun licenseRuleFailures(): List<String> {
         Triple("EPL or GPL with the Classpath Exception, as one POM name", listOfNotNull(spdx("EPL 2.0 OR GPL 2.0 with Classpath Exception", null)), false),
         Triple("LGPLLR, a different license", listOf("LGPLLR"), false),
         Triple("a record's list of alternatives", licensesOf(listOf("MIT", "GPL-3.0-only")), false),
+        Triple("AGPL or a commercial license JClaw does not hold, as one SPDX expression", listOf("AGPL-3.0-only OR LicenseRef-Commercial"), true),
+        Triple("AGPL or a commercial license, as a POM names them",
+            listOfNotNull(spdx("GNU Affero General Public License v3", null), spdx("Commercial License", null)), true),
+        Triple("GPL or a proprietary license", listOf("GPL-3.0-only", "Proprietary"), true),
+        Triple("GPL or npm's UNLICENSED", listOf("GPL-3.0-only OR UNLICENSED"), true),
+        Triple("GPL or a LicenseRef id, which SPDX gives open and proprietary licenses alike", listOf("GPL-2.0-only OR LicenseRef-Public-Domain"), true),
+        Triple("GPL, or MIT only beside a commercial license", listOf("GPL-3.0-only OR (MIT AND LicenseRef-Commercial)"), true),
+        Triple("MIT or a commercial license", listOf("MIT OR LicenseRef-Commercial"), false),
+        Triple("a commercial license alone, which is no GPL-family license", listOf("LicenseRef-Commercial"), false),
+        Triple("GPL or an open license spdx() keeps as declared", listOfNotNull(spdx("GNU General Public License v2", null), spdx("JAMon License (BSD)", null)), false),
+        Triple("GPL or an open license described rather than named",
+            listOf("GPL-2.0-only", "Similar to Apache License but with the acknowledgment clause removed"), false),
     ).forEach { (case, licenses, expected) -> expect("copyleft-only: $case", copyleftOnly(licenses), expected) }
+    expect("copyleft-only: AGPL or a commercial license JClaw holds", copyleftOnly(listOf("AGPL-3.0-only OR LicenseRef-Commercial"), holdsCommercial = true), false)
+    expect("copyleft-only: GPL only, whatever commercial license JClaw holds", copyleftOnly(listOf("GPL-3.0-only"), holdsCommercial = true), true)
 
     listOf(
         Triple("GNU Public License", "https://www.gnu.org/licenses/gpl-3.0.html", "GPL-3.0"),
@@ -693,7 +753,7 @@ fun licenseRuleFailures(): List<String> {
         "Java library" to component("org.example:dual", listOf("LGPL-2.1", "Apache-2.0"), declared = listOf("LGPL-2.1", "Apache-2.0")),
     )
     expect("a bundled copyleft-only component fails the task, beside an unrecorded one and whatever is recorded for it",
-        noticesFailure(listOf("jar unknown.jar: no Maven coordinates; record it under \"jars\""), bundledCopyleft(shipped), emptyList(), emptyList()),
+        noticesFailure(listOf("jar unknown.jar: no Maven coordinates; record it under \"jars\""), bundledCopyleft(shipped, emptySet()), emptyList(), emptyList()),
         listOf(
             "1 component(s) have no recorded license:",
             "  - jar unknown.jar: no Maven coordinates; record it under \"jars\"",
@@ -701,19 +761,39 @@ fun licenseRuleFailures(): List<String> {
             "  - Java library org.example:gpl-only 1.0: GPL-3.0-only",
             "  - Java library org.example:recorded-as-mit 1.0: LGPL-2.1",
         ).joinToString("\n", postfix = "\n"))
-    expect("nothing fails a bundle with no copyleft-only component", noticesFailure(emptyList(), bundledCopyleft(listOf(shipped[1], shipped[3])), emptyList(), emptyList()), null)
+    expect("nothing fails a bundle with no copyleft-only component", noticesFailure(emptyList(), bundledCopyleft(listOf(shipped[1], shipped[3]), emptySet()), emptyList(), emptyList()), null)
+
+    val agplOrCommercial = component("agpl-or-commercial", listOf("AGPL-3.0-only OR LicenseRef-Commercial"), declared = listOf("AGPL-3.0-only OR LicenseRef-Commercial"))
+    val mitOrCommercial = component("mit-or-commercial", listOf("MIT OR LicenseRef-Commercial"), declared = listOf("MIT OR LicenseRef-Commercial"))
+    val mitOnly = component("org.example:mit-only", listOf("MIT"), declared = listOf("MIT"))
+    val offering = listOf("JavaScript package" to agplOrCommercial, "JavaScript package" to mitOrCommercial, "Java library" to mitOnly)
+    expect("a bundled component offering AGPL or a commercial license JClaw does not hold fails the task, and one offering MIT beside it does not",
+        noticesFailure(emptyList(), bundledCopyleft(offering, emptySet()), emptyList(), staleHeld(emptySet(), offering, emptyList())),
+        listOf(
+            "1 bundled component(s) have only GPL-family licenses (GPL, LGPL or AGPL), which the bundle may not carry (JF-519); replace each with a permissively licensed one:",
+            "  - JavaScript package agpl-or-commercial 1.0: AGPL-3.0-only OR LicenseRef-Commercial; its commercial license counts once \"commercialLicensesHeld\" records that JClaw holds it",
+        ).joinToString("\n", postfix = "\n"))
+    val heldForAgpl = heldCommercial(mapOf("agpl-or-commercial" to "The license agreement on file, in force for this version"))
+    expect("the same bundle passes once JClaw is recorded as holding that commercial license",
+        noticesFailure(emptyList(), bundledCopyleft(offering, heldForAgpl), emptyList(), staleHeld(heldForAgpl, offering, emptyList())), null)
+    val heldForMitOnly = heldCommercial(mapOf("agpl-or-commercial" to "The license agreement on file", "org.example:mit-only" to "An order for a license it does not offer"))
+    expect("a held-license record for a component that offers no commercial license is reported stale",
+        noticesFailure(emptyList(), bundledCopyleft(offering, heldForMitOnly), emptyList(), staleHeld(heldForMitOnly, offering, emptyList())),
+        "gradle/third-party-licenses.json records what the build no longer finds: commercialLicensesHeld.org.example:mit-only\n")
+    expect("a held-license record without its evidence is refused", runCatching { heldCommercial(mapOf("agpl-or-commercial" to " ")) }.exceptionOrNull()?.message,
+        "gradle/third-party-licenses.json: commercialLicensesHeld.agpl-or-commercial needs the evidence that JClaw holds its commercial license")
 
     val gplTool = OutsideComponent("gpl-tool", "4.1", listOf("GPL-3.0-or-later"), "https://example.org/gpl-tool", "the example sidecar")
     val permissive = OutsideComponent("mit-lib", "2.0", listOf("MIT"), null, "the example sidecar")
     val baseImage = CopyleftReason("base-image", listOf("*"), "the Docker image", "It comes with the base image.")
     val sidecar = CopyleftReason("example", listOf("gpl-*"), null, "No permissively licensed tool does this.")
     expect("a copyleft-only component outside the bundle with no reason covering it fails the task",
-        noticesFailure(emptyList(), emptyList(), copyleftOutside(listOf(gplTool, permissive), listOf(baseImage)).second, emptyList()),
+        noticesFailure(emptyList(), emptyList(), copyleftOutside(listOf(gplTool, permissive), listOf(baseImage), emptySet()).second, emptyList()),
         listOf(
             "1 component(s) an install puts in place outside the bundle have only GPL-family licenses and no recorded reason; record one under \"copyleftOutsideBundle\" in gradle/third-party-licenses.json:",
             "  - gpl-tool 4.1 (GPL-3.0-or-later), used by the example sidecar",
         ).joinToString("\n", postfix = "\n"))
-    val (listed, unreasoned) = copyleftOutside(listOf(gplTool, gplTool.copy(usedBy = "the other sidecar"), permissive), listOf(baseImage, sidecar))
+    val (listed, unreasoned) = copyleftOutside(listOf(gplTool, gplTool.copy(usedBy = "the other sidecar"), permissive), listOf(baseImage, sidecar), emptySet())
     expect("a recorded reason covers each use of a copyleft-only component outside the bundle", unreasoned, emptyList<String>())
     expect("the outside section lists each component once, with its reason", renderOutside(listed),
         listOf(
@@ -733,9 +813,13 @@ fun licenseRuleFailures(): List<String> {
     val wide = CopyleftReason("wide", listOf("*"), null, "Every sidecar needs one.")
     val narrow = CopyleftReason("narrow", listOf("gpl-tool"), null, "No permissively licensed tool does this.")
     expect("every reason covering a component is used, a narrower one after a wildcard's included",
-        copyleftOutside(listOf(gplTool), listOf(wide, narrow)).first.map { it.second.key }, listOf("wide", "narrow"))
+        copyleftOutside(listOf(gplTool), listOf(wide, narrow), emptySet()).first.map { it.second.key }, listOf("wide", "narrow"))
+    val agplTool = gplTool.copy(name = "agpl-tool", licenses = listOf("AGPL-3.0-only OR LicenseRef-Commercial"))
+    expect("outside the bundle, AGPL or a commercial license JClaw does not hold needs a reason, and one JClaw holds needs none",
+        listOf(emptySet(), setOf("agpl-tool")).map { copyleftOutside(listOf(agplTool), emptyList(), it).second },
+        listOf(listOf("agpl-tool 4.1 (AGPL-3.0-only OR LicenseRef-Commercial), used by the example sidecar"), emptyList()))
     val unknown = OutsideComponent("unknown-tool", "1.0", emptyList(), null, "the example sidecar")
-    val (unknownListed, unknownUnreasoned, unknownUnlicensed) = copyleftOutside(listOf(unknown, permissive), listOf(wide))
+    val (unknownListed, unknownUnreasoned, unknownUnlicensed) = copyleftOutside(listOf(unknown, permissive), listOf(wide), emptySet())
     expect("a component outside the bundle with no license fails the task, though a reason covers its name",
         noticesFailure(unknownUnlicensed, emptyList(), unknownUnreasoned, emptyList()),
         listOf(
