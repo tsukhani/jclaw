@@ -593,6 +593,38 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
+    void anEmojiNoFontHasIsLeftOutWithoutAMarkOrADoubledSpace() throws IOException {
+        var pdf = renderPdf("""
+                - \uD83D\uDD0D Search
+                - Settings \u2699\uFE0F here
+                - \uD83D\uDC4D\uD83C\uDFFD Thanks \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 family
+                - Flag \uD83C\uDDF8\uD83C\uDDEC and key 1\uFE0F\u20E3 done
+                - Missing script \u4E2D stays marked
+
+                | Action | Meaning |
+                |---|---|
+                | \u23F9 Stop | ends the run \uD83D\uDE80 |
+                """, FontLibrary.bundledOnly());
+
+        assertEquals("""
+                \u2022 Search
+                \u2022 Settings here
+                \u2022 Thanks family
+                \u2022 Flag and key 1 done
+                \u2022 Missing script \u25A1 stays marked
+                Action Meaning
+                Stop ends the run
+                """, pdf.text());
+    }
+
+    @Test
+    void anEmojiAFontHasIsDrawn() throws IOException {
+        var pdf = renderPdf("Copyright \u00A9 and \u2194 arrows\n", FontLibrary.bundledOnly());
+
+        assertEquals("Copyright \u00A9 and \u2194 arrows\n", pdf.text());
+    }
+
+    @Test
     void anImageInTheWorkspaceIsEmbeddedByRelativePath() throws IOException {
         writePng(workspace().resolve("images/chart.png"));
 

@@ -60,10 +60,11 @@ final class InlineText {
 
     /**
      * Lays out {@code spans}. Outside {@code preserveSpaces}, runs of whitespace collapse to one space as
-     * HTML collapses them; inside it, spaces stay and tabs expand to the next multiple of four columns.
+     * HTML collapses them; inside it, spaces stay and tabs expand to the next multiple of four columns. An
+     * emoji no font has is left out, where text in a script no font has draws {@link PdfFonts#MISSING_GLYPH}.
      */
     static InlineText of(List<Span> spans, PdfFonts fonts, boolean preserveSpaces) {
-        var input = collect(spans, preserveSpaces);
+        var input = collect(spans, preserveSpaces, fonts);
         int[] cps = input[0];
         int[] owners = input[1];
         if (ArabicShaping.needed(cps)) {
@@ -94,7 +95,10 @@ final class InlineText {
             if (type == Character.CONTROL || type == Character.FORMAT || cp == 0xAD) continue;
             var face = fonts.face(cp, style);
             if (face == null) {
-                if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK) continue;
+                if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK
+                        || Character.isEmojiModifier(cp)) {
+                    continue;
+                }
                 face = fonts.missingFace(style);
                 cp = PdfFonts.missingGlyph(face);
             }
@@ -116,16 +120,27 @@ final class InlineText {
                 spanOf.stream().mapToInt(Integer::intValue).toArray(), faces.toArray(PdfFonts.Face[]::new), adv);
     }
 
-    /** The spans' code points, whitespace collapsed or kept, each paired with the index of its span. */
-    private static int[][] collect(List<Span> spans, boolean preserveSpaces) {
+    /**
+     * The spans' code points, whitespace collapsed or kept, each paired with the index of its span. An emoji no
+     * font draws is dropped before the whitespace around it collapses, so it leaves no doubled space.
+     */
+    private static int[][] collect(List<Span> spans, boolean preserveSpaces, PdfFonts fonts) {
         var cps = new int[16];
         var owners = new int[16];
         int n = 0;
         int column = 0;
         boolean afterSpace = true;
         for (int s = 0; s < spans.size(); s++) {
+            var style = spans.get(s).style();
             var cpsOfSpan = spans.get(s).text().codePoints().toArray();
-            for (int cp : cpsOfSpan) {
+            int next = 0;
+            while (next < cpsOfSpan.length) {
+                int cp = cpsOfSpan[next];
+                if (pictograph(cp) && fonts.face(cp, style) == null) {
+                    next = emojiEnd(cpsOfSpan, next);
+                    continue;
+                }
+                next++;
                 int repeat = 1;
                 if (preserveSpaces) {
                     if (cp == '\r') continue;
@@ -156,6 +171,34 @@ final class InlineText {
         }
         if (!preserveSpaces && n > 0 && cps[n - 1] == ' ') n--;
         return new int[][] {Arrays.copyOf(cps, n), Arrays.copyOf(owners, n)};
+    }
+
+    /** An emoji or pictograph, a regional indicator (half a flag) included. */
+    private static boolean pictograph(int cp) {
+        return Character.isExtendedPictographic(cp) || cp >= 0x1F1E6 && cp <= 0x1F1FF;
+    }
+
+    /**
+     * The end of the emoji starting at {@code start}: a flag's two regional indicators, or a pictograph with its
+     * variation selectors, skin-tone modifiers, keycap mark, tag characters and the pictographs it joins with ZWJ.
+     */
+    private static int emojiEnd(int[] cps, int start) {
+        int end = start + 1;
+        if (cps[start] >= 0x1F1E6 && cps[start] <= 0x1F1FF) {
+            return end < cps.length && cps[end] >= 0x1F1E6 && cps[end] <= 0x1F1FF ? end + 1 : end;
+        }
+        while (end < cps.length) {
+            int cp = cps[end];
+            if (cp == 0xFE0E || cp == 0xFE0F || cp == 0x20E3 || Character.isEmojiModifier(cp)
+                    || cp >= 0xE0020 && cp <= 0xE007F) {
+                end++;
+            } else if (cp == 0x200D && end + 1 < cps.length && pictograph(cps[end + 1])) {
+                end += 2;
+            } else {
+                break;
+            }
+        }
+        return end;
     }
 
     boolean isEmpty() {
