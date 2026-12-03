@@ -98,7 +98,9 @@ final class PdfImages {
     private static byte @Nullable [] dataUri(String url) {
         int comma = url.indexOf(',');
         if (comma < 0 || !url.substring(0, comma).toLowerCase(Locale.ROOT).endsWith(";base64")) return null;
-        if ((url.length() - comma) / 4L * 3 > MAX_IMAGE_BYTES) return null;
+        int padding = url.endsWith("==") ? 2 : url.endsWith("=") ? 1 : 0;
+        // The decoded size, exact for unbroken base64; characters the MIME decoder skips only lower it.
+        if ((url.length() - comma - 1 - padding) * 3L / 4 > MAX_IMAGE_BYTES) return null;
         try {
             return Base64.getMimeDecoder().decode(url.substring(comma + 1));
         } catch (IllegalArgumentException _) {

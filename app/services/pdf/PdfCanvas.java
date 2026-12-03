@@ -28,6 +28,9 @@ final class PdfCanvas {
 
     static final PDRectangle PAGE = PDRectangle.A4;
     static final float MARGIN = 50f;
+    /** The width content keeps however deeply its lists and quotes nest, so nesting squeezes it rather than
+     *  pushing it past the right margin. */
+    static final float MIN_WIDTH = 120f;
 
     /** Draws a list item's marker beside the first line of the item, given that line's baseline. */
     @FunctionalInterface
@@ -53,7 +56,7 @@ final class PdfCanvas {
     private float y = PAGE.getHeight() - MARGIN;
     private boolean atTop = true;
     private float pendingGap;
-    private float left = MARGIN;
+    private float indent;
     private final float right = PAGE.getWidth() - MARGIN;
     private final Deque<Bar> bars = new ArrayDeque<>();
     private @Nullable Marker marker;
@@ -63,15 +66,15 @@ final class PdfCanvas {
     }
 
     float left() {
-        return left;
+        return Math.min(MARGIN + indent, right - MIN_WIDTH);
     }
 
     float width() {
-        return right - left;
+        return right - left();
     }
 
     void indent(float dx) {
-        left += dx;
+        indent += dx;
     }
 
     /** The full height a page offers its content. */

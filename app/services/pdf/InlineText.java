@@ -154,14 +154,18 @@ final class InlineText {
         return text.isEmpty();
     }
 
-    /** Breaks the text into lines no wider than {@code maxWidth}, splitting a word only when it alone is wider. */
+    /**
+     * Breaks the text into lines no wider than {@code maxWidth}, splitting a word only when it alone is wider.
+     * A width of zero or less puts each character on a line of its own.
+     */
     List<Line> lines(float maxWidth) {
         var lines = new ArrayList<Line>();
         if (text.isEmpty()) return lines;
+        float max = Math.max(maxWidth, 0f);
         int groupStart = 0;
         for (int i = 0; i <= text.length(); i++) {
             if (i == text.length() || text.charAt(i) == '\n') {
-                breakGroup(groupStart, i, maxWidth, lines);
+                breakGroup(groupStart, i, max, lines);
                 groupStart = i + 1;
             }
         }

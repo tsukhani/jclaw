@@ -207,6 +207,18 @@ class DocumentWriterTest extends UnitTest {
         ImageIO.write(image, "png", path.toFile());
     }
 
+    private static final String SHA_512_OF_EMPTY = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
+            + "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e";
+
+    /** A one-bit PNG of {@code width} by {@code height} pixels, a few kilobytes however many pixels it holds. */
+    private static void writeBlankPng(Path path, int width, int height) throws IOException {
+        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_BYTE_BINARY), "png", path.toFile());
+    }
+
+    private static String dataUri(byte[] bytes) {
+        return "data:image/png;base64," + Base64.getEncoder().encodeToString(bytes);
+    }
+
     private static byte[] pngBytes() throws IOException {
         var out = new ByteArrayOutputStream();
         var image = new BufferedImage(40, 20, BufferedImage.TYPE_INT_RGB);
@@ -529,6 +541,161 @@ class DocumentWriterTest extends UnitTest {
         assertEquals(1, requests.get());
         assertEquals(0, pdf.imageCount());
         assertEquals("huge\n", pdf.text());
+    }
+
+    @Test
+    void aRemoteImageAtTheSizeCapIsEmbedded() throws IOException {
+        var requests = new AtomicInteger();
+        var atCap = Arrays.copyOf(pngBytes(), 10 * 1024 * 1024);
+
+        var pdf = renderWithRemote("![cap](https://images.example.com/cap.png)\n", transport(requests, 200, atCap, null));
+
+        assertEquals(1, requests.get());
+        assertEquals(1, pdf.imageCount());
+    }
+
+    @Test
+    void aDocumentFetchesAtMostTwentyRemoteImages() throws IOException {
+        var requests = new AtomicInteger();
+        var markdown = new StringBuilder();
+        for (int i = 1; i <= 21; i++) {
+            markdown.append("![i").append(i).append("](https://images.example.com/i").append(i).append(".png)\n\n");
+        }
+
+        var pdf = renderWithRemote(markdown.toString(), transport(requests, 200, pngBytes(), null));
+
+        assertEquals(20, requests.get());
+        assertEquals(20, pdf.imageCount());
+        assertEquals("i21\n", pdf.text());
+    }
+
+    @Test
+    void aWorkspaceImageAtTheSizeCapIsEmbeddedAndOneByteOverIsRefused() throws IOException {
+        Files.write(workspace().resolve("cap.png"), Arrays.copyOf(pngBytes(), 10 * 1024 * 1024));
+        Files.write(workspace().resolve("over.png"), Arrays.copyOf(pngBytes(), 10 * 1024 * 1024 + 1));
+
+        var pdf = renderPdf("![cap](cap.png)\n\n![over](over.png)\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals("over\n", pdf.text());
+    }
+
+    @Test
+    void aDataUriImageAtTheSizeCapIsEmbeddedAndOneByteOverIsRefused() throws IOException {
+        var cap = dataUri(Arrays.copyOf(pngBytes(), 10 * 1024 * 1024));
+        var over = dataUri(Arrays.copyOf(pngBytes(), 10 * 1024 * 1024 + 1));
+
+        var pdf = renderPdf("![cap](" + cap + ")\n\n![over](" + over + ")\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals("over\n", pdf.text());
+    }
+
+    @Test
+    void anImageAtThePixelCapIsEmbeddedAndOneRowOverIsRefused() throws IOException {
+        writeBlankPng(workspace().resolve("cap.png"), 8000, 5000);
+        writeBlankPng(workspace().resolve("over.png"), 8000, 5001);
+
+        var pdf = renderPdf("![cap](cap.png)\n\n![over](over.png)\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals("over\n", pdf.text());
+    }
+
+    @Test
+    void anImageInASkillsCredentialsOrSkillStateFolderIsRefused() throws IOException {
+        writePng(workspace().resolve("skills/mailer/credentials/key.png"));
+        writePng(workspace().resolve("skill-state/mailer/token.png"));
+        writePng(workspace().resolve("skills/mailer/logo.png"));
+
+        var pdf = renderPdf("![key](skills/mailer/credentials/key.png) ![state](skill-state/mailer/token.png) "
+                + "![logo](skills/mailer/logo.png)\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals("key state\n", pdf.text());
+    }
+
+    @Test
+    void anImageInATableCellIsEmbedded() throws IOException {
+        var pdf = renderPdf("| a | b |\n|---|---|\n| ![cell](" + dataUri(pngBytes()) + ") | x |\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals(List.of("30.0x15.0"), pdf.imageSizes());
+        assertEquals("a b\nx\n", pdf.text());
+    }
+
+    @Test
+    void anImageInAHeadingIsEmbedded() throws IOException {
+        var pdf = renderPdf("# Title ![logo](" + dataUri(pngBytes()) + ")\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals("Title\n", pdf.text());
+    }
+
+    @Test
+    void anHtmlImgBlockIsEmbeddedAtTheWidthItAsks() throws IOException {
+        var pdf = renderPdf("<div><img src=\"" + dataUri(pngBytes()) + "\" alt=\"chart\" width=\"200\"></div>\n\nafter\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals(List.of("150.0x75.0"), pdf.imageSizes());
+        assertEquals("after\n", pdf.text());
+    }
+
+    @Test
+    void anInlineHtmlImgIsEmbeddedAtTheHeightItAsksBetweenItsParagraphsText() throws IOException {
+        var pdf = renderPdf("Before <img src=\"" + dataUri(pngBytes()) + "\" height=\"40px\"> after\n");
+
+        assertEquals(1, pdf.imageCount());
+        assertEquals(List.of("60.0x30.0"), pdf.imageSizes());
+        assertEquals("Before\nafter\n", pdf.text());
+    }
+
+    @Test
+    void aRefusedHtmlImgDrawsItsAltText() throws IOException {
+        writePng(tempDir.resolve("outside.png"));
+
+        var pdf = renderPdf("<img src=\"../outside.png\" alt=\"escape\">\n");
+
+        assertEquals(0, pdf.imageCount());
+        assertEquals("escape\n", pdf.text());
+    }
+
+    @Test
+    void aNarrowColumnBesideAnUnbreakableTokenKeepsItsWords() throws IOException {
+        var pdf = renderPdf("| Region | SHA-512 |\n|---|---|\n| North | " + SHA_512_OF_EMPTY + " |\n");
+
+        assertEquals("Region SHA-512\nNorth " + SHA_512_OF_EMPTY.substring(0, 73) + "\n"
+                + SHA_512_OF_EMPTY.substring(73) + "\n", pdf.text());
+    }
+
+    @Test
+    void aTableWithMoreColumnsThanThePageHoldsStillRendersEveryCell() throws IOException {
+        var letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrs";
+        var header = new StringBuilder("|");
+        var rule = new StringBuilder("|");
+        for (char c : letters.toCharArray()) {
+            header.append(' ').append(c).append(" |");
+            rule.append("---|");
+        }
+
+        var pdf = renderPdf(header + "\n" + rule + "\n");
+
+        assertEquals(letters, pdf.words().replace(" ", ""));
+        assertEquals(1, pdf.pageCount());
+    }
+
+    @Test
+    void aDeeplyNestedQuoteOrListKeepsItsLinesWhole() throws IOException {
+        var markdown = new StringBuilder("> ".repeat(40)).append("deep text\n\n");
+        var expected = new StringBuilder("deep text\n");
+        for (int i = 0; i < 32; i++) {
+            markdown.append("  ".repeat(i)).append("- level ").append(i).append('\n');
+            expected.append("• level ").append(i).append('\n');
+        }
+
+        var pdf = renderPdf(markdown.toString());
+
+        assertEquals(expected.toString(), pdf.text());
     }
 
     // --- Edge cases ---

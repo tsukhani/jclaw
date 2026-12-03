@@ -37,6 +37,9 @@ import com.vladsch.flexmark.util.ast.Node;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.TextNode;
+import org.jsoup.select.NodeVisitor;
 import org.jspecify.annotations.Nullable;
 
 import java.awt.Color;
@@ -44,14 +47,14 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
  * Renders a flexmark document to PDF with PDFBox: headings, paragraphs with inline styles and links,
  * lists (nested, numbered and task lists), block quotes, code blocks, tables, rules and images, laid
- * out on A4 pages by {@link PdfCanvas}. Sizes and colours follow the stylesheet the HTML export uses.
+ * out on A4 pages by {@link PdfCanvas}. Sizes and colors follow the stylesheet the HTML export uses.
  */
 public final class MarkdownPdf {
 
@@ -79,6 +82,12 @@ public final class MarkdownPdf {
     private static final Color CELL_BORDER = new Color(0x88, 0x88, 0x88);
     private static final Color HEADER_BACKGROUND = new Color(0xEE, 0xEE, 0xEE);
     private static final Pattern BR = Pattern.compile("(?i)<br\\s*/?>");
+    private static final Pattern IMG = Pattern.compile("(?i)<img\\b");
+    /** An HTML width or height in pixels; six digits keep a scaled size finite. */
+    private static final Pattern PX = Pattern.compile("(?i)(\\d{1,6}(?:\\.\\d{1,3})?)(?:px)?");
+
+    /** An image and the size it asks for in points, before it is fitted to the space it is drawn in. */
+    private record Picture(PDImageXObject image, float width, float height) {}
 
     private final PdfFonts fonts;
     private final PdfImages images;
@@ -136,7 +145,7 @@ public final class MarkdownPdf {
         float size = HEADING_SIZES[Math.clamp(h.getLevel(), 1, 6) - 1];
         canvas.gap(size * 0.8f);
         canvas.keepTogether(size * HEADING_LEADING + BODY_SIZE * BODY_LEADING * 2);
-        flow(h, Style.body(size).withBold().withColor(base.color()), false, HEADING_LEADING);
+        flow(h, Style.body(size).withBold().withColor(base.color()), HEADING_LEADING);
         canvas.gap(size * 0.4f);
     }
 
@@ -144,30 +153,66 @@ public final class MarkdownPdf {
         boolean tight = p.getParent() instanceof ListItem item && item.isParagraphInTightListItem(p);
         float gap = tight ? 0 : PARAGRAPH_GAP;
         canvas.gap(gap);
-        flow(p, base, true, BODY_LEADING);
+        flow(p, base, BODY_LEADING);
         canvas.gap(gap);
     }
 
+    /** Draws a raw HTML block's text and images; its other markup draws nothing. */
     private void htmlBlock(String html) throws IOException {
-        var text = Jsoup.parse(html).text().strip();
-        if (text.isEmpty()) return;
+        var items = new ArrayList<Object>();
+        Jsoup.parseBodyFragment(html).body().traverse(new NodeVisitor() {
+            @Override
+            public void head(org.jsoup.nodes.Node node, int depth) {
+                if (node instanceof TextNode t) items.add(new InlineText.Span(t.text(), base));
+                else if (node instanceof Element e) htmlElement(e, base, items);
+            }
+
+            @Override
+            public void tail(org.jsoup.nodes.Node node, int depth) {
+                if (node instanceof Element e && e.isBlock()) items.add(new InlineText.Span(" ", base));
+            }
+        });
+        boolean visible = items.stream().anyMatch(item -> item instanceof Picture
+                || item instanceof InlineText.Span span && !span.text().isBlank());
+        if (!visible) return;
         canvas.gap(PARAGRAPH_GAP);
-        drawText(List.of(new InlineText.Span(text, base)), BODY_LEADING, null);
+        place(items, BODY_LEADING);
         canvas.gap(PARAGRAPH_GAP);
     }
 
-    /** Draws a block's inline content; images, when allowed, stand on lines of their own between its text. */
-    private void flow(Node block, Style style, boolean allowImages, float leading) throws IOException {
+    /** An HTML element's own contribution: an image, a line break, or the space a block's edge leaves. */
+    private void htmlElement(Element e, Style style, List<Object> out) {
+        switch (e.normalName()) {
+            case "img" -> image(e.attr("src"), e.attr("alt"), px(e.attr("width")), px(e.attr("height")), style, out);
+            case "br" -> out.add(new InlineText.Span("\n", style));
+            default -> {
+                if (e.isBlock()) out.add(new InlineText.Span(" ", style));
+            }
+        }
+    }
+
+    /** A width or height attribute in pixels ({@code 200} or {@code 200px}), or 0 when it gives none. */
+    private static float px(String attribute) {
+        var m = PX.matcher(attribute.strip());
+        return m.matches() ? Float.parseFloat(m.group(1)) : 0f;
+    }
+
+    private void flow(Node block, Style style, float leading) throws IOException {
         var items = new ArrayList<Object>();
-        inlines(block, style, items, allowImages);
+        inlines(block, style, items);
+        place(items, leading);
+    }
+
+    /** Draws text spans and pictures in order, each picture on lines of its own between the text. */
+    private void place(List<Object> items, float leading) throws IOException {
         var spans = new ArrayList<InlineText.Span>();
         for (var item : items) {
             if (item instanceof InlineText.Span span) {
                 spans.add(span);
-            } else if (item instanceof PDImageXObject image) {
+            } else if (item instanceof Picture picture) {
                 drawText(spans, leading, null);
                 spans.clear();
-                image(image);
+                image(picture);
             }
         }
         drawText(spans, leading, null);
@@ -187,59 +232,81 @@ public final class MarkdownPdf {
         }
     }
 
-    /** The baseline of a line box of height {@code h} whose text is {@code size} points, centred as CSS centres it. */
+    /** The baseline of a line box of height {@code h} whose text is {@code size} points, centered as CSS centers it. */
     private static float baseline(float top, float h, float size) {
         return top - (h - size) / 2 - size * 0.78f;
     }
 
-    private void inlines(Node parent, Style style, List<Object> out, boolean allowImages) {
+    private void inlines(Node parent, Style style, List<Object> out) {
         for (Node child = parent.getFirstChild(); child != null; child = child.getNext()) {
             switch (child) {
                 case Text t -> out.add(new InlineText.Span(t.getChars().unescape(), style));
                 case HtmlEntity e -> out.add(new InlineText.Span(e.getChars().unescape(), style));
                 case Code c -> out.add(new InlineText.Span(c.getText().toString(), style.asCode(style.size() * 0.9f)));
-                case StrongEmphasis _ -> inlines(child, style.withBold(), out, allowImages);
-                case Emphasis _ -> inlines(child, style.withItalic(), out, allowImages);
-                case Strikethrough _ -> inlines(child, style.withStrike(), out, allowImages);
-                case Link l -> inlines(child, style.withLink(l.getUrl().unescape(), LINK), out, allowImages);
+                case StrongEmphasis _ -> inlines(child, style.withBold(), out);
+                case Emphasis _ -> inlines(child, style.withItalic(), out);
+                case Strikethrough _ -> inlines(child, style.withStrike(), out);
+                case Link l -> inlines(child, style.withLink(l.getUrl().unescape(), LINK), out);
                 case AutoLink a -> out.add(new InlineText.Span(a.getText().toString(),
                         style.withLink(a.getUrl().unescape(), LINK)));
                 case MailLink m -> out.add(new InlineText.Span(m.getText().toString(),
                         style.withLink("mailto:" + m.getText(), LINK)));
-                case LinkRef r -> linkRef(r, style, out, allowImages);
-                case Image i -> image(i.getUrl().unescape(), plainText(i, i.getText().toString()), style, out, allowImages);
+                case LinkRef r -> linkRef(r, style, out);
+                case Image i -> image(i.getUrl().unescape(), plainText(i, i.getText().toString()), 0f, 0f, style, out);
                 case ImageRef r -> {
                     var ref = r.isDefined() ? r.getReferenceNode(r.getDocument()) : null;
                     var alt = plainText(r, r.getText().toString());
                     if (ref == null) out.add(new InlineText.Span(alt, style));
-                    else image(ref.getUrl().unescape(), alt, style, out, allowImages);
+                    else image(ref.getUrl().unescape(), alt, 0f, 0f, style, out);
                 }
                 case SoftLineBreak _ -> out.add(new InlineText.Span(" ", style));
                 case HardLineBreak _ -> out.add(new InlineText.Span("\n", style));
                 case HtmlInline h -> {
-                    if (BR.matcher(h.getChars()).matches()) out.add(new InlineText.Span("\n", style));
+                    if (BR.matcher(h.getChars()).matches()) {
+                        out.add(new InlineText.Span("\n", style));
+                    } else if (IMG.matcher(h.getChars()).lookingAt()) {
+                        var img = Jsoup.parseBodyFragment(h.getChars().toString()).selectFirst("img");
+                        if (img != null) htmlElement(img, style, out);
+                    }
                 }
-                default -> inlines(child, style, out, allowImages);
+                default -> inlines(child, style, out);
             }
         }
     }
 
-    private void linkRef(LinkRef r, Style style, List<Object> out, boolean allowImages) {
+    private void linkRef(LinkRef r, Style style, List<Object> out) {
         var ref = r.isDefined() ? r.getReferenceNode(r.getDocument()) : null;
         if (ref == null) {
             out.add(new InlineText.Span(r.getChars().unescape(), style));
         } else if (r.hasChildren()) {
-            inlines(r, style.withLink(ref.getUrl().unescape(), LINK), out, allowImages);
+            inlines(r, style.withLink(ref.getUrl().unescape(), LINK), out);
         } else {
             out.add(new InlineText.Span(r.getReference().unescape(), style.withLink(ref.getUrl().unescape(), LINK)));
         }
     }
 
-    /** Places the image when it loads, or its alt text in muted italics when it is refused or unreadable. */
-    private void image(String url, String alt, Style style, List<Object> out, boolean allowImages) {
-        var loaded = allowImages ? images.load(url) : Optional.<PDImageXObject>empty();
+    /**
+     * Places the image when it loads, or its alt text in muted italics when it is refused or unreadable. A
+     * positive {@code widthPx} or {@code heightPx} sizes it as an HTML img's attributes do, the other side
+     * kept in proportion.
+     */
+    private void image(String url, String alt, float widthPx, float heightPx, Style style, List<Object> out) {
+        var loaded = images.load(url);
         if (loaded.isPresent()) {
-            out.add(loaded.get());
+            var image = loaded.get();
+            float w = image.getWidth();
+            float h = image.getHeight();
+            if (widthPx > 0 && heightPx > 0) {
+                w = widthPx;
+                h = heightPx;
+            } else if (widthPx > 0) {
+                h *= widthPx / w;
+                w = widthPx;
+            } else if (heightPx > 0) {
+                w *= heightPx / h;
+                h = heightPx;
+            }
+            out.add(new Picture(image, w * PX_TO_PT, h * PX_TO_PT));
         } else if (!alt.isBlank()) {
             out.add(new InlineText.Span(alt, style.withItalic().withColor(MUTED)));
         }
@@ -253,17 +320,15 @@ public final class MarkdownPdf {
         return sb.isEmpty() ? fallback : sb.toString();
     }
 
-    /** Draws an image at 96 dpi, scaled down to the content width and to one page's height. */
-    private void image(PDImageXObject image) throws IOException {
-        float w = image.getWidth() * PX_TO_PT;
-        float h = image.getHeight() * PX_TO_PT;
-        float scale = Math.min(1f, Math.min(canvas.width() / w, PdfCanvas.pageHeight() / h));
-        w *= scale;
-        h *= scale;
+    /** Draws a picture at its size, scaled down to the content width and to one page's height. */
+    private void image(Picture picture) throws IOException {
+        float scale = Math.min(1f, Math.min(canvas.width() / picture.width(), PdfCanvas.pageHeight() / picture.height()));
+        float w = picture.width() * scale;
+        float h = picture.height() * scale;
         canvas.gap(PARAGRAPH_GAP);
         float top = canvas.reserve(h);
         canvas.paintMarker(top - BODY_SIZE);
-        canvas.image(image, canvas.left(), top - h, w, h);
+        canvas.image(picture.image(), canvas.left(), top - h, w, h);
         canvas.gap(PARAGRAPH_GAP);
     }
 
@@ -359,7 +424,22 @@ public final class MarkdownPdf {
         canvas.gap(BODY_SIZE);
     }
 
-    private record Cell(InlineText text, boolean header, InlineText.Align align) {}
+    /** A table cell: its text runs ({@link InlineText}) and pictures ({@link Picture}), in order. */
+    private record Cell(List<Object> parts, boolean header, InlineText.Align align) {}
+
+    /** One line of a cell: a line of its text, or a picture on a line of its own. */
+    private sealed interface CellLine permits TextLine, ImageLine {
+        float height();
+    }
+
+    private record TextLine(InlineText text, InlineText.Line line) implements CellLine {
+        @Override
+        public float height() {
+            return line.size() * CELL_LEADING;
+        }
+    }
+
+    private record ImageLine(Picture picture, float width, float height) implements CellLine {}
 
     private void table(TableBlock table) throws IOException {
         var rows = new ArrayList<List<Cell>>();
@@ -387,17 +467,25 @@ public final class MarkdownPdf {
 
     private Cell cell(TableCell tc, boolean header) {
         var items = new ArrayList<Object>();
-        inlines(tc, header ? base.withBold() : base, items, false);
+        inlines(tc, header ? base.withBold() : base, items);
+        var parts = new ArrayList<Object>();
         var spans = new ArrayList<InlineText.Span>();
         for (var item : items) {
-            if (item instanceof InlineText.Span span) spans.add(span);
+            if (item instanceof InlineText.Span span) {
+                spans.add(span);
+            } else {
+                parts.add(InlineText.of(spans, fonts, false));
+                spans.clear();
+                parts.add(item);
+            }
         }
+        parts.add(InlineText.of(spans, fonts, false));
         var align = tc.getAlignment() == null ? InlineText.Align.LEFT : switch (tc.getAlignment()) {
             case CENTER -> InlineText.Align.CENTER;
             case RIGHT -> InlineText.Align.RIGHT;
             case LEFT -> InlineText.Align.LEFT;
         };
-        return new Cell(InlineText.of(spans, fonts, false), header, align);
+        return new Cell(List.copyOf(parts), header, align);
     }
 
     /** Fills the content width as a 100%-wide auto-layout table does: columns share it by natural width,
@@ -407,9 +495,10 @@ public final class MarkdownPdf {
         var minimum = new float[columns];
         for (var row : rows) {
             for (int c = 0; c < row.size(); c++) {
-                var text = row.get(c).text();
-                natural[c] = Math.max(natural[c], text.naturalWidth() + 2 * CELL_PAD_X);
-                minimum[c] = Math.max(minimum[c], text.minimumWidth() + 2 * CELL_PAD_X);
+                for (var part : row.get(c).parts()) {
+                    natural[c] = Math.max(natural[c], width(part, false) + 2 * CELL_PAD_X);
+                    minimum[c] = Math.max(minimum[c], width(part, true) + 2 * CELL_PAD_X);
+                }
             }
         }
         float naturalSum = 0;
@@ -420,24 +509,68 @@ public final class MarkdownPdf {
             naturalSum += natural[c];
             minimumSum += minimum[c];
         }
+        if (minimumSum >= available) return squeeze(minimum, available);
         var widths = new float[columns];
         for (int c = 0; c < columns; c++) {
-            if (naturalSum <= available) {
-                widths[c] = natural[c] * available / naturalSum;
-            } else if (minimumSum < available) {
-                widths[c] = minimum[c] + (available - minimumSum) * (natural[c] - minimum[c]) / (naturalSum - minimumSum);
-            } else {
-                widths[c] = minimum[c] * available / minimumSum;
-            }
+            widths[c] = naturalSum <= available
+                    ? natural[c] * available / naturalSum
+                    : minimum[c] + (available - minimumSum) * (natural[c] - minimum[c]) / (naturalSum - minimumSum);
         }
         return widths;
     }
 
+    /** A part's width unbroken, or at its narrowest; a picture keeps its own width either way. */
+    private static float width(Object part, boolean narrowest) {
+        return switch (part) {
+            case InlineText text -> narrowest ? text.minimumWidth() : text.naturalWidth();
+            case Picture picture -> picture.width();
+            default -> 0f;
+        };
+    }
+
+    /**
+     * Widths for columns whose longest words alone overflow {@code available}: each column keeps its minimum
+     * up to one cap, set so the columns fill the width, so a narrow column stays whole and only the widest
+     * columns break their words.
+     */
+    private static float[] squeeze(float[] minimum, float available) {
+        var sorted = minimum.clone();
+        Arrays.sort(sorted);
+        float cap = Float.MAX_VALUE;
+        float used = 0;
+        for (int i = 0; i < sorted.length; i++) {
+            float share = (available - used) / (sorted.length - i);
+            if (sorted[i] > share) {
+                cap = share;
+                break;
+            }
+            used += sorted[i];
+        }
+        var widths = new float[minimum.length];
+        for (int c = 0; c < minimum.length; c++) widths[c] = Math.min(minimum[c], cap);
+        return widths;
+    }
+
+    /** The cell's lines at {@code width}, a picture scaled down to that width and to one page's height. */
+    private static List<CellLine> cellLines(Cell cell, float width) {
+        var out = new ArrayList<CellLine>();
+        for (var part : cell.parts()) {
+            if (part instanceof InlineText text) {
+                for (var line : text.lines(width)) out.add(new TextLine(text, line));
+            } else if (part instanceof Picture picture) {
+                float scale = Math.clamp(Math.min(width / picture.width(),
+                        (PdfCanvas.pageHeight() - 2 * CELL_PAD_Y) / picture.height()), 0f, 1f);
+                out.add(new ImageLine(picture, picture.width() * scale, picture.height() * scale));
+            }
+        }
+        return out;
+    }
+
     /** Draws one row, continuing it on the next page when it is taller than the space left. */
     private void tableRow(List<Cell> row, float[] widths) throws IOException {
-        var lines = new ArrayList<List<InlineText.Line>>();
+        var lines = new ArrayList<List<CellLine>>();
         for (int c = 0; c < widths.length; c++) {
-            lines.add(c < row.size() ? row.get(c).text().lines(widths[c] - 2 * CELL_PAD_X) : List.of());
+            lines.add(c < row.size() ? cellLines(row.get(c), widths[c] - 2 * CELL_PAD_X) : List.of());
         }
         var next = new int[widths.length];
         boolean first = true;
@@ -454,7 +587,7 @@ public final class MarkdownPdf {
                 float used = 2 * CELL_PAD_Y;
                 int k = next[c];
                 while (k < lines.get(c).size()) {
-                    float lh = lines.get(c).get(k).size() * CELL_LEADING;
+                    float lh = lines.get(c).get(k).height();
                     if (used + lh > height && k > next[c]) break;
                     used += lh;
                     k++;
@@ -471,12 +604,9 @@ public final class MarkdownPdf {
                 float lineTop = top - CELL_PAD_Y;
                 for (int k = next[c]; k < ends[c]; k++) {
                     var line = lines.get(c).get(k);
-                    float lh = line.size() * CELL_LEADING;
-                    float baseline = baseline(lineTop, lh, line.size());
-                    if (c == 0 && k == next[c]) canvas.paintMarker(baseline);
-                    row.get(c).text().draw(canvas, line, x + CELL_PAD_X, widths[c] - 2 * CELL_PAD_X, baseline,
-                            row.get(c).align());
-                    lineTop -= lh;
+                    cellLine(row.get(c), line, x + CELL_PAD_X, widths[c] - 2 * CELL_PAD_X, lineTop,
+                            c == 0 && k == next[c]);
+                    lineTop -= line.height();
                 }
                 canvas.strokeRect(x, top - sliceHeight, widths[c], sliceHeight, 0.75f, CELL_BORDER);
                 x += widths[c];
@@ -486,19 +616,39 @@ public final class MarkdownPdf {
         }
     }
 
-    private static boolean remainingLines(List<List<InlineText.Line>> lines, int[] next) {
+    private void cellLine(Cell cell, CellLine line, float left, float width, float top, boolean first)
+            throws IOException {
+        switch (line) {
+            case TextLine t -> {
+                float baseline = baseline(top, t.height(), t.line().size());
+                if (first) canvas.paintMarker(baseline);
+                t.text().draw(canvas, t.line(), left, width, baseline, cell.align());
+            }
+            case ImageLine i -> {
+                if (first) canvas.paintMarker(top - BODY_SIZE);
+                float x = switch (cell.align()) {
+                    case LEFT -> left;
+                    case CENTER -> left + (width - i.width()) / 2;
+                    case RIGHT -> left + width - i.width();
+                };
+                canvas.image(i.picture().image(), x, top - i.height(), i.width(), i.height());
+            }
+        }
+    }
+
+    private static boolean remainingLines(List<List<CellLine>> lines, int[] next) {
         for (int c = 0; c < next.length; c++) {
             if (next[c] < lines.get(c).size()) return true;
         }
         return false;
     }
 
-    private static float sliceHeight(List<List<InlineText.Line>> lines, int[] next) {
+    private static float sliceHeight(List<List<CellLine>> lines, int[] next) {
         float tallest = 0;
         for (int c = 0; c < next.length; c++) {
             float used = 2 * CELL_PAD_Y;
             for (int k = next[c]; k < lines.get(c).size(); k++) {
-                used += lines.get(c).get(k).size() * CELL_LEADING;
+                used += lines.get(c).get(k).height();
             }
             tallest = Math.max(tallest, used);
         }

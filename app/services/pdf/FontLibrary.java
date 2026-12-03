@@ -1,6 +1,5 @@
 package services.pdf;
 
-import org.apache.fontbox.ttf.CmapLookup;
 import org.apache.fontbox.ttf.OTFParser;
 import org.apache.fontbox.ttf.OpenTypeFont;
 import org.apache.fontbox.ttf.TrueTypeCollection;
@@ -19,6 +18,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -28,7 +28,8 @@ import java.util.stream.Stream;
 /**
  * The Unicode fonts PDF export falls back to for text the standard 14 fonts cannot encode: first
  * Liberation Sans, which ships inside the PDFBox jar, then a short list of known system fonts.
- * Each font's character map is read once per JVM, and only when an earlier font lacks a glyph.
+ * Each font's character map is read once per JVM, and only when an earlier font lacks a glyph; what
+ * stays on the heap is the set of characters it covers, not the map.
  */
 public final class FontLibrary {
 
@@ -143,7 +144,7 @@ public final class FontLibrary {
         private final @Nullable Path file;
         private final byte @Nullable [] bytes;
         private boolean probed;
-        private @Nullable CmapLookup cmap;
+        private @Nullable BitSet coverage;
         private @Nullable String collectionFace;
 
         private Candidate(@Nullable Path file, byte @Nullable [] bytes) {
@@ -164,26 +165,26 @@ public final class FontLibrary {
         }
 
         boolean covers(int codePoint) {
-            var lookup = cmap();
-            return lookup != null && lookup.getGlyphId(codePoint) != 0;
+            var covered = coverage();
+            return covered != null && covered.get(codePoint);
         }
 
-        private synchronized @Nullable CmapLookup cmap() {
+        private synchronized @Nullable BitSet coverage() {
             if (!probed) {
                 probed = true;
                 try {
                     probe();
                 } catch (IOException | RuntimeException _) {
-                    cmap = null;
+                    coverage = null;
                 }
             }
-            return cmap;
+            return coverage;
         }
 
         private void probe() throws IOException {
             if (bytes != null) {
                 try (var ttf = new OTFParser().parse(new RandomAccessReadBuffer(bytes))) {
-                    if (embeddable(ttf)) cmap = ttf.getUnicodeCmapLookup();
+                    if (embeddable(ttf)) coverage = coverage(ttf);
                 }
                 return;
             }
@@ -191,8 +192,8 @@ public final class FontLibrary {
             if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".ttc")) {
                 try (var collection = new TrueTypeCollection(file.toFile())) {
                     collection.processAllFonts(ttf -> {
-                        if (cmap == null && embeddable(ttf)) {
-                            cmap = ttf.getUnicodeCmapLookup();
+                        if (coverage == null && embeddable(ttf)) {
+                            coverage = coverage(ttf);
                             collectionFace = ttf.getName();
                         }
                     });
@@ -200,8 +201,23 @@ public final class FontLibrary {
                 return;
             }
             try (var ttf = new OTFParser().parse(new RandomAccessReadBufferedFile(file.toFile()))) {
-                if (embeddable(ttf)) cmap = ttf.getUnicodeCmapLookup();
+                if (embeddable(ttf)) coverage = coverage(ttf);
             }
+        }
+
+        /** The characters {@code ttf} maps to a glyph: tens of kilobytes, where the parsed map holds megabytes. */
+        private static BitSet coverage(TrueTypeFont ttf) throws IOException {
+            var cmap = ttf.getUnicodeCmapLookup();
+            var covered = new BitSet();
+            int glyphs = ttf.getNumberOfGlyphs();
+            for (int gid = 1; gid < glyphs; gid++) {
+                var codes = cmap.getCharCodes(gid);
+                if (codes == null) continue;
+                for (int cp : codes) {
+                    if (cp >= 0 && cp <= Character.MAX_CODE_POINT) covered.set(cp);
+                }
+            }
+            return covered;
         }
 
         /** TrueType outlines, and an fsType that allows embedding a subset. */
@@ -220,7 +236,7 @@ public final class FontLibrary {
         /** Embeds this font into {@code doc} as a subset; a collection it opens is added to {@code open}, to be
          *  closed after the document is saved. */
         PDType0Font load(PDDocument doc, List<Closeable> open) throws IOException {
-            cmap();
+            coverage();
             if (bytes != null) return PDType0Font.load(doc, new ByteArrayInputStream(bytes));
             if (file == null) throw new IOException("no font source");
             if (collectionFace == null) return PDType0Font.load(doc, file.toFile());

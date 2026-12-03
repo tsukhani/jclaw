@@ -69,8 +69,8 @@ final class ArabicShaping {
                 sources[n++] = i;
                 continue;
             }
-            int prev = neighbour(cps, i, -1);
-            int next = neighbour(cps, i, 1);
+            int prev = neighbor(cps, i, -1);
+            int next = neighbor(cps, i, 1);
             boolean joinsPrev = prev >= 0 && joinsForward(cps[prev]);
             Integer ligature = cp == LAM && next == i + 1 ? LAM_ALEF.get(cps[next]) : null;
             if (ligature != null) {
@@ -96,7 +96,7 @@ final class ArabicShaping {
     }
 
     /** The nearest code point before ({@code step} -1) or after (+1) index {@code i} that is not a combining mark. */
-    private static int neighbour(int[] cps, int i, int step) {
+    private static int neighbor(int[] cps, int i, int step) {
         for (int j = i + step; j >= 0 && j < cps.length; j += step) {
             if (Character.getType(cps[j]) != Character.NON_SPACING_MARK) return j;
         }
