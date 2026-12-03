@@ -67,6 +67,8 @@ data class OutsideEntry(
     val platforms: List<String> = emptyList(),
     val install: String = "",
     val note: String? = null,
+    /** What the tool's own classifier decided, which [classifierDisagreements] holds against this script's. */
+    val copyleftOnly: Boolean? = null,
 )
 
 val noticesOut = layout.projectDirectory.file("THIRD-PARTY-NOTICES.md").asFile
@@ -129,8 +131,9 @@ fun spdx(name: String?, url: String?): String? {
 // LGPLLR, a different license, out.
 val gplFamilyRx = Regex("\\b[al]?gpl(?=$|[^a-z]|v\\d)|(general|gnu) public licen[cs]e")
 
-// An exception is read apart from its license: Debian's "Apache-2.0-with-GPL2-LGPL2-Exception" (CUPS) is Apache.
-val exceptionRx = Regex("[\\s-]with[\\s-].*$")
+// An exception is read apart from its license, up to the next operator or parenthesis, so a license after it still
+// counts: Debian's "Apache-2.0-with-GPL2-LGPL2-Exception" (CUPS) is Apache.
+val exceptionRx = Regex("[\\s-]with[\\s-].*?(?=\\s+(?:and|or)\\s|[()]|$)")
 
 /** Whether one license, an SPDX id or a name as declared, is GPL-family: GPL, LGPL or AGPL, any version, with or without an exception (JF-519). */
 fun isGplFamily(license: String) = gplFamilyRx.containsMatchIn(license.lowercase().replace(exceptionRx, ""))
@@ -515,8 +518,9 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
         jsAlsoShipped.keys.map { "jsAlsoShipped.$it" } + skillOverrides.keys.map { "skills.$it" } + fileOverrides.keys.map { "files.$it" } +
         reasons.map { "copyleftOutsideBundle.${it.key}" })
         .filter { it !in used && (forOneTarget || it !in targetOnly) } + staleHeld(held, shipped, outsideComponents, targetOnlyNames)
-    val outOfStep = declarationsOutOfStep(sidecarDeclarations(sidecarsDir), resolvedDeclarations(inventory))
-    noticesFailure(unrecorded, bundledCopyleft(shipped, held), unreasoned, stale, outOfStep)?.let { throw GradleException(it) }
+    val outOfStep = declarationsOutOfStep(sidecarDeclarations(sidecarsDir), resolvedDeclarations(inventory)) +
+        settingsOutOfStep(sidecarFiles(sidecarsDir).mapValues { resolutionSettings(it.value) }, resolvedEnvironments(inventory, "settings"))
+    noticesFailure(unrecorded, bundledCopyleft(shipped, held), unreasoned, stale, outOfStep, classifierDisagreements(entries))?.let { throw GradleException(it) }
     noticesOut.writeText(render(java.values.sortedBy { it.name.lowercase() }, js.values.sortedBy { it.name.lowercase() }, skills, files,
         renderOutsideSections(entries, section(inventory, "sources")), outside))
     logger.lifecycle("Wrote ${noticesOut.name}: ${java.size} Java libraries, ${js.size} JavaScript packages, ${skills.size} skills, ${files.size} other files, " +
@@ -537,7 +541,17 @@ fun outsideEntries(inventory: Map<String, Any?>): List<OutsideEntry> = (inventor
     }
     OutsideEntry(kind, name, strings(o["versions"]), o["license"]?.toString()?.takeIf { it.isNotBlank() }, o["source"]?.toString(), strings(o["usedBy"]),
         strings(o["bundledIn"]), o["installedAs"]?.toString(), strings(o["dependencyOf"]), strings(o["platforms"]), o["install"]?.toString().orEmpty(),
-        o["note"]?.toString())
+        o["note"]?.toString(), o["copyleftOnly"] as? Boolean)
+}
+
+/**
+ * Each inventory component whose `copyleftOnly` the tool set otherwise than [copyleftOnly] reads its license. The tool
+ * judges GPL-family terms alone, as [copyleftOnly] does where JClaw holds any commercial license offered.
+ */
+fun classifierDisagreements(entries: List<OutsideEntry>): List<String> = entries.mapNotNull { e ->
+    val here = e.license?.let { copyleftOnly(listOf(it), holdsCommercial = true) }
+    if (here == null || e.copyleftOnly == null || here == e.copyleftOnly) null
+    else "${e.kind} ${e.name} (${e.license}): the inventory says copyleftOnly ${e.copyleftOnly}, this task's rule $here"
 }
 
 /** What puts an entry in place, once per use, as a reason's `usedBy` names it. */
@@ -598,22 +612,42 @@ fun requirementKey(requirement: String): String {
     return name.lowercase().replace(Regex("[-_.]+"), "-") + t.substring(name.length).replace(Regex("\\s+"), "")
 }
 
-/** What each sidecar declares, keyed as the inventory keys it: "<sidecar>" for its pyproject.toml, "<sidecar>/<script>" for a script with a PEP 723 block. */
-fun sidecarDeclarations(dir: File): Map<String, List<String>> =
+val resolutionTableRx = Regex("^(?:tool\\.uv(?:\\.|$)|project\\.optional-dependencies$|dependency-groups$)")
+
+/**
+ * What else a pyproject.toml or a script block sets that steers what uv installs, beside its `dependencies`:
+ * `requires-python`, and each line of its `[tool.uv]` tables (a git source among them), extras and dependency groups.
+ */
+fun resolutionSettings(toml: String): List<String> {
+    var table = ""
+    return toml.split("\n").map { stripTomlComment(it).trim() }.filter { line ->
+        Regex("^\\[\\[?\\s*([^\\]]+?)\\s*]]?$").find(line)?.let { table = it.groupValues[1].replace(Regex("\\s+"), "") }
+        line.isNotEmpty() && (resolutionTableRx.containsMatchIn(table) || (line.startsWith("requires-python") && (table == "" || table == "project")))
+    }
+}
+
+/** Each sidecar's pyproject.toml and each script's PEP 723 block, keyed as the inventory keys it: "<sidecar>" or "<sidecar>/<script>". */
+fun sidecarFiles(dir: File): Map<String, String> =
     dir.listFiles().orEmpty().filter { it.resolve("pyproject.toml").isFile }.sortedBy { it.name }.flatMap { sidecar ->
-        listOf(sidecar.name to declaredRequirements(sidecar.resolve("pyproject.toml").readText())) +
+        listOf(sidecar.name to sidecar.resolve("pyproject.toml").readText()) +
             sidecar.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".py") }.sortedBy { it.name }
-                .mapNotNull { f -> scriptBlock(f.readText())?.let { "${sidecar.name}/${f.name}" to declaredRequirements(it) } }
+                .mapNotNull { f -> scriptBlock(f.readText())?.let { "${sidecar.name}/${f.name}" to it } }
     }.toMap()
 
-/** What the inventory recorded each environment as declaring when it resolved it. */
+/** What each sidecar declares, keyed as the inventory keys it. */
+fun sidecarDeclarations(dir: File): Map<String, List<String>> = sidecarFiles(dir).mapValues { declaredRequirements(it.value) }
+
 @Suppress("UNCHECKED_CAST")
-fun resolvedDeclarations(inventory: Map<String, Any?>): Map<String, List<String>> =
-    section(section(section(inventory, "sources"), "sidecars"), "environments").mapValues { strings((it.value as? Map<String, Any?>)?.get("declares")) }
+fun resolvedEnvironments(inventory: Map<String, Any?>, field: String): Map<String, List<String>> =
+    section(section(section(inventory, "sources"), "sidecars"), "environments").mapValues { strings((it.value as? Map<String, Any?>)?.get(field)) }
+
+/** What the inventory recorded each environment as declaring when it resolved it. */
+fun resolvedDeclarations(inventory: Map<String, Any?>) = resolvedEnvironments(inventory, "declares")
+
+fun sidecarFile(env: String) = "sidecar/" + if ('/' in env) env else "$env/pyproject.toml"
 
 /** Each way what the sidecars declare differs from what the inventory resolved, which leaves its packages out of date. */
 fun declarationsOutOfStep(declared: Map<String, List<String>>, resolved: Map<String, List<String>>): List<String> {
-    fun file(env: String) = "sidecar/" + if ('/' in env) env else "$env/pyproject.toml"
     fun minus(a: List<String>, b: List<String>): List<String> {
         val left = b.map { requirementKey(it) }.toMutableList()
         return a.filter { !left.remove(requirementKey(it)) }
@@ -622,13 +656,29 @@ fun declarationsOutOfStep(declared: Map<String, List<String>>, resolved: Map<Str
         val now = declared[env]
         val then = resolved[env]
         when {
-            now == null -> listOf("${file(env)}: resolved, but it declares nothing any more")
-            then == null -> listOf("${file(env)}: declares ${now.joinToString(", ").ifEmpty { "nothing" }}, never resolved")
-            else -> minus(now, then).map { "${file(env)}: declares $it, which was not resolved" } +
-                minus(then, now).map { "${file(env)}: no longer declares $it, which was resolved" }
+            now == null -> listOf("${sidecarFile(env)}: resolved, but it declares nothing any more")
+            then == null -> listOf("${sidecarFile(env)}: declares ${now.joinToString(", ").ifEmpty { "nothing" }}, never resolved")
+            else -> minus(now, then).map { "${sidecarFile(env)}: declares $it, which was not resolved" } +
+                minus(then, now).map { "${sidecarFile(env)}: no longer declares $it, which was resolved" }
         }
     }
 }
+
+/** Each way an environment both sides know sets other [resolutionSettings] than it was resolved with, spacing aside; [declarationsOutOfStep] reports the rest. */
+fun settingsOutOfStep(declared: Map<String, List<String>>, resolved: Map<String, List<String>>): List<String> =
+    declared.keys.intersect(resolved.keys).sorted().flatMap { env ->
+        fun squash(line: String) = line.replace(Regex("\\s+"), "")
+        fun minus(a: List<String>, b: List<String>): List<String> {
+            val left = b.map(::squash).toMutableList()
+            return a.filter { !left.remove(squash(it)) }
+        }
+        val now = declared.getValue(env)
+        val then = resolved.getValue(env)
+        val changed = minus(now, then).map { "${sidecarFile(env)}: sets $it, which was not resolved" } +
+            minus(then, now).map { "${sidecarFile(env)}: no longer sets $it, which was resolved" }
+        // A line moved to another table changes what uv reads without changing the lines.
+        changed.ifEmpty { if (now.map(::squash) == then.map(::squash)) emptyList() else listOf("${sidecarFile(env)}: sets what was resolved, in another order") }
+    }
 
 @Suppress("UNCHECKED_CAST")
 fun copyleftReasons(records: Map<String, Any?>): List<CopyleftReason> = records.map { (key, value) ->
@@ -672,17 +722,24 @@ fun copyleftOutside(components: List<OutsideComponent>, reasons: List<CopyleftRe
         if (covering.isEmpty()) unreasoned += "${c.name} ${c.version} (${c.licenses.joinToString(" / ")}), used by ${c.usedBy}" else listed += covering.map { c to it }
     }
     val unlicensed = components.filter { it.licenses.isEmpty() }.groupBy { it.name to it.version }
-        .map { (id, uses) -> "component ${id.first} ${id.second}, used by ${uses.map { it.usedBy }.distinct().joinToString("; ")}, outside the bundle: no license found" }
+        .map { (id, uses) -> "component ${id.first} ${id.second}, used by ${uses.map { it.usedBy }.distinct().joinToString("; ")}, outside the bundle: no license found; " +
+            "record it in bin/third-party-outside-bundle.mjs (RECORDED_LICENSES, BINARIES or IMAGE_LICENSES, by its kind) and rerun that tool" }
     return Triple(listed, unreasoned.distinct(), unlicensed)
 }
 
 /** What thirdPartyNotices fails with, or null when nothing fails it. */
-fun noticesFailure(unrecorded: List<String>, copyleft: List<String>, unreasoned: List<String>, stale: List<String>, outOfStep: List<String> = emptyList()): String? =
-    if (unrecorded.isEmpty() && copyleft.isEmpty() && unreasoned.isEmpty() && stale.isEmpty() && outOfStep.isEmpty()) null else buildString {
+fun noticesFailure(unrecorded: List<String>, copyleft: List<String>, unreasoned: List<String>, stale: List<String>, outOfStep: List<String> = emptyList(),
+    disagreeing: List<String> = emptyList()): String? =
+    if (unrecorded.isEmpty() && copyleft.isEmpty() && unreasoned.isEmpty() && stale.isEmpty() && outOfStep.isEmpty() && disagreeing.isEmpty()) null else buildString {
         if (outOfStep.isNotEmpty()) {
             appendLine("gradle/third-party-outside-bundle.json no longer lists what the sidecars install, since what they declare changed; " +
                 "rerun node bin/third-party-outside-bundle.mjs --only sidecars:")
             outOfStep.forEach { appendLine("  - $it") }
+        }
+        if (disagreeing.isNotEmpty()) {
+            appendLine("bin/third-party-outside-bundle.mjs and this task classify ${disagreeing.size} license(s) differently; make the two GPL-family rules " +
+                "agree, then rerun the tool:")
+            disagreeing.forEach { appendLine("  - $it") }
         }
         if (unrecorded.isNotEmpty()) appendLine("${unrecorded.size} component(s) have no recorded license:").also { unrecorded.forEach { appendLine("  - $it") } }
         if (copyleft.isNotEmpty()) {
@@ -807,8 +864,8 @@ fun render(java: List<Component>, js: List<Component>, skills: List<Component>, 
     appendLine("This product's own code is under the license in [LICENSE](LICENSE). Its release bundles also include the")
     appendLine("third-party components the sections up to \"Other third-party files\" list, each under its own license. The sections")
     appendLine("marked \"not in the release bundle\" list what an install puts in place outside it, each under its own license: the")
-    appendLine("sidecars' Python packages and what those carry, the Docker image's Ubuntu packages, and what JClaw downloads on first")
-    appendLine("use. Each such section says what puts its components there.")
+    appendLine("sidecars' Python packages and what those carry, the Docker image's Ubuntu packages, and the ffmpeg build Playwright")
+    appendLine("downloads on first use. Each such section says what puts its components there.")
     appendLine()
     appendLine("- Each Java library ships as its unmodified jar, which carries its own license file and NOTICE file under")
     appendLine("  `META-INF/`. Their NOTICE files are repeated below, and a license text appears below only for a jar that carries none.")
@@ -820,7 +877,7 @@ fun render(java: List<Component>, js: List<Component>, skills: List<Component>, 
     appendLine("Generated by `./gradlew thirdPartyNotices`, which the release build runs, so the copy in a bundle matches what that")
     appendLine("bundle ships; what is not in the bundle comes from `gradle/third-party-outside-bundle.json`, which")
     appendLine("`bin/third-party-outside-bundle.mjs` writes. Do not edit it by hand: record what a component cannot say for itself in")
-    appendLine("`gradle/third-party-licenses.json`.")
+    appendLine("`gradle/third-party-licenses.json`, or, for what is not in the bundle, in that tool.")
     appendLine()
     appendLine("## Summary")
     appendLine()
@@ -1090,12 +1147,17 @@ fun licenseRuleFailures(): List<String> {
         noticesFailure(unknownUnlicensed, emptyList(), unknownUnreasoned, emptyList()),
         listOf(
             "1 component(s) have no recorded license:",
-            "  - component unknown-tool 1.0, used by the example sidecar, outside the bundle: no license found",
+            "  - component unknown-tool 1.0, used by the example sidecar, outside the bundle: no license found; record it in " +
+                "bin/third-party-outside-bundle.mjs (RECORDED_LICENSES, BINARIES or IMAGE_LICENSES, by its kind) and rerun that tool",
         ).joinToString("\n", postfix = "\n"))
     expect("a component outside the bundle with no license is not listed as copyleft-only", unknownListed, emptyList<Pair<OutsideComponent, CopyleftReason>>())
 
     expect("copyleft-only: Apache with an exception that names the GPL, as Debian names CUPS's license", copyleftOnly(listOf("Apache-2.0-with-GPL2-LGPL2-Exception")), false)
     expect("copyleft-only: GPL with an exception, as a hyphenated id", copyleftOnly(listOf("GPL-2.0-with-classpath-exception")), true)
+    expect("copyleft-only: GPL after another license's WITH exception", copyleftOnly(listOf("Apache-2.0 WITH LLVM-exception AND GPL-3.0-only")), true)
+    expect("copyleft-only: GPL after another license's WITH exception, in parentheses", copyleftOnly(listOf("(Apache-2.0 WITH LLVM-exception) AND GPL-3.0-only")), true)
+    expect("copyleft-only: GPL after another license's exception, in a name as declared", copyleftOnly(listOf("Apache 2.0 with LLVM exception and GPL 3.0")), true)
+    expect("copyleft-only: Apache with an exception named in words that name the GPL", copyleftOnly(listOf("Apache 2.0 with GNU GPL exception")), false)
 
     val pyproject = "[project]\nname = \"x\"\ndependencies = [\n    \"curl_cffi>=0.13\",\n    # curl_cffi's store isn't 'enough'\n" +
         "    \"imageio[ffmpeg]>=2.34\",\n    \"ltx-pipelines-mlx ; sys_platform == 'darwin'\",\n    'Pillow',\n]\n\n[tool.ruff]\nextend = \"../x.toml\"\n"
@@ -1125,6 +1187,39 @@ fun licenseRuleFailures(): List<String> {
             "  - sidecar/tts/synth.py: no longer declares misaki[en]; sys_platform == 'darwin', which was resolved",
         ).joinToString("\n", postfix = "\n"))
 
+    val uvProject = "[project]\nname = \"x\"\nrequires-python = \">=3.11\"  # floor\ndependencies = [\n    \"a\",\n]\n\n" +
+        "[tool.uv.sources]\n# pull it from git\nltx = { git = \"https://github.com/x/y.git\", subdirectory = \"p\" }\n\n" +
+        "[tool.ruff]\nline-length = 120\n\n[[tool.uv.index]]\nurl = \"https://example.org/simple\"\n\n[dependency-groups]\ndev = [\"pytest\"]\n"
+    expect("resolutionSettings(a pyproject.toml)", resolutionSettings(uvProject), listOf("requires-python = \">=3.11\"", "[tool.uv.sources]",
+        "ltx = { git = \"https://github.com/x/y.git\", subdirectory = \"p\" }", "[[tool.uv.index]]", "url = \"https://example.org/simple\"",
+        "[dependency-groups]", "dev = [\"pytest\"]"))
+    expect("resolutionSettings(a PEP 723 block)", scriptBlock("# /// script\n# requires-python = \">=3.10,<3.13\"\n# dependencies = [\"numpy\"]\n" +
+        "# [tool.uv]\n# exclude-newer = \"2026-01-01\"\n# ///\n")?.let { resolutionSettings(it) },
+        listOf("requires-python = \">=3.10,<3.13\"", "[tool.uv]", "exclude-newer = \"2026-01-01\""))
+    expect("resolutionSettings(a pyproject.toml setting nothing uv reads)", resolutionSettings("[project]\ndependencies = []\n\n[tool.ruff]\nrequires-python = \">=3\"\n"),
+        emptyList<String>())
+    val settingsThen = mapOf("video" to listOf("requires-python = \">=3.11\"", "[tool.uv.sources]", "ltx = { git = \"https://github.com/x/y.git\" }", "[tool.uv]"),
+        "fetch" to listOf("requires-python = \">=3.10\""), "gone" to listOf("requires-python = \">=3.10\""))
+    expect("a sidecar setting what it was resolved with, respaced, is in step",
+        settingsOutOfStep(mapOf("video" to listOf("requires-python=\">=3.11\"", "[tool.uv.sources]", "ltx={git=\"https://github.com/x/y.git\"}", "[tool.uv]"),
+            "new" to emptyList()), settingsThen), emptyList<String>())
+    expect("a changed git source or Python range, or a line moved to another table, fails the task, telling the reader to rerun the tool",
+        noticesFailure(emptyList(), emptyList(), emptyList(), emptyList(), settingsOutOfStep(mapOf(
+            "video" to listOf("requires-python = \">=3.11\"", "[tool.uv.sources]", "ltx = { git = \"https://github.com/other/fork.git\" }", "[tool.uv]"),
+            "fetch" to listOf("requires-python = \">=3.10,<3.13\""),
+            "gone" to listOf("[tool.uv]", "requires-python = \">=3.10\"")), settingsThen)),
+        listOf(
+            "gradle/third-party-outside-bundle.json no longer lists what the sidecars install, since what they declare changed; rerun node bin/third-party-outside-bundle.mjs --only sidecars:",
+            "  - sidecar/fetch/pyproject.toml: sets requires-python = \">=3.10,<3.13\", which was not resolved",
+            "  - sidecar/fetch/pyproject.toml: no longer sets requires-python = \">=3.10\", which was resolved",
+            "  - sidecar/gone/pyproject.toml: sets [tool.uv], which was not resolved",
+            "  - sidecar/video/pyproject.toml: sets ltx = { git = \"https://github.com/other/fork.git\" }, which was not resolved",
+            "  - sidecar/video/pyproject.toml: no longer sets ltx = { git = \"https://github.com/x/y.git\" }, which was resolved",
+        ).joinToString("\n", postfix = "\n"))
+    expect("a line moved to another table is out of step though every line is the same",
+        settingsOutOfStep(mapOf("video" to listOf("requires-python = \">=3.11\"", "[tool.uv]", "[tool.uv.sources]", "ltx = { git = \"https://github.com/x/y.git\" }")),
+            settingsThen - "fetch" - "gone"), listOf("sidecar/video/pyproject.toml: sets what was resolved, in another order"))
+
     fun entry(kind: String, name: String, version: String, license: String?, usedBy: String, vararg more: Pair<String, Any?>) =
         mapOf("kind" to kind, "name" to name, "versions" to listOf(version), "license" to license, "source" to "https://example.org/$name",
             "usedBy" to usedBy.split(","), "install" to "How $name arrives.") + more
@@ -1150,6 +1245,22 @@ fun licenseRuleFailures(): List<String> {
         "bash: the Docker image's Ubuntu base", "ffmpeg: the Docker image, for ffmpeg", "libgnutls30t64: the Docker image, for curl",
         "libgnutls30t64: the Docker image, for ffmpeg", "FFmpeg (Playwright build): the browser tool"))
     expect("what the inventory resolved each sidecar as declaring", resolvedDeclarations(inventory), mapOf("video" to listOf("imageio[ffmpeg]>=2.34")))
+    expect("an environment the inventory resolved before it recorded settings has none", resolvedEnvironments(inventory, "settings"), mapOf("video" to emptyList<String>()))
+    expect("the tool's copyleftOnly agrees with this task's rule on every inventory component that carries one", classifierDisagreements(entries), emptyList<String>())
+    val disagreeing = classifierDisagreements(outsideEntries(mapOf("components" to listOf(
+        entry("sidecar-package", "gnu-named", "1", "GNU GPLv3", "tts", "copyleftOnly" to false),
+        entry("sidecar-package", "after-with", "1", "Apache-2.0 WITH LLVM-exception AND GPL-3.0-only", "asr", "copyleftOnly" to true),
+        entry("sidecar-package", "either", "1", "AGPL-3.0-only OR LicenseRef-Commercial", "asr", "copyleftOnly" to false),
+        entry("image-package", "flagged-mit", "1", "MIT", "Docker image", "installedAs" to "base", "copyleftOnly" to true),
+        entry("sidecar-package", "unread", "1", null, "asr", "copyleftOnly" to false),
+    ))))
+    expect("a component the tool classifies otherwise than this task fails it, naming both verdicts",
+        noticesFailure(emptyList(), emptyList(), emptyList(), emptyList(), disagreeing = disagreeing),
+        listOf(
+            "bin/third-party-outside-bundle.mjs and this task classify 2 license(s) differently; make the two GPL-family rules agree, then rerun the tool:",
+            "  - sidecar-package gnu-named (GNU GPLv3): the inventory says copyleftOnly false, this task's rule true",
+            "  - image-package flagged-mit (MIT): the inventory says copyleftOnly true, this task's rule false",
+        ).joinToString("\n", postfix = "\n"))
     val inventoryReasons = copyleftReasons(mapOf(
         "video-ffmpeg" to mapOf("names" to listOf("FFmpeg (imageio-ffmpeg build)*"), "usedBy" to "the video sidecar", "reason" to "imageio runs it as a separate process."),
         "ubuntu-base" to mapOf("names" to listOf("*"), "usedBy" to listOf("the Docker image's Ubuntu base"), "reason" to "Part of the Ubuntu base system."),
@@ -1174,8 +1285,10 @@ fun licenseRuleFailures(): List<String> {
         noticesFailure(copyleftOutside(outsideBundleComponents(noLicense), listOf(wide), emptySet()).third, emptyList(), emptyList(), emptyList()),
         listOf(
             "2 component(s) have no recorded license:",
-            "  - component mystery 1.0, used by the asr sidecar; the tts sidecar, outside the bundle: no license found",
-            "  - component blank 2, used by the Docker image's Ubuntu base, outside the bundle: no license found",
+            "  - component mystery 1.0, used by the asr sidecar; the tts sidecar, outside the bundle: no license found; record it in " +
+                "bin/third-party-outside-bundle.mjs (RECORDED_LICENSES, BINARIES or IMAGE_LICENSES, by its kind) and rerun that tool",
+            "  - component blank 2, used by the Docker image's Ubuntu base, outside the bundle: no license found; record it in " +
+                "bin/third-party-outside-bundle.mjs (RECORDED_LICENSES, BINARIES or IMAGE_LICENSES, by its kind) and rerun that tool",
         ).joinToString("\n", postfix = "\n"))
     expect("an inventory component of an unknown kind stops the task",
         runCatching { outsideEntries(mapOf("components" to listOf(entry("sidecar", "x", "1", "MIT", "asr")))) }.exceptionOrNull()?.message,

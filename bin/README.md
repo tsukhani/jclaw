@@ -494,8 +494,9 @@ node bin/third-party-outside-bundle.mjs --check              # offline: exit 1 w
 the notices list it apart, in sections marked not in the release bundle (JF-519, JF-594), from this inventory, which
 `./gradlew thirdPartyNotices` reads offline. Its three sections each rewrite their own components:
 
-- `sidecars`: `uv lock --refresh` on a copy of each sidecar's `pyproject.toml`, and `uv lock --script --refresh` on a
-  copy of each script with a PEP 723 block. The sidecars commit no lock and each machine resolves its own on first
+- `sidecars`: `uv lock --refresh` on a copy of each sidecar's `pyproject.toml` (every directory under `sidecar/` that
+  has one, as `thirdPartyNotices` finds them), and `uv lock --script --refresh` on a copy of each script with a PEP 723
+  block. The sidecars commit no lock and each machine resolves its own on first
   start, so this is uv's universal resolution on the day it runs, not what this Mac has installed. Each package's
   license comes from PyPI's JSON metadata (License-Expression, then License, then classifiers), else from the license
   file its wheel or sdist ships, else from `RECORDED_LICENSES`; a git package's from its `pyproject.toml` or the
@@ -509,8 +510,8 @@ the notices list it apart, in sections marked not in the release bundle (JF-519,
   FFmpeg's source builds take the license `libavutil` reports. Each package records how the image came by it
   (`installedAs`: the Ubuntu `base`, `named` by the image's build, or a `dependency` of the named ones in
   `dependencyOf`), from the image's history and apt's records.
-- `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for both platforms,
-  and the builds in this machine's Playwright cache run with `-L`.
+- `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for macOS arm64 and
+  for both Linux platforms the image runs on, and the builds in this machine's Playwright cache run with `-L`.
 
 A component is `copyleftOnly` when every way to take its license includes a GPL, LGPL or AGPL license, any version,
 with or without an exception. The inventory records facts only: why JClaw puts a copyleft-only component in place is
@@ -518,13 +519,15 @@ written by hand under `copyleftOutsideBundle` in `gradle/third-party-licenses.js
 by name and by use (`usedBy`: "the tts sidecar", "the browser tool", "the Docker image's Ubuntu base", "the Docker image,
 for ffmpeg"), so a new copyleft-only component, or a new use of one, fails the task until a reason covers it. A
 sidecar package records the declared dependencies that pull it in (`dependencyOf`), which is what a reason cites. Each
-environment's `declares` keeps its requirements as written, and the task fails when a sidecar's `pyproject.toml` or
-PEP 723 block declares anything else, spacing aside, until this tool runs again. The file's shape:
+environment's `declares` keeps its requirements as written and its `settings` the other lines uv resolves by
+(`requires-python`, and the `[tool.uv]` tables, a git source among them, extras and dependency groups), and the task
+fails when a sidecar's `pyproject.toml` or PEP 723 block declares or sets anything else, spacing aside, until this tool
+runs again. The file's shape:
 
 ```json
 {
   "comment": "...", "copyleftRule": "...",
-  "sources": { "sidecars": { "resolved": "2026-12-03", "resolver": "uv 0.9.9", "environments": { "tts/synth.py": { "declares": ["soundfile>=0.12"], "packages": 174 } } },
+  "sources": { "sidecars": { "resolved": "2026-12-03", "resolver": "uv 0.9.9", "environments": { "tts/synth.py": { "declares": ["soundfile>=0.12"], "settings": ["requires-python = \">=3.10,<3.13\""], "packages": 174 } } },
                "image": { "read": "2026-12-03", "ref": "ghcr.io/tsukhani/jclaw:v1.0.36", "os": "Ubuntu 26.04.1 LTS", "platforms": { "linux/amd64": "sha256:..." } },
                "playwright": { "read": "2026-12-03", "driver": "1.65.1", "revision": "1013" } },
   "components": [
@@ -539,11 +542,12 @@ PEP 723 block declares anything else, spacing aside, until this tool runs again.
 }
 ```
 
-`third-party-outside-bundle.test.mjs` fails when a sidecar declares other dependencies, or gains a script, than the
-inventory resolved, when a component has no license or carries a reason, and when the file differs from what the tool
-renders; `thirdPartyNotices` fails on the same declarations, on a component with no license, and on a copyleft-only one
-no recorded reason covers. Rerun the tool after changing a sidecar's dependencies and after a release publishes a new
-image, then write a reason for each copyleft-only component or use the task names.
+`third-party-outside-bundle.test.mjs` fails when a sidecar declares other dependencies or settings, or gains a script,
+than the inventory resolved, when a component has no license or carries a reason, and when the file differs from what
+the tool renders; `thirdPartyNotices` fails on the same declarations and settings, on a component with no license, on a
+copyleft-only one no recorded reason covers, and on a `copyleftOnly` its own GPL-family rule reads otherwise. Rerun the
+tool after changing a sidecar's dependencies or settings and after a release publishes a new image, then write a reason
+for each copyleft-only component or use the task names.
 A run that finds a native file `BINARIES` does not name, a free-form copyright file `IMAGE_LICENSES` does not, or a
 package with no license still writes the file, and lists each under `needs a look`.
 

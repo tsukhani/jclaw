@@ -198,8 +198,8 @@ You may use, change and share it, for any purpose, commercial use included.
 
 - The third-party components in JClaw's releases keep their own licenses.
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists each one. It also lists, apart, what an install adds
-  outside the release: the sidecars' Python packages, the Docker image's Ubuntu packages, and what JClaw downloads
-  on first use.
+  outside the release: the sidecars' Python packages, the Docker image's Ubuntu packages, and the ffmpeg build
+  that the browser tool downloads on first use.
 - The JClaw name and logo are trademarks of Abundent Sdn Bhd.
   [TRADEMARK.md](TRADEMARK.md) explains how you may use them.
 - Contributions are welcome under the same license; see [CONTRIBUTING.md](https://github.com/tsukhani/jclaw/blob/main/CONTRIBUTING.md).

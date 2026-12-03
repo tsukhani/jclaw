@@ -4,18 +4,22 @@
 // thirdPartyNotices reads the same inventory and checks it again, with the reasons gradle/third-party-licenses.json gives.
 
 import { deepStrictEqual, strictEqual } from "node:assert";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 
 import {
-  INVENTORY, RemoteZip, SIDECARS, alternatives, classifierLicenses, classifyBinary, debianCopyright, debianLicense,
+  INVENTORY, RemoteZip, alternatives, classifierLicenses, classifyBinary, debianCopyright, debianLicense,
   declaredDependencies, declaredRequirements, dependencyGroups, dependencyRoots, explicitPackages, ffmpegLicense, identifyLicenseText,
   imageSource, isCopyleftOnly, isExtensionModule, isNativeHeader, licenseFromMetadata, lockGraph, nativeFiles, normalizeLicenseName,
-  parseArgs, parseDpkgStatus, pickWheels, render, requirementKey, resolveIn, scriptBlock, sidecarEnvironments, untar, validate, wheelPlatform,
+  parseArgs, parseDpkgStatus, pickWheels, render, requirementKey, resolutionSettings, resolveIn, scriptBlock, sidecarEnvironments, sidecarNames,
+  untar, validate, wheelPlatform,
 } from "./third-party-outside-bundle.mjs";
+
+const SIDECARS = ["asr", "diarize", "fetch", "image", "stealth", "tts", "video"];
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const inventory = () => JSON.parse(readFileSync(join(ROOT, INVENTORY), "utf8"));
@@ -81,7 +85,8 @@ test("copyleft-only means every way to take the license accepts the GPL, LGPL or
   const cases = {
     "GPL-3.0-only": true, "AGPL-3.0-or-later": true, "LGPL-2.1-only": true, "GPL-2.0-only WITH Classpath-exception-2.0": true,
     "GPL-3.0-or-later WITH GCC-exception-3.1": true, "LGPL-3.0-or-later OR GPL-2.0-or-later": true, "MIT AND GPL-2.0-or-later": true,
-    "GPL-2.0-only with exceptions": true, "LGPL": true, "GNU General Public License v3 (GPLv3)": true,
+    "GPL-2.0-only with exceptions": true, "LGPL": true, "GNU General Public License v3 (GPLv3)": true, "GNU GPLv3": true, "GNU LGPL": true,
+    "Apache-2.0 WITH LLVM-exception AND GPL-3.0-only": true, "Apache-2.0 WITH LLVM-exception": false, "GNU Free Documentation License": false,
     "LGPL-2.1-only OR Apache-2.0": false, "MPL-2.0 OR EPL-1.0": false, "MIT": false, "BSD-3-Clause OR GPL-2.0-only": false,
     "(GPL-2.0-or-later OR AFL-2.1) AND MIT": false, "EPL-2.0": false, "GFDL-1.3-or-later": false, "NOASSERTION": false,
   };
@@ -166,9 +171,36 @@ test("a requirement compares by its normalized name and what it says, not by spa
 
 test("every sidecar is read, with each script that carries its own PEP 723 block", () => {
   const envs = sidecarEnvironments(ROOT);
+  deepStrictEqual(sidecarNames(ROOT), SIDECARS);
   deepStrictEqual([...new Set(envs.map((e) => e.sidecar))], SIDECARS);
   deepStrictEqual(envs.filter((e) => e.file !== "pyproject.toml").map((e) => e.env), ["asr/align.py", "asr/meralion.py",
     "asr/transcribe.py", "diarize/diarize.py", "diarize/hf_prefetch.py", "diarize/ser.py", "tts/synth.py"]);
+});
+
+test("a directory under sidecar/ with a pyproject.toml is a sidecar, as thirdPartyNotices finds them, and one without is not", () => {
+  const root = mkdtempSync(join(tmpdir(), "sidecars-"));
+  try {
+    for (const [dir, toml] of [["newone", '[project]\ndependencies = ["pykakasi>=2.3"]\n'], ["asr", "[project]\ndependencies = []\n"], ["notes", null]]) {
+      mkdirSync(join(root, "sidecar", dir), { recursive: true });
+      if (toml) writeFileSync(join(root, "sidecar", dir, "pyproject.toml"), toml);
+    }
+    writeFileSync(join(root, "sidecar", "ruff-shared.toml"), "");
+    deepStrictEqual(sidecarEnvironments(root).map((e) => [e.env, e.requirements]), [["asr", []], ["newone", ["pykakasi>=2.3"]]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("what else steers uv is requires-python and every line of the uv, extras and dependency-group tables, comments dropped", () => {
+  const pyproject = '[project]\nname = "x"\nrequires-python = ">=3.11"  # floor\ndependencies = [\n    "a",\n]\n\n'
+    + '[tool.uv.sources]\n# pull it from git\nltx = { git = "https://github.com/x/y.git", subdirectory = "p" }\n\n'
+    + '[tool.ruff]\nline-length = 120\n\n[[tool.uv.index]]\nurl = "https://example.org/simple"\n\n[dependency-groups]\ndev = ["pytest"]\n';
+  deepStrictEqual(resolutionSettings(pyproject), ['requires-python = ">=3.11"', "[tool.uv.sources]",
+    'ltx = { git = "https://github.com/x/y.git", subdirectory = "p" }', "[[tool.uv.index]]", 'url = "https://example.org/simple"',
+    "[dependency-groups]", 'dev = ["pytest"]']);
+  deepStrictEqual(resolutionSettings(scriptBlock('# /// script\n# requires-python = ">=3.10,<3.13"\n# dependencies = ["numpy"]\n'
+    + '# [tool.uv]\n# exclude-newer = "2026-01-01"\n# ///\n')), ['requires-python = ">=3.10,<3.13"', "[tool.uv]", 'exclude-newer = "2026-01-01"']);
+  deepStrictEqual(resolutionSettings("[project]\ndependencies = []\n\n[tool.ruff]\nrequires-python = \">=3\"\n"), []);
 });
 
 test("a wheel counts for macOS arm64 or Linux x86_64, and each platform keeps every wheel of the best Python rank", () => {
@@ -285,12 +317,12 @@ test("the command line takes sections and an image, and refuses anything else", 
   strictEqual(parseArgs(["--frobnicate"]).error, "unknown argument --frobnicate");
 });
 
-test("validation names a reason, a wrong flag, an absent field, an undeclared dependency and a declaration out of step", () => {
+test("validation names a reason, a wrong flag, an absent field, an undeclared dependency and a declaration or setting out of step", () => {
   const base = { kind: "sidecar-package", name: "x", versions: ["1"], license: "GPL-3.0-only", licenseFrom: "License", source: "s",
     usedBy: ["fetch"], install: "i", copyleftOnly: true };
   const others = ["bundled-binary", "image-package", "first-use-download"].map((kind) => ({ ...base, kind, license: "MIT", copyleftOnly: false }));
-  const env = [{ sidecar: "fetch", env: "fetch", declared: ["x"], requirements: ["x >= 1"] }];
-  const sources = { sidecars: { environments: { fetch: { declares: ["x>=1"] } } } };
+  const env = [{ sidecar: "fetch", env: "fetch", declared: ["x"], requirements: ["x >= 1"], settings: ['requires-python = ">=3.10"'] }];
+  const sources = { sidecars: { environments: { fetch: { declares: ["x>=1"], settings: ['requires-python=">=3.10"'] } } } };
   deepStrictEqual(validate({ sources, components: [base, ...others] }, env), []);
   deepStrictEqual(validate({ sources, components: [{ ...base, reason: "r" }, ...others] }, env),
     ["sidecar-package x: a reason, which belongs under copyleftOutsideBundle in gradle/third-party-licenses.json"]);
@@ -298,8 +330,11 @@ test("validation names a reason, a wrong flag, an absent field, an undeclared de
   deepStrictEqual(validate({ sources, components: [{ ...base, license: null, copyleftOnly: false }, ...others] }, env), ["sidecar-package x: no license"]);
   deepStrictEqual(validate({ sources: { sidecars: { environments: {} } }, components: [{ ...base, usedBy: ["video"] }, ...others] }, env),
     ["fetch: not resolved; rerun the tool", "fetch declares x, which the inventory does not list for fetch"]);
-  deepStrictEqual(validate({ sources: { sidecars: { environments: { fetch: { declares: ["x>=2"] }, gone: { declares: [] } } } }, components: [base, ...others] }, env),
-    ["gone: resolved, but no sidecar declares it any more; rerun the tool", 'fetch: declares ["x >= 1"], resolved ["x>=2"]; rerun the tool']);
+  deepStrictEqual(validate({ sources: { sidecars: { environments: { fetch: { declares: ["x>=2"], settings: ['requires-python = ">=3.10"'] }, gone: { declares: [] } } } },
+    components: [base, ...others] }, env),
+  ["gone: resolved, but no sidecar declares it any more; rerun the tool", 'fetch: declares ["x >= 1"], resolved ["x>=2"]; rerun the tool']);
+  deepStrictEqual(validate({ sources: { sidecars: { environments: { fetch: { declares: ["x>=1"], settings: ['requires-python = ">=3.9"'] } } } }, components: [base, ...others] }, env),
+    ['fetch: sets ["requires-python = \\">=3.10\\""], resolved with ["requires-python = \\">=3.9\\""]; rerun the tool']);
 });
 
 test("the committed inventory is valid and lists every dependency each sidecar declares", () => {
@@ -316,11 +351,10 @@ test("the committed inventory renders as the tool writes it, so a hand edit show
 
 test("the ffmpeg imageio-ffmpeg bundles is copyleft-only GPL, for the video sidecar, inside the imageio-ffmpeg wheel and with no reason here", () => {
   const builds = inventory().components.filter((c) => c.kind === "bundled-binary" && c.name.startsWith("FFmpeg (imageio-ffmpeg build)"));
-  strictEqual(builds.length > 0, true);
-  for (const b of builds) {
-    deepStrictEqual([b.copyleftOnly, /^GPL-[23]\.0-or-later$/.test(b.license), b.usedBy, b.bundledIn.map((p) => p.split(" ")[0]), "reason" in b],
-      [true, true, ["video"], ["imageio-ffmpeg"], false]);
-  }
+  deepStrictEqual(builds.map((b) => [b.name, b.license, b.copyleftOnly, b.usedBy, b.bundledIn.map((p) => p.split(" ")[0]), "reason" in b]), [
+    ["FFmpeg (imageio-ffmpeg build), Linux x86_64", "GPL-3.0-or-later", true, ["video"], ["imageio-ffmpeg"], false],
+    ["FFmpeg (imageio-ffmpeg build), macOS arm64", "GPL-2.0-or-later", true, ["video"], ["imageio-ffmpeg"], false],
+  ]);
 });
 
 test("an image package says how the image came by it, and a Zulu one points at Azul rather than Launchpad", () => {
@@ -334,13 +368,14 @@ test("an image package says how the image came by it, and a Zulu one points at A
 
 test("Playwright's ffmpeg is listed as copyleft-only and downloaded on first use", () => {
   const [ffmpeg, ...more] = inventory().components.filter((c) => c.kind === "first-use-download");
-  deepStrictEqual([more.length, ffmpeg.name, ffmpeg.license, ffmpeg.copyleftOnly, ffmpeg.install.startsWith("Downloaded on first use")],
-    [0, "FFmpeg (Playwright build)", "LGPL-2.1-or-later", true, true]);
+  deepStrictEqual([more.length, ffmpeg.name, ffmpeg.license, ffmpeg.copyleftOnly, ffmpeg.install.startsWith("Downloaded on first use"), ffmpeg.licenseFrom],
+    [0, "FFmpeg (Playwright build)", "LGPL-2.1-or-later", true, true,
+      "the build's own license text, read from ffmpeg-mac-arm64.zip and ffmpeg-linux.zip and ffmpeg-linux-arm64.zip for revision 1013"]);
 });
 
 test("the packages whose metadata declared no license on 2026-11-19 carry one now", () => {
   const byName = new Map(inventory().components.filter((c) => c.kind === "sidecar-package").map((c) => [c.name, c.license]));
-  for (const name of ["sentencepiece", "torchcodec", "pyannote-audio", "pyannote-core", "pyannote-database", "pyannote-metrics", "pyannote-pipeline"]) {
-    strictEqual(typeof byName.get(name) === "string" && byName.get(name).length > 0, true, name);
-  }
+  const names = ["sentencepiece", "torchcodec", "pyannote-audio", "pyannote-core", "pyannote-database", "pyannote-metrics", "pyannote-pipeline"];
+  deepStrictEqual(Object.fromEntries(names.map((n) => [n, byName.get(n)])), { sentencepiece: "Apache-2.0", torchcodec: "BSD-3-Clause",
+    "pyannote-audio": "MIT", "pyannote-core": "MIT", "pyannote-database": "MIT", "pyannote-metrics": "MIT", "pyannote-pipeline": "MIT" });
 });

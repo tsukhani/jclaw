@@ -10,6 +10,9 @@
       "environments": {
         "asr": {
           "declares": [],
+          "settings": [
+            "requires-python = \">=3.11\""
+          ],
           "packages": 0
         },
         "asr/align.py": {
@@ -18,6 +21,9 @@
             "torchaudio>=2.4",
             "soundfile",
             "numpy"
+          ],
+          "settings": [
+            "requires-python = \">=3.11,<3.13\""
           ],
           "packages": 34
         },
@@ -30,6 +36,9 @@
             "numpy",
             "silero-vad"
           ],
+          "settings": [
+            "requires-python = \">=3.11,<3.13\""
+          ],
           "packages": 51
         },
         "asr/transcribe.py": {
@@ -37,10 +46,16 @@
             "faster-whisper>=1.0",
             "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'"
           ],
+          "settings": [
+            "requires-python = \">=3.10,<3.13\""
+          ],
           "packages": 47
         },
         "diarize": {
           "declares": [],
+          "settings": [
+            "requires-python = \">=3.11\""
+          ],
           "packages": 0
         },
         "diarize/diarize.py": {
@@ -49,11 +64,17 @@
             "torch>=2.4",
             "torchaudio>=2.4"
           ],
+          "settings": [
+            "requires-python = \">=3.11,<3.13\""
+          ],
           "packages": 115
         },
         "diarize/hf_prefetch.py": {
           "declares": [
             "huggingface_hub"
+          ],
+          "settings": [
+            "requires-python = \">=3.11\""
           ],
           "packages": 17
         },
@@ -67,12 +88,18 @@
             "omegaconf",
             "einops"
           ],
+          "settings": [
+            "requires-python = \">=3.11,<3.13\""
+          ],
           "packages": 53
         },
         "fetch": {
           "declares": [
             "curl_cffi>=0.13",
             "certifi>=2024.2.2"
+          ],
+          "settings": [
+            "requires-python = \">=3.10\""
           ],
           "packages": 4
         },
@@ -89,16 +116,25 @@
             "protobuf>=4.25",
             "pillow>=10.0"
           ],
+          "settings": [
+            "requires-python = \">=3.10\""
+          ],
           "packages": 80
         },
         "stealth": {
           "declares": [
             "patchright>=1.52"
           ],
+          "settings": [
+            "requires-python = \">=3.10\""
+          ],
           "packages": 4
         },
         "tts": {
           "declares": [],
+          "settings": [
+            "requires-python = \">=3.11\""
+          ],
           "packages": 0
         },
         "tts/synth.py": {
@@ -109,6 +145,9 @@
             "misaki[en]; sys_platform == 'darwin' and platform_machine == 'arm64'",
             "preshed!=3.0.14",
             "chatterbox-tts"
+          ],
+          "settings": [
+            "requires-python = \">=3.10,<3.13\""
           ],
           "packages": 174
         },
@@ -126,6 +165,14 @@
             "safetensors>=0.4 ; sys_platform != 'darwin'",
             "sentencepiece>=0.2 ; sys_platform != 'darwin'",
             "protobuf>=4.25 ; sys_platform != 'darwin'"
+          ],
+          "settings": [
+            "requires-python = \">=3.11\"",
+            "[tool.uv.sources]",
+            "ltx-pipelines-mlx = { git = \"https://github.com/dgrauet/ltx-2-mlx.git\", subdirectory = \"packages/ltx-pipelines-mlx\" }",
+            "ltx-core-mlx = { git = \"https://github.com/dgrauet/ltx-2-mlx.git\", subdirectory = \"packages/ltx-core-mlx\" }",
+            "ltx-pipelines = { git = \"https://github.com/Lightricks/LTX-2.git\", subdirectory = \"packages/ltx-pipelines\" }",
+            "ltx-core = { git = \"https://github.com/Lightricks/LTX-2.git\", subdirectory = \"packages/ltx-core\" }"
           ],
           "packages": 88
         }
@@ -15639,7 +15686,7 @@
         "n7.0.1-playwright-build-1013"
       ],
       "license": "LGPL-2.1-or-later",
-      "licenseFrom": "the build's own license text, read from ffmpeg-mac-arm64.zip and ffmpeg-linux.zip for revision 1013",
+      "licenseFrom": "the build's own license text, read from ffmpeg-mac-arm64.zip and ffmpeg-linux.zip and ffmpeg-linux-arm64.zip for revision 1013",
       "source": "https://github.com/microsoft/playwright/tree/main/browser_patches/ffmpeg",
       "usedBy": [
         "browser tool"

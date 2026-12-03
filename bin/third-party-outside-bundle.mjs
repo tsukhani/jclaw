@@ -15,7 +15,6 @@ import { browsersPath, lockedDriverVersion, pinnedRevisions } from "./playwright
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
 export const INVENTORY = join("gradle", "third-party-outside-bundle.json");
-export const SIDECARS = ["asr", "diarize", "fetch", "image", "stealth", "tts", "video"];
 export const KINDS = ["sidecar-package", "bundled-binary", "image-package", "first-use-download"];
 const SECTIONS = { sidecars: ["sidecar-package", "bundled-binary"], image: ["image-package"], playwright: ["first-use-download"] };
 const DEFAULT_IMAGE = "ghcr.io/tsukhani/jclaw";
@@ -28,7 +27,11 @@ const WHOLE_READ_CAP = 200 * 1024 * 1024;
 const WHEEL_PLATFORMS = ["macos-arm64", "linux-x86_64"];
 const PYPI_SIMPLE = "https://pypi.org/simple";
 const PLAYWRIGHT_CDN = "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg";
-const PLAYWRIGHT_ZIPS = { "macos-arm64": ["ffmpeg-mac-arm64.zip", "ffmpeg-mac"], "linux-x86_64": ["ffmpeg-linux.zip", "ffmpeg-linux"] };
+// linux-arm64 is the published image's second platform (IMAGE_PLATFORMS), which downloads its own build.
+const PLAYWRIGHT_ZIPS = {
+  "macos-arm64": ["ffmpeg-mac-arm64.zip", "ffmpeg-mac"], "linux-x86_64": ["ffmpeg-linux.zip", "ffmpeg-linux"],
+  "linux-arm64": ["ffmpeg-linux-arm64.zip", "ffmpeg-linux"],
+};
 
 const USAGE = `Usage: node bin/third-party-outside-bundle.mjs [--only <sections>] [--image <ref>]
        node bin/third-party-outside-bundle.mjs --check
@@ -37,7 +40,7 @@ const USAGE = `Usage: node bin/third-party-outside-bundle.mjs [--only <sections>
   --only <list>     rewrite only these comma-separated sections (sidecars, image, playwright), keeping the others
   --image <ref>     the image to read (default ${DEFAULT_IMAGE}:v<the version in conf/application.conf>)
   --check           read nothing outside the clone; exit 1 when ${INVENTORY} is malformed, carries a reason, or
-                    differs from what a sidecar declares
+                    differs from what a sidecar declares or sets
 
 Exit: 0 written or valid, 1 a component has no license, an unknown binary, or --check found a problem, 2 a tool or
 network call failed.`;
@@ -47,7 +50,7 @@ network call failed.`;
 /** GPL, LGPL or AGPL, any version, with or without an exception: the epic's GPL family (JF-519, 2026-12-03). */
 export function isGplFamily(term) {
   const t = term.trim().replace(/^\(+|\)+$/g, "");
-  return /^(?:A|L)?GPL(?:\b|[-\dv+])/i.test(t) || /\b(?:Affero|Lesser|Library)? ?General Public License\b/i.test(t);
+  return /^(?:GNU\s+)?(?:A|L)?GPL(?:\b|[-\dv+])/i.test(t) || /\b(?:Affero|Lesser|Library)? ?General Public License\b/i.test(t);
 }
 
 /** Splits an SPDX or Debian license expression into its alternatives, each the set of terms one must accept. */
@@ -330,15 +333,38 @@ export function requirementKey(requirement) {
   return name ? `${normalizeName(name)}${t.slice(name.length).replace(/\s+/g, "")}` : t.replace(/\s+/g, "");
 }
 
+const RESOLUTION_TABLE = /^(?:tool\.uv(?:\.|$)|project\.optional-dependencies$|dependency-groups$)/;
+
+/**
+ * What else a pyproject.toml or a script block sets that steers what uv installs, beside its `dependencies`:
+ * `requires-python`, and each line of its `[tool.uv]` tables (a git source among them), extras and dependency groups.
+ * gradle/third-party-notices.gradle.kts reads them alike.
+ */
+export function resolutionSettings(toml) {
+  let table = "";
+  return toml.split("\n").map((l) => stripTomlComment(l).trim()).filter((line) => {
+    const header = /^\[\[?\s*([^\]]+?)\s*\]\]?$/.exec(line);
+    if (header) table = header[1].replace(/\s+/g, "");
+    return line !== "" && (RESOLUTION_TABLE.test(table) || (line.startsWith("requires-python") && (table === "" || table === "project")));
+  });
+}
+
+/** Every directory under sidecar/ with a pyproject.toml, as thirdPartyNotices finds them. */
+export function sidecarNames(root = PROJECT_ROOT) {
+  const dir = join(root, "sidecar");
+  return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(dir, d.name, "pyproject.toml")))
+    .map((d) => d.name).sort();
+}
+
 /** Every environment the sidecars resolve: each project, and each script carrying its own PEP 723 block. */
 export function sidecarEnvironments(root = PROJECT_ROOT) {
   const out = [];
   const env = (sidecar, file, toml) => {
     const requirements = declaredRequirements(toml);
     return { sidecar, env: file === "pyproject.toml" ? sidecar : `${sidecar}/${file}`, file, requirements,
-      declared: requirements.map(requirementName).filter(Boolean).map(normalizeName) };
+      declared: requirements.map(requirementName).filter(Boolean).map(normalizeName), settings: resolutionSettings(toml) };
   };
-  for (const sidecar of SIDECARS) {
+  for (const sidecar of sidecarNames(root)) {
     const dir = join(root, "sidecar", sidecar);
     out.push(env(sidecar, "pyproject.toml", readFileSync(join(dir, "pyproject.toml"), "utf8")));
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".py")).sort()) {
@@ -819,7 +845,7 @@ async function sidecarSection(log) {
       + "each script with a PEP 723 block: uv's universal resolution, which does not depend on the machine it runs on, "
       + "against PyPI on the day it runs. The sidecars commit no lock: each machine resolves its own on first start.",
     wheelsRead: "the macOS arm64 and Linux x86_64 wheels of each locked version, through HTTP range reads of their zip directory",
-    environments: Object.fromEntries(environments.map((e) => [e.env, { declares: e.requirements, packages: e.count }])),
+    environments: Object.fromEntries(environments.map((e) => [e.env, { declares: e.requirements, settings: e.settings, packages: e.count }])),
   };
   return { components, problems, source };
 }
@@ -1323,10 +1349,11 @@ export function render(sources, components) {
 }
 
 const sameKeys = (a, b) => JSON.stringify(a.map(requirementKey).sort()) === JSON.stringify(b.map(requirementKey).sort());
+const sameLines = (a, b) => JSON.stringify(a.map((l) => l.replace(/\s+/g, ""))) === JSON.stringify(b.map((l) => l.replace(/\s+/g, "")));
 
 /**
  * What is wrong with an inventory: a missing field, a wrong copyleftOnly, a reason (those are written by hand in
- * gradle/third-party-licenses.json), or a sidecar declaring other dependencies than the ones it resolved.
+ * gradle/third-party-licenses.json), or a sidecar declaring other dependencies, or other settings, than it resolved.
  */
 export function validate(inventory, environments) {
   const problems = [];
@@ -1350,6 +1377,9 @@ export function validate(inventory, environments) {
     if (!resolved[env.env]) problems.push(`${env.env}: not resolved; rerun the tool`);
     else if (!sameKeys(resolved[env.env].declares ?? [], env.requirements)) {
       problems.push(`${env.env}: declares ${JSON.stringify(env.requirements)}, resolved ${JSON.stringify(resolved[env.env].declares ?? [])}; rerun the tool`);
+    }
+    if (resolved[env.env] && !sameLines(resolved[env.env].settings ?? [], env.settings)) {
+      problems.push(`${env.env}: sets ${JSON.stringify(env.settings)}, resolved with ${JSON.stringify(resolved[env.env].settings ?? [])}; rerun the tool`);
     }
     for (const dep of env.declared) {
       if (!listed.get(dep)?.has(env.sidecar)) problems.push(`${env.env} declares ${dep}, which the inventory does not list for ${env.sidecar}`);

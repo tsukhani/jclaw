@@ -105,7 +105,8 @@ a component cannot say for itself in `gradle/third-party-licenses.json`. The rel
 recorded, and fails on any component the bundle ships whose only licenses are the GPL, the LGPL or the AGPL: replace it
 with one under a permissive license. A commercial license it offers beside them counts only once
 `commercialLicensesHeld` in that file records the evidence that JClaw holds it; no other record lets it in. What an
-install adds outside the bundle (a sidecar's Python packages, the Docker image's Ubuntu packages, what JClaw downloads on
-first use) is listed apart from `gradle/third-party-outside-bundle.json`: after changing a sidecar's dependencies, run
-`node bin/third-party-outside-bundle.mjs --only sidecars`, which the release build otherwise fails on, and record why
+install adds outside the bundle (a sidecar's Python packages, the Docker image's Ubuntu packages, the ffmpeg build
+Playwright downloads on first use) is listed apart from `gradle/third-party-outside-bundle.json`: after changing a
+sidecar's dependencies or its `[tool.uv]` settings, run `node bin/third-party-outside-bundle.mjs --only sidecars`, which
+the release build otherwise fails on, record in that tool the license of a component that states none, and record why
 JClaw needs each copyleft-only component it lists under `copyleftOutsideBundle` in `gradle/third-party-licenses.json`.
