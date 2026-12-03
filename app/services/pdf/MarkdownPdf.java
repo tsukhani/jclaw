@@ -39,16 +39,19 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.TextNode;
-import org.jsoup.select.NodeVisitor;
 import org.jspecify.annotations.Nullable;
 
 import java.awt.Color;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -82,7 +85,7 @@ public final class MarkdownPdf {
     private static final Color CELL_BORDER = new Color(0x88, 0x88, 0x88);
     private static final Color HEADER_BACKGROUND = new Color(0xEE, 0xEE, 0xEE);
     private static final Pattern BR = Pattern.compile("(?i)<br\\s*/?>");
-    private static final Pattern IMG = Pattern.compile("(?i)<img\\b");
+    private static final Pattern CLOSE_TAG = Pattern.compile("</([A-Za-z][A-Za-z0-9]*)\\s*>");
     /** An HTML width or height in pixels; six digits keep a scaled size finite. */
     private static final Pattern PX = Pattern.compile("(?i)(\\d{1,6}(?:\\.\\d{1,3})?)(?:px)?");
 
@@ -145,18 +148,22 @@ public final class MarkdownPdf {
     private void heading(Heading h) throws IOException {
         int level = Math.clamp(h.getLevel(), 1, 6);
         var items = new ArrayList<Object>();
-        inlines(h, Style.body(HEADING_SIZES[level - 1]).withBold().withColor(base.color()), items);
-        heading(level, items);
+        inlines(h, headingStyle(level), items);
+        heading(level, items, InlineText.Align.LEFT);
+    }
+
+    private Style headingStyle(int level) {
+        return Style.body(HEADING_SIZES[level - 1]).withBold().withColor(base.color());
     }
 
     /** Draws a heading's text and pictures, recording it for the outline and for {@code #fragment} links. */
-    private void heading(int level, List<Object> items) throws IOException {
+    private void heading(int level, List<Object> items, InlineText.Align align) throws IOException {
         float size = HEADING_SIZES[level - 1];
         canvas.gap(size * 0.8f);
         // Room for three body lines, so a paragraph that orphan control would move whole never strands the heading.
         canvas.keepTogether(size * HEADING_LEADING + Math.max(size * 0.4f, PARAGRAPH_GAP) + BODY_SIZE * BODY_LEADING * 3);
         canvas.heading(title(items), level);
-        place(items, HEADING_LEADING);
+        place(items, HEADING_LEADING, align);
         canvas.headingDone();
         canvas.gap(size * 0.4f);
     }
@@ -178,38 +185,107 @@ public final class MarkdownPdf {
         canvas.gap(gap);
     }
 
-    /** Draws a raw HTML block's text and images; its other markup draws nothing. */
-    private void htmlBlock(String html) throws IOException {
-        var items = new ArrayList<Object>();
-        Jsoup.parseBodyFragment(html).body().traverse(new NodeVisitor() {
-            @Override
-            public void head(org.jsoup.nodes.Node node, int depth) {
-                if (node instanceof TextNode t) items.add(new InlineText.Span(t.text(), base));
-                else if (node instanceof Element e) htmlElement(e, base, items);
-            }
+    /** The paragraph or heading a raw HTML block is filling, and how it is aligned. */
+    private static final class HtmlFlow {
+        final List<Object> items = new ArrayList<>();
+        int level;
+        InlineText.Align align = InlineText.Align.LEFT;
 
-            @Override
-            public void tail(org.jsoup.nodes.Node node, int depth) {
-                if (node instanceof Element e && e.isBlock()) items.add(new InlineText.Span(" ", base));
-            }
-        });
-        boolean visible = items.stream().anyMatch(item -> item instanceof Picture
-                || item instanceof InlineText.Span span && !span.text().isBlank());
-        if (!visible) return;
-        canvas.gap(PARAGRAPH_GAP);
-        place(items, BODY_LEADING);
-        canvas.gap(PARAGRAPH_GAP);
+        /** Adds an item; the first one an anonymous paragraph gets sets its alignment from where it sits. */
+        void add(Object item, InlineText.Align context) {
+            if (items.isEmpty() && level == 0) align = context;
+            items.add(item);
+        }
     }
 
-    /** An HTML element's own contribution: an image, a line break, or the space a block's edge leaves. */
-    private void htmlElement(Element e, Style style, List<Object> out) {
-        switch (e.normalName()) {
-            case "img" -> image(e.attr("src"), e.attr("alt"), px(e.attr("width")), px(e.attr("height")), style, out);
-            case "br" -> out.add(new InlineText.Span("\n", style));
+    /**
+     * Draws a raw HTML block: h1 to h6, p, br, strong and b, em and i, code, a with an href, img, and
+     * {@code align="center"} on p, div and the headings. Any other element draws its text, a block element
+     * set off by spaces; no CSS is read and nothing but an img's source is fetched.
+     */
+    private void htmlBlock(String html) throws IOException {
+        var flow = new HtmlFlow();
+        htmlChildren(Jsoup.parseBodyFragment(html).body(), base, InlineText.Align.LEFT, flow);
+        flushHtml(flow);
+    }
+
+    private void htmlChildren(Element parent, Style style, InlineText.Align align, HtmlFlow flow) throws IOException {
+        for (var node : parent.childNodes()) {
+            if (node instanceof TextNode t) flow.add(new InlineText.Span(t.text(), style), align);
+            else if (node instanceof Element e) htmlElement(e, style, align, flow);
+        }
+    }
+
+    private void htmlElement(Element e, Style style, InlineText.Align align, HtmlFlow flow) throws IOException {
+        var name = e.normalName();
+        switch (name) {
+            case "h1", "h2", "h3", "h4", "h5", "h6" -> {
+                flushHtml(flow);
+                flow.level = name.charAt(1) - '0';
+                flow.align = alignOf(e, align);
+                htmlChildren(e, headingStyle(flow.level), flow.align, flow);
+                flushHtml(flow);
+            }
+            case "p", "div" -> {
+                flushHtml(flow);
+                htmlChildren(e, style, alignOf(e, align), flow);
+                flushHtml(flow);
+            }
+            case "br" -> flow.add(new InlineText.Span("\n", style), align);
+            case "strong", "b" -> htmlChildren(e, style.withBold(), align, flow);
+            case "em", "i" -> htmlChildren(e, style.withItalic(), align, flow);
+            case "code" -> htmlChildren(e, style.asCode(style.size() * 0.9f), align, flow);
+            case "a" -> htmlChildren(e, e.attr("href").isBlank() ? style : style.withLink(e.attr("href"), LINK), align, flow);
+            case "img" -> {
+                var pictures = new ArrayList<Object>();
+                htmlImage(e, style, pictures);
+                for (var picture : pictures) flow.add(picture, align);
+            }
             default -> {
-                if (e.isBlock()) out.add(new InlineText.Span(" ", style));
+                if (e.isBlock()) flow.add(new InlineText.Span(" ", style), align);
+                htmlChildren(e, style, align, flow);
+                if (e.isBlock()) flow.add(new InlineText.Span(" ", style), align);
             }
         }
+    }
+
+    private static InlineText.Align alignOf(Element e, InlineText.Align inherited) {
+        var align = e.attr("align").strip();
+        if (align.isEmpty()) return inherited;
+        return align.equalsIgnoreCase("center") ? InlineText.Align.CENTER : InlineText.Align.LEFT;
+    }
+
+    /**
+     * Draws what the flow holds as a heading or a paragraph, a trailing line break left out as a browser leaves it.
+     * A paragraph of nothing but line breaks, such as a lone {@code <br>}, draws one empty line for each.
+     */
+    private void flushHtml(HtmlFlow flow) throws IOException {
+        var items = new ArrayList<>(flow.items);
+        int level = flow.level;
+        var align = flow.align;
+        flow.items.clear();
+        flow.level = 0;
+        flow.align = InlineText.Align.LEFT;
+        boolean visible = items.stream().anyMatch(item -> item instanceof Picture
+                || item instanceof InlineText.Span span && !span.text().isBlank());
+        if (!visible) {
+            long breaks = items.stream().filter(item -> item instanceof InlineText.Span span
+                    && span.text().equals("\n")).count();
+            if (level == 0 && breaks > 0) canvas.reserve(breaks * BODY_SIZE * BODY_LEADING);
+            return;
+        }
+        while (items.getLast() instanceof InlineText.Span span && span.text().isBlank()) items.removeLast();
+        if (level > 0) {
+            heading(level, items, align);
+        } else {
+            canvas.gap(PARAGRAPH_GAP);
+            place(items, BODY_LEADING, align);
+            canvas.gap(PARAGRAPH_GAP);
+        }
+    }
+
+    private void htmlImage(Element img, Style style, List<Object> out) {
+        image(img.attr("src"), img.attr("alt"), px(img.attr("width")), px(img.attr("height")), style, out);
     }
 
     /** A width or height attribute in pixels ({@code 200} or {@code 200px}), or 0 when it gives none. */
@@ -221,29 +297,29 @@ public final class MarkdownPdf {
     private void flow(Node block, Style style, float leading) throws IOException {
         var items = new ArrayList<Object>();
         inlines(block, style, items);
-        place(items, leading);
+        place(items, leading, InlineText.Align.LEFT);
     }
 
     /** Draws text spans and pictures in order, each picture on lines of its own between the text. */
-    private void place(List<Object> items, float leading) throws IOException {
+    private void place(List<Object> items, float leading, InlineText.Align align) throws IOException {
         var spans = new ArrayList<InlineText.Span>();
         for (var item : items) {
             if (item instanceof InlineText.Span span) {
                 spans.add(span);
             } else if (item instanceof Picture picture) {
-                drawText(spans, leading, null);
+                drawText(spans, leading, align);
                 spans.clear();
-                image(picture);
+                image(picture, align);
             }
         }
-        drawText(spans, leading, null);
+        drawText(spans, leading, align);
     }
 
     /**
      * Draws the spans' lines, keeping at least two on each side of a page break: a paragraph that would leave
      * one line behind or carry one over breaks a line earlier, or moves whole when it has three lines or fewer.
      */
-    private void drawText(List<InlineText.Span> spans, float leading, @Nullable Color background) throws IOException {
+    private void drawText(List<InlineText.Span> spans, float leading, InlineText.Align align) throws IOException {
         if (spans.isEmpty()) return;
         var text = InlineText.of(spans, fonts, false);
         if (text.isEmpty()) return;
@@ -263,7 +339,7 @@ public final class MarkdownPdf {
                     count = Math.max(fit, 1);
                 }
             }
-            for (int k = next; k < next + count; k++) drawLine(text, lines.get(k), leading, background);
+            for (int k = next; k < next + count; k++) drawLine(text, lines.get(k), leading, align);
             next += count;
             if (next < lines.size()) canvas.newPage();
         }
@@ -282,14 +358,13 @@ public final class MarkdownPdf {
         return n;
     }
 
-    private void drawLine(InlineText text, InlineText.Line line, float leading, @Nullable Color background)
+    private void drawLine(InlineText text, InlineText.Line line, float leading, InlineText.Align align)
             throws IOException {
         float h = line.size() * leading;
         float top = canvas.reserve(h);
-        if (background != null) canvas.fillRect(canvas.left(), top - h, canvas.width(), h, background);
         float baseline = baseline(top, h, line.size());
         canvas.paintMarker(baseline);
-        text.draw(canvas, line, canvas.left(), canvas.width(), baseline, InlineText.Align.LEFT);
+        text.draw(canvas, line, canvas.left(), canvas.width(), baseline, align);
     }
 
     /** The baseline of a line box of height {@code h} whose text is {@code size} points, centered as CSS centers it. */
@@ -298,40 +373,72 @@ public final class MarkdownPdf {
     }
 
     private void inlines(Node parent, Style style, List<Object> out) {
+        var open = new ArrayDeque<Map.Entry<String, Style>>();
+        var current = style;
         for (Node child = parent.getFirstChild(); child != null; child = child.getNext()) {
             switch (child) {
-                case Text t -> out.add(new InlineText.Span(t.getChars().unescape(), style));
-                case HtmlEntity e -> out.add(new InlineText.Span(e.getChars().unescape(), style));
-                case Code c -> out.add(new InlineText.Span(c.getText().toString(), style.asCode(style.size() * 0.9f)));
-                case StrongEmphasis _ -> inlines(child, style.withBold(), out);
-                case Emphasis _ -> inlines(child, style.withItalic(), out);
-                case Strikethrough _ -> inlines(child, style.withStrike(), out);
-                case Link l -> inlines(child, style.withLink(l.getUrl().unescape(), LINK), out);
+                case Text t -> out.add(new InlineText.Span(t.getChars().unescape(), current));
+                case HtmlEntity e -> out.add(new InlineText.Span(e.getChars().unescape(), current));
+                case Code c -> out.add(new InlineText.Span(c.getText().toString(), current.asCode(current.size() * 0.9f)));
+                case StrongEmphasis _ -> inlines(child, current.withBold(), out);
+                case Emphasis _ -> inlines(child, current.withItalic(), out);
+                case Strikethrough _ -> inlines(child, current.withStrike(), out);
+                case Link l -> inlines(child, current.withLink(l.getUrl().unescape(), LINK), out);
                 case AutoLink a -> out.add(new InlineText.Span(a.getText().toString(),
-                        style.withLink(a.getUrl().unescape(), LINK)));
+                        current.withLink(a.getUrl().unescape(), LINK)));
                 case MailLink m -> out.add(new InlineText.Span(m.getText().toString(),
-                        style.withLink("mailto:" + m.getText(), LINK)));
-                case LinkRef r -> linkRef(r, style, out);
-                case Image i -> image(i.getUrl().unescape(), plainText(i, i.getText().toString()), 0f, 0f, style, out);
+                        current.withLink("mailto:" + m.getText(), LINK)));
+                case LinkRef r -> linkRef(r, current, out);
+                case Image i -> image(i.getUrl().unescape(), plainText(i, i.getText().toString()), 0f, 0f, current, out);
                 case ImageRef r -> {
                     var ref = r.isDefined() ? r.getReferenceNode(r.getDocument()) : null;
                     var alt = plainText(r, r.getText().toString());
-                    if (ref == null) out.add(new InlineText.Span(alt, style));
-                    else image(ref.getUrl().unescape(), alt, 0f, 0f, style, out);
+                    if (ref == null) out.add(new InlineText.Span(alt, current));
+                    else image(ref.getUrl().unescape(), alt, 0f, 0f, current, out);
                 }
-                case SoftLineBreak _ -> out.add(new InlineText.Span(" ", style));
-                case HardLineBreak _ -> out.add(new InlineText.Span("\n", style));
-                case HtmlInline h -> {
-                    if (BR.matcher(h.getChars()).matches()) {
-                        out.add(new InlineText.Span("\n", style));
-                    } else if (IMG.matcher(h.getChars()).lookingAt()) {
-                        var img = Jsoup.parseBodyFragment(h.getChars().toString()).selectFirst("img");
-                        if (img != null) htmlElement(img, style, out);
-                    }
-                }
-                default -> inlines(child, style, out);
+                case SoftLineBreak _ -> out.add(new InlineText.Span(" ", current));
+                case HardLineBreak _ -> out.add(new InlineText.Span("\n", current));
+                case HtmlInline h -> current = inlineHtml(h.getChars().toString(), current, open, out);
+                default -> inlines(child, current, out);
             }
         }
+    }
+
+    /**
+     * Applies one inline HTML tag: br and img add what they draw; strong, b, em, i, code and a with an href
+     * style the text up to their closing tag, which restores the style before them. Any other tag is ignored,
+     * its text drawn as it stands.
+     */
+    private Style inlineHtml(String tag, Style current, Deque<Map.Entry<String, Style>> open, List<Object> out) {
+        var close = CLOSE_TAG.matcher(tag);
+        if (close.matches()) {
+            var name = close.group(1).toLowerCase(Locale.ROOT);
+            if (open.stream().noneMatch(entry -> entry.getKey().equals(name))) return current;
+            while (true) {
+                var entry = open.pop();
+                if (entry.getKey().equals(name)) return entry.getValue();
+            }
+        }
+        if (BR.matcher(tag).matches()) {
+            out.add(new InlineText.Span("\n", current));
+            return current;
+        }
+        var element = Jsoup.parseBodyFragment(tag).body().firstElementChild();
+        if (element == null) return current;
+        var name = element.normalName();
+        var styled = switch (name) {
+            case "strong", "b" -> current.withBold();
+            case "em", "i" -> current.withItalic();
+            case "code" -> current.asCode(current.size() * 0.9f);
+            case "a" -> element.attr("href").isBlank() ? current : current.withLink(element.attr("href"), LINK);
+            default -> null;
+        };
+        if (styled == null) {
+            if (name.equals("img")) htmlImage(element, current, out);
+            return current;
+        }
+        open.push(Map.entry(name, current));
+        return styled;
     }
 
     private void linkRef(LinkRef r, Style style, List<Object> out) {
@@ -381,16 +488,21 @@ public final class MarkdownPdf {
     }
 
     /** Draws a picture at its size, scaled down to the content width and to one page's height. */
-    private void image(Picture picture) throws IOException {
+    private void image(Picture picture, InlineText.Align align) throws IOException {
         float scale = Math.min(1f, Math.min(canvas.width() / picture.width(), PdfCanvas.pageHeight() / picture.height()));
         float w = picture.width() * scale;
         float h = picture.height() * scale;
         canvas.gap(PARAGRAPH_GAP);
         float top = canvas.reserve(h);
         canvas.paintMarker(top - BODY_SIZE);
-        canvas.image(picture.image(), canvas.left(), top - h, w, h);
+        float x = switch (align) {
+            case LEFT -> canvas.left();
+            case CENTER -> canvas.left() + (canvas.width() - w) / 2;
+            case RIGHT -> canvas.left() + canvas.width() - w;
+        };
+        canvas.image(picture.image(), x, top - h, w, h);
         var link = picture.link();
-        if (link != null) canvas.link(canvas.left(), top - h, w, h, link);
+        if (link != null) canvas.link(x, top - h, w, h, link);
         canvas.gap(PARAGRAPH_GAP);
     }
 

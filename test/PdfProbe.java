@@ -28,20 +28,21 @@ import java.util.TreeSet;
 
 /**
  * What a rendered PDF holds, read back with PDFBox: the text, link targets, images, the size each image
- * is drawn at ({@code "150.0x75.0"}, in points), fonts and pages; the outline as {@code "<level> <title>
- * p<page>@<top>"}; every link annotation as {@code "uri <href>"} or {@code "goto p<page>@<top>"}; and each
- * line of text with its page, font, size and horizontal extent.
+ * is drawn at ({@code "150.0x75.0"}, in points) and its left edge, fonts and pages; the outline as
+ * {@code "<level> <title> p<page>@<top>"}; every link annotation as {@code "uri <href>"} or
+ * {@code "goto p<page>@<top>"}; and each line of text with its page, font, size and horizontal extent.
  */
 public record PdfProbe(String text, List<String> linkUris, int imageCount, List<String> imageSizes,
-                       List<String> fonts, int pageCount, List<String> outline, List<String> links,
-                       List<TextLine> lines) {
+                       List<Float> imageLefts, List<String> fonts, int pageCount, List<String> outline,
+                       List<String> links, List<TextLine> lines) {
 
     /**
      * One line of extracted text: its page (from 1), the font and size of its first character, where its
-     * first character starts and its last ends, and its baseline measured down from the top of the page.
+     * first character starts and its last ends, its baseline measured down from the top of the page, and each
+     * word as {@code "<word>=<font of its first character>"}.
      */
     public record TextLine(int page, String text, String font, float size, float left, float right,
-                           float baseline) {}
+                           float baseline, List<String> words) {}
 
     public static PdfProbe of(Path pdf) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf.toFile())) {
@@ -70,7 +71,7 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
             var stripper = new LineStripper();
             stripper.setLineSeparator("\n");
             var text = stripper.getText(doc);
-            return new PdfProbe(text, uris, images, List.copyOf(sizes.drawn), List.copyOf(fonts),
+            return new PdfProbe(text, uris, images, List.copyOf(sizes.drawn), List.copyOf(sizes.lefts), List.copyOf(fonts),
                     doc.getNumberOfPages(), List.copyOf(outline), List.copyOf(links), List.copyOf(stripper.lines));
         }
     }
@@ -160,13 +161,32 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
             super.writePageEnd();
         }
 
+        /** The line's words, split at drawn spaces, each with the font of its first character. */
+        private static List<String> words(List<TextPosition> positions) {
+            var words = new ArrayList<String>();
+            var word = new StringBuilder();
+            String font = null;
+            for (var position : positions) {
+                if (position.getUnicode().isBlank()) {
+                    if (font != null) words.add(word + "=" + font);
+                    word.setLength(0);
+                    font = null;
+                } else {
+                    if (font == null) font = position.getFont().getName();
+                    word.append(position.getUnicode());
+                }
+            }
+            if (font != null) words.add(word + "=" + font);
+            return List.copyOf(words);
+        }
+
         private void flush() {
             if (!positions.isEmpty()) {
                 var first = positions.getFirst();
                 var last = positions.getLast();
                 lines.add(new TextLine(getCurrentPageNo(), text.toString(), first.getFont().getName(),
                         first.getFontSizeInPt(), first.getXDirAdj(), last.getXDirAdj() + last.getWidthDirAdj(),
-                        first.getYDirAdj()));
+                        first.getYDirAdj(), words(positions)));
             }
             text.setLength(0);
             positions.clear();
@@ -176,6 +196,7 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
     /** Records the transformation each image is painted under, whose scale is the image's drawn size. */
     private static final class ImageSizes extends PDFStreamEngine {
         final List<String> drawn = new ArrayList<>();
+        final List<Float> lefts = new ArrayList<>();
 
         ImageSizes() {
             addOperator(new Concatenate(this));
@@ -189,6 +210,7 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
                     && getResources().getXObject(name) instanceof PDImageXObject) {
                 var ctm = getGraphicsState().getCurrentTransformationMatrix();
                 drawn.add(String.format(Locale.ROOT, "%.1fx%.1f", ctm.getScalingFactorX(), ctm.getScalingFactorY()));
+                lefts.add(ctm.getTranslateX());
             } else {
                 super.processOperator(operator, operands);
             }

@@ -211,6 +211,9 @@ class DocumentWriterTest extends UnitTest {
         ImageIO.write(image, "png", path.toFile());
     }
 
+    /** The content's left edge: PdfCanvas leaves a 50 pt margin. */
+    private static final float CONTENT_LEFT = 50f;
+
     private static final String SHA_512_OF_EMPTY = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
             + "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e";
 
@@ -850,6 +853,110 @@ class DocumentWriterTest extends UnitTest {
 
         assertEquals(0, pdf.imageCount());
         assertEquals("escape\n", pdf.text());
+    }
+
+    /** Where the content column's middle falls: A4 is 595.28 pt wide and both margins are equal. */
+    private static final float PAGE_MIDDLE = PDRectangle.A4.getWidth() / 2;
+
+    private static void assertCentered(PdfProbe.TextLine line) {
+        assertEquals(PAGE_MIDDLE, (line.left() + line.right()) / 2, 0.05f, "centered: " + line);
+    }
+
+    @Test
+    void theReadmeHeaderDrawsAHeadingAndABoldTaglineCentered() throws IOException {
+        writePng(workspace().resolve("combined-logo.png"));
+
+        var pdf = renderPdf("""
+                <h1 align="center">JClaw - Java-based Enterprise AI Assistant</h1>
+
+                <p align="center">
+                  <img src="combined-logo.png" width="650" alt="JClaw Logo">
+                </p>
+
+                <p align="center">
+                  <strong>JAVA FIRST. NO BLOAT. PURE POWER.</strong>
+                </p>
+
+                Body text after.
+                """);
+
+        assertEquals("JClaw - Java-based Enterprise AI Assistant\nJAVA FIRST. NO BLOAT. PURE POWER.\nBody text after.\n",
+                pdf.text());
+        var title = pdf.line("JClaw - Java-based Enterprise AI Assistant");
+        assertEquals("Helvetica-Bold", title.font());
+        assertEquals(22f, title.size());
+        assertCentered(title);
+        var tagline = pdf.line("JAVA FIRST. NO BLOAT. PURE POWER.");
+        assertEquals("Helvetica-Bold", tagline.font());
+        assertEquals(11f, tagline.size());
+        assertCentered(tagline);
+        var body = pdf.line("Body text after.");
+        assertEquals("Helvetica", body.font());
+        assertEquals(CONTENT_LEFT, body.left(), 0.01f);
+        assertEquals(List.of("487.5x243.8"), pdf.imageSizes());
+        assertEquals(PAGE_MIDDLE - 487.5f / 2, pdf.imageLefts().getFirst(), 0.05f);
+        assertEquals(List.of("1 JClaw - Java-based Enterprise AI Assistant p1"),
+                pdf.outline().stream().map(e -> e.replaceFirst("@\\d+$", "")).toList());
+    }
+
+    @Test
+    void inlineHtmlStylesTheTextUpToItsClosingTag() throws IOException {
+        var pdf = renderPdf("Press <b>bold</b>, <em>it</em>, <code>x.y</code>, <a href=\"https://example.com/k\">site</a>, "
+                + "<kbd>Ctrl</kbd> and <strong>b <i>bi</i></strong> end.<br>Next\n");
+
+        assertEquals("Press bold, it, x.y, site, Ctrl and b bi end.\nNext\n", pdf.text());
+        assertEquals(List.of("Press=Helvetica", "bold,=Helvetica-Bold", "it,=Helvetica-Oblique", "x.y,=Courier",
+                "site,=Helvetica", "Ctrl=Helvetica", "and=Helvetica", "b=Helvetica-Bold", "bi=Helvetica-BoldOblique",
+                "end.=Helvetica"), pdf.lines().getFirst().words());
+        assertEquals(List.of("uri https://example.com/k"), pdf.links());
+    }
+
+    @Test
+    void anHtmlBlockDrawsItsHeadingsParagraphsBreaksAndLinksAndCentersWhatItsDivCenters() throws IOException {
+        var pdf = renderPdf("""
+                <div align="center">
+                <h2>Centered <code>two</code></h2>
+                <p>Line one<br>Line <em>two</em> with <a href="#centered-two">a jump</a></p>
+                </div>
+                <section><h3>Left heading</h3><span>plain <u>underlined</u> text</span></section>
+                """);
+
+        assertEquals("Centered two\nLine one\nLine two with a jump\nLeft heading\nplain underlined text\n", pdf.text());
+        var heading = pdf.line("Centered two");
+        assertEquals(List.of("Centered=Helvetica-Bold", "two=Courier-Bold"), heading.words());
+        assertEquals(18f, heading.size());
+        assertCentered(heading);
+        assertCentered(pdf.line("Line one"));
+        assertCentered(pdf.line("Line two with a jump"));
+        var left = pdf.line("Left heading");
+        assertEquals(15f, left.size());
+        assertEquals(CONTENT_LEFT, left.left(), 0.01f);
+        assertEquals(CONTENT_LEFT, pdf.line("plain underlined text").left(), 0.01f);
+        var outline = pdf.outline();
+        assertEquals(List.of("1 Centered two", "2 Left heading"),
+                outline.stream().map(e -> e.replaceFirst(" p\\d+@\\d+$", "")).toList());
+        assertEquals(List.of("goto " + outline.getFirst().substring(outline.getFirst().lastIndexOf(' ') + 1)), pdf.links());
+    }
+
+    @Test
+    void anHtmlBlockFetchesNothingButItsImages() throws IOException {
+        var requests = new AtomicInteger();
+
+        var pdf = renderWithRemote("""
+                <div>
+                <link rel="stylesheet" href="https://images.example.com/site.css">
+                <style>p { color: red }</style>
+                <script src="https://images.example.com/app.js">alert(1)</script>
+                <iframe src="https://images.example.com/frame.html"></iframe>
+                <video src="https://images.example.com/clip.mp4"></video>
+                <object data="https://images.example.com/thing.svg"></object>
+                Shown <img src="https://images.example.com/logo.png" alt="logo">
+                </div>
+                """, transport(requests, 200, pngBytes(), null));
+
+        assertEquals(1, requests.get());
+        assertEquals(1, pdf.imageCount());
+        assertEquals("Shown\n", pdf.text());
     }
 
     @Test
