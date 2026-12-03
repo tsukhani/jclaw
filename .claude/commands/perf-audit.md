@@ -1,5 +1,5 @@
 ---
-description: Measure Core Web Vitals (LCP, CLS, FCP, TTFB, INP) for every JClaw page against the running prod instance, report a verdict per page, and — only where a metric is outside "good" — propose remediation options for the user to choose from. All-good pages are reported as good and get no remediation.
+description: Measure Core Web Vitals (LCP, CLS, FCP, TTFB, INP) and when each page's data arrives, for every JClaw page against the running prod instance, report a verdict per page, and — only where a metric is outside "good" — propose remediation options for the user to choose from. All-good pages are reported as good and get no remediation.
 argument-hint: "[pages to scope, optional — e.g. chat tasks settings]"
 ---
 
@@ -13,7 +13,7 @@ Measure **Core Web Vitals** across the JClaw Nuxt frontend, page by page, agains
 
 **A page whose metrics are all inside "good" is a finding of "good" — not a starting point for optimization.** Say so plainly, move on, and propose nothing for it. Do not invent work on a healthy page: no speculative micro-optimizations, no "could be faster" rows, no remediation table with nothing in it. If every page passes, the deliverable is one short paragraph saying exactly that, plus the numbers.
 
-Remediation is proposed **only** for a metric measured outside the Good band in the table below, or for a console error (Phase 1 step 7), which is a defect whatever the page's speed.
+Remediation is proposed **only** for a metric measured outside the Good band in the table below, or for a console error (Phase 1 step 8), which is a defect whatever the page's speed.
 
 ## Thresholds (Google Core Web Vitals)
 
@@ -24,8 +24,11 @@ Remediation is proposed **only** for a metric measured outside the Good band in 
 | **INP** Interaction to Next Paint | ≤ 200 ms | ≤ 500 ms | > 500 ms |
 | **FCP** First Contentful Paint | ≤ 1800 ms | ≤ 3000 ms | > 3000 ms |
 | **TTFB** Time to First Byte | ≤ 800 ms | ≤ 1800 ms | > 1800 ms |
+| **Data in** (this skill's own; Phase 1 step 4) | ≤ 2500 ms | ≤ 4000 ms | > 4000 ms |
 
 These bands are calibrated for real-world networks and mid-range devices. Measured on localhost against a warm JVM, LCP and TTFB will be *far* inside Good on every page — that is expected and is not a reason to hunt for problems.
+
+**Data in** is not a Web Vital. It borrows LCP's bands because it measures what LCP would have, had the page's data been its largest paint. On most JClaw pages LCP lands on a static subtitle or header within ~100 ms, so a slow data call never reaches LCP. On 2026-12-04, `/agents/main` scored a 108 ms LCP while its workspace tree arrived at 4.9 s.
 
 ---
 
@@ -53,7 +56,8 @@ These bands are calibrated for real-world networks and mid-range devices. Measur
    - A green from a quality gate that prints nothing (`pnpm typecheck`) proves nothing until you have seen it fail. Inject a deliberate error once, watch it report, revert.
    - A trace whose "exit code 0" came from the last command in a pipe (`… | tail`) is not the tool's exit code.
    - The INP observer below reports nothing for an interaction it never saw. Append a button whose click handler busy-waits 300 ms, click it with the MCP `click` tool, and confirm an entry of at least 300 ms before believing a fast page.
-   - The console read in Phase 1 step 7 returns an empty list for a page that logged nothing and for one it never captured alike. Plant `console.error`, `console.warn`, a `setTimeout` throw and a `Promise.reject` with `evaluate_script` and confirm `list_console_messages` returns all four, the last two as `error` (`Uncaught …`), before believing a clean page.
+   - The console read in Phase 1 step 8 returns an empty list for a page that logged nothing and for one it never captured alike. Plant `console.error`, `console.warn`, a `setTimeout` throw and a `Promise.reject` with `evaluate_script` and confirm `list_console_messages` returns all four, the last two as `error` (`Uncaught …`), before believing a clean page.
+   - The data-arrival timing in Phase 1 step 4 reports early for data that never came. Add `setTimeout(() => document.querySelector('main').append('x'.repeat(1000)), 1000)` and `setTimeout(() => fetch('/api/status'), 1500)` to a page's `initScript`, and confirm content complete reads about 1,000 ms and last API about 1,500 ms (1,015 and 1,514 on 2026-12-04).
 
 ---
 
@@ -61,10 +65,38 @@ These bands are calibrated for real-world networks and mid-range devices. Measur
 
 For each page in scope (see the route list at the bottom):
 
-1. **Navigate first, then trace.** `performance_start_trace` with `reload: true, autoStop: true` records a full navigation.
+1. **Navigate first, then trace.** `performance_start_trace` with `reload: true, autoStop: true` records a full navigation. A trace prints about 5 KB per sample, which adds up to a lot of output over 60-odd samples. Buffered `PerformanceObserver`s give the same four numbers in one line: `largest-contentful-paint`, `layout-shift` summed over session windows (gaps over 1 s or windows over 5 s), `paint`, and the `navigation` entry's `responseStart`. Before switching to them, check that they match a trace of the same load.
 2. **Take at least 3 samples per page and report the median.** Single traces vary widely — the same unchanged page measured 112, 154, 155, 160, 162 and 168 ms LCP across one session. One sample is an anecdote.
 3. **Record LCP (with its TTFB / render-delay split), CLS, FCP, and TTFB.** The LCP breakdown is what separates "the server was slow" from "the page rendered nothing while it waited" — a 3 ms TTFB with a 763 ms render delay is a client-side blocking problem, not a backend one.
-4. **Measure INP by driving the page's scripted interactions** (table below) — every page that has one, not only the obvious ones. INP is the slowest interaction, so a page nobody interacted with has no INP at all. Install an Event Timing observer as `initScript` on the navigation:
+4. **Time when the page's data arrives, in the same samples.** Record two numbers:
+   - **Content complete:** the first frame at which `main`'s text reaches 90% of its final length.
+   - **Last API:** the latest `responseEnd` among the page's own `/api/` calls.
+
+   Take the larger of the two as the sample's **Data in**. Add this sampler to the `initScript`:
+   ```js
+   window.__cr = [];
+   (function s() { const m = document.querySelector('main'); const n = m ? m.textContent.length : 0;
+     const l = window.__cr.at(-1); if (!l || l[1] !== n) window.__cr.push([Math.round(performance.now()), n]);
+     if (performance.now() < 6000) requestAnimationFrame(s); })();
+   ```
+   Then read the timing after the page has settled:
+   ```js
+   async () => {
+     await new Promise(r => setTimeout(r, Math.max(0, 5000 - performance.now())));
+     const fin = document.querySelector('main')?.textContent.length ?? 0;
+     const content = window.__cr.find(([, n]) => n >= 0.9 * fin)?.[0];
+     const firsts = new Map();  // first call per path; the 5 s polls repeat
+     for (const r of performance.getEntriesByType('resource')) {
+       const k = new URL(r.name).pathname;
+       if (k.startsWith('/api/') && ['fetch', 'xmlhttprequest'].includes(r.initiatorType)
+           && r.startTime < 3000 && !firsts.has(k)) firsts.set(k, r);
+     }
+     const last = [...firsts.values()].sort((a, b) => b.responseEnd - a.responseEnd)[0];
+     return { content, api: last && Math.round(last.responseEnd), lastPath: last && new URL(last.name).pathname };
+   }
+   ```
+   **Resource Timing has no entry for a request still in flight.** If the page still shows a loading state at 5 s, poll until the entry appears. Missing that is how the first pass reported `/agents/main` at 205 ms while its workspace tree was still in flight; it landed at about 4.7 s. For a slow call, split `requestStart − startTime` (queued for a connection) from `responseStart − requestStart` (server time). Queueing is Chrome's six-connections-per-host limit on :9000, which the operator ruled a browser limit; server time is the app's.
+5. **Measure INP by driving the page's scripted interactions** (table below) — every page that has one, not only the obvious ones. INP is the slowest interaction, so a page nobody interacted with has no INP at all. Install an Event Timing observer as `initScript` on the navigation:
    ```js
    window.__ix = new Map();
    new PerformanceObserver((list) => {
@@ -77,25 +109,33 @@ For each page in scope (see the route list at the bottom):
    }).observe({ type: 'event', durationThreshold: 16, buffered: true });
    ```
    Drive each interaction with the MCP input tools (`click`, `press_key`, `type_text`), never `dispatchEvent`: only real input gets an `interactionId`. Wait ~500 ms, then read `[...window.__ix.values()]`. The page's INP for a sample is the slowest entry; report the median over three reloads, and name the interaction that set it. Durations arrive rounded to 8 ms.
+   - **Read Event Timing only through the observer.** `performance.getEntriesByType('event')` logs Chrome's "Deprecated API for given entry type" warning on the page, and the console read in step 8 then reports a warning the app never produced.
+   - **Work done after the handler is not in INP.** A debounced filter runs as its own task after the keystroke has painted. Add a `longtask` observer (`{ type: 'longtask', buffered: true }`) next to the Event Timing one. A long task shows the worst input delay that the *next* keystroke could meet.
 
    | Page | Scripted interactions (read-only — never submit, save or delete) |
    | --- | --- |
    | `/` | Chat Performance: switch Table → Chart, change the window 7d → 30d |
    | `/chat` | Type 20 characters into the composer (do not send); open the agent picker |
    | `/conversations` | Type into the filter bar; sort by a column header |
-   | `/agents/main` | Type `md` into the workspace filter; expand a folder row |
-   | `/settings` | Switch section: LLM Providers, then Model Router |
+   | `/agents/main` | Wait for `GET /api/agents/{id}/workspace-tree` to land: 4–7 s on 2026-12-04, and the filter box and folder rows exist only after it. Then type `md` into "Filter files and folders" and expand a folder row by its name button, never the **Delete folder** button beside it |
+   | `/settings` | Switch section: LLM Providers, then Model Router (scroll it into view first: it sits below the viewport inside the sticky section nav) |
    | `/tasks` | Toggle Table ↔ Calendar; step the calendar to next month |
-   | `/logs` | Change the level filter with the keyboard; type into the search box |
+   | `/logs` | Change the level filter with the keyboard: focus the select (Shift+Tab from the search box) and type `w`, since a native `<select>` on macOS ignores ArrowDown and Enter sent by `press_key`. Then type into the search box |
    | `/skills`, `/memories` | Type into the page's filter box |
    | `/tools` | Expand all, then collapse one card |
    | `/mcp-servers` | Expand a server's tools list (not its enable switch, which writes) |
    | `/guide` | Click a table-of-contents entry |
-   | any page | `Ctrl+K`, type `set`, `Escape` (the command palette) |
+   | any page | `Control+k`, type `set`, `Escape` (the command palette) |
 
-5. **Read the field INP too.** The SPA reports real interactions through `web-vitals` (`plugins/web-vitals.client.ts`). The Dashboard's Chat Performance, with channel **browser** selected, gives INP percentiles over 7d/30d/All. `/logs`, category **browser**, lists every reported interaction over 200 ms with its route, target and input/processing/presentation split. The field data finds slow interactions nobody scripted; the scripted run catches regressions on known-heavy ones. Report both, labelled.
-6. **Capture the network waterfall** (`list_network_requests`, or `performance.getEntriesByType('resource')`) for any page whose LCP is not Good. Request *start* times matter as much as durations: requests that begin only after an earlier one finished reveal a serialization the durations alone hide.
-7. **Read the console after every sample, before the next reload**: `list_console_messages` with `types: ["error", "warn", "issue"]`, and again after the INP interactions. It holds only what was logged since the last navigation and a traced reload is one, so a single read after the third sample sees the third alone; `includePreservedMessages: true` returns the last three navigations merged, with nothing saying which sample logged what.
+   A filter you typed into resets on reload on every page above, so each sample starts clean. Clear any text you typed into `/chat`'s composer before leaving it.
+
+6. **Read the field INP too.** The SPA reports real interactions through `web-vitals` (`plugins/web-vitals.client.ts`), with `reportAllChanges`, so each report's time is the interaction's own.
+   - `GET /api/metrics/latency/rows?since=<ISO>&channel=browser` returns the percentiles under `segments.inp`; the Dashboard's Chat Performance shows the same with channel **browser**.
+   - `GET /api/logs?category=browser&limit=50`, or `/logs` with category **browser**, lists every interaction over 200 ms with its route, target and input/processing/presentation split.
+
+   Fetch both from the signed-in page. Report the 7-day percentiles, and every listed entry with its date, *older ones included*: on 2026-12-04 the 7-day window was clean, while three weeks earlier `/chat` had logged 20 composer keystrokes at 224–904 ms. **A large input delay means the main thread was busy with other work when the key went down**, so the slow code is not the handler the entry names. The live H2 can be queried read-only (AGENTS.md) to see what the page was doing at that moment, for example matching the entry's time against `message` rows to tell a reply that was streaming apart from a new chat's first send. The field data finds slow interactions nobody scripted; the scripted run catches regressions on known-heavy ones. Report both, labelled.
+7. **Capture the network waterfall** (`list_network_requests`, or `performance.getEntriesByType('resource')`) for any page whose LCP or Data in is not Good. Request *start* times matter as much as durations: requests that begin only after an earlier one finished reveal a serialization the durations alone hide.
+8. **Read the console after every sample, before the next reload**: `list_console_messages` with `types: ["error", "warn", "issue"]`, and again after the INP interactions. It holds only what was logged since the last navigation and a traced reload is one, so a single read after the third sample sees the third alone; `includePreservedMessages: true` returns the last three navigations merged, with nothing saying which sample logged what.
    - **A sample that logged an error may have measured a failure path.** A page whose API call failed or whose render threw paints an error or empty state, often faster than the real one, and records a fast LCP that describes nothing an operator sees. Check that the page rendered its real content (the LCP element, a viewport screenshot); if it did not, discard the sample, say so, and find out why before measuring again.
    - **A `Failed to load resource` line names the status, not the URL**: `list_network_requests` for the same navigation names the request.
    - **A 401 means the session lapsed**, and every sample since measured `/login`: the signed-out redirect logs a 401 from `/api/config` (seen 2026-12-04). Ask the user to sign in again, per Phase 0 step 3.
@@ -124,6 +164,8 @@ Check for these directly — each was a real, measured defect here:
 
 - **A top-level `await` in `<script setup>`** makes the page component async, so Nuxt suspends it and renders *nothing* — not even the skeleton — until every awaited promise settles. Two sequential awaits serialize into two waves. Grep for `await useFetch`, `await useAsyncData`, `await Promise.all` in `frontend/pages/**`. The fix is `useLazyFetch` / `useLazyAsyncData`, which several `frontend/components/settings/*` panels already document.
 - **An uncached expensive backend endpoint on the critical path.** `/api/workspace/stats` walked 66k files per request (~600 ms) with no cache. Look for a slow API call whose response the page blocks on.
+- **A per-entry check inside a recursive walk.** `GET /api/agents/{id}/workspace-tree` ran `WorkspacePathGuard.resolveContained` for every one of 150,119 entries. That is two `toRealPath` calls each, about 85% of a 4.4–6.8 s response: the walk alone took 1.1–1.5 s and Gson 53–112 ms (2026-12-04). Time the endpoint's parts with a standalone probe of the same walk, and check what is called once per entry.
+- **An aggregate over an append-heavy table.** `/api/metrics/compression` scanned 552k rows of the 30-day window three times, for 2.1 s, because the pipeline records each compressed result again on every request that resends it: 8,555 distinct results, about 60 rows each. Run the endpoint's queries read-only on the live H2 with `since` moved a millisecond per run. H2 returns a cached result for an identical rerun, so a second run of the same query reads 0 ms and measures nothing.
 - **A ref that defaults to its error state.** `apiOnline = ref(false)` made the layout paint a red "API is unreachable" banner on *every* load until `/api/status` answered — a false error, and a 41 px shift when it vanished. Look for `ref(false)` / `ref(null)` driving a `v-if` on an error or empty state, and gate it on a "have we actually checked yet" flag.
 - **`pending` vs `status` on a lazy fetch.** A `useLazyFetch` sits at status `'idle'` with `pending === false` before it starts, so anything keyed off `!pending` fires immediately. Use `status`.
 - **Content that pops in at its natural size.** Panels rendering header-only then expanding (137 px → 1349 px here). `frontend/composables/useStableHeight.ts` exists for exactly this: it reserves the viewer's last-known height and releases it when data lands.
@@ -136,9 +178,9 @@ Check for these directly — each was a real, measured defect here:
 
 Lead with the verdict table — every page in scope, whether or not it passed:
 
-| Page | LCP (median) | CLS | FCP | TTFB | INP (median, interaction) | Console (err / warn / issue) | Verdict |
+| Page | LCP (median) | CLS | FCP | TTFB | Data in (median, slowest call) | INP (median, interaction) | Console (err / warn / issue) | Verdict |
 
-Verdict is **Good** / **Needs improvement** / **Poor**, set by the worst individual metric. The console column does not set it; a sample discarded under Phase 1 step 7 is not in the medians, and the row says how many were.
+Verdict is **Good** / **Needs improvement** / **Poor**, set by the worst individual metric, Data in included. The console column does not set it; a sample discarded under Phase 1 step 8 is not in the medians, and the row says how many were. A Data in row whose cause is server time names the endpoint and its server time; one whose cause is queueing says so, since queueing is the browser's connection limit and gets no fix.
 
 Then, **only if at least one metric is outside Good**, a remediation table for those metrics only:
 
@@ -153,11 +195,11 @@ Then, **only if a page logged a console error**, a console table, whether or not
 
 Number it on from the remediation table. One row per distinct message, naming every page that logged it. The same evidence rule applies: no established cause, no fix. The signed-out `/api/config` 401 is expected and gets no row. Warnings and issues get no table: list each distinct one once, as an observation with no fix attached, the way the outlier note below is. An `issue` about a form field or its label belongs to `/wcag-audit`; name it as such.
 
-Close with: pages covered, pages skipped and why, console messages by type across all pages, the field INP from the browser channel over the last 7 days, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
+Close with: pages covered, pages skipped and why, console messages by type across all pages, the field INP from the browser channel over the last 7 days and every older entry over 200 ms that `/api/logs` still lists, and **what you could not measure** (a page with no scripted interaction, dynamic routes with no id, anything the app's state prevented).
 
 **If every page is Good and none logged an error, that closing paragraph is the whole deliverable.** Say the numbers, say they pass, propose nothing.
 
-One factual observation is allowed even when everything passes, and only as an observation: if a page's LCP exceeds roughly **3× the median of its peers** while still inside Good, note the outlier and its number in a single sentence. This is worth knowing — the Dashboard's 766 ms LCP was comfortably "good" and still five times its siblings, and it was the user-visible complaint that started this work. **Do not attach a proposed fix to it, and do not enter it in the remediation table.** If the user wants it pursued, they will say so.
+One factual observation is allowed even when everything passes, and only as an observation: if a page's LCP or Data in exceeds roughly **3× the median of its peers** while still inside Good, note the outlier and its number in a single sentence. This is worth knowing — the Dashboard's 766 ms LCP was comfortably "good" and still five times its siblings, and it was the user-visible complaint that started this work. **Do not attach a proposed fix to it, and do not enter it in the remediation table.** If the user wants it pursued, they will say so.
 
 Then **stop and ask which rows to act on.** Make no edits until they choose.
 
@@ -188,6 +230,8 @@ Only the rows the user named.
 - **Three samples minimum per page, report the median.** One trace is noise.
 - **INP comes from real input on the scripted interactions**, never from `dispatchEvent`, and never from an interaction that writes.
 - **Validate the harness against a known-answer case before trusting a zero.**
+- **Time the data, not only the paint.** An LCP on a static subtitle says nothing about a list that arrives five seconds later.
+- **Wait for a page's data before driving its interactions**, and read a missing control as "not loaded yet" until the page's calls have all landed. `/agents/main` shows no filter box for 4–7 s.
 - **Read the console after every sample.** A reload empties it, and a sample that logged an error may have timed an error path rather than the page.
 - **Establish the cause before proposing a fix.** A culprit-list entry may be a victim; a near-zero improvement after a "fix" means you fixed the wrong element.
 - **Never restart or stop :9000 without explicit approval** — it may be serving live work, and approval for one restart is not approval for the next.
