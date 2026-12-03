@@ -271,7 +271,6 @@ final class InlineText {
         if (cursor.start >= 0 && cursor.start < end) out.add(line(cursor.start, end));
     }
 
-    /** The line break opportunities {@link BreakIterator} finds in {@code [start, end)}, ending with {@code end}. */
     private int[] boundaries(int start, int end) {
         if (start == end) return new int[0];
         var it = BreakIterator.getLineInstance(Locale.ROOT);
@@ -285,7 +284,6 @@ final class InlineText {
         return Arrays.copyOf(out, n);
     }
 
-    /** Whether a line may break before {@code index}: not inside an inline code span, nor inside a token. */
     private boolean breakable(int index) {
         boolean insideCode = spans[index - 1] == spans[index] && styles[index].codeBackground();
         return !insideCode && !splitsToken(index);
@@ -322,9 +320,19 @@ final class InlineText {
                 return;
             }
             if (cursor.start >= 0) out.add(line(cursor.start, a));
+            // One iterator for the whole piece: JDK 25's setText finds every boundary up front, so one per line would
+            // rescan the rest of the piece for each line.
+            var characters = BreakIterator.getCharacterInstance(Locale.ROOT);
+            characters.setText(new StringCharacterIterator(text, a, b, a));
             int x = a;
+            int next = characters.next();
             while (width(x, visibleEnd(x, b)) > max) {
-                int cut = fit(x, b, max);
+                int cut = next;
+                next = characters.next();
+                while (next != BreakIterator.DONE && width(x, next) <= max) {
+                    cut = next;
+                    next = characters.next();
+                }
                 out.add(line(x, cut));
                 x = cut;
             }
@@ -344,7 +352,6 @@ final class InlineText {
         }
     }
 
-    /** The opportunities of {@code level} inside {@code (a, b)}, then {@code b}. */
     private int[] opportunities(int a, int b, int level, int[] all) {
         var out = new int[8];
         int n = 0;
@@ -356,18 +363,6 @@ final class InlineText {
             out[n++] = k;
         }
         return Arrays.copyOf(out, n);
-    }
-
-    /** The end of the longest run of whole characters from {@code start} that fits, never less than one. */
-    private int fit(int start, int end, float max) {
-        var it = BreakIterator.getCharacterInstance(Locale.ROOT);
-        it.setText(new StringCharacterIterator(text, start, end, start));
-        int fitted = it.next();
-        for (int next = it.next(); next != BreakIterator.DONE; next = it.next()) {
-            if (width(start, next) > max) break;
-            fitted = next;
-        }
-        return fitted;
     }
 
     private Line line(int start, int end) {

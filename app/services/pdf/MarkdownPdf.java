@@ -49,6 +49,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -86,7 +87,6 @@ public final class MarkdownPdf {
     private static final Color HEADER_BACKGROUND = new Color(0xEE, 0xEE, 0xEE);
     private static final Pattern BR = Pattern.compile("(?i)<br\\s*/?>");
     private static final Pattern CLOSE_TAG = Pattern.compile("</([A-Za-z][A-Za-z0-9]*)\\s*>");
-    private static final Pattern IMG = Pattern.compile("(?i)<img\\b");
     /** An HTML width or height in pixels; six digits keep a scaled size finite. */
     private static final Pattern PX = Pattern.compile("(?i)(\\d{1,6}(?:\\.\\d{1,3})?)(?:px)?");
 
@@ -153,18 +153,17 @@ public final class MarkdownPdf {
         heading(level, items, InlineText.Align.LEFT, keptBelow(h.getNext()));
     }
 
-    /** What a heading keeps on its page below it: the gap the next block opens with, then the height of its start. */
     private record Kept(float gap, float height) {}
 
     /**
-     * What a heading keeps below it so it never ends a page alone: as much of the next block as that block may
-     * not leave behind. For a paragraph, or a list's first item, that is all of three lines or fewer and two lines
-     * of a longer one, under {@link #drawText}'s rule; for a table, its header rows and first body row; before
-     * anything else, or a block holding an image, which must not load twice, two body lines.
+     * What a heading keeps below it so it never ends a page alone: the gap the next block opens with, and as much of
+     * that block as it may not leave behind. For a paragraph, or a list's first item, that is its first picture, or
+     * the lines of the text before it that {@link #drawText} keeps together; for a table, its header rows and first
+     * body row; before anything else, two body lines.
      */
     private Kept keptBelow(@Nullable Node next) {
         var twoLines = new Kept(PARAGRAPH_GAP, 2 * BODY_SIZE * BODY_LEADING);
-        if (next == null || loadsImages(next)) return twoLines;
+        if (next == null) return twoLines;
         return switch (next) {
             case Paragraph p -> new Kept(PARAGRAPH_GAP, keptLines(p, canvas.width()));
             case ListBlock l when l.getFirstChild() instanceof ListItem item && item.getFirstChild() instanceof Paragraph p ->
@@ -177,11 +176,27 @@ public final class MarkdownPdf {
         };
     }
 
-    /** The height of the lines a paragraph laid out {@code width} wide may not leave behind at a page break. */
+    /**
+     * The height a paragraph laid out {@code width} wide may not leave behind at a page break. Measuring loads its
+     * images, which {@link PdfImages} keeps, so drawing them later fetches and decodes nothing again.
+     */
     private float keptLines(Paragraph paragraph, float width) {
         var items = new ArrayList<Object>();
         inlines(paragraph, base, items);
-        var lines = InlineText.of(spans(items), fonts, false).lines(width);
+        var spans = new ArrayList<InlineText.Span>();
+        for (var item : items) {
+            if (item instanceof InlineText.Span span) {
+                spans.add(span);
+            } else if (item instanceof Picture picture) {
+                var text = InlineText.of(spans, fonts, false);
+                if (!text.isEmpty()) return keptLines(text.lines(width));
+                return picture.height() * fitScale(picture, width);
+            }
+        }
+        return keptLines(InlineText.of(spans, fonts, false).lines(width));
+    }
+
+    private static float keptLines(List<InlineText.Line> lines) {
         if (lines.isEmpty()) return 2 * BODY_SIZE * BODY_LEADING;
         int kept = lines.size() <= 3 ? lines.size() : 2;
         float height = 0;
@@ -191,17 +206,6 @@ public final class MarkdownPdf {
 
     private static List<InlineText.Span> spans(List<Object> items) {
         return items.stream().filter(InlineText.Span.class::isInstance).map(InlineText.Span.class::cast).toList();
-    }
-
-    /** Whether laying out {@code node} would load an image, which measuring it ahead must not do twice. */
-    private static boolean loadsImages(Node node) {
-        for (Node child = node.getFirstChild(); child != null; child = child.getNext()) {
-            if (child instanceof Image || child instanceof ImageRef || loadsImages(child)
-                    || child instanceof HtmlInline h && IMG.matcher(h.getChars()).find()) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private Style headingStyle(int level) {
@@ -218,8 +222,11 @@ public final class MarkdownPdf {
         for (var line : InlineText.of(spans(items), fonts, false).lines(canvas.width())) {
             height += line.size() * HEADING_LEADING;
         }
+        float own = Math.max(height, size * HEADING_LEADING) + Math.max(size * 0.4f, below.gap());
+        // A block too tall to share any page with the heading strands it wherever it goes; moving it only adds a page.
+        float kept = own + below.height() <= PdfCanvas.pageHeight() ? below.height() : 2 * BODY_SIZE * BODY_LEADING;
         canvas.gap(size * 0.8f);
-        canvas.keepTogether(Math.max(height, size * HEADING_LEADING) + Math.max(size * 0.4f, below.gap()) + below.height());
+        canvas.keepTogether(own + kept);
         canvas.heading(title(items), level);
         place(items, HEADING_LEADING, align);
         canvas.headingDone();
@@ -243,7 +250,6 @@ public final class MarkdownPdf {
         canvas.gap(gap);
     }
 
-    /** The paragraph or heading a raw HTML block is filling, and how it is aligned. */
     private static final class HtmlFlow {
         final List<Object> items = new ArrayList<>();
         int level;
@@ -263,6 +269,7 @@ public final class MarkdownPdf {
      */
     private void htmlBlock(String html) throws IOException {
         var flow = new HtmlFlow();
+        // jsoup nests elements at most 512 deep (Parser.getMaxDepth), which bounds htmlChildren's recursion.
         htmlChildren(Jsoup.parseBodyFragment(html).body(), base, InlineText.Align.LEFT, flow);
         flushHtml(flow);
     }
@@ -431,7 +438,7 @@ public final class MarkdownPdf {
     }
 
     private void inlines(Node parent, Style style, List<Object> out) {
-        var open = new ArrayDeque<Map.Entry<String, Style>>();
+        var open = new OpenTags();
         var current = style;
         for (Node child = parent.getFirstChild(); child != null; child = child.getNext()) {
             switch (child) {
@@ -467,15 +474,11 @@ public final class MarkdownPdf {
      * style the text up to their closing tag, which restores the style before them. Any other tag is ignored,
      * its text drawn as it stands.
      */
-    private Style inlineHtml(String tag, Style current, Deque<Map.Entry<String, Style>> open, List<Object> out) {
+    private Style inlineHtml(String tag, Style current, OpenTags open, List<Object> out) {
         var close = CLOSE_TAG.matcher(tag);
         if (close.matches()) {
-            var name = close.group(1).toLowerCase(Locale.ROOT);
-            if (open.stream().noneMatch(entry -> entry.getKey().equals(name))) return current;
-            while (true) {
-                var entry = open.pop();
-                if (entry.getKey().equals(name)) return entry.getValue();
-            }
+            var before = open.close(close.group(1).toLowerCase(Locale.ROOT));
+            return before == null ? current : before;
         }
         if (BR.matcher(tag).matches()) {
             out.add(new InlineText.Span("\n", current));
@@ -495,8 +498,31 @@ public final class MarkdownPdf {
             if (name.equals("img")) htmlImage(element, current, out);
             return current;
         }
-        open.push(Map.entry(name, current));
+        open.push(name, current);
         return styled;
+    }
+
+    /** The inline tags open in one paragraph, innermost first, counted by name so a closing tag matching none costs
+     *  no scan of the stack. */
+    private static final class OpenTags {
+        private final Deque<Map.Entry<String, Style>> stack = new ArrayDeque<>();
+        private final Map<String, Integer> counts = new HashMap<>();
+
+        void push(String name, Style before) {
+            stack.push(Map.entry(name, before));
+            counts.merge(name, 1, Integer::sum);
+        }
+
+        /** Closes the innermost open {@code name} and every tag opened inside it, returning the style before it, or
+         *  null when none is open. */
+        @Nullable Style close(String name) {
+            if (!counts.containsKey(name)) return null;
+            while (true) {
+                var entry = stack.pop();
+                counts.computeIfPresent(entry.getKey(), (key, n) -> n == 1 ? null : n - 1);
+                if (entry.getKey().equals(name)) return entry.getValue();
+            }
+        }
     }
 
     private void linkRef(LinkRef r, Style style, List<Object> out) {
@@ -547,7 +573,7 @@ public final class MarkdownPdf {
 
     /** Draws a picture at its size, scaled down to the content width and to one page's height. */
     private void image(Picture picture, InlineText.Align align) throws IOException {
-        float scale = Math.min(1f, Math.min(canvas.width() / picture.width(), PdfCanvas.pageHeight() / picture.height()));
+        float scale = fitScale(picture, canvas.width());
         float w = picture.width() * scale;
         float h = picture.height() * scale;
         canvas.gap(PARAGRAPH_GAP);
@@ -562,6 +588,10 @@ public final class MarkdownPdf {
         var link = picture.link();
         if (link != null) canvas.link(x, top - h, w, h, link);
         canvas.gap(PARAGRAPH_GAP);
+    }
+
+    private static float fitScale(Picture picture, float width) {
+        return Math.min(1f, Math.min(width / picture.width(), PdfCanvas.pageHeight() / picture.height()));
     }
 
     private void list(ListBlock list) throws IOException {
@@ -673,7 +703,6 @@ public final class MarkdownPdf {
 
     private record ImageLine(Picture picture, float width, float height) implements CellLine {}
 
-    /** A table's rows, how many of them its head holds, and its column widths. */
     private record TableLayout(List<List<Cell>> rows, int headRows, float[] widths) {}
 
     private void table(TableBlock table) throws IOException {

@@ -74,6 +74,11 @@ final class PdfCanvas {
     private static final Pattern CLICKABLE = Pattern.compile("(?i)(?:https?|mailto|tel|ftp):.*", Pattern.DOTALL);
     /** RFC 3986's scheme, so an href without one is relative. */
     private static final Pattern SCHEME = Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*:");
+    /** {@code //host}, or with the backslashes a WHATWG parser reads as slashes: resolved against a PDF opened from
+     *  disk, it names a {@code file://host} share. */
+    private static final Pattern HOST_REFERENCE = Pattern.compile("^[/\\\\]{2}");
+    /** A WHATWG parser drops tabs, newlines and leading C0 controls, so one could hide a scheme from {@link #SCHEME}. */
+    private static final Pattern CONTROL = Pattern.compile("[\\x00-\\x1F\\x7F]");
 
     private final PDDocument doc;
     private @Nullable PDPage page;
@@ -192,6 +197,9 @@ final class PdfCanvas {
     private void outline() {
         if (anchors.isEmpty()) return;
         var root = new PDDocumentOutline();
+        // Attached first: PDFBox walks a filled outline's sibling chain recursively when it is attached, and a long
+        // chain overflows the stack.
+        doc.getDocumentCatalog().setDocumentOutline(root);
         var open = new ArrayDeque<Map.Entry<Integer, PDOutlineNode>>();
         for (var anchor : anchors) {
             while (!open.isEmpty() && open.peek().getKey() >= anchor.level()) open.pop();
@@ -203,7 +211,6 @@ final class PdfCanvas {
             open.push(Map.entry(anchor.level(), item));
         }
         openAll(root);
-        doc.getDocumentCatalog().setDocumentOutline(root);
     }
 
     private static void openAll(PDOutlineNode node) {
@@ -358,15 +365,13 @@ final class PdfCanvas {
 
     /**
      * A clickable area opening {@code href} as written: a web, mail, phone or FTP address, or a relative
-     * one. A {@code #fragment} opens the heading it names when {@link #finish} finds one. Any other scheme
-     * is left unclickable.
+     * one that names no host. A {@code #fragment} opens the heading it names when {@link #finish} finds one.
+     * Any other scheme, a {@code //host} reference and an href holding a control character are left unclickable.
      */
     void link(float x, float bottom, float w, float h, String href) throws IOException {
         var target = href.strip();
+        if (!clickable(target)) return;
         boolean fragment = target.startsWith("#") && target.length() > 1;
-        if (target.isEmpty() || !fragment && SCHEME.matcher(target).find() && !CLICKABLE.matcher(target).matches()) {
-            return;
-        }
         var annotation = new PDAnnotationLink();
         annotation.setRectangle(new PDRectangle(x, bottom, w, h));
         var border = new PDBorderStyleDictionary();
@@ -375,6 +380,12 @@ final class PdfCanvas {
         if (fragment) jumps.add(new Jump(annotation, target));
         else annotation.setAction(uri(target));
         currentPage().getAnnotations().add(annotation);
+    }
+
+    private static boolean clickable(String target) {
+        if (target.isEmpty() || CONTROL.matcher(target).find()) return false;
+        if (SCHEME.matcher(target).find()) return CLICKABLE.matcher(target).matches();
+        return !HOST_REFERENCE.matcher(target).find();
     }
 
     private PDPage currentPage() throws IOException {

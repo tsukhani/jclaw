@@ -4,6 +4,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +27,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -34,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * DocumentWriter's three formats: HTML and DOCX by their markup, PDF by what PDFBox reads back from the
@@ -201,6 +204,14 @@ class DocumentWriterTest extends UnitTest {
         return PdfProbe.of(target);
     }
 
+    /** Renders {@code markdown}, failing when the render alone takes longer than {@code limit}, then reads it back. */
+    private PdfProbe renderPdfWithin(Duration limit, String markdown) throws IOException {
+        var target = tempDir.resolve("out/document.pdf");
+        var dir = workspace();
+        assertTimeout(limit, () -> DocumentWriter.writePdf(target, markdown, dir, FontLibrary.system()));
+        return PdfProbe.of(target);
+    }
+
     private static void writePng(Path path) throws IOException {
         Files.createDirectories(path.getParent());
         var image = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
@@ -310,12 +321,32 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
+    void aTokenHundredsOfThousandsOfCharactersLongBreaksInLinearTime() throws IOException {
+        var token = "a".repeat(450_000);
+
+        var pdf = renderPdfWithin(Duration.ofSeconds(5), "x " + token + "\n");
+
+        assertEquals("x" + token, pdf.text().replace("\n", ""));
+    }
+
+    @Test
     void aScriptOrFileLinkIsNotClickable() throws IOException {
         var pdf = renderPdf("[run](javascript:alert(1)) [local](file:///etc/hosts) [mail](mailto:ops@example.com) "
                 + "[page](relative/page.html)");
 
         assertEquals("run local mail page", pdf.words());
         assertEquals(List.of("uri mailto:ops@example.com", "uri relative/page.html"), pdf.links());
+    }
+
+    @Test
+    void aLinkWhoseSchemeAControlCharacterHidesOrThatNamesAHostIsNotClickable() throws IOException {
+        var pdf = renderPdf("<a href=\"java&#9;script:alert(1)\">tab</a> <a href=\"&#1;javascript:alert(2)\">ctl</a> "
+                + "<a href=\"ht&#9;tps://example.com/t\">web</a> [net](//attacker.example/share/x) "
+                + "<a href=\"\\\\attacker.example\\share\">unc</a> <a href=\"/\\attacker.example/x\">mixed</a> "
+                + "[page](relative/page.html) [guide](/guide#tasks)\n");
+
+        assertEquals("tab ctl web net unc mixed page guide", pdf.words());
+        assertEquals(List.of("uri relative/page.html", "uri /guide#tasks"), pdf.links());
     }
 
     /** Forty one-line paragraphs, more than one page holds, so what follows lands on page 2. */
@@ -354,6 +385,25 @@ class DocumentWriterTest extends UnitTest {
             assertEquals(0.93f * sizes[i], belowTop, 0.5f, titles[i] + " baseline below its destination's top");
         }
         assertEquals(2, pdf.line("Linux").page());
+    }
+
+    @Test
+    void fortyThousandSiblingHeadingsEachGetAnOutlineEntry() throws IOException {
+        // Well past the chain length at which a recursive walk of the siblings overflows a thread's stack.
+        var markdown = new StringBuilder("# Log\n");
+        for (int i = 1; i <= 40_000; i++) markdown.append("## Entry ").append(i).append('\n');
+        var target = tempDir.resolve("out/headings.pdf");
+
+        DocumentWriter.writePdf(target, markdown.toString(), workspace(), FontLibrary.bundledOnly());
+
+        try (var doc = Loader.loadPDF(target.toFile())) {
+            var log = doc.getDocumentCatalog().getDocumentOutline().getFirstChild();
+            assertEquals("Log", log.getTitle());
+            assertNull(log.getNextSibling());
+            var titles = new ArrayList<String>();
+            for (var entry : log.children()) titles.add(entry.getTitle());
+            assertEquals(IntStream.rangeClosed(1, 40_000).mapToObj(i -> "Entry " + i).toList(), titles);
+        }
     }
 
     @Test
@@ -658,6 +708,31 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
+    void aHeadingKeepsTheImageThatFollowsItOnItsPage() throws IOException {
+        writeBlankPng(workspace().resolve("chart.png"), 300, 300);
+        var moved = new ArrayList<Integer>();
+        for (int fillers = 18; fillers <= 34; fillers++) {
+            var pdf = renderPdf(afterFillers(fillers, "## Kept heading\n\n![chart](chart.png)\nCaption line.\n"));
+
+            int page = pdf.line("Kept heading").page();
+            assertEquals(List.of(page), pdf.imagePages(), fillers + " fillers");
+            if (page == 2) moved.add(fillers);
+        }
+        assertEquals(23, moved.getFirst());
+    }
+
+    @Test
+    void aHeadingStaysPutWhenTheImageAfterItCannotShareAPageWithIt() throws IOException {
+        writeBlankPng(workspace().resolve("tall.png"), 400, 1400);
+
+        var pdf = renderPdf(afterFillers(5, "## Kept heading\n\n![tall](tall.png)\n"));
+
+        assertEquals(1, pdf.line("Kept heading").page());
+        assertEquals(List.of(2), pdf.imagePages());
+        assertEquals(2, pdf.pageCount());
+    }
+
+    @Test
     void anEmojiNoFontHasIsLeftOutWithoutAMarkOrADoubledSpace() throws IOException {
         var pdf = renderPdf("""
                 - \uD83D\uDD0D Search
@@ -761,6 +836,18 @@ class DocumentWriterTest extends UnitTest {
         assertEquals(1, requests.get());
         assertEquals(1, pdf.imageCount());
         assertEquals("\n", pdf.text());
+    }
+
+    @Test
+    void aRemoteImageTheHeadingAboveItMeasuresIsFetchedOnce() throws IOException {
+        var requests = new AtomicInteger();
+
+        var pdf = renderWithRemote("## Chart\n\n![chart](https://images.example.com/chart.png)\n",
+                transport(requests, 200, pngBytes(), null));
+
+        assertEquals(1, requests.get());
+        assertEquals(1, pdf.imageCount());
+        assertEquals("Chart\n", pdf.text());
     }
 
     @Test
@@ -974,6 +1061,14 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
+    void closingTagsThatMatchNoOpenTagAreIgnoredInLinearTime() throws IOException {
+        var pdf = renderPdfWithin(Duration.ofSeconds(5), "a " + "<b>".repeat(70_000) + "x" + "</i>".repeat(70_000) + "\n");
+
+        assertEquals("a x\n", pdf.text());
+        assertEquals(List.of("a=Helvetica", "x=Helvetica-Bold"), pdf.lines().getFirst().words());
+    }
+
+    @Test
     void anHtmlBlockDrawsItsHeadingsParagraphsBreaksAndLinksAndCentersWhatItsDivCenters() throws IOException {
         var pdf = renderPdf("""
                 <div align="center">
@@ -1019,6 +1114,13 @@ class DocumentWriterTest extends UnitTest {
         assertEquals(1, requests.get());
         assertEquals(1, pdf.imageCount());
         assertEquals("Shown\n", pdf.text());
+    }
+
+    @Test
+    void anHtmlBlockNestedFiftyThousandDeepDrawsItsText() throws IOException {
+        var pdf = renderPdf("<div>" + "<div>".repeat(50_000) + "deep" + "</div>".repeat(50_000) + "</div>\n");
+
+        assertEquals("deep\n", pdf.text());
     }
 
     @Test

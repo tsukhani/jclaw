@@ -28,13 +28,13 @@ import java.util.TreeSet;
 
 /**
  * What a rendered PDF holds, read back with PDFBox: the text, link targets, images, the size each image
- * is drawn at ({@code "150.0x75.0"}, in points) and its left edge, fonts and pages; the outline as
+ * is drawn at ({@code "150.0x75.0"}, in points), its left edge and its page, fonts and pages; the outline as
  * {@code "<level> <title> p<page>@<top>"}; every link annotation as {@code "uri <href>"} or
  * {@code "goto p<page>@<top>"}; and each line of text with its page, font, size and horizontal extent.
  */
 public record PdfProbe(String text, List<String> linkUris, int imageCount, List<String> imageSizes,
-                       List<Float> imageLefts, List<String> fonts, int pageCount, List<String> outline,
-                       List<String> links, List<TextLine> lines) {
+                       List<Float> imageLefts, List<Integer> imagePages, List<String> fonts, int pageCount,
+                       List<String> outline, List<String> links, List<TextLine> lines) {
 
     /**
      * One line of extracted text: its page (from 1), the font and size of its first character, where its
@@ -52,6 +52,7 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
             var sizes = new ImageSizes();
             int images = 0;
             for (var page : doc.getPages()) {
+                sizes.page++;
                 for (var annotation : page.getAnnotations()) {
                     if (!(annotation instanceof PDAnnotationLink link)) continue;
                     if (link.getAction() instanceof PDActionURI uri) {
@@ -71,8 +72,9 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
             var stripper = new LineStripper();
             stripper.setLineSeparator("\n");
             var text = stripper.getText(doc);
-            return new PdfProbe(text, uris, images, List.copyOf(sizes.drawn), List.copyOf(sizes.lefts), List.copyOf(fonts),
-                    doc.getNumberOfPages(), List.copyOf(outline), List.copyOf(links), List.copyOf(stripper.lines));
+            return new PdfProbe(text, uris, images, List.copyOf(sizes.drawn), List.copyOf(sizes.lefts),
+                    List.copyOf(sizes.pages), List.copyOf(fonts), doc.getNumberOfPages(), List.copyOf(outline),
+                    List.copyOf(links), List.copyOf(stripper.lines));
         }
     }
 
@@ -197,6 +199,8 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
     private static final class ImageSizes extends PDFStreamEngine {
         final List<String> drawn = new ArrayList<>();
         final List<Float> lefts = new ArrayList<>();
+        final List<Integer> pages = new ArrayList<>();
+        int page;
 
         ImageSizes() {
             addOperator(new Concatenate(this));
@@ -211,6 +215,7 @@ public record PdfProbe(String text, List<String> linkUris, int imageCount, List<
                 var ctm = getGraphicsState().getCurrentTransformationMatrix();
                 drawn.add(String.format(Locale.ROOT, "%.1fx%.1f", ctm.getScalingFactorX(), ctm.getScalingFactorY()));
                 lefts.add(ctm.getTranslateX());
+                pages.add(page);
             } else {
                 super.processOperator(operator, operands);
             }
