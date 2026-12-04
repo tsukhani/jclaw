@@ -406,6 +406,7 @@ async function saveAcpModel(value: string) {
                 v-model="customCommandInput"
                 type="text"
                 placeholder="Add a harness command (e.g. aider --message)"
+                name="custom-harness-command"
                 aria-label="Custom harness command"
                 class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-xs text-fg-strong font-mono focus:outline-hidden"
                 @keydown.enter.prevent="addCustomHarness"
@@ -524,6 +525,7 @@ async function saveAcpModel(value: string) {
           <div class="flex-1 min-w-0 space-y-1">
             <select
               :value="acpSandboxValue"
+              name="coding-harness-sandbox"
               aria-label="Coding harness sandbox"
               class="w-full px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
               @change="saveField('subagent.acp.sandbox', ($event.target as HTMLSelectElement).value)"
@@ -559,6 +561,7 @@ async function saveAcpModel(value: string) {
           </span>
           <select
             :value="acpModeValue"
+            name="coding-harness-mode"
             aria-label="Coding harness mode"
             class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
             @change="saveField('subagent.acp.mode', ($event.target as HTMLSelectElement).value)"

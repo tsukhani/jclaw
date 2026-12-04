@@ -36,7 +36,6 @@ import type {
   AgentTool,
   ApiErrorDetails,
   ConfigResponse,
-  ConfigValueResponse,
   CoreMigrationStatus,
   EffectiveAllowlist,
   PersonaApproval,
@@ -1063,7 +1062,7 @@ function editAgent(agent: Agent) {
   loadAgentTools(agent.id)
   loadAgentSkills(agent.id)
   loadEffectiveAllowlist(agent.id)
-  loadExecConfig(agent.name)
+  loadExecConfig(agent)
 }
 
 /** Navigate to an agent's own URL; the route watcher below opens the form. */
@@ -1518,15 +1517,16 @@ function toggleCompressionText() {
   saveCompressionText()
 }
 
-async function loadExecConfig(agentName: string) {
+// The server honors these grants for the main agent alone. They come from the whole list, reread on each
+// open so another tab's change shows: a single-key read 404s for a grant never set, and Chrome logs the 404.
+async function loadExecConfig(agent: Agent) {
   execError.value = null
-  const [bypass, globalPaths] = await Promise.all([
-    $fetch<ConfigValueResponse>(`/api/config/agent.${agentName}.shell.bypassAllowlist`).catch(() => null),
-    $fetch<ConfigValueResponse>(`/api/config/agent.${agentName}.shell.allowGlobalPaths`).catch(() => null),
-  ])
-  if (editing.value?.name !== agentName) return
-  execBypassAllowlist.value = bypass?.value === 'true'
-  execAllowGlobalPaths.value = globalPaths?.value === 'true'
+  if (!agent.isMain) return
+  const list = await $fetch<ConfigResponse>('/api/config').catch(() => null)
+  if (editing.value?.name !== agent.name) return
+  const granted = (key: string) => list?.entries.some(e => e.key === `agent.${agent.name}.shell.${key}` && e.value === 'true') ?? false
+  execBypassAllowlist.value = granted('bypassAllowlist')
+  execAllowGlobalPaths.value = granted('allowGlobalPaths')
 }
 
 async function toggleExecConfig(key: 'bypassAllowlist' | 'allowGlobalPaths') {
@@ -2591,6 +2591,7 @@ const agentKinds = [
                 min="0.05"
                 max="0.95"
                 step="0.05"
+                name="compression-text-aggressiveness"
                 aria-label="Text aggressiveness"
                 :disabled="savingCompression || !compressionEnabled || !compressionText"
                 class="w-28 accent-emerald-600"

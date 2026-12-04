@@ -1078,6 +1078,7 @@ defineExpose({ refresh })
         </div>
         <select
           v-model="selectedAgentId"
+          name="agent-filter"
           aria-label="Filter by agent"
           class="px-2 py-1 text-xs bg-muted border border-input text-fg-strong"
         >
@@ -1094,6 +1095,7 @@ defineExpose({ refresh })
         </select>
         <select
           v-model="selectedChannel"
+          name="channel-filter"
           aria-label="Filter by channel"
           class="px-2 py-1 text-xs bg-muted border border-input text-fg-strong"
         >

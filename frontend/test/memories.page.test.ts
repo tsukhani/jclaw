@@ -480,8 +480,13 @@ describe('memories admin page — provenance (JCLAW-1318)', () => {
 
     expect(c.find('[data-testid="trust-badge"]').text()).toBe('Unverified')
     expect(c.find('[data-testid="graph-badge"]').text()).toBe('Firm')
-    expect(c.find('[data-testid="corroboration-badge"]').text()).toBe('×3')
-    expect(c.find('[data-testid="corroboration-badge"]').attributes('aria-label')).toBe('Corroborated 3 times')
+    const badge = c.find('[data-testid="corroboration-badge"]')
+    expect(badge.find('[aria-hidden="true"]').text()).toBe('×3')
+    // A role-less span's aria-label is not announced (axe aria-prohibited-attr), so the name must be text.
+    const spoken = badge.element.cloneNode(true) as HTMLElement
+    spoken.querySelectorAll('[aria-hidden="true"]').forEach(n => n.remove())
+    expect(spoken.textContent?.trim()).toBe('Corroborated 3 times')
+    expect(badge.attributes('aria-label')).toBeUndefined()
     const title = c.find('[data-testid="provenance-cell"]').attributes('title')
     expect(title).toContain('Actor: extractor/m1')
     expect(title).toContain('Author type: CONSOLIDATION_DERIVED')

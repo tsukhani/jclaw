@@ -125,8 +125,12 @@ describe('ChatSubagentStack', () => {
     expect(labels[1]!.classes()).toContain('font-mono')
 
     const toggles = wrapper.findAll('[data-testid="subagent-chip-toggle"]')
-    expect(toggles[0]!.attributes('aria-label')).toBe('Expand Watch the downloads (main-sub-1)')
-    expect(toggles[1]!.attributes('aria-label')).toBe('Expand main-sub-2')
+    // The name starts with the label the chip shows (2.5.3); aria-expanded, not a verb, carries the state.
+    expect(toggles[0]!.attributes('aria-label')).toBe('Watch the downloads (main-sub-1)')
+    expect(toggles[1]!.attributes('aria-label')).toBe('main-sub-2')
+    await toggles[0]!.trigger('click')
+    expect(toggles[0]!.attributes('aria-expanded')).toBe('true')
+    expect(toggles[0]!.attributes('aria-label')).toBe('Watch the downloads (main-sub-1)')
     // The whole row opens the transcript, not a chevron beside it.
     expect(toggles[0]!.element.contains(labels[0]!.element)).toBe(true)
   })

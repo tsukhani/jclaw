@@ -206,18 +206,18 @@ test.describe('UAT-18 chat subagent chips', () => {
     })
 
     await gotoPage(page, `/chat?conversation=${parentId}`)
-    const expand = page.getByRole('button', { name: 'Expand e2e-uat summarise (e2e-uat-child-expand)' })
-    await expect(expand).toHaveAttribute('aria-expanded', 'false')
-    await expand.click()
+    // The name stays the chip's label in both states; aria-expanded carries the state.
+    const chip = page.getByRole('button', { name: 'e2e-uat summarise (e2e-uat-child-expand)', exact: true })
+    await expect(chip).toHaveAttribute('aria-expanded', 'false')
+    await chip.click()
 
     const panel = page.getByTestId('subagent-transcript-panel')
     await expect(panel.getByText('e2e-uat child task')).toBeVisible()
     await expect(panel.getByText('e2e-uat child answer')).toBeVisible()
     await expect(panel.getByRole('link', { name: 'Open full transcript' })).toHaveAttribute('href', `/chat?conversation=${childId}`)
 
-    const collapse = page.getByRole('button', { name: 'Collapse e2e-uat summarise (e2e-uat-child-expand)' })
-    await expect(collapse).toHaveAttribute('aria-expanded', 'true')
-    await collapse.click()
+    await expect(chip).toHaveAttribute('aria-expanded', 'true')
+    await chip.click()
     await expect(panel).toHaveCount(0)
     expect(guard.unexpected()).toEqual([])
     expect(guard.writes()).toEqual([])
@@ -237,7 +237,7 @@ test.describe('UAT-18 chat subagent chips', () => {
     })
 
     await gotoPage(page, `/chat?conversation=${parentId}`)
-    await page.getByRole('button', { name: 'Expand e2e-uat-child-live' }).click()
+    await page.getByRole('button', { name: 'e2e-uat-child-live', exact: true }).click()
     const panel = page.getByTestId('subagent-transcript-panel')
     await expect(panel.getByText('e2e-uat live step one')).toBeVisible()
 
@@ -303,12 +303,12 @@ test.describe('UAT-18 chat subagent chips', () => {
     })
 
     await gotoPage(page, `/chat?conversation=${parentId}`)
-    await page.getByRole('button', { name: 'Expand e2e-uat first (e2e-uat-child-first)' }).click()
+    await page.getByRole('button', { name: 'e2e-uat first (e2e-uat-child-first)', exact: true }).click()
     await expect(page.getByText('e2e-uat first answer')).toBeVisible()
-    await page.getByRole('button', { name: 'Expand e2e-uat second (e2e-uat-child-second)' }).click()
+    await page.getByRole('button', { name: 'e2e-uat second (e2e-uat-child-second)', exact: true }).click()
     await expect(page.getByText('e2e-uat second answer')).toBeVisible()
     await expect(page.getByTestId('subagent-transcript-panel')).toHaveCount(1)
-    await expect(page.getByRole('button', { name: 'Expand e2e-uat first (e2e-uat-child-first)' }))
+    await expect(page.getByRole('button', { name: 'e2e-uat first (e2e-uat-child-first)', exact: true }))
       .toHaveAttribute('aria-expanded', 'false')
 
     const listToggle = page.getByTestId('subagent-stack-toggle')

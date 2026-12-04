@@ -439,6 +439,7 @@ async function exportMemories() {
               <input
                 type="checkbox"
                 data-testid="select-all"
+                name="select-all-memories"
                 aria-label="Select all memories"
                 :checked="allSelected"
                 :indeterminate="someSelected"
@@ -493,6 +494,7 @@ async function exportMemories() {
             <td class="px-4 py-2.5">
               <input
                 type="checkbox"
+                name="select-memory"
                 data-testid="select-memory"
                 aria-label="Select memory"
                 :checked="selectedIds.has(mem.id)"
@@ -526,6 +528,7 @@ async function exportMemories() {
                 max="1"
                 step="0.05"
                 :value="mem.importance"
+                name="importance"
                 data-testid="importance-input"
                 aria-label="Importance"
                 class="w-20 border border-input bg-surface-elevated px-2 py-1 text-fg-strong"
@@ -555,9 +558,8 @@ async function exportMemories() {
               <span
                 data-testid="corroboration-badge"
                 :title="`Corroborated ${mem.provenance.corroborationCount} times`"
-                :aria-label="`Corroborated ${mem.provenance.corroborationCount} times`"
-                class="ml-1 inline-block bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300"
-              >×{{ mem.provenance.corroborationCount }}</span>
+                class="relative ml-1 inline-block bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300"
+              ><span aria-hidden="true">×{{ mem.provenance.corroborationCount }}</span><span class="sr-only">Corroborated {{ mem.provenance.corroborationCount }} times</span></span>
               <button
                 v-if="mem.provenance.trustTier !== 'HUMAN_REVIEWED'"
                 type="button"

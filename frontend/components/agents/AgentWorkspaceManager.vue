@@ -753,6 +753,7 @@ watch(() => props.agentId, () => {
         <input
           v-model="filter"
           type="search"
+          name="workspace-filter"
           aria-label="Filter files and folders"
           class="w-full rounded border border-border bg-transparent px-2.5 py-1.5 pr-8 text-sm text-fg-primary placeholder:text-fg-muted [&::-webkit-search-cancel-button]:appearance-none"
           placeholder="Filter files and folders…"

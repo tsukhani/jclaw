@@ -573,6 +573,7 @@ function closePeek() {
                 :indeterminate.prop="someRunsSelected"
                 :disabled="!selectableRuns.length"
                 class="accent-red-500 align-middle"
+                name="select-all-runs"
                 aria-label="Select all deletable runs on this page"
                 @change="toggleSelectAll"
               >
@@ -727,6 +728,7 @@ function closePeek() {
                 type="checkbox"
                 :checked="selectedIds.has(run.id)"
                 class="accent-red-500 align-middle"
+                name="select-run"
                 :aria-label="`Select run #${run.id}`"
                 @change="toggleSelection(run.id)"
               >

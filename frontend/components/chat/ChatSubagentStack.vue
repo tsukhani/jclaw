@@ -246,7 +246,7 @@ watch(() => props.runs.map(r => r.status), () => {
                   data-testid="subagent-chip-toggle"
                   :aria-expanded="expandedId === run.id"
                   :aria-controls="expandedId === run.id ? `subagent-chip-panel-${run.id}` : undefined"
-                  :aria-label="`${expandedId === run.id ? 'Collapse' : 'Expand'} ${chipAccessibleName(run)}`"
+                  :aria-label="chipAccessibleName(run)"
                   :aria-describedby="`subagent-chip-status-${run.id} subagent-chip-time-${run.id}`"
                   class="flex w-full min-w-0 h-7 items-center gap-2 px-2 rounded text-left hover:bg-black/5 dark:hover:bg-white/5
                      focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current"

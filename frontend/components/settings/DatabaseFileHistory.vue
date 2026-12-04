@@ -425,6 +425,7 @@ const summary = computed(() => {
         step="1"
         :value="dayIndex"
         :aria-valuetext="dayText"
+        name="growth-day"
         data-testid="db-growth-day"
         @input="onDay"
         @focus="onFocus"

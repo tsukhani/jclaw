@@ -97,6 +97,7 @@ async function save(next: string) {
       <select
         v-else-if="kind === 'select'"
         :value="value"
+        :name="configKey"
         :aria-label="label"
         :disabled="saving"
         class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
@@ -116,6 +117,7 @@ async function save(next: string) {
           :type="kind === 'number' ? 'number' : 'text'"
           :min="min"
           :max="max"
+          :name="configKey"
           :aria-label="label"
           class="w-40 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
         >

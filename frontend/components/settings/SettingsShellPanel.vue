@@ -227,6 +227,7 @@ async function stopProcess(pid: number) {
           <div class="flex-1 min-w-0 space-y-1">
             <select
               :value="shellConfig.sandbox"
+              name="shell-sandbox"
               aria-label="Shell sandbox"
               class="w-full px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
               @change="saveShellField('shell.sandbox', ($event.target as HTMLSelectElement).value)"
@@ -264,6 +265,7 @@ async function stopProcess(pid: number) {
           <div class="flex-1 min-w-0">
             <select
               :value="shellConfig.network"
+              name="shell-sandbox-network"
               aria-label="Shell sandbox network"
               class="w-full px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
               @change="saveShellField('shell.sandbox.network', ($event.target as HTMLSelectElement).value)"

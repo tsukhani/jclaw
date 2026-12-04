@@ -81,6 +81,7 @@ async function save() {
         <span class="text-sm text-fg-strong w-56 max-sm:w-full shrink-0 pt-1">{{ LABELS[e.key] ?? e.key }}</span>
         <div class="flex-1 space-y-1">
           <input
+            :name="e.key"
             :aria-label="LABELS[e.key] ?? e.key"
             :type="INTEGER_KEYS.has(e.key) ? 'number' : 'text'"
             :min="INTEGER_KEYS.has(e.key) ? 1 : undefined"

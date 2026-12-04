@@ -188,6 +188,7 @@ async function doImport(mode: 'merge' | 'replace') {
         accept="application/json"
         aria-label="Import prompts from a JSON file"
         class="hidden"
+        name="prompt-import-file"
         data-testid="import-file-input"
         @change="onImportFile"
       >

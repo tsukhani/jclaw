@@ -362,6 +362,7 @@ onUnmounted(() => stopTtsPolling())
           <span class="text-xs font-mono text-fg-muted w-32 max-sm:w-full shrink-0">Voice</span>
           <select
             :value="selectedVoice"
+            name="tts-voice"
             aria-label="Text-to-speech speaker voice"
             class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong focus:outline-hidden"
             @change="setVoice(($event.target as HTMLSelectElement).value)"
@@ -472,6 +473,7 @@ onUnmounted(() => stopTtsPolling())
             min="0"
             max="1440"
             step="5"
+            name="tts-idle-minutes"
             aria-label="Minutes the TTS sidecar stays loaded while idle"
             class="w-24 px-2 py-1 bg-muted border border-input text-sm text-fg-strong focus:outline-hidden"
             :disabled="saving"

@@ -1194,6 +1194,7 @@ function totalSkillCount(agentId: number) {
           accept=".zip,.skill"
           class="hidden"
           aria-label="Skill zip to import"
+          name="skill-zip"
           data-testid="skill-zip-input"
           @change="importZip"
         >
@@ -1286,6 +1287,7 @@ function totalSkillCount(agentId: number) {
               <input
                 v-model="globalFilter"
                 placeholder="Filter skills..."
+                name="global-skill-filter"
                 aria-label="Filter global skills by name"
                 class="flex-1 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
               >
@@ -1473,6 +1475,7 @@ function totalSkillCount(agentId: number) {
               <input
                 v-model="agentFilter"
                 placeholder="Filter agents..."
+                name="agent-filter"
                 aria-label="Filter agents by name"
                 class="flex-1 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
               >

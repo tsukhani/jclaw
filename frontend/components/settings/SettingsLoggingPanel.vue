@@ -96,6 +96,7 @@ async function deleteLoggerLevel(logger: string) {
           type="text"
           list="logging-logger-suggestions"
           placeholder="logger (e.g. play or controllers.ApiChatController)"
+          name="logger-name"
           aria-label="Logger name"
           class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
           @keyup.enter="addLoggerLevel"
@@ -109,6 +110,7 @@ async function deleteLoggerLevel(logger: string) {
         </datalist>
         <select
           v-model="newLoggerLevel"
+          name="logger-level"
           aria-label="New logger level"
           class="px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"
         >

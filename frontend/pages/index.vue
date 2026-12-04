@@ -561,6 +561,7 @@ onBeforeUnmount(() => {
           </div>
           <select
             v-model="latencyAgentId"
+            name="agent-filter"
             aria-label="Filter by agent"
             class="px-2 py-1 text-xs bg-muted border border-input text-fg-strong"
           >
@@ -577,6 +578,7 @@ onBeforeUnmount(() => {
           </select>
           <select
             v-model="latencyChannel"
+            name="channel-filter"
             aria-label="Filter by channel"
             class="px-2 py-1 text-xs bg-muted border border-input text-fg-strong"
           >

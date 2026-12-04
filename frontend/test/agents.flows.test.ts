@@ -171,11 +171,6 @@ function setupAgentsApi(opts?: {
   registerEndpoint('/api/agents/1/workspace/AGENT.md', () => ({ content: 'agent 1 instructions' }))
   registerEndpoint('/api/agents/2/workspace/AGENT.md', () => ({ content: 'helper instructions' }))
   registerEndpoint('/api/agents/2/workspace/SOUL.md', () => ({ content: 'helper soul' }))
-  // Per-agent config endpoints — exec privileges.
-  registerEndpoint('/api/config/agent.main.shell.bypassAllowlist', () => ({ value: 'false' }))
-  registerEndpoint('/api/config/agent.main.shell.allowGlobalPaths', () => ({ value: 'false' }))
-  registerEndpoint('/api/config/agent.helper.shell.bypassAllowlist', () => ({ value: 'false' }))
-  registerEndpoint('/api/config/agent.helper.shell.allowGlobalPaths', () => ({ value: 'false' }))
 }
 
 // A page left mounted keeps watching the shared router: one whose fixture lacks the agent a later
@@ -1511,6 +1506,78 @@ describe('Agents page — Shell Exec privilege switches', () => {
     return component
   }
 
+  /** The config list GET /api/config serves; a test mutates it to change what the server holds between opens. */
+  function configList(...grants: Array<{ key: string, value: string }>) {
+    return [
+      { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
+      { key: 'provider.ollama-cloud.apiKey', value: 'xxxx****' },
+      { key: 'provider.ollama-cloud.models', value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
+      ...grants,
+    ]
+  }
+
+  async function openAgentByRoute(component: VueWrapper, name: string) {
+    await useRouter().push(`/agents/${name}`)
+    await vi.waitFor(() => expect(component.findAll('input').map(i => (i.element as HTMLInputElement).value)).toContain(name))
+    await flushPromises()
+  }
+
+  it('reads both grants from the config list and asks for no single key, which 404s when unset', async () => {
+    let singleKeyReads = 0
+    setupAgentsApi({ configEntries: configList({ key: 'agent.main.shell.allowGlobalPaths', value: 'true' }) })
+    for (const key of ['bypassAllowlist', 'allowGlobalPaths']) {
+      unregister.push(registerEndpoint(`/api/config/agent.main.shell.${key}`, () => {
+        singleKeyReads++
+        return { value: 'false' }
+      }))
+    }
+    const component = await openMain()
+
+    await vi.waitFor(() => expect(component.find('button[aria-label="Allow global paths"]').attributes('aria-checked')).toBe('true'))
+    expect(component.find('button[aria-label="Bypass allowlist"]').attributes('aria-checked')).toBe('false')
+    expect(singleKeyReads).toBe(0)
+  })
+
+  it('requests no grant for an agent other than main, whose grants the server never honors', async () => {
+    let grantReads = 0
+    setupAgentsApi()
+    for (const key of ['bypassAllowlist', 'allowGlobalPaths']) {
+      unregister.push(registerEndpoint(`/api/config/agent.helper.shell.${key}`, () => {
+        grantReads++
+        return { value: 'false' }
+      }))
+    }
+    const component = await mountSuspended(Agents, { route: '/agents/helper' })
+    await vi.waitFor(() => expect(component.findAll('input').map(i => (i.element as HTMLInputElement).value)).toContain('helper'))
+    await flushPromises()
+
+    expect(component.find('[data-testid="agent-shell-exec"]').exists()).toBe(false)
+    expect(grantReads).toBe(0)
+  })
+
+  it('shows the grant the server holds each time main is reopened, a save here or a change in another tab alike', async () => {
+    const entries = configList()
+    setupAgentsApi({ configEntries: entries })
+    stubSave(async (event) => {
+      const { readBody } = await import('h3')
+      const body = await readBody(event) as { key: string, value: string }
+      entries.push(body)
+      return { ...body, status: 'ok' }
+    })
+    const component = await openMain()
+    const grant = (label: string) => component.find(`button[aria-label="${label}"]`).attributes('aria-checked')
+
+    await component.find('button[aria-label="Bypass allowlist"]').trigger('click')
+    await vi.waitFor(() => expect(entries).toContainEqual({ key: 'agent.main.shell.bypassAllowlist', value: 'true' }))
+    await openAgentByRoute(component, 'helper')
+    expect(component.find('[data-testid="agent-shell-exec"]').exists()).toBe(false)
+    entries.push({ key: 'agent.main.shell.allowGlobalPaths', value: 'true' })
+    await openAgentByRoute(component, 'main')
+
+    await vi.waitFor(() => expect(grant('Allow global paths')).toBe('true'))
+    expect(grant('Bypass allowlist')).toBe('true')
+  })
+
   it('saves the grant and shows it on when the server accepts', async () => {
     let posted: unknown = null
     setupAgentsApi()
@@ -1549,8 +1616,7 @@ describe('Agents page — Shell Exec privilege switches', () => {
   })
 
   it('keeps showing a grant as on when withdrawing it never reached the server', async () => {
-    setupAgentsApi()
-    unregister.push(registerEndpoint('/api/config/agent.main.shell.allowGlobalPaths', () => ({ value: 'true' })))
+    setupAgentsApi({ configEntries: configList({ key: 'agent.main.shell.allowGlobalPaths', value: 'true' }) })
     stubSave(async (event) => {
       const { setResponseStatus } = await import('h3')
       setResponseStatus(event, 502)

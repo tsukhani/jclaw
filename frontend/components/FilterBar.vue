@@ -209,6 +209,7 @@ function handleInputKeydown(e: KeyboardEvent) {
         v-model="queryInput"
         type="text"
         :placeholder="filters.length ? 'Add filter...' : placeholder"
+        name="filter-query"
         aria-label="Filter query"
         class="flex-1 min-w-32 bg-transparent text-sm text-fg-strong placeholder-fg-muted focus:outline-hidden"
         @keydown="handleInputKeydown"

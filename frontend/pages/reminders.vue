@@ -535,6 +535,7 @@ const statusColors: Record<string, string> = {
                   type="checkbox"
                   class="accent-emerald-500 cursor-pointer align-middle"
                   :checked="r.autoDeleteOnComplete"
+                  name="auto-delete"
                   :aria-label="`Auto-delete ${r.name} after it fires`"
                   title="Auto-delete this reminder after a successful fire"
                   @change="toggleAutoDelete(r, $event.target as HTMLInputElement)"
