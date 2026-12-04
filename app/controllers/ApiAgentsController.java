@@ -924,11 +924,12 @@ public class ApiAgentsController extends Controller {
         var query = params.get("q");
         var folder = Objects.requireNonNullElse(params.get("path"), "");
         var open = params.getAll("open");
+        Set<String> opened = open == null ? Set.of() : Set.copyOf(Arrays.asList(open));
         Object listing;
         try {
             listing = query != null && !query.isBlank()
                     ? WorkspaceFiles.searchWorkspace(agent.name, query, WORKSPACE_SEARCH_LIMIT)
-                    : WorkspaceFiles.listWorkspace(agent.name, folder, open == null ? Set.of() : Set.copyOf(Arrays.asList(open)));
+                    : WorkspaceFiles.listWorkspace(agent.name, folder, opened);
         } catch (SecurityException _) {
             forbidden();
             throw ApiResponses.unreachable();

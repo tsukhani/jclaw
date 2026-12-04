@@ -44,7 +44,22 @@ final class ArabicShaping {
     }
 
     /** Shaped text: each output code point with the index of the input code point it came from. */
-    record Shaped(int[] codePoints, int[] sources) {}
+    record Shaped(int[] codePoints, int[] sources) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Shaped other && Arrays.equals(codePoints, other.codePoints) && Arrays.equals(sources, other.sources);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Arrays.hashCode(codePoints) + Arrays.hashCode(sources);
+        }
+
+        @Override
+        public String toString() {
+            return "Shaped[codePoints=" + Arrays.toString(codePoints) + ", sources=" + Arrays.toString(sources) + "]";
+        }
+    }
 
     static boolean needed(int[] codePoints) {
         for (int cp : codePoints) {
@@ -84,7 +99,7 @@ final class ArabicShaping {
             }
             boolean joinsNext = forms[1] == 4 && next >= 0 && joinsBackward(cps[next]);
             int offset = switch (forms[1]) {
-                case 4 -> joinsPrev ? (joinsNext ? 3 : 1) : (joinsNext ? 2 : 0);
+                case 4 -> (joinsPrev ? 1 : 0) + (joinsNext ? 2 : 0);
                 case 2 -> joinsPrev ? 1 : 0;
                 default -> 0;
             };

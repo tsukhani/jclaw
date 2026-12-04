@@ -92,8 +92,9 @@ final class PdfFonts {
     }
 
     PDType1Font standard(Style style) {
-        var key = style.bold() ? (style.italic() ? Standard.BOLD_ITALIC : Standard.BOLD)
-                : (style.italic() ? Standard.ITALIC : Standard.REGULAR);
+        Standard key;
+        if (style.bold()) key = style.italic() ? Standard.BOLD_ITALIC : Standard.BOLD;
+        else key = style.italic() ? Standard.ITALIC : Standard.REGULAR;
         var family = style.family() == Style.Family.MONO ? mono : sans;
         return family.computeIfAbsent(key, k -> new PDType1Font(name(style.family(), k)));
     }

@@ -81,7 +81,7 @@ final class PdfCanvas {
     private static final Pattern CONTROL = Pattern.compile("[\\x00-\\x1F\\x7F]");
 
     private final PDDocument doc;
-    private @Nullable PDPage page;
+    private @Nullable PDPage current;
     private @Nullable PDPageContentStream stream;
     private float y = PAGE.getHeight() - MARGIN;
     private boolean atTop = true;
@@ -128,7 +128,8 @@ final class PdfCanvas {
 
     /** The height left on this page below the pending gap. */
     float remaining() {
-        return page == null ? pageHeight() : y - (atTop ? 0 : pendingGap) - MARGIN;
+        if (current == null) return pageHeight();
+        return y - (atTop ? 0 : pendingGap) - MARGIN;
     }
 
     boolean atTop() {
@@ -137,7 +138,7 @@ final class PdfCanvas {
 
     /** Takes {@code h} points of height, on a new page when they do not fit here, and returns their top. */
     float reserve(float h) throws IOException {
-        if (page == null) newPage();
+        if (current == null) newPage();
         float gapNow = atTop ? 0 : pendingGap;
         if (!atTop && y - gapNow - h < MARGIN) {
             newPage();
@@ -150,7 +151,7 @@ final class PdfCanvas {
             if (Float.isNaN(bar.startY)) bar.startY = top;
         }
         if (pendingTitle != null) {
-            anchors.add(new Anchor(pendingTitle, pendingLevel, Objects.requireNonNull(page), top));
+            anchors.add(new Anchor(pendingTitle, pendingLevel, Objects.requireNonNull(current), top));
             pendingTitle = null;
         }
         y -= h;
@@ -163,7 +164,7 @@ final class PdfCanvas {
         closeStream();
         var next = new PDPage(PAGE);
         doc.addPage(next);
-        page = next;
+        current = next;
         stream = new PDPageContentStream(doc, next);
         y = PAGE.getHeight() - MARGIN;
         atTop = true;
@@ -175,7 +176,7 @@ final class PdfCanvas {
      * outline from the headings and points each {@code #fragment} link at its heading.
      */
     void finish() throws IOException {
-        if (page == null) newPage();
+        if (current == null) newPage();
         closeBars();
         closeStream();
         outline();
@@ -389,8 +390,8 @@ final class PdfCanvas {
     }
 
     private PDPage currentPage() throws IOException {
-        if (page == null) newPage();
-        return Objects.requireNonNull(page);
+        if (current == null) newPage();
+        return Objects.requireNonNull(current);
     }
 
     private PDPageContentStream stream() throws IOException {

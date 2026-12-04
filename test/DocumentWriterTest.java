@@ -260,7 +260,7 @@ class DocumentWriterTest extends UnitTest {
         return new OkHttpClient.Builder().addInterceptor(canned).build();
     }
 
-    private PdfProbe renderWithRemote(String markdown, OkHttpClient client) throws IOException {
+    private PdfProbe renderWithRemote(String markdown, OkHttpClient client) {
         return SsrfGuard.callWithHostsForTest(
                 Map.of("images.example.com", "93.184.216.34", "www.python.org", "151.101.0.223"),
                 () -> HttpFactories.callWith(client, () -> {
