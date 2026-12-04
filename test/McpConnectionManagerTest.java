@@ -868,7 +868,8 @@ class McpConnectionManagerTest extends UnitTest {
             awaitState(name, McpServer.Status.CONNECTED, 10);
             var n = name;
             awaitTrue("the refreshed list", 5000, () -> McpConnectionManager.tools(n).size() == 2);
-            assertTrue(toolRegistered(McpServer.toolName(name, "b")), "republished into the registry");
+            // McpClient.refreshOnce swaps its list in before it republishes, so the registry trails the list.
+            awaitTrue("the republish into the registry", 5000, () -> toolRegistered(McpServer.toolName(n, "b")));
             Thread.sleep(300);
             assertEquals(2, count(seen, "tools/list"), "one tools/list after the connect's: " + seen);
             assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
