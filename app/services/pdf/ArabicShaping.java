@@ -47,7 +47,8 @@ final class ArabicShaping {
     record Shaped(int[] codePoints, int[] sources) {
         @Override
         public boolean equals(Object o) {
-            return o instanceof Shaped other && Arrays.equals(codePoints, other.codePoints) && Arrays.equals(sources, other.sources);
+            return o instanceof Shaped(var otherCodePoints, var otherSources)
+                    && Arrays.equals(codePoints, otherCodePoints) && Arrays.equals(sources, otherSources);
         }
 
         @Override

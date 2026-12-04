@@ -863,7 +863,7 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
-    void aRedirectToALoopbackAddressIsNotFollowed() throws IOException {
+    void aRedirectToALoopbackAddressIsNotFollowed() {
         var requests = new AtomicInteger();
 
         var pdf = renderWithRemote("![moved](https://images.example.com/logo.png)\n",
