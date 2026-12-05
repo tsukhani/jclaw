@@ -1,0 +1,228 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { readBody } from 'h3'
+import Chat from '~/pages/chat.vue'
+import type { JclawEditRequest, McpElicitation } from '~/types/api'
+import { serveConversation } from './conversation-endpoint'
+import { fakeConversationStreams, streamOn } from './conversation-stream'
+import { clock, editRecord, editRequest, elicitation } from './self-edit-fixtures'
+
+// The SSE bus is mocked so a test delivers the server's events to the handlers the page registers.
+const bus = vi.hoisted(() => ({
+  handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
+  openHandlers: [] as Array<() => void>,
+}))
+
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => {
+    const on = (type: string, handler: (data: unknown, type: string) => void) => {
+      bus.handlers.push({ type, handler })
+    }
+    return {
+      on,
+      off: () => {},
+      onEvent: on,
+      onOpen: (handler: () => void) => {
+        bus.openHandlers.push(handler)
+      },
+    }
+  },
+}))
+
+function emitBus(type: string, data: unknown) {
+  for (const entry of bus.handlers) {
+    if (entry.type === type) entry.handler(data, type)
+  }
+}
+
+enableAutoUnmount(afterEach)
+// A page's last reads can land after the file's environment closes, which vitest reports as a teardown error.
+afterAll(() => {
+  for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
+})
+
+let waiting: JclawEditRequest[]
+let forms: McpElicitation[]
+
+beforeEach(() => {
+  fakeConversationStreams()
+  bus.handlers.length = 0
+  bus.openHandlers.length = 0
+  waiting = []
+  forms = []
+  clearNuxtData()
+  registerEndpoint('/api/agents', () => [
+    { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+      enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+  ])
+  registerEndpoint('/api/config', () => ({
+    entries: [
+      { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
+      { key: 'provider.ollama-cloud.models', value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
+    ],
+  }))
+  registerEndpoint('/api/conversations', () => [])
+  registerEndpoint('/api/subagent-runs', () => [])
+  registerEndpoint('/api/conversations/5/queue', () => ({ busy: false, queueSize: 0 }))
+  registerEndpoint('/api/mcp-servers/elicitations', () => forms)
+  registerEndpoint('/api/subagents/jclaw-edits', { method: 'GET', handler: () => waiting })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const USER = { id: 1, role: 'user', content: 'Rename the sandbox setting in JClaw.', createdAt: '2026-12-05T06:21:00Z' }
+// Written when the request is raised, so its id sorts before the assistant row that holds the call.
+const ASSISTANT = {
+  id: 3,
+  role: 'assistant',
+  content: 'Starting a coding run for it.',
+  toolCalls: [{ id: 'call-1', name: 'subagent_spawn', arguments: '{"edit_jclaw":true}' }],
+  createdAt: '2026-12-05T06:22:00Z',
+}
+
+async function openConversation(rows: unknown[]) {
+  serveConversation(5, rows as Array<{ id: number }>)
+  const component = await mountSuspended(Chat)
+  await flushPromises()
+  await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(5)
+  await flushPromises()
+  return component
+}
+
+const dock = (c: VueWrapper) => c.find('[data-testid="chat-question-dock"]')
+const record = (c: VueWrapper) => c.find('[data-testid="chat-self-edit-record"]')
+const recordLine = (c: VueWrapper) => c.find('[data-testid="chat-self-edit-record-line"]').text()
+const status = (c: VueWrapper) => c.find('[data-testid="self-edit-approval-status"]').text()
+
+describe('Chat page — a coding run waiting to edit JClaw', () => {
+  it('docks the prompt above the message box and draws its record between the call that raised it and the reply', async () => {
+    waiting = [editRequest({ recordId: 2 })]
+    const c = await openConversation([USER, editRecord(2), ASSISTANT])
+    await vi.waitFor(() => expect(dock(c).find('[data-testid="self-edit-approval"]').exists()).toBe(true))
+    expect(recordLine(c)).toBe(`Approve or decline it below, by ${clock('2026-12-05T06:27:00Z')}.`)
+    const reply = c.findAll('.prose-chat').find(p => p.text() === 'Starting a coding run for it.')!
+    const calls = c.findAll('button[title$=" tool calls"]').at(-1)!
+    expect(calls.element.compareDocumentPosition(record(c).element) & Node.DOCUMENT_POSITION_FOLLOWING, 'after the calls').toBeTruthy()
+    expect(record(c).element.compareDocumentPosition(reply.element) & Node.DOCUMENT_POSITION_FOLLOWING, 'before the reply').toBeTruthy()
+    expect(c.findAll('[data-testid="chat-self-edit-record"]')).toHaveLength(1)
+    await vi.waitFor(() => expect(status(c)).toBe('main asks you to approve a coding run that edits JClaw.'))
+  })
+
+  it('posts a decline, closes the prompt, and says what came of it once the record moves on', async () => {
+    waiting = [editRequest({ recordId: 2 })]
+    const bodies: unknown[] = []
+    registerEndpoint('/api/subagents/jclaw-edits/req-1', {
+      method: 'POST',
+      handler: async (event) => {
+        bodies.push(await readBody(event))
+        return { status: 'ok', action: 'decline' }
+      },
+    })
+    const c = await openConversation([USER, editRecord(2), ASSISTANT])
+    await vi.waitFor(() => expect(status(c)).toBe('main asks you to approve a coding run that edits JClaw.'))
+    await c.find('[data-testid="self-edit-approval-decline"]').trigger('click')
+    await vi.waitFor(() => expect(dock(c).exists()).toBe(false))
+    expect(bodies).toEqual([{ action: 'decline' }])
+
+    emitBus('codingrun.jclawedit.closed', { id: 'req-1', conversationId: 5, recordId: 2, action: 'decline' })
+    emitBus('codingrun.jclawedit.record', {
+      ...(editRecord(2).metadata as object), conversationId: 5, recordId: 2, state: 'declined', answeredAt: '2026-12-05T06:24:00Z',
+    })
+    await vi.waitFor(() => expect(recordLine(c)).toBe(`You declined it at ${clock('2026-12-05T06:24:00Z')}. Nothing started.`))
+    await vi.waitFor(() => expect(status(c)).toBe('Declined. Nothing started.'))
+  })
+
+  it('docks a request announced while the conversation is open, and its record before the turn\'s rows are saved', async () => {
+    const c = await openConversation([USER])
+    expect(dock(c).exists()).toBe(false)
+    emitBus('codingrun.jclawedit.record', { ...(editRecord(2).metadata as object), conversationId: 5, recordId: 2 })
+    emitBus('codingrun.jclawedit', editRequest({ recordId: 2 }))
+    await vi.waitFor(() => expect(dock(c).find('[data-testid="self-edit-approval"]').exists()).toBe(true))
+    expect(c.findAll('[data-testid="chat-self-edit-record"]')).toHaveLength(1)
+    expect(record(c).attributes('data-state')).toBe('pending')
+  })
+
+  it('shows and announces a request refused before asking, which docks nothing', async () => {
+    const c = await openConversation([USER])
+    emitBus('codingrun.jclawedit.record', {
+      ...(editRecord(2).metadata as object), conversationId: 5, recordId: 2, state: 'not_asked', reason: 'outside_content',
+    })
+    await vi.waitFor(() => expect(record(c).attributes('data-state')).toBe('not_asked'))
+    expect(recordLine(c)).toBe('This conversation has read outside content, so JClaw will not ask here. Start a new conversation to ask again.')
+    expect(dock(c).exists()).toBe(false)
+    await vi.waitFor(() => expect(status(c)).toBe('JClaw did not ask: this conversation has read outside content. Nothing started.'))
+  })
+
+  it('queues a request behind an older MCP question, and docks it once that is answered', async () => {
+    waiting = [editRequest({ recordId: 2, raisedAt: '2026-12-05T06:22:00Z' })]
+    forms = [elicitation('f1', { expiresAt: '2026-12-05T06:26:00Z' })]
+    const c = await openConversation([USER, editRecord(2), ASSISTANT])
+    await vi.waitFor(() => expect(dock(c).find('[data-testid="mcp-elicitation"]').exists()).toBe(true))
+    expect(dock(c).find('[data-testid="self-edit-approval"]').exists()).toBe(false)
+    expect(recordLine(c))
+      .toBe(`Waiting: answer the question from jira below first. This one lapses at ${clock('2026-12-05T06:27:00Z')}.`)
+    emitBus('mcp.elicitation.closed', { id: 'f1', conversationId: 5, action: 'cancel' })
+    await vi.waitFor(() => expect(dock(c).find('[data-testid="self-edit-approval"]').exists()).toBe(true))
+    expect(recordLine(c)).toBe(`Approve or decline it below, by ${clock('2026-12-05T06:27:00Z')}.`)
+  })
+
+  it('reads the records again on a reconnect while one is drawn pending, since the bus replays nothing', async () => {
+    waiting = [editRequest({ recordId: 2 })]
+    const c = await openConversation([USER, editRecord(2), ASSISTANT])
+    await vi.waitFor(() => expect(record(c).attributes('data-state')).toBe('pending'))
+    waiting = []
+    const asked = serveConversation(5, [USER, editRecord(2, { state: 'lapsed', reason: 'restart' }), ASSISTANT] as Array<{ id: number }>)
+    bus.openHandlers.forEach(handler => handler())
+    await vi.waitFor(() => expect(record(c).attributes('data-state')).toBe('lapsed'))
+    expect(recordLine(c)).toBe('JClaw restarted before you answered, so nothing started.')
+    expect(dock(c).exists()).toBe(false)
+    expect(asked.filter(q => q.after === '1'), 'one read from just before the oldest record drawn pending').toHaveLength(1)
+  })
+
+  it('reads "Waiting for your approval…" while the round\'s only call waits on a request, and goes back once the round ends', async () => {
+    const c = await openConversation([USER])
+    const stream = streamOn(5)
+    stream.open()
+    stream.send({ type: 'init', conversationId: 5, turn: 1 })
+    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
+    await flushPromises()
+    const progress = () => c.find('[data-testid="stream-progress"] .animate-pulse').text()
+    expect(progress()).toBe('Generating…')
+    emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-1' }))
+    await vi.waitFor(() => expect(progress()).toBe('Waiting for your approval…'))
+    stream.send({ type: 'status', content: 'Using tool: jclaw_api' })
+    await vi.waitFor(() => expect(progress(), 'another call of the round may be working').toBe('Generating…'))
+    emitBus('codingrun.jclawedit.closed', { id: 'req-1', conversationId: 5, recordId: 2, action: 'approve' })
+    stream.send({ type: 'tool_call', id: 'call-1', name: 'subagent_spawn', arguments: '{}', resultText: 'started' })
+    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
+    await flushPromises()
+    expect(progress(), 'a spawn in the next round with no request').toBe('Generating…')
+  })
+
+  it('reads "Waiting for your approval…" once the round\'s other spawn was approved and only the second request waits', async () => {
+    waiting = [editRequest({ id: 'req-2', recordId: 4, toolCallId: 'call-2', ordinal: 2 })]
+    const c = await openConversation([USER,
+      editRecord(2, { state: 'approved', runId: 418, answeredAt: '2026-12-05T06:23:00Z' }),
+      editRecord(4, { requestId: 'req-2', toolCallId: 'call-2', ordinal: 2 })])
+    const stream = streamOn(5)
+    stream.open()
+    stream.send({ type: 'init', conversationId: 5, turn: 1 })
+    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
+    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
+    const progress = () => c.find('[data-testid="stream-progress"] .animate-pulse').text()
+    await vi.waitFor(() => expect(progress()).toBe('Waiting for your approval…'))
+  })
+
+  it('fetches no rows on a reconnect while no record is drawn pending', async () => {
+    const c = await openConversation([USER, editRecord(2, { state: 'declined' }), ASSISTANT])
+    await vi.waitFor(() => expect(record(c).attributes('data-state')).toBe('declined'))
+    const asked = serveConversation(5, [USER, editRecord(2, { state: 'declined' }), ASSISTANT] as Array<{ id: number }>)
+    bus.openHandlers.forEach(handler => handler())
+    await flushPromises()
+    expect(asked.filter(q => q.after === '1')).toEqual([])
+  })
+})

@@ -80,6 +80,8 @@ type CompactionFrame = Record<string, number | string>
 const COMPACT_COMMAND = /^\/compact(\s|$)/i
 /** How long the finished card stays before it clears itself. */
 const COMPACTION_DONE_MS = 10_000
+// ParallelToolExecutor's status just before each call runs, named as the event log names it (an MCP call as mcp_<server>_<action>).
+const USING_TOOL = 'Using tool: '
 
 /**
  * The turn the stream has open: its bubble, the SSE id of its `init`, which a replay of the same turn repeats, and the
@@ -179,6 +181,11 @@ export interface UseChatStreamDeps {
 export interface UseChatStream {
   streamContent: Ref<string>
   streamStatus: Ref<string>
+  /**
+   * The open round's tool calls, by the name each one's "Using tool:" status gives. The server sends a round's
+   * tool_call frames together once its last call ends, so a call that ended while another still runs stays here.
+   */
+  runningCalls: Ref<readonly string[]>
   /** The compaction card above the composer, or null when none is under way or just done. */
   compaction: Ref<CompactionCard | null>
   /** True once a summary stored after the latest reply lands, until the next reply, which is the first to read it. */
@@ -270,6 +277,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   } = deps
 
   const streamStatus = ref('')
+  const runningCalls = ref<readonly string[]>([])
   const compaction = ref<CompactionCard | null>(null)
   let compactionTimer: ReturnType<typeof setTimeout> | null = null
   function setCompaction(card: CompactionCard | null) {
@@ -356,6 +364,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     streamStatus.value = ''
     streamContentHtml.value = ''
     streamReasoningHtml.value = ''
+    runningCalls.value = []
   }
 
   /** Forget the open turn on this page; the server's turn is untouched. */
@@ -365,6 +374,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     streamingMessageKey.value = null
     streamStartedAt.value = null
     streamStatus.value = ''
+    runningCalls.value = []
   }
 
   function closeView() {
@@ -647,6 +657,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       browserSetupTurnKey.value = m._key ?? null
       startBrowserSetupPolling()
     }
+    if (content?.startsWith(USING_TOOL)) runningCalls.value = [...runningCalls.value, content.slice(USING_TOOL.length)]
     streamStatus.value = content ?? ''
   }
 
@@ -704,6 +715,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
 
   function handleStreamToolCallEvent(m: StreamingMessage, event: ToolCallEvent) {
     if (turn) turn.callSinceText = true
+    if (runningCalls.value.length) runningCalls.value = []
     // JCLAW-170: a tool invocation completed on the backend. Append the
     // structured payload to the streaming assistant message's toolCalls
     // array so the collapsible block surfaces it live. The accordion starts
@@ -1126,6 +1138,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   return {
     streamContent,
     streamStatus,
+    runningCalls,
     compaction,
     summarizedSinceReply,
     compactedTick,

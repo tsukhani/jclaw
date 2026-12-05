@@ -647,3 +647,57 @@ describe('Subagents — delete all that fails', () => {
     }
   })
 })
+
+describe('Subagents — a link that names one run (JF-339, D30)', () => {
+  const panelText = () => document.body.querySelector('[data-slot="sheet-content"]')?.textContent ?? ''
+
+  it('opens the named run\'s peek over the conversation\'s runs when the list holds it', async () => {
+    routeQuery.value = { parentConversationId: '5', runId: '12' }
+    const off = registerEndpoint('/api/conversations/7/messages', () => [
+      { id: 9, role: 'user', content: 'rename the setting', createdAt: '2026-05-14T09:00:00Z' },
+    ])
+    onTestFinished(off)
+    const component = await mountSuspended(Subagents)
+    await vi.waitFor(() => expect(component.findComponent(PeekPanel).props('open')).toBe(true))
+    await vi.waitFor(() => expect(panelText()).toContain('rename the setting'))
+    expect(panelText()).toContain('main-sub-def')
+    expect(panelText()).not.toContain('main-sub-abc')
+    expect(runReads).toEqual([12])
+    expect(component.findAll('button[title="Quick preview"]')).toHaveLength(2)
+  })
+
+  it('reads a run the list does not hold, then opens its peek', async () => {
+    routeQuery.value = { parentConversationId: '5', runId: '11' }
+    listRows = [run({ id: 12, childAgentName: 'main-sub-def', childConversationId: 7 })]
+    const component = await mountSuspended(Subagents)
+    await vi.waitFor(() => expect(component.findComponent(PeekPanel).props('open')).toBe(true))
+    await vi.waitFor(() => expect(panelText()).toContain('main-sub-abc'))
+    expect(runReads).toEqual([11, 11])
+  })
+
+  it('leaves the list alone when the named run is gone', async () => {
+    routeQuery.value = { parentConversationId: '5', runId: '11' }
+    listRows = []
+    readRun = async (id, event) => {
+      const { setResponseStatus } = await import('h3')
+      setResponseStatus(event, 404)
+      return { code: 'not_found', message: `Run ${id} not found.` }
+    }
+    const component = await mountSuspended(Subagents)
+    await vi.waitFor(() => expect(runReads).toEqual([11]))
+    await flushPromises()
+    expect(component.findComponent(PeekPanel).props('open')).toBe(false)
+  })
+
+  it('opens nothing for a link with no run, or one that is not a run number', async () => {
+    const queries: Array<Record<string, string>> = [{ parentConversationId: '5' }, { parentConversationId: '5', runId: 'abc' }, { runId: '-3' }]
+    for (const query of queries) {
+      routeQuery.value = query
+      const component = await mountSuspended(Subagents)
+      await flushPromises()
+      expect(component.findComponent(PeekPanel).props('open'), JSON.stringify(query)).toBe(false)
+      expect(runReads, JSON.stringify(query)).toEqual([])
+      component.unmount()
+    }
+  })
+})

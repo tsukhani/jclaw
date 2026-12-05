@@ -31,3 +31,17 @@ describe('ChatVoiceOverlay — keyboard focus', () => {
     opener.remove()
   })
 })
+
+describe('ChatVoiceOverlay — a question waiting behind it', () => {
+  it('says from inside the dialog what waits in the chat and how to reach it, and drops it once answered', async () => {
+    const overlay = await mountSuspended(ChatVoiceOverlay, { props: { agentId: 1, waiting: null } })
+    expect(overlay.get('[role="dialog"] div[role="status"]').text()).toBe('')
+    await overlay.setProps({ waiting: { what: 'approve or decline a coding run that edits JClaw', deadline: '14:27' } })
+    expect(overlay.get('[data-testid="voice-question-waiting"]').text())
+      .toBe('A question waits in the chat: approve or decline a coding run that edits JClaw, by 14:27. Close voice mode to answer it.')
+    expect(overlay.get('[data-testid="voice-question-waiting"]').element.parentElement?.getAttribute('role')).toBe('status')
+    await overlay.setProps({ waiting: null })
+    expect(overlay.find('[data-testid="voice-question-waiting"]').exists()).toBe(false)
+    overlay.unmount()
+  })
+})

@@ -319,6 +319,71 @@ export interface McpElicitation {
   expiresAt: string
 }
 
+/** A folder directly in JClaw's checkout that an approved self-edit run may write. */
+export interface JclawEditFolder {
+  /** The bare name, with no trailing slash. */
+  name: string
+  /** What besides the run reads or runs the folder's files, where something does. */
+  usedOutside: string | null
+}
+
+/**
+ * A coding run waiting for the operator's approval to edit JClaw's own files (JF-339), as
+ * {@code GET /api/subagents/jclaw-edits} lists it and the {@code codingrun.jclawedit} event carries it.
+ */
+export interface JclawEditRequest {
+  id: string
+  conversationId: number
+  /** The transcript record's message id, or null where it could not be written. */
+  recordId: number | null
+  /** The {@code subagent_spawn} call that waits on it. */
+  toolCallId: string | null
+  /** One key for every request its turn raised, which {@code ordinal} numbers from 1. */
+  turn: string
+  ordinal: number
+  agent: string
+  task: string
+  harness: string
+  harnessName: string
+  command: string
+  /** JClaw's application folder, as an absolute path. */
+  checkout: string
+  writable: JclawEditFolder[]
+  /** Folders the run reads but never writes, as bare names. */
+  readOnly: string[]
+  /** Folders inside the checkout the run may neither read nor write, relative to it. */
+  hidden: string[]
+  hiddenOutside: string[]
+  raisedAt: string
+  expiresAt: string
+}
+
+export type JclawEditRecordState = 'pending' | 'approved' | 'start_failed' | 'declined' | 'lapsed' | 'not_asked'
+
+/** The metadata of a {@code self_edit_approval} record, the transcript's account of one request (JF-339). */
+// A type, not an interface, so it fits Message.metadata's Record<string, unknown>.
+export type JclawEditRecordMetadata = {
+  state: JclawEditRecordState
+  /** Why it lapsed ({@code deadline}, {@code stopped}, {@code restart}) or was not asked ({@code outside_content}, {@code sandbox}, {@code not_web_chat}). */
+  reason?: string
+  /** Why an approved run did not start, in the operator's words; or why no sandbox starts. */
+  detail?: string
+  /** Where a not_web_chat turn came from: telegram, slack, whatsapp, voice, app or api. */
+  origin?: string
+  requestId?: string
+  task?: string
+  agent?: string
+  harness?: string
+  harnessName?: string
+  raisedAt?: string
+  deadline?: string
+  answeredAt?: string
+  runId?: number
+  turn?: string
+  ordinal?: number
+  toolCallId?: string | null
+}
+
 /** The job a background {@code web_scrape} call started, as its tool result names it. */
 export interface ScrapeJobRef {
   id: number

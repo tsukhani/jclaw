@@ -425,6 +425,22 @@ async function loadOutcome(runId: number, request: number) {
   }
 }
 
+// D30: a self-edit record's "Open run #N" names one run, so the page opens that run's peek over the conversation's runs.
+async function openLinkedRun() {
+  const id = typeof route.query.runId === 'string' ? Number(route.query.runId) : Number.NaN
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  try {
+    await selectRun(runs.value.find(r => r.id === id) ?? await $fetch<SubagentRun>(`/api/subagent-runs/${id}`))
+  }
+  catch {
+    // A deleted run leaves the list alone to answer the link; a transcript that fails to load leaves the peek empty,
+    // as a row's preview does.
+  }
+}
+onMounted(() => {
+  void openLinkedRun()
+})
+
 function closePeek() {
   peekOpen.value = false
   // Keep selectedRun so re-opening preserves the last selection.

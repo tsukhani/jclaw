@@ -29,6 +29,7 @@ import { formatSize } from '~/utils/format'
 // suppression rule closes.
 import { shouldDisplayMessage } from '~/utils/display-message-filter'
 import { messageRenderToken } from '~/utils/message-reconcile'
+import { fetchMessagesAfter } from '~/utils/conversation-messages'
 
 import type { Agent, AgentSkill, AgentTool, ChatQuote, ChecklistItem, Conversation, Message, ConfigResponse, Prompt, SlashCommand } from '~/types/api'
 import { useChatComposer } from '~/composables/useChatComposer'
@@ -60,6 +61,7 @@ import ChatAgentSelector from '~/components/chat/ChatAgentSelector.vue'
 import ChatChecklistSection from '~/components/chat/panels/ChatChecklistSection.vue'
 import type { WithheldSkill } from '~/components/chat/ChatWithheldSkillsNotice.vue'
 import McpElicitationForm from '~/components/chat/McpElicitationForm.vue'
+import SelfEditApprovalPrompt from '~/components/chat/SelfEditApprovalPrompt.vue'
 import ScrollJumpButton, { SCROLL_JUMP_CLEARANCE } from '~/components/ScrollJumpButton.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
@@ -75,6 +77,10 @@ import { runPlaces, useChatQueueActions } from '~/composables/useChatQueueAction
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
+import { useJclawEdits, type LiveSelfEditRecord } from '~/composables/useJclawEdits'
+import { useQuestionDock } from '~/composables/useQuestionDock'
+import { useDockFit } from '~/composables/useDockFit'
+import { clockTime, groupSelfEditRecords, recordMeta, SELF_EDIT_KIND, selfEditDockKey } from '~/utils/self-edit'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 
 // Before the first await, so the page's own composables can report to the side-panel frame its template mounts.
@@ -290,7 +296,46 @@ onUnmounted(() => {
   document.removeEventListener('error', onMarkdownImageError, true)
 })
 
-const displayMessages = computed(() => messages.value.filter(m => shouldDisplayMessage(m, streaming.value)))
+// JF-339: the coding runs waiting for the operator's approval to edit JClaw's own files, and their records' live state.
+const { requests: jclawEdits, liveRecords: liveSelfEditRecords, remove: dropJclawEdit } = useJclawEdits(
+  selectedConvoId,
+  () => refetchPendingSelfEditRecords(),
+)
+
+// A self-edit record's bus event is newer than the row the page loaded, and one written mid-turn has no row yet: it
+// shows at once and gives way to the saved row when a merge brings it.
+function withLiveSelfEditRecords(rows: Message[]): Message[] {
+  const live = liveSelfEditRecords.value
+  if (!live.size) return rows
+  const shown = new Set<number>()
+  const out = rows.map((m) => {
+    const update = m.id != null && m.messageKind === SELF_EDIT_KIND ? live.get(m.id) : undefined
+    if (m.id != null) shown.add(m.id)
+    return update ? { ...m, metadata: update.metadata } : m
+  })
+  for (const { recordId, metadata } of live.values()) {
+    if (shown.has(recordId)) continue
+    out.push({
+      id: recordId,
+      _key: `self-edit-${recordId}`,
+      // As the saved row reads, so nothing that reads roles takes it for a reply.
+      role: 'system' as Message['role'],
+      content: null,
+      messageKind: SELF_EDIT_KIND,
+      metadata,
+      createdAt: metadata.raisedAt ?? new Date().toISOString(),
+    })
+  }
+  return out
+}
+
+const shownRows = computed(() => withLiveSelfEditRecords(
+  messages.value.filter(m => shouldDisplayMessage(m, streaming.value)),
+))
+const selfEditRecordRows = computed(() => shownRows.value.filter(m => m.messageKind === SELF_EDIT_KIND))
+const groupedRows = computed(() => groupSelfEditRecords(shownRows.value,
+  shownRows.value.find(m => m._key != null && m._key === streamingMessageKey.value) ?? null))
+const displayMessages = computed(() => groupedRows.value.rows)
 
 // Inline-subagent display state (collapsible blocks and run header labels)
 // lives in useChatSubagents. Pure derivation over displayMessages; the
@@ -500,7 +545,20 @@ watch([selectedConvoId, queueIsOperators, queueHasContent, queueWaiting], () => 
 }, { immediate: true })
 
 // An MCP server's form waiting on the operator in this conversation, one at a time.
-const { current: mcpElicitation, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
+const { pending: mcpElicitations, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
+
+// The bus replays nothing, so on a reconnect a record still drawn pending may have moved on, by a restart's boot sweep
+// among others (D19). Read apart from the merges: a merge leaves a row it already shows as it was, metadata and all.
+function refetchPendingSelfEditRecords(): Promise<LiveSelfEditRecord[]> | undefined {
+  const convoId = selectedConvoId.value
+  const pending = selfEditRecordRows.value
+    .filter(m => m.id != null && recordMeta(m).state === 'pending')
+    .map(m => m.id!)
+  if (convoId == null || !pending.length) return undefined
+  return fetchMessagesAfter(convoId, Math.min(...pending) - 1).then(rows => rows
+    .filter(r => r.messageKind === SELF_EDIT_KIND && r.id != null)
+    .map(r => ({ recordId: r.id!, metadata: recordMeta(r) })))
+}
 
 // Token-usage + cost meter (latest-turn usage, cumulative tokens, running cost
 // with the replies recomputed only when idle, and the JCLAW-108 model-switch
@@ -729,6 +787,7 @@ const {
 const {
   streamContent,
   streamStatus,
+  runningCalls,
   compaction,
   summarizedSinceReply,
   compactedTick,
@@ -902,7 +961,38 @@ const noToolsNotice = computed(() => {
     skillCount,
   }
 })
-const { label: streamProgressLabel, elapsed: streamProgressElapsed } = useStreamProgress(streaming, streamProducing, streamIsLocal, streamStartedAt)
+const { label: streamPhaseLabel, elapsed: streamProgressElapsed } = useStreamProgress(streaming, streamProducing, streamIsLocal, streamStartedAt)
+
+// JF-339: the questions docked above the composer, one at a time and oldest first, whichever kind each is (D26).
+const questionDock = useQuestionDock({
+  selectedConvoId,
+  requests: jclawEdits,
+  elicitations: mcpElicitations,
+  records: computed(() => selfEditRecordRows.value
+    .filter(m => m.id != null)
+    .map(m => ({ id: m.id!, meta: recordMeta(m) }))),
+  liveRecords: liveSelfEditRecords,
+  runningCalls: computed(() => (streaming.value ? runningCalls.value : null)),
+  // A record listed after the turn's message is one whose call no row holds yet, so it belongs to the open round.
+  endedSpawns: computed(() => {
+    if (!streaming.value) return 0
+    const rows = displayMessages.value
+    let ended = 0
+    for (let i = rows.length - 1; i >= 0 && rows[i]!.role !== 'user'; i--) {
+      if (rows[i]!.messageKind === SELF_EDIT_KIND && recordMeta(rows[i]!).state !== 'pending') ended++
+    }
+    return ended
+  }),
+})
+const dockQuestion = questionDock.current
+const dockPrompt = computed(() => (dockQuestion.value?.kind === 'self-edit' ? dockQuestion.value.request : null))
+const dockElicitation = computed(() => (dockQuestion.value?.kind === 'elicitation' ? dockQuestion.value.elicitation : null))
+provide(selfEditDockKey, {
+  standing: questionDock.standing,
+  conversationId: () => selectedConvoId.value,
+})
+// "Generating…" while a call of the turn still does work; once every one waits on the operator, what it waits for (D11).
+const streamProgressLabel = computed(() => questionDock.waitingLabel.value ?? streamPhaseLabel.value)
 const {
   items: checklistItems,
   running: checklistRunning,
@@ -1027,6 +1117,74 @@ provide(mcpAppHostKey, {
 
 const formatAttachmentSize = formatSize
 
+// D21: what gives way above the composer while a self-edit prompt waits, so its task and answers stay on screen.
+const dockEl = ref<HTMLElement | null>(null)
+const questionFloor = ref(0)
+watch(() => dockPrompt.value?.id, () => {
+  questionFloor.value = 0
+})
+const dockFit = useDockFit({
+  floor: questionFloor,
+  hostHeight: chatShell.hostHeight,
+  cardsHeight: chatShell.cardsHeight,
+  dockEl,
+  shadeEl: ref<HTMLElement | null>(null),
+  composerEl,
+  hasMonitor: computed(() => false),
+  hasShade: computed(() => false),
+})
+const dockFitMode = computed(() => {
+  if (dockFit.value.short) return 'short'
+  if (!dockFit.value.shade) return 'no-shade'
+  return dockFit.value.pad ? 'normal' : 'tight'
+})
+
+// D27: focus in a question that closes, or in a part of the dock that collapses or hides under it, moves to the next
+// question's first stop that is no answer, else the composer; never onto an Approve or a Submit, so Enter pressed twice
+// cannot answer two questions.
+const promptRef = ref<InstanceType<typeof SelfEditApprovalPrompt> | null>(null)
+const elicitationRef = ref<InstanceType<typeof McpElicitationForm> | null>(null)
+function questionRoot(): HTMLElement | null {
+  return (promptRef.value?.$el ?? elicitationRef.value?.$el ?? null) as HTMLElement | null
+}
+function focusDockQuestion(): boolean {
+  if (promptRef.value) {
+    promptRef.value.focusDetails()
+    return true
+  }
+  const field = questionRoot()?.querySelector<HTMLElement>('input, select, textarea')
+  field?.focus()
+  return !!field
+}
+let focusInQuestion = false
+function onDocumentFocusIn(e: FocusEvent) {
+  focusInQuestion = !!questionRoot()?.contains(e.target as Node)
+}
+onMounted(() => document.addEventListener('focusin', onDocumentFocusIn))
+onBeforeUnmount(() => document.removeEventListener('focusin', onDocumentFocusIn))
+watch(() => dockQuestion.value?.id, () => {
+  const active = document.activeElement
+  if (!focusInQuestion || (active && active !== document.body && !questionRoot()?.contains(active))) return
+  nextTick(() => {
+    if (!focusDockQuestion()) focusInput()
+  })
+}, { flush: 'pre' })
+watch(() => dockFit.value.short, (short) => {
+  const active = document.activeElement
+  if (!short || !active) return
+  const hiding = !!composerEl.value?.contains(active) || (!!dockEl.value?.contains(active) && !questionRoot()?.contains(active))
+  if (hiding) nextTick(focusDockQuestion)
+}, { flush: 'pre' })
+
+// The voice overlay is modal and traps focus, so the question behind it says from inside it that it waits (D29).
+const voiceWaiting = computed(() => {
+  const q = dockQuestion.value
+  if (!q) return null
+  return q.kind === 'self-edit'
+    ? { what: 'approve or decline a coding run that edits JClaw', deadline: clockTime(q.request.expiresAt) ?? '' }
+    : { what: `answer ${q.elicitation.server}'s question`, deadline: clockTime(q.elicitation.expiresAt) ?? '' }
+})
+
 // Per-message user actions (copy/delete/edit/regenerate + the collapse toggles)
 // live in useChatMessageActions. Placed after the composer + stream composables
 // since regenerate/edit reach into the composer (autoResize) and stream
@@ -1122,6 +1280,14 @@ function exportConversation() {
       aria-live="polite"
     >
       {{ outlineAnnouncement }}
+    </p>
+    <!-- The dock's own status, outside the dock so it outlives each prompt: a question's arrival and what came of it. -->
+    <p
+      data-testid="self-edit-approval-status"
+      class="sr-only"
+      role="status"
+    >
+      {{ questionDock.announcement.value }}
     </p>
     <!-- The empty state's hero carries the visible h1; an open conversation keeps the page's heading for screen readers. -->
     <h1
@@ -1328,8 +1494,8 @@ function exportConversation() {
           data-testid="chat-messages-scroll"
           tabindex="-1"
           :aria-busy="loadingOlder"
-          class="relative isolate flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-6"
-          :class="SCROLL_JUMP_CLEARANCE"
+          class="relative isolate flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4"
+          :class="[SCROLL_JUMP_CLEARANCE, dockFit.pad ? 'py-6' : 'py-0']"
         >
           <!--
           Unsloth-style centered content column: the scroll container
@@ -1390,6 +1556,7 @@ function exportConversation() {
                 :run-status="subagentRunSlices[msgIdx] ? subagentBlockStatus(subagentRunSlices[msgIdx]!.runId, displayMessages) : ''"
                 :show-model-switch="shouldShowModelSwitchIndicator(msgIdx)"
                 :mcp-apps="!subagentTranscript"
+                :self-edit-records="groupedRows.attached.get(msg)"
                 @toggle-subagent-run="toggleSubagentRun"
                 @delete-attachment="deleteAttachment"
                 @toggle-tool-calls="toggleToolCalls"
@@ -1438,7 +1605,7 @@ function exportConversation() {
                 height="16"
                 class="h-4 w-4 shrink-0 select-none"
               >
-              <span class="animate-pulse">{{ streamProgressLabel }}</span>
+              <span class="animate-pulse motion-reduce:animate-none">{{ streamProgressLabel }}</span>
               <span
                 class="text-sm tabular-nums"
                 aria-hidden="true"
@@ -1544,15 +1711,43 @@ function exportConversation() {
         </div>
       </template>
       <template #dock>
-        <McpElicitationForm
-          v-if="mcpElicitation"
-          :key="mcpElicitation.id"
-          :elicitation="mcpElicitation"
-          @done="dropMcpElicitation"
-        />
+        <!--
+          One stack above the composer (D21), capped at half the viewport and free to shrink below that, so the composer
+          stays on screen: the oldest waiting question first, one at a time, then the coding run, which collapses to a
+          row while a question waits.
+        -->
+        <div
+          v-if="dockQuestion"
+          ref="dockEl"
+          data-testid="chat-question-dock"
+          :data-fit="dockFitMode"
+          class="flex flex-col min-h-0 overflow-y-auto overscroll-contain"
+          :class="dockFit.short ? 'max-h-none pt-2' : 'max-h-[50dvh]'"
+          :style="dockFit.dockMin ? { minHeight: `${dockFit.dockMin}px` } : undefined"
+        >
+          <McpElicitationForm
+            v-if="dockElicitation"
+            ref="elicitationRef"
+            :key="dockElicitation.id"
+            class="shrink-0"
+            :elicitation="dockElicitation"
+            @done="dropMcpElicitation"
+          />
+          <SelfEditApprovalPrompt
+            v-else-if="dockPrompt"
+            ref="promptRef"
+            :key="dockPrompt.id"
+            :request="dockPrompt"
+            :request-count="questionDock.turnCount(dockPrompt)"
+            @floor="questionFloor = $event"
+            @done="dropJclawEdit"
+          />
+        </div>
       </template>
       <template #composer>
+        <!-- Short mode: the question takes the message box's place until it is answered; the draft stays in it (D21). -->
         <div
+          v-show="!dockFit.short"
           ref="composerEl"
           data-testid="chat-composer"
           class="px-4 py-3 relative mx-auto w-full max-w-3xl"
@@ -2162,6 +2357,7 @@ function exportConversation() {
     <ChatVoiceOverlay
       v-if="voiceModeActive && selectedAgentId != null"
       :agent-id="selectedAgentId!"
+      :waiting="voiceWaiting"
       @close="voiceModeActive = false"
     />
   </div>

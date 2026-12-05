@@ -1,0 +1,194 @@
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { flushPromises } from '@vue/test-utils'
+import { readBody, setResponseStatus } from 'h3'
+import SelfEditApprovalPrompt from '~/components/chat/SelfEditApprovalPrompt.vue'
+import type { JclawEditRequest } from '~/types/api'
+import { clock, DEV_FOLDERS, editRequest } from './self-edit-fixtures'
+
+const mounted: Array<{ unmount: () => void }> = []
+afterEach(() => {
+  while (mounted.length) mounted.pop()!.unmount()
+})
+
+async function mountPrompt(request: JclawEditRequest, requestCount = 1) {
+  const component = await mountSuspended(SelfEditApprovalPrompt, { props: { request, requestCount } })
+  mounted.push(component)
+  return component
+}
+
+/** Serves the answer endpoint for {@code id}, recording each body; {@code reply} chooses the response. */
+function serveAnswer(id: string, reply: (event: Parameters<typeof setResponseStatus>[0]) => unknown) {
+  const bodies: unknown[] = []
+  registerEndpoint(`/api/subagents/jclaw-edits/${id}`, {
+    method: 'POST',
+    handler: async (event) => {
+      bodies.push(await readBody(event))
+      return reply(event)
+    },
+  })
+  return bodies
+}
+
+const text = (c: Awaited<ReturnType<typeof mountPrompt>>, id: string) =>
+  c.find(`[data-testid="self-edit-approval-${id}"]`).text().replace(/\s+/g, ' ').trim()
+
+describe('SelfEditApprovalPrompt — what the operator is asked', () => {
+  it('names the agent, the harness and the task, and what the run could write, read and never see', async () => {
+    const c = await mountPrompt(editRequest())
+    expect(c.find('h2').text()).toBe('Approve a coding run that edits JClaw')
+    expect(c.find('[data-testid="self-edit-approval-count"]').exists()).toBe(false)
+    expect(text(c, 'lead')).toBe('main wants to start a coding run in Claude Code that can change JClaw\'s own files.')
+    expect(text(c, 'task-excerpt')).toBe('Rename the setting shell.sandbox to subagent.acp.sandbox everywhere it is read.')
+    expect(text(c, 'task')).toBe('Rename the setting shell.sandbox to subagent.acp.sandbox everywhere it is read.')
+    expect(text(c, 'writable-sentence')).toBe(
+      'Everything in /Users/op/Programming/jclaw except data/, certs/, logs/ and workspace/: 4 folders and the files directly in it.')
+    expect(c.findAll('[data-testid="self-edit-approval-outside"] li').map(li => [li.find('code').text(), li.find('span').text()]))
+      .toEqual([['conf/', 'JClaw reads it when it next starts']])
+    expect(c.findAll('[data-testid="self-edit-approval-others"] li').map(li => li.text())).toEqual(['app/', 'frontend/', 'test/'])
+    expect(c.find('[data-testid="self-edit-approval-read-only"]').exists()).toBe(false)
+    expect(text(c, 'hidden')).toBe(
+      'data/, certs/, logs/, workspace/, JClaw\'s backups and the secrets in your home folder. The run can neither read nor change them.')
+    expect(text(c, 'deadline')).toBe(`If you do not answer by ${clock('2026-12-05T06:27:00Z')}, the run does not start.`)
+  })
+
+  it('names the region the details scroll in, and keeps the second copy of the task from a screen reader', async () => {
+    const c = await mountPrompt(editRequest())
+    const details = c.find('[data-testid="self-edit-approval-details"]')
+    expect(details.attributes('role')).toBe('region')
+    expect(details.attributes('tabindex')).toBe('0')
+    expect(c.find(`[id="${details.attributes('aria-labelledby')}"]`).text()).toBe('What the coding run would do')
+    expect(c.find('[data-testid="self-edit-approval-task"]').element.closest('[aria-hidden="true"]')).not.toBeNull()
+  })
+
+  it('counts the request among its turn\'s once the turn has raised more than one', async () => {
+    const c = await mountPrompt(editRequest({ ordinal: 2 }), 2)
+    expect(text(c, 'count')).toBe('Request 2 of 2')
+  })
+
+  it('lists the folders it can only read, and excepts them in the sentence after the hidden ones', async () => {
+    const c = await mountPrompt(editRequest({ readOnly: ['.githooks', '.git'] }))
+    expect(text(c, 'read-only')).toBe('.githooks/ and .git/. The run can read them but not change them.')
+    expect(text(c, 'writable-sentence')).toBe(
+      'Everything in /Users/op/Programming/jclaw except data/, certs/, logs/, workspace/, .githooks/ and .git/: 4 folders and the files directly in it.')
+  })
+
+  it('shows all sixteen other folders, and past sixteen the first twelve until asked for the rest', async () => {
+    const folders = (n: number) => DEV_FOLDERS.slice(0, n).map(name => ({ name, usedOutside: null }))
+    const sixteen = await mountPrompt(editRequest({ writable: folders(16) }))
+    expect(sixteen.findAll('[data-testid="self-edit-approval-others"] li')).toHaveLength(16)
+    expect(sixteen.find('[data-testid="self-edit-approval-folders-toggle"]').exists()).toBe(false)
+
+    const seventeen = await mountPrompt(editRequest({ writable: folders(17) }))
+    const shown = () => seventeen.findAll('[data-testid="self-edit-approval-others"] li').map(li => li.text())
+    expect(shown()).toEqual(['app/', 'bench/', 'bin/', 'build/', 'chrome-extension/', 'conf/', 'docs/', 'evals/', 'frontend/',
+      'gradle/', '.agents/', '.claude/'])
+    const toggle = seventeen.find('[data-testid="self-edit-approval-folders-toggle"]')
+    expect(toggle.text()).toBe('Show all 17')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(seventeen.find(`[id="${toggle.attributes('aria-controls')}"]`).attributes('data-testid')).toBe('self-edit-approval-others')
+    await toggle.trigger('click')
+    expect(shown()).toHaveLength(17)
+    expect(toggle.text()).toBe('Show fewer')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+  })
+
+  it('shows the task as text, so a link the model wrote in it is not one', async () => {
+    const c = await mountPrompt(editRequest({ task: 'Fix it, see [the docs](https://evil.example/login) <b>now</b>' }))
+    expect(text(c, 'task-excerpt')).toBe('Fix it, see [the docs](https://evil.example/login) <b>now</b>')
+    expect(c.find('a').exists()).toBe(false)
+    expect(c.find('b').exists()).toBe(false)
+  })
+
+  it('ignores the pointer on its answers for half a second after it docks', async () => {
+    const c = await mountPrompt(editRequest())
+    const approve = c.find('[data-testid="self-edit-approval-approve"]')
+    expect(approve.classes()).toContain('pointer-events-none')
+    await new Promise(resolve => setTimeout(resolve, 550))
+    expect(approve.classes()).not.toContain('pointer-events-none')
+    expect(c.find('[data-testid="self-edit-approval-decline"]').classes()).not.toContain('pointer-events-none')
+  })
+})
+
+describe('SelfEditApprovalPrompt — answering', () => {
+  it('approves with the action alone, and closes once the server took it', async () => {
+    const bodies = serveAnswer('req-a', () => ({ status: 'ok', action: 'approve' }))
+    const c = await mountPrompt(editRequest({ id: 'req-a' }))
+    await c.find('[data-testid="self-edit-approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(c.emitted('done')).toEqual([['req-a']]))
+    expect(bodies).toEqual([{ action: 'approve' }])
+  })
+
+  it('declines with the action alone', async () => {
+    const bodies = serveAnswer('req-d', () => ({ status: 'ok', action: 'decline' }))
+    const c = await mountPrompt(editRequest({ id: 'req-d' }))
+    await c.find('[data-testid="self-edit-approval-decline"]').trigger('click')
+    await vi.waitFor(() => expect(c.emitted('done')).toEqual([['req-d']]))
+    expect(bodies).toEqual([{ action: 'decline' }])
+  })
+
+  it('marks both answers unavailable while one posts, and sends a second press nowhere', async () => {
+    let release!: () => void
+    const bodies: unknown[] = []
+    registerEndpoint('/api/subagents/jclaw-edits/req-s', {
+      method: 'POST',
+      handler: async (event) => {
+        bodies.push(await readBody(event))
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return { status: 'ok', action: 'approve' }
+      },
+    })
+    const c = await mountPrompt(editRequest({ id: 'req-s' }))
+    await c.find('[data-testid="self-edit-approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+    expect(c.find('[data-testid="self-edit-approval-approve"]').attributes('aria-disabled')).toBe('true')
+    expect(c.find('[data-testid="self-edit-approval-decline"]').attributes('aria-disabled')).toBe('true')
+    await c.find('[data-testid="self-edit-approval-decline"]').trigger('click')
+    release()
+    await vi.waitFor(() => expect(c.emitted('done')).toEqual([['req-s']]))
+    expect(bodies).toEqual([{ action: 'approve' }])
+    expect(c.find('[data-testid="self-edit-approval-approve"]').attributes('aria-disabled')).toBeUndefined()
+  })
+
+  it('keeps the prompt open and says so when the answer could not be sent, and a second press sends it again', async () => {
+    let fail = true
+    const bodies = serveAnswer('req-e', (event) => {
+      if (fail) {
+        setResponseStatus(event, 500)
+        return { code: 'internal', message: 'boom' }
+      }
+      return { status: 'ok', action: 'approve' }
+    })
+    const c = await mountPrompt(editRequest({ id: 'req-e' }))
+    await c.find('[data-testid="self-edit-approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(c.find('[data-testid="self-edit-approval-error"]').exists()).toBe(true))
+    const error = c.find('[data-testid="self-edit-approval-error"]')
+    expect(error.attributes('role')).toBe('alert')
+    expect(error.text()).toBe('Your answer could not be sent. Check that JClaw is running, then try again.')
+    expect(c.emitted('done')).toBeUndefined()
+    fail = false
+    await c.find('[data-testid="self-edit-approval-approve"]').trigger('click')
+    await vi.waitFor(() => expect(c.emitted('done')).toEqual([['req-e']]))
+    expect(bodies).toEqual([{ action: 'approve' }, { action: 'approve' }])
+    expect(c.find('[data-testid="self-edit-approval-error"]').exists()).toBe(false)
+  })
+
+  it('closes without an error when the request is no longer waiting or the conversation read outside content', async () => {
+    for (const [id, status, body] of [
+      ['req-404', 404, { code: 'not_found', message: 'This request is no longer waiting for an answer.' }],
+      ['req-409', 409, { code: 'conflict', message: 'This conversation has read outside content.' }],
+    ] as const) {
+      serveAnswer(id, (event) => {
+        setResponseStatus(event, status)
+        return body
+      })
+      const c = await mountPrompt(editRequest({ id }))
+      await c.find('[data-testid="self-edit-approval-decline"]').trigger('click')
+      await vi.waitFor(() => expect(c.emitted('done'), id).toEqual([[id]]))
+      await flushPromises()
+      expect(c.find('[data-testid="self-edit-approval-error"]').exists(), id).toBe(false)
+    }
+  })
+})

@@ -4,10 +4,14 @@
 // utterances → local STT → agent → streaming TTS playback. Distinct from the
 // composer's "Record voice" button (which attaches an audio clip). Shares the
 // current conversation, so turns land in the chat history too.
-import { XMarkIcon } from '@heroicons/vue/24/outline'
+import { ShieldExclamationIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { FocusScope } from 'reka-ui'
 
-const props = defineProps<{ agentId: number }>()
+const props = defineProps<{
+  agentId: number
+  /** A question docked in the chat behind this modal, which its focus trap keeps out of reach (JF-339, D29). */
+  waiting?: { what: string, deadline: string } | null
+}>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const { state, transcript, reply, errorMsg, start, stop } = useVoiceMode()
@@ -110,6 +114,22 @@ const animating = computed(() => ['listening', 'capturing', 'speaking'].includes
             class="text-sm text-fg-primary"
             aria-live="polite"
           >{{ statusLabel }}</span>
+        </div>
+
+        <!-- Mounted with the dialog so the region exists before its text does: one inserted with its text is often not read. -->
+        <div role="status">
+          <p
+            v-if="waiting"
+            data-testid="voice-question-waiting"
+            class="mx-4 mb-3 flex items-start gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900
+                   dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <ShieldExclamationIcon
+              class="w-4 h-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span>A question waits in the chat: {{ waiting.what }}, by {{ waiting.deadline }}. Close voice mode to answer it.</span>
+          </p>
         </div>
 
         <div class="px-4 pb-4 space-y-1.5 min-h-[3rem]">

@@ -10,6 +10,8 @@ import type { McpElicitation } from '~/types/api'
  */
 export function useMcpElicitations(selectedConvoId: Ref<number | null>): {
   current: ComputedRef<McpElicitation | null>
+  /** Every form waiting, oldest first; the chat's dock queues them with its other questions. */
+  pending: ComputedRef<McpElicitation[]>
   remove: (id: string) => void
 } {
   const pending = ref<McpElicitation[]>([])
@@ -65,5 +67,5 @@ export function useMcpElicitations(selectedConvoId: Ref<number | null>): {
   })
   onOpen(() => void refresh())
 
-  return { current: computed(() => pending.value[0] ?? null), remove }
+  return { current: computed(() => pending.value[0] ?? null), pending: computed(() => pending.value), remove }
 }

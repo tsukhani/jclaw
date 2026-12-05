@@ -26,6 +26,7 @@ import { routeClassLabel, routeDescription, routeOf } from '~/utils/model-route'
 import { thinkingHeaderLabel } from '~/utils/thinking'
 import { QUOTE_KIND_LABELS, splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 import { markScrollRegion } from '~/utils/scroll-region'
+import { SELF_EDIT_KIND } from '~/utils/self-edit'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
 import type { Message, MessageAttachment, ScrapeJobRef, ToolCall } from '~/types/api'
@@ -36,6 +37,7 @@ import ChatGeneratedVideo from '~/components/chat/ChatGeneratedVideo.vue'
 import ChatScrapeJobCard from '~/components/chat/ChatScrapeJobCard.vue'
 import ChatScrapeJobNotice from '~/components/chat/ChatScrapeJobNotice.vue'
 import ChatTaskRunResult from '~/components/chat/ChatTaskRunResult.vue'
+import SelfEditApprovalRecord from '~/components/chat/SelfEditApprovalRecord.vue'
 import ChatSubagentRow from '~/components/chat/ChatSubagentRow.vue'
 import ChatThinkingCard from '~/components/chat/ChatThinkingCard.vue'
 import ChatToolCalls from '~/components/chat/ChatToolCalls.vue'
@@ -85,6 +87,8 @@ const props = defineProps<{
   showModelSwitch: boolean
   /** Draw MCP Apps views under tool calls: the web chat's own turns only, not a subagent's. */
   mcpApps?: boolean
+  /** The JF-339 records of the self-edit requests this row's calls raised, drawn between the calls and the reply. */
+  selfEditRecords?: readonly Message[]
 }>()
 
 const emit = defineEmits<{
@@ -269,6 +273,11 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
     v-show="!runSlice || !runSlice?.collapsed"
     :msg="msg"
     :data-message-id="msg.id"
+  />
+  <SelfEditApprovalRecord
+    v-else-if="msg.messageKind === SELF_EDIT_KIND"
+    v-show="!runSlice || !runSlice?.collapsed"
+    :msg="msg"
   />
   <div
     v-else
@@ -456,6 +465,12 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           v-for="jobRef in scrapeJobRefs(msg)"
           :key="jobRef.id"
           :job-ref="jobRef"
+        />
+        <SelfEditApprovalRecord
+          v-for="record in selfEditRecords ?? []"
+          :key="record.id ?? record._key"
+          :msg="record"
+          inline
         />
         <!--
       Thinking/reasoning block, Unsloth-style: bordered card with a

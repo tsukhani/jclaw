@@ -25,6 +25,13 @@ const props = defineProps<{
   expanded?: boolean
   /** The run's recorded status, where the parent holds it: a monitor opened on a finished run hears no codingrun.done. */
   recordedStatus?: string
+  /** Header row only, with the newest step on it: the chat sets it while a question waits in the dock beside it. */
+  collapsed?: boolean
+}>()
+
+const emit = defineEmits<{
+  /** Focus was in the step stream when it collapsed, and the row has no Kill to take it: the parent places it. */
+  focusLost: []
 }>()
 
 const RecordedRunSchema = z.object({ outcome: z.string().nullish() }).loose()
@@ -44,6 +51,7 @@ const status = ref<string>('running')
 const outcome = ref<string | null>(null)
 const outcomeError = ref<ApiErrorDetails | null>(null)
 const scrollEl = ref<HTMLElement | null>(null)
+const killEl = ref<HTMLButtonElement | null>(null)
 
 const isRunning = computed(() => status.value === 'running')
 
@@ -87,8 +95,19 @@ const { steps, loadError } = useCodingRunSteps(props.runId, {
   },
 })
 
-// Keep the newest step in view, mirroring the chat message scroller.
-watch(() => steps.value.length, () => {
+// The step stream and its diffs unmount when the row collapses; focus in them would fall to <body>. Kill asks before it
+// kills anything, so a stray Enter there costs a dialog.
+watch(() => props.collapsed, (now) => {
+  const active = typeof document === 'undefined' ? null : document.activeElement
+  if (!now || !scrollEl.value || !active || !scrollEl.value.contains(active)) return
+  nextTick(() => {
+    if (killEl.value) killEl.value.focus()
+    else emit('focusLost')
+  })
+}, { flush: 'pre' })
+
+// Keep the newest step in view, mirroring the chat message scroller, and again when the stream unfolds.
+watch([() => steps.value.length, () => props.collapsed], () => {
   nextTick(() => {
     if (scrollEl.value) scrollEl.value.scrollTop = scrollEl.value.scrollHeight
   })
@@ -126,6 +145,20 @@ const statusMeta = computed<CodingStepKind>(() => {
   }
 })
 
+/** The file a unified diff changes, from its +++ line, or its --- line when the file was deleted. */
+function diffFile(diff: string): string | null {
+  const plus = /^\+\+\+ (?:b\/)?(.+)$/m.exec(diff)?.[1]?.trim()
+  if (plus && plus !== '/dev/null') return plus
+  return /^--- (?:a\/)?(.+)$/m.exec(diff)?.[1]?.trim() ?? null
+}
+
+const latestStep = computed(() => {
+  const step = steps.value.at(-1)
+  if (!step) return null
+  const body = step.diff ? diffFile(step.diff) : step.text
+  return [kindMeta(step.kind).label, step.tool, body].filter(Boolean).join(' · ')
+})
+
 /** Split a unified diff into lines for per-line +/- coloring in the template. */
 function diffLines(diff: string): string[] {
   return diff.replace(/\n$/, '').split('\n')
@@ -148,7 +181,10 @@ function attachmentIcon(kind: MessageAttachment['kind']): typeof DocumentIcon {
   <section class="mx-auto w-full max-w-3xl px-4 pb-2">
     <div class="rounded-lg border border-border bg-surface-elevated overflow-hidden">
       <!-- Header: run identity, live status, and the Kill control. -->
-      <div class="flex items-center gap-2 px-3 py-2 border-b border-border">
+      <div
+        class="flex items-center gap-2 px-3 py-2"
+        :class="{ 'border-b border-border': !collapsed }"
+      >
         <CommandLineIcon
           class="w-4 h-4 text-fg-muted shrink-0"
           aria-hidden="true"
@@ -159,12 +195,20 @@ function attachmentIcon(kind: MessageAttachment['kind']): typeof DocumentIcon {
           class="text-xs px-1.5 py-0.5 rounded-full font-medium"
           :class="statusMeta.badge"
         >{{ statusMeta.label }}</span>
+        <span
+          v-if="collapsed && latestStep"
+          data-testid="coding-run-latest-step"
+          class="min-w-0 flex-1 truncate text-xs text-fg-muted"
+        >{{ latestStep }}</span>
         <button
           v-if="isRunning"
+          ref="killEl"
           type="button"
-          class="ml-auto inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded
+          class="ml-auto shrink-0 inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded
                  text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20
-                 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                 disabled:opacity-50 disabled:cursor-not-allowed transition-colors
+                 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          data-testid="coding-run-kill"
           :disabled="killing"
           @click="killRun"
         >
@@ -178,9 +222,15 @@ function attachmentIcon(kind: MessageAttachment['kind']): typeof DocumentIcon {
       <ApiErrorAlert :error="killError" />
 
       <!-- Step stream. -->
+      <!-- Focusable so a keyboard can scroll the log (WCAG 2.1.1); not role=log, which would read out every step. -->
       <div
+        v-if="!collapsed"
         ref="scrollEl"
-        class="overflow-y-auto px-3 py-2 space-y-2 text-sm"
+        role="region"
+        tabindex="0"
+        :aria-label="`Coding run #${runId} steps`"
+        class="overflow-y-auto px-3 py-2 space-y-2 text-sm
+               focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         :class="expanded ? 'max-h-[70vh]' : 'max-h-72'"
       >
         <p
@@ -227,8 +277,12 @@ function attachmentIcon(kind: MessageAttachment['kind']): typeof DocumentIcon {
           <!-- Diff steps get monospace, per-line +/- coloring. -->
           <pre
             v-if="step.diff"
+            role="region"
+            tabindex="0"
+            :aria-label="`Diff of ${diffFile(step.diff) ?? 'a file'}`"
             class="text-xs font-mono leading-relaxed overflow-x-auto rounded
-                   bg-muted px-2 py-1.5 border border-border"
+                   bg-muted px-2 py-1.5 border border-border
+                   focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           ><span
             v-for="(line, i) in diffLines(step.diff)"
             :key="i"
@@ -276,7 +330,7 @@ function attachmentIcon(kind: MessageAttachment['kind']): typeof DocumentIcon {
 
       <!-- Terminal outcome footer. -->
       <div
-        v-if="!isRunning && outcome"
+        v-if="!collapsed && !isRunning && outcome"
         class="px-3 py-2 border-t border-border text-xs text-fg-muted whitespace-pre-wrap break-words"
         data-testid="coding-run-outcome"
       >
