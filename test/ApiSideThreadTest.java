@@ -1,8 +1,10 @@
 import agents.SideQuestion;
+import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
+import models.Agent;
 import models.Message;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,9 +24,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * JF-213 over HTTP: a {@code /btw} sent as a chat turn answers its exchange, or the failed-turn template in its parts,
@@ -35,6 +39,8 @@ import java.util.concurrent.TimeUnit;
 class ApiSideThreadTest extends FunctionalTest {
 
     private static final String ASK = "What does step two do?";
+    private static final String NOOP = "noop_check";
+    private static final String NOOP_RESULT = "checked";
     private final List<Long> conversations = new ArrayList<>();
 
     @BeforeEach
@@ -46,8 +52,12 @@ class ApiSideThreadTest extends FunctionalTest {
 
     @AfterEach
     void tearDown() {
-        SideThreads.forget(conversations);
-        Tx.run(() -> ConfigService.delete(SideThreads.LIMIT_KEY));
+        try {
+            SideThreads.forget(conversations);
+            Tx.run(() -> ConfigService.delete(SideThreads.LIMIT_KEY));
+        } finally {
+            ToolRegistryFixture.release();
+        }
     }
 
     @Test
@@ -72,14 +82,24 @@ class ApiSideThreadTest extends FunctionalTest {
     }
 
     @Test
-    void aBtwWhileATurnRunsIsAnsweredAtOnceAndTheTurnGoesOnToItsOwnReply() throws Exception {
+    void aBtwWhileATurnRunsIsAnsweredAtOnceAndTheTurnsNextCallIsSentAsItWouldHaveBeen() throws Exception {
         var side = "Step two moves the data.";
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        var turnCalls = new AtomicInteger();
+        ToolRegistryFixture.publishForTest(List.of(noop()));
+        // The turn's first call is held until the side question is answered, and asks for a tool, so its second
+        // call is sent after the side exchange exists.
         try (var model = new HeldModel((held, exchange, request) -> {
+            requests.add(request);
             if (lastContent(request).startsWith(SideQuestion.QUESTION_PREFIX)) {
                 LlmReplyFixture.send(exchange, completion(side));
                 return;
             }
-            held.awaitRelease();
+            if (turnCalls.incrementAndGet() == 1) {
+                held.awaitRelease();
+                LlmReplyFixture.send(exchange, toolCall());
+                return;
+            }
             LlmReplyFixture.send(exchange, HeldModel.replyCompletion());
         })) {
             var chat = seed(model);
@@ -95,8 +115,17 @@ class ApiSideThreadTest extends FunctionalTest {
             assertEquals(Commands.SIDE_ANSWER_LABEL + side, answer.get("content").getAsString());
             assertEquals(side, answer.getAsJsonObject("btw").get("answer").getAsString());
             assertTrue(busyMeanwhile, "the turn was still running when the side answer came back");
+            var turnRequests = requests.stream()
+                    .filter(r -> !lastContent(r).startsWith(SideQuestion.QUESTION_PREFIX)).toList();
+            assertEquals(2, turnRequests.size());
+            var first = wire(turnRequests.getFirst());
+            var expected = new ArrayList<>(first);
+            expected.addAll(List.of("assistant ", "tool " + NOOP_RESULT));
+            assertEquals(expected, wire(turnRequests.get(1)));
+            assertEquals("user What comes next?", first.get(first.size() - 2), "the clock follows it");
+            var transcript = transcript(chat.conversationId());
             assertEquals(List.of("user What comes next?", "assistant " + HeldModel.REPLY),
-                    transcript(chat.conversationId()));
+                    List.of(transcript.getFirst(), transcript.getLast()));
         }
     }
 
@@ -221,11 +250,15 @@ class ApiSideThreadTest extends FunctionalTest {
     }
 
     @Test
-    void settingsRefuseALimitAboveFiftyAndKeepTheOneBefore() {
-        var refused = POST("/api/config", "application/json", "{\"key\":\"chat.btw.threadLimit\",\"value\":\"51\"}");
+    void settingsRefuseALimitOfZeroOrAboveFiftyAndKeepTheOneBefore() {
+        assertIsOk(POST("/api/config", "application/json", "{\"key\":\"chat.btw.threadLimit\",\"value\":\"7\"}"));
 
-        assertEquals(403, refused.status.intValue());
-        assertNull(Tx.run(() -> ConfigService.get(SideThreads.LIMIT_KEY)));
+        var above = POST("/api/config", "application/json", "{\"key\":\"chat.btw.threadLimit\",\"value\":\"51\"}");
+        var zero = POST("/api/config", "application/json", "{\"key\":\"chat.btw.threadLimit\",\"value\":\"0\"}");
+
+        assertEquals(403, above.status.intValue());
+        assertEquals(403, zero.status.intValue());
+        assertEquals("7", Tx.run(() -> ConfigService.get(SideThreads.LIMIT_KEY)));
     }
 
     @Test
@@ -327,6 +360,40 @@ class ApiSideThreadTest extends FunctionalTest {
         var completion = new JsonObject();
         completion.add("choices", choices);
         return completion.toString();
+    }
+
+    private static String toolCall() {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
+                {"id":"call_1","type":"function","function":{"name":"%s","arguments":"{}"}}]},
+                "finish_reason":"tool_calls"}],
+                "usage":{"prompt_tokens":120,"completion_tokens":5,"total_tokens":125}}""".formatted(NOOP);
+    }
+
+    private static ToolRegistry.Tool noop() {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return NOOP; }
+            @Override public String description() { return "Does nothing, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) {
+                return NOOP_RESULT;
+            }
+        };
+    }
+
+    /** Each message the request carried, as its role and text. */
+    private static List<String> wire(JsonObject request) {
+        var out = new ArrayList<String>();
+        for (var element : request.getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            var content = message.get("content");
+            out.add(message.get("role").getAsString() + " "
+                    + (content == null || content.isJsonNull() ? "" : content.isJsonPrimitive()
+                    ? content.getAsString() : content.toString()));
+        }
+        return out;
     }
 
     private static void awaitIdle(long conversationId) throws InterruptedException {

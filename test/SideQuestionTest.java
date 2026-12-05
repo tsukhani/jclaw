@@ -1,8 +1,12 @@
 import agents.AgentRunner;
 import agents.CompactionGate;
+import agents.CurrentTimeInjector;
 import agents.DangerousActionGate;
 import agents.SideQuestion;
 import agents.SystemPromptAssembler;
+import agents.ToolRegistry;
+import channels.ChannelStreamingSink;
+import channels.SlackStreamingSink;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -30,15 +34,18 @@ import utils.ChannelErrorTemplates;
 import utils.ErrorRendering;
 import utils.LlmErrorTemplates;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -52,6 +59,8 @@ class SideQuestionTest extends UnitTest {
     private static final String ASK = "What does step two do?";
     private static final String SIDE = "Step two moves the data.";
     private static final String NOT_OWNER = "Only the operator can use this command.";
+    private static final String NOOP = "noop_check";
+    private static final String NOOP_RESULT = "checked";
 
     private final List<JsonObject> requests = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new ArrayList<>();
@@ -267,17 +276,26 @@ class SideQuestionTest extends UnitTest {
         assertEquals(List.of(), requests);
     }
 
-    @Test
-    void aGuestsSideQuestionIsRefusedWithoutCallingTheModelOrKeepingAnything() {
-        var convo = seed("telegram", "Plan the migration.", "Step one backs up the database.");
+    @ParameterizedTest
+    @ValueSource(strings = {"telegram", "slack", "whatsapp"})
+    void aGuestsSideQuestionIsRefusedWithoutCallingTheModelOrKeepingAnything(String channelType) throws Exception {
+        var convo = seed(channelType, "Plan the migration.", "Step one backs up the database.");
+        var sink = new ChannelTurnStopTest.RecordingSink();
 
-        var result = Commands.execute(Commands.Command.BTW, convo.agent, "telegram", convo.peerId, convo, ASK, false);
+        // No owner bound: a group guest, an owner-less Slack binding's user and every WhatsApp sender arrive so.
+        onFreshThread(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, channelType, convo.peerId,
+                "/btw " + ASK, _ -> sink));
+        var result = Commands.execute(Commands.Command.BTW, convo.agent, channelType, convo.peerId, convo, ASK, false);
 
+        assertEquals(List.of("seal " + NOT_OWNER), sink.events());
         assertEquals(NOT_OWNER, result.responseText());
+        assertFalse(result.saved());
         assertNull(result.sideAnswer());
+        assertNull(result.sideFailure());
         assertEquals(List.of(), requests);
         assertEquals(List.of(), SideThreads.of(convo.id));
         assertEquals(List.of(), usageRows(convo.id));
+        assertEquals(List.of("user Plan the migration.", "assistant Step one backs up the database."), rows(convo.id));
     }
 
     @Test
@@ -411,16 +429,22 @@ class SideQuestionTest extends UnitTest {
     // --- beside a running turn ---
 
     @Test
-    void aSideQuestionOnTelegramMidTurnIsAnsweredBesideTheTurnWhichEndsAsItWouldHave() throws Exception {
+    void aSideQuestionOnTelegramMidTurnIsAnsweredBesideTheTurnWhoseNextCallIsSentAsItWouldHaveBeen()
+            throws Exception {
         var convo = seed("telegram", "Plan the migration.", "Step one backs up the database.");
+        ToolRegistryFixture.publishForTest(List.of(noop(NOOP)));
         var turnCalled = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var turnCalls = new AtomicInteger();
         var turnReply = "Step two moves the data, then step three checks it.";
+        // The turn's first call is held until the side question is answered, and asks for a tool, so its second
+        // call is sent after the side exchange exists.
         answer = request -> {
             if (isSideQuestion(request)) return completion(SIDE);
+            if (turnCalls.incrementAndGet() > 1) return completion(turnReply);
             turnCalled.countDown();
             await(release);
-            return completion(turnReply);
+            return toolCall(NOOP);
         };
         var turnSink = new ChannelTurnStopTest.RecordingSink();
         var turnFailure = new AtomicReference<Throwable>();
@@ -455,12 +479,89 @@ class SideQuestionTest extends UnitTest {
         assertNull(turnFailure.get());
 
         assertEquals("seal " + turnReply, turnSink.events().getLast());
+        var turnRequests = requests.stream().filter(r -> !isSideQuestion(r)).toList();
+        assertEquals(2, turnRequests.size());
+        var first = wire(turnRequests.getFirst().getAsJsonArray("messages"));
+        var expected = new ArrayList<>(first);
+        expected.addAll(List.of("assistant ", "tool " + NOOP_RESULT));
+        assertEquals(expected, wire(turnRequests.get(1).getAsJsonArray("messages")));
         assertEquals(List.of("user Plan the migration.", "assistant Step one backs up the database.",
-                "user What comes after step one?", "assistant " + turnReply), rows(convo.id));
-        var turnRequest = requests.stream().filter(r -> !isSideQuestion(r)).toList();
-        assertEquals(1, turnRequest.size());
-        assertEquals(List.of(), wire(turnRequest.getFirst().getAsJsonArray("messages")).stream()
-                .filter(m -> m.contains(SideQuestion.QUESTION_PREFIX) || m.contains(SIDE)).toList());
+                "user What comes after step one?"), first.subList(first.size() - 4, first.size() - 1));
+    }
+
+    @Test
+    void theTurnAfterASideQuestionSendsTheModelExactlyWhatItWouldHaveWithoutIt() throws Exception {
+        var convo = seed("telegram", "Plan the migration.", "Step one backs up the database.");
+        var firstReply = "Next, the data moves.";
+        var secondReply = "Then the checks run.";
+        var turnCalls = new AtomicInteger();
+        answer = request -> completion(isSideQuestion(request) ? SIDE
+                : turnCalls.incrementAndGet() == 1 ? firstReply : secondReply);
+
+        onTelegram(convo, "What comes after step one?");
+        onTelegram(convo, "/btw " + ASK);
+        onTelegram(convo, "And after that?");
+
+        var turnRequests = requests.stream().filter(r -> !isSideQuestion(r)).toList();
+        assertEquals(2, turnRequests.size());
+        var first = wire(turnRequests.getFirst().getAsJsonArray("messages"));
+        var second = wire(turnRequests.get(1).getAsJsonArray("messages"));
+        var expected = new ArrayList<>(first.subList(0, first.size() - 1));
+        expected.addAll(List.of("assistant " + firstReply, "user And after that?"));
+        assertEquals(expected, second.subList(0, second.size() - 1));
+        // Each turn ends on the clock, which reads the minute it was sent in.
+        assertTrue(first.getLast().startsWith("user \n" + CurrentTimeInjector.HEADING + "\n"), first.getLast());
+        assertEquals(withoutTheMinute(first.getLast()), withoutTheMinute(second.getLast()));
+        assertEquals(List.of(ASK), SideThreads.of(convo.id).stream().map(SideThreads.Exchange::question).toList(),
+                "the exchange is still kept, apart from the conversation");
+        assertEquals(List.of("user Plan the migration.", "assistant Step one backs up the database.",
+                "user What comes after step one?", "assistant " + firstReply, "user And after that?",
+                "assistant " + secondReply), rows(convo.id));
+    }
+
+    @Test
+    void aSideQuestionOnSlackMidTurnLeavesTheTurnsStatusLineAlone() throws Exception {
+        var convo = seed("slack", "Plan the migration.", "Step one backs up the database.");
+        var turnCalled = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        answer = request -> {
+            if (isSideQuestion(request)) return completion(SIDE);
+            turnCalled.countDown();
+            await(release);
+            return completion("Step two moves the data.");
+        };
+        // Both sinks reply in one assistant thread, which has one status line.
+        var slack = new RecordingSlacker();
+        Function<Long, ChannelStreamingSink> thread = _ -> new SlackStreamingSink("C0BTW", "1700000000.000100",
+                "U0OWNER", slack, 0);
+        var turnFailure = new AtomicReference<Throwable>();
+        var turn = Thread.ofVirtual().start(() -> {
+            try {
+                asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "slack", convo.peerId,
+                        "What comes after step one?", thread));
+            } catch (Throwable t) {
+                turnFailure.set(t);
+            }
+        });
+        assertTrue(turnCalled.await(30, TimeUnit.SECONDS), "the turn never called the model");
+
+        List<String> besideTheTurn;
+        try {
+            onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "slack",
+                    convo.peerId, "/btw " + ASK, thread)));
+            besideTheTurn = slack.calls();
+        } finally {
+            release.countDown();
+        }
+        turn.join(30_000);
+        assertNull(turnFailure.get());
+        // The turn replies on a thread of its own, and its seal ends the stream, then clears the status.
+        for (int i = 0; i < 400 && !slack.calls().getLast().equals("status "); i++) Thread.sleep(25);
+
+        assertEquals(List.of("status is typing...", "post " + Commands.SIDE_ANSWER_LABEL + SIDE), besideTheTurn);
+        var calls = slack.calls();
+        assertEquals("status ", calls.getLast(), "the turn clears its own status as it ends");
+        assertEquals(1, calls.stream().filter("status "::equals).count(), "and nothing cleared it before: " + calls);
     }
 
     // --- helpers ---
@@ -514,6 +615,41 @@ class SideQuestionTest extends UnitTest {
         completion.add("choices", choices);
         completion.add("usage", usage);
         return completion.toString();
+    }
+
+    private static String toolCall(String tool) {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
+                {"id":"call_1","type":"function","function":{"name":"%s","arguments":"{}"}}]},
+                "finish_reason":"tool_calls"}],
+                "usage":{"prompt_tokens":120,"completion_tokens":5,"total_tokens":125}}""".formatted(tool);
+    }
+
+    private static ToolRegistry.Tool noop(String name) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return name; }
+            @Override public String description() { return "Does nothing, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) {
+                return NOOP_RESULT;
+            }
+        };
+    }
+
+    private static String withoutTheMinute(String clock) {
+        return clock.replaceFirst("- Now: [^\n]*\n", "");
+    }
+
+    /** One message on the conversation's Telegram chat, as its owner sends it, to the end of its reply. */
+    private static void onTelegram(Conversation convo, String text) throws InterruptedException {
+        var sink = new ChannelTurnStopTest.RecordingSink();
+        onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
+                convo.peerId, text, _ -> sink)));
+        sink.awaitEnd();
+        for (int i = 0; i < 200 && ConversationQueue.isBusy(convo.id); i++) Thread.sleep(25);
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn never ended");
     }
 
     private static boolean isSideQuestion(JsonObject request) {
@@ -586,6 +722,55 @@ class SideQuestionTest extends UnitTest {
             latch.await(30, TimeUnit.SECONDS);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Slack, as {@link SlackStreamingSink} reaches it: each call that shows something in the thread, in order. */
+    private static final class RecordingSlacker implements SlackStreamingSink.Slacker {
+        private final List<String> calls = new CopyOnWriteArrayList<>();
+
+        List<String> calls() {
+            return List.copyOf(calls);
+        }
+
+        @Override public String startStream(String channelId, @Nullable String threadTs,
+                                            @Nullable String recipientUserId, String initialMarkdown) {
+            calls.add("start " + initialMarkdown);
+            return "1700000000.000200";
+        }
+
+        @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
+            calls.add("append " + markdownDelta);
+            return true;
+        }
+
+        @Override public boolean stopStream(String channelId, String ts) {
+            calls.add("end stream");
+            return true;
+        }
+
+        @Override public void setStatus(String channelId, @Nullable String threadTs, String status) {
+            calls.add("status " + status);
+        }
+
+        @Override public void postFallback(String channelId, String text, @Nullable String threadTs) {
+            calls.add("post " + text);
+        }
+
+        @Override public String postMessage(String channelId, String text, @Nullable String threadTs) {
+            calls.add("draft " + text);
+            return "1700000000.000300";
+        }
+
+        @Override public boolean editMessage(String channelId, String ts, String text) {
+            calls.add("edit " + text);
+            return true;
+        }
+
+        @Override public boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
+                                            @Nullable String caption) {
+            calls.add("upload " + displayName);
+            return true;
         }
     }
 }

@@ -52,7 +52,8 @@ import java.util.function.Supplier;
  * Telegram streaming, generic channel) BEFORE the LLM round fires. A
  * recognized command short-circuits the turn: the caller persists a canned
  * assistant response, optionally mutates conversation state, and returns
- * without invoking the model. Unknown slash-prefixed input falls through
+ * without starting a turn. Only /compact, for its summary, and /btw, for its
+ * side answer, call a model. Unknown slash-prefixed input falls through
  * as normal user text — no hard rejection.
  *
  * <p>The "do nothing if not mine" contract is important: slash literals
@@ -63,7 +64,8 @@ import java.util.function.Supplier;
  * The user's slash text is <b>not</b> persisted as a message — it's a
  * control signal, not conversation content. The bot's canned response IS
  * persisted as an assistant message in the target conversation so history
- * reload shows the acknowledgment.
+ * reload shows the acknowledgment, unless {@link Result#saved} says not:
+ * /btw's side answer never is, so no later turn sees it.
  *
  * <h2>/reset ordering</h2>
  * /reset's acknowledgment is never persisted, so it stays out of the next LLM

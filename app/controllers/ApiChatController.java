@@ -556,8 +556,9 @@ public class ApiChatController extends Controller {
     /**
      * JCLAW-26: run {@code messageText} as a slash command, or return null when it is none, so it runs as normal
      * text. A missing {@code conversationId} addresses the agent's web conversation with {@code username}, created if
-     * there is none, except for /new, which creates a fresh one; the others mutate or query that conversation. The
-     * model is never called. A {@code /stop} stops only the turn {@code stopTurn} names, when it does (JF-226).
+     * there is none, except for /new, which creates a fresh one; the others mutate or query that conversation. No turn
+     * starts: only {@code /compact}, for its summary, and {@code /btw}, for its side answer, call a model. A
+     * {@code /stop} stops only the turn {@code stopTurn} names, when it does (JF-226).
      */
     private static Commands.@Nullable Result runSlashCommand(Agent agent, String messageText,
                                                              @Nullable Long conversationId, String username,
@@ -578,7 +579,7 @@ public class ApiChatController extends Controller {
     /**
      * JCLAW-26: slash-command intercept on the chat stream: the init frame carries the conversation the command ran
      * in (a fresh one for /new, so the frontend switches), and the complete frame its reply. Never calls
-     * runStreaming, so the model isn't invoked at all.
+     * runStreaming, so no turn starts; {@code /compact} and {@code /btw} call a model outside one.
      *
      * @return true when the command was handled (caller must return); false
      *         when the message is not a slash command and normal streaming
@@ -595,8 +596,8 @@ public class ApiChatController extends Controller {
         }
         sse.send(TurnFrames.complete(slashResult.responseText()));
         sse.close();
-        // Slash commands are synthetic turns — no LLM, no prologue → intentionally
-        // not instrumented so they don't skew the Chat Performance histograms.
+        // Slash commands are synthetic turns with no prologue, and /compact's and /btw's model calls are no
+        // turn's: intentionally not instrumented, so they don't skew the Chat Performance histograms.
         await(sse.completion());
         return true;
     }

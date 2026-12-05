@@ -195,7 +195,11 @@ final class ChannelInboundDispatcher {
             // conversation id: a sink holding one clears that conversation's stream checkpoint when it seals,
             // and the checkpoint belongs to the turn /btw runs beside (JF-213).
             var sideSink = cmd == Commands.Command.BTW ? sinkFactory.apply(null) : null;
-            if (sideSink != null) sideSink.startTypingHeartbeat();
+            // Not beside a running turn, whose sink shows the cue already: Slack keeps one status line per thread,
+            // and the side answer's seal would clear the turn's.
+            if (sideSink != null && (current == null || !ConversationQueue.isBusy(current.id))) {
+                sideSink.startTypingHeartbeat();
+            }
             var result = compactSink == null
                     ? Commands.execute(cmd, agent, channelType, peerId, current,
                             Commands.extractArgs(text), DangerousActionGate.ownerInitiated())
