@@ -18,6 +18,7 @@ import utils.GsonHolder;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -121,13 +122,16 @@ final class SubagentResponses {
      * run in a chat that is not a group; any other chat gets {@link #FAILURE_NOTICE} (JCLAW-1603).
      * The saved row keeps the text, and the model reads it there. The async thread inherits the
      * spawning turn's owner flag.
+     *
+     * <p>A kill posts only to a parent yielded on the run, which waits for it (JF-220): to anyone else the
+     * kill's own reply is the confirmation (JCLAW-291).
      */
     @SuppressWarnings("java:S1181")
     static Boolean postAnnounceAndReadYieldFlag(Long runId, @Nullable Long childConvId,
                                                 Long parentConvId, @Nullable String label,
                                                 SyncRunOutcome outcome) {
         var status = outcome.terminalStatus();
-        var failureBody = outcome.errorReason() != null ? outcome.errorReason() : "";
+        var failureBody = Objects.requireNonNullElse(outcome.failure(), "");
         // JCLAW-424 (AC5): on a timeout, append the child's partial output (carried
         // on outcome.reply()) to the timeout reason so the async parent salvages it
         // too — the reason itself is preserved for the announce's terminal semantics.
@@ -146,6 +150,7 @@ final class SubagentResponses {
             boolean yielded = Tx.run(() -> {
                 var run = (SubagentRun) SubagentRun.findById(runId);
                 boolean isYielded = run != null && run.yielded;
+                if (outcome.killedByOperator() && !isYielded) return false;
                 delivery.set(postAnnounceMessage(parentConvId, runId, label, status,
                         displayTruncatedBody, displayCut, childConvId, isYielded, modelOutputTruncated));
                 return isYielded;

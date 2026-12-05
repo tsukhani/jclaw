@@ -375,12 +375,17 @@ final class SubagentAsyncRunner {
         }
 
         try {
-            // JCLAW-291: kill primitive owns the terminal state on this path —
-            // skip every downstream side effect (audit write, announce post,
-            // lifecycle event, yield resume). The operator's slash-command
-            // response is the user-visible kill confirmation.
+            // JCLAW-291: the kill owns the row and its lifecycle event, and its own reply confirms it to the operator.
+            // A parent yielded on the run still waits for its end (JF-220), unless the kill is that parent's turn
+            // being stopped, whose stopped conversation the end must not reply into (JF-219).
             if (outcome.killedByOperator()) {
+                var resume = !SubagentSpawnTool.PARENT_STOPPED_REASON.equals(outcome.terminalOutcome())
+                        && !AWAITED.contains(runId)
+                        && Boolean.TRUE.equals(SubagentResponses.postAnnounceAndReadYieldFlag(runId, childConvId,
+                                parentConvId, label, outcome));
                 EventLogger.flush();
+                if (collected != null) collected.complete(outcome);
+                if (resume) resumeYieldedParent(parentConvId, runId);
                 return;
             }
 
@@ -400,23 +405,27 @@ final class SubagentAsyncRunner {
             EventLogger.flush();
             if (collected != null) collected.complete(outcome);
 
-            // JCLAW-273: resume the parent agent's logical turn for a yielded
-            // caller. The announce Message we just posted is the parent's next
-            // user input; calling AgentRunner.resumeAndDeliver kicks off a fresh turn that
-            // picks up the announce via ConversationService.loadRecentMessages and
-            // produces a final assistant reply.
-            if (Boolean.TRUE.equals(yieldedFlag)) {
-                try {
-                    SubagentResponses.resumeParentAfterYield(parentConvId, runId);
-                } catch (Throwable t) {
-                    EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
-                            "Failed to resume parent for yielded run " + runId
-                                    + ": " + t.getMessage());
-                }
-            }
+            if (Boolean.TRUE.equals(yieldedFlag)) resumeYieldedParent(parentConvId, runId);
         } finally {
-            // A kill or a throw above still ends a yield waiting on this run.
+            // A throw above still ends a yield waiting on this run.
             if (collected != null) collected.complete(outcome);
+        }
+    }
+
+    /**
+     * JCLAW-273: resume the parent agent's logical turn for a yielded caller. The announce Message just posted
+     * is the parent's next user input; AgentRunner.resumeAndDeliver kicks off a fresh turn that picks it up via
+     * ConversationService.loadRecentMessages and produces a final assistant reply. Called after {@code collected}
+     * completes: the resumed turn runs on this thread unless its conversation is busy, and a yield it makes on
+     * this run waits on that future.
+     */
+    @SuppressWarnings("java:S1181")
+    private static void resumeYieldedParent(Long parentConvId, Long runId) {
+        try {
+            SubagentResponses.resumeParentAfterYield(parentConvId, runId);
+        } catch (Throwable t) {
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
+                    "Failed to resume parent for yielded run " + runId + ": " + t.getMessage());
         }
     }
 

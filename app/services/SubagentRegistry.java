@@ -79,8 +79,10 @@ public final class SubagentRegistry {
      *  {@link #future} is kept around so awaiting callers (the spawn-tool's
      *  {@code future.get(timeout)}) see CANCELED on kill rather than blocking
      *  to the full timeout. We deliberately do NOT capture the carrier
-     *  Thread — see the class-level comment for why interrupts are forbidden. */
-    private record Entry(Future<?> future, AtomicBoolean cancelRequested, AtomicLong lastActivityNanos) {}
+     *  Thread — see the class-level comment for why interrupts are forbidden.
+     *  {@link #killReason} is set before either, so a waiter woken by them reads why. */
+    private record Entry(Future<?> future, AtomicBoolean cancelRequested, AtomicLong lastActivityNanos,
+                         AtomicReference<@Nullable String> killReason) {}
 
     private static final Map<Long, Entry> ACTIVE = new ConcurrentHashMap<>();
 
@@ -155,7 +157,8 @@ public final class SubagentRegistry {
      *  idle-timeout await starts the inactivity clock at registration. */
     public static void register(Long runId, Future<?> future) {
         if (runId == null || future == null) return;
-        ACTIVE.put(runId, new Entry(future, new AtomicBoolean(false), new AtomicLong(System.nanoTime())));
+        ACTIVE.put(runId, new Entry(future, new AtomicBoolean(false), new AtomicLong(System.nanoTime()),
+                new AtomicReference<>()));
     }
 
     /** {@link #callAsRun(Long, AtomicInteger, CallableOp)} for a run no hand-off started. */
@@ -391,6 +394,16 @@ public final class SubagentRegistry {
     }
 
     /**
+     * The outcome {@link #kill} stamps on {@code runId}, for the side awaiting the run: the kill cancels the run's
+     * future before its write commits, which can be as late as the end of the killer's request. Null when the run
+     * is not registered or no kill reached it while it ran.
+     */
+    public static @Nullable String killReason(Long runId) {
+        var entry = ACTIVE.get(runId);
+        return entry == null ? null : entry.killReason().get();
+    }
+
+    /**
      * Outcome of a {@link #kill(Long, String)} call.
      *
      * @param killed       true when this call actually transitioned the run
@@ -452,7 +465,7 @@ public final class SubagentRegistry {
         // cleanup path; removing here would let the runner's checkpoint
         // miss the flag (it would see no entry → isCancelled returns false
         // → the round continues to LLM call).
-        flipCancelFlag(runId);
+        flipCancelFlag(runId, reason);
 
         // JCLAW-664: after the cooperative flag, force-terminate the external
         // harness process (and descendants) if this run is an acp run — the
@@ -496,12 +509,18 @@ public final class SubagentRegistry {
                 "Run " + runId + " is already " + status.name().toLowerCase() + ".");
     }
 
-    private static void flipCancelFlag(Long runId) {
+    private static void flipCancelFlag(Long runId, @Nullable String reason) {
         var entry = ACTIVE.get(runId);
         if (entry != null) {
+            // A later kill finds the row already KILLED and changes nothing, so it keeps the first one's reason too.
+            entry.killReason().compareAndSet(null, killOutcome(reason));
             TurnCancellation.cancel(entry.cancelRequested());
             entry.future().cancel(false);
         }
+    }
+
+    private static String killOutcome(@Nullable String reason) {
+        return reason != null && !reason.isBlank() ? reason : "Killed by operator";
     }
 
     private static SubagentRun.Status transitionToKilled(Long runId, String reason) {
@@ -515,7 +534,7 @@ public final class SubagentRegistry {
             }
             fresh.status = SubagentRun.Status.KILLED;
             fresh.endedAt = AppClock.now();
-            fresh.outcome = reason != null && !reason.isBlank() ? reason : "Killed by operator";
+            fresh.outcome = killOutcome(reason);
             fresh.save();
             McpAllowlist.releaseSubagentGrants(fresh.childAgent);
             killed.set(fresh);
@@ -635,8 +654,7 @@ public final class SubagentRegistry {
         // mode/context not stored on SubagentRun — pass null. The typed
         // EventLogger helper tolerates null fields gracefully.
         EventLogger.recordSubagentKill(parentName, childName,
-                String.valueOf(runId), null, null,
-                reason != null && !reason.isBlank() ? reason : "Killed by operator");
+                String.valueOf(runId), null, null, killOutcome(reason));
     }
 
     /** Convenience for tests + callers that don't care about the parent agent

@@ -1111,6 +1111,89 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void aKillHandsTheAwaitingSpawnTheReasonItGave() {
+        var run = seedRunningRun("p-kill-reason", "c-kill-reason");
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(run.id, future);
+        try {
+            assertTrue(SubagentRegistry.kill(run.id, "Killed by operator via admin page").killed());
+
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.KILLED,
+                            "Killed by operator via admin page", null, true, false),
+                    SubagentSpawnTool.awaitFuture(future, 3600, 3600, run.id));
+        } finally {
+            SubagentRegistry.unregister(run.id);
+        }
+    }
+
+    @Test
+    void aChildThatStoppedForAKillBeforeItsFutureWasCanceledReportsTheKillsReason() {
+        var run = seedRunningRun("p-kill-checkpoint", "c-kill-checkpoint");
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(run.id, future);
+        try {
+            // The child's checkpoint saw the flag and threw before the kill reached the future.
+            future.completeExceptionally(new agents.RunCancelledException(run.id));
+            assertTrue(SubagentRegistry.kill(run.id, "Killed by operator via admin page").killed());
+
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.KILLED,
+                            "Killed by operator via admin page", null, true, false),
+                    SubagentSpawnTool.awaitFuture(future, 3600, 3600, run.id));
+        } finally {
+            SubagentRegistry.unregister(run.id);
+        }
+    }
+
+    @Test
+    void aKillGivingNoReasonHandsTheSpawnTheOperatorDefault() {
+        var run = seedRunningRun("p-kill-blank", "c-kill-blank");
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(run.id, future);
+        try {
+            assertTrue(SubagentRegistry.kill(run.id, " ").killed());
+
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.KILLED,
+                            "Killed by operator", null, true, false),
+                    SubagentSpawnTool.awaitFuture(future, 3600, 3600, run.id));
+        } finally {
+            SubagentRegistry.unregister(run.id);
+        }
+    }
+
+    @Test
+    void aFutureCanceledWithoutAKillReadsAsAnOperatorKill() {
+        Long runId = 90012L;
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(runId, future);
+        try {
+            future.cancel(false);
+
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.KILLED,
+                            "Killed by operator", null, true, false),
+                    SubagentSpawnTool.awaitFuture(future, 3600, 3600, runId));
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    private SubagentRun seedRunningRun(String parentName, String childName) {
+        var parent = createAgent(parentName, "spawn-provider", "test-model");
+        var child = createAgent(childName, "spawn-provider", "test-model");
+        var parentConv = ConversationService.create(parent, "web", "u-" + parentName);
+        var childConv = ConversationService.create(child, SubagentSpawnTool.SUBAGENT_CHANNEL, null);
+        return Tx.run(() -> {
+            var r = new SubagentRun();
+            r.parentAgent = parent;
+            r.childAgent = child;
+            r.parentConversation = parentConv;
+            r.childConversation = childConv;
+            r.status = SubagentRun.Status.RUNNING;
+            r.save();
+            return r;
+        });
+    }
+
     private static final String KILLED_FROM_ITS_CHAT = "Killed by operator via Stop in the subagent's chat";
 
     @Test

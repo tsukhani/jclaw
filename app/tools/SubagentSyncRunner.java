@@ -13,6 +13,7 @@ import services.Tx;
 import tools.SubagentSpawnTool.SyncRunOutcome;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -138,10 +139,10 @@ final class SubagentSyncRunner {
                 } catch (CancellationException _) {
                     // JCLAW-291: kill primitive canceled our Future. Registry already KILLED.
                     return new SyncRunOutcome("", SubagentRun.Status.KILLED,
-                            parentStopped.get() ? SubagentSpawnTool.PARENT_STOPPED_REASON : KILLED_REASON, null,
+                            parentStopped.get() ? SubagentSpawnTool.PARENT_STOPPED_REASON : killReason(runId), null,
                             true, false);
                 } catch (ExecutionException ee) {
-                    return fromExecutionException(ee);
+                    return fromExecutionException(ee, runId);
                 }
             }
         } finally {
@@ -152,6 +153,11 @@ final class SubagentSyncRunner {
     static final String KILLED_REASON = "Killed by operator";
     static final String TRANSCRIPT_STOP_REASON = "Killed by operator via Stop in the subagent's chat";
     static final String SUSPENDED_REASON = "The subagent stopped its turn to wait for another run and gave no reply.";
+
+    /** The reason the kill that ended {@code runId} gave, which its row records too. */
+    private static String killReason(Long runId) {
+        return Objects.requireNonNullElse(SubagentRegistry.killReason(runId), KILLED_REASON);
+    }
 
     private static SyncRunOutcome endedOutcome(AgentRunner.@Nullable RunResult result, Long runId) {
         // Stop on a session child's own transcript kills the run, as /subagent kill does (JF-197).
@@ -224,11 +230,11 @@ final class SubagentSyncRunner {
      * {@link SyncRunOutcome}, preserving the JCLAW-291 (kill) and JCLAW-326
      * (yield-watchdog timeout) terminal semantics.
      */
-    private static SyncRunOutcome fromExecutionException(ExecutionException ee) {
+    private static SyncRunOutcome fromExecutionException(ExecutionException ee, Long runId) {
         var cause = ee.getCause() != null ? ee.getCause() : ee;
         if (cause instanceof RunCancelledException) {
             // JCLAW-291: runner observed the cancel flag at a checkpoint and threw.
-            return new SyncRunOutcome("", SubagentRun.Status.KILLED, KILLED_REASON, null, true, false);
+            return new SyncRunOutcome("", SubagentRun.Status.KILLED, killReason(runId), null, true, false);
         }
         if (cause instanceof TimeoutException) {
             // JCLAW-326: yield watchdog completed the future exceptionally.

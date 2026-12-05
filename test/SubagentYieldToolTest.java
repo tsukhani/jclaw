@@ -10,6 +10,7 @@ import models.Message;
 import models.MessageRole;
 import models.SubagentRun;
 import models.TelegramBinding;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,12 +18,20 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
+import slash.Commands;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -855,6 +864,177 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         JPA.em().clear();
         assertEquals(0, Message.count("conversation.id = ?1 AND messageKind = ?2",
                 parentConvId, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE), "a killed run posts no announce");
+    }
+
+    // ───────── A kill of the run a parent yielded on (JF-220) ─────────
+
+    private static final String HELPER_LABEL = "deploy-logs";
+    private static final String RESUMED_REPLY = "The helper was stopped, so I will summarize the logs myself.";
+
+    @Test
+    void subagentKillResumesTheParentYieldedOnTheRunWithItsKilledOutcome() throws Exception {
+        var yielded = startYieldedRun("p-jf220-kill", SubagentSpawnTool.SUBAGENT_CHANNEL, null);
+        var killed = "Run " + yielded.runId() + " killed.";
+        try {
+            assertEquals(killed,
+                    slashCommandOnVt(yielded.parentId(), yielded.parentConvId(), "/subagent kill " + yielded.runId()));
+        } finally {
+            yielded.childReply().countDown();
+        }
+
+        // Typed in the parent's chat, the command's own reply is saved there ahead of the resumed one.
+        assertParentResumedWithTheKill(yielded, "Killed by operator via /subagent kill (agent p-jf220-kill)",
+                List.of(killed, RESUMED_REPLY));
+    }
+
+    @Test
+    void stopOnTheSubagentsTranscriptResumesTheParentYieldedOnTheRunWithItsKilledOutcome() throws Exception {
+        // A session child takes its parent's channel, so its transcript is a web conversation Stop reaches (JF-197).
+        var yielded = startYieldedRun("p-jf220-stop", "web", "u-p-jf220-stop");
+        try {
+            var stop = new AtomicReference<ConversationQueue.OperatorStop>();
+            var stopper = Thread.ofPlatform().start(
+                    () -> stop.set(ConversationQueue.stopOperatorTurn(yielded.childConvId(), "web")));
+            stopper.join(10_000);
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(), "test precondition: Stop ended the child's turn");
+        } finally {
+            yielded.childReply().countDown();
+        }
+
+        assertParentResumedWithTheKill(yielded, "Killed by operator via Stop in the subagent's chat",
+                List.of(RESUMED_REPLY));
+    }
+
+    @Test
+    void aKillForTheParentTurnsOwnStopResumesNothing() throws Exception {
+        // JF-219: a stop of the turn that yielded kills the run so its end replies into no stopped conversation.
+        var yielded = startYieldedRun("p-jf220-own-stop", SubagentSpawnTool.SUBAGENT_CHANNEL, null);
+        try {
+            assertTrue(onVt(() -> SubagentRegistry.kill(yielded.runId(), SubagentSpawnTool.PARENT_STOPPED_REASON))
+                    .killed(), "test precondition: the run was running");
+        } finally {
+            yielded.childReply().countDown();
+        }
+        yielded.announcer().join(15_000);
+        assertFalse(yielded.announcer().isAlive(), "the announce thread returns after the kill");
+
+        EventLogger.flush();
+        JPA.em().clear();
+        assertEquals(0, Message.count("conversation.id = ?1 AND messageKind = ?2",
+                yielded.parentConvId(), SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE), "the stopped turn gets no announce");
+        assertEquals(0, Message.count("conversation.id = ?1 AND role = ?2",
+                yielded.parentConvId(), MessageRole.ASSISTANT.value), "the stopped turn is not resumed");
+    }
+
+    /** An async run of a parent conversation that yielded on it, its child held in its model call until {@code childReply}. */
+    private record YieldedRun(Long parentId, Long parentConvId, Long runId, Long childConvId, Thread announcer,
+                              CountDownLatch childReply) {}
+
+    /**
+     * Starts an async run as {@code subagent_spawn async=true} does, holds the child in its first model call, and
+     * yields the parent on it through {@code subagent_yield}, which arms the default 300 s yield watchdog. Every
+     * later model call, the parent's resume, answers {@link #RESUMED_REPLY}.
+     */
+    private YieldedRun startYieldedRun(String parentName, String childChannel, @Nullable String childPeer)
+            throws Exception {
+        var childAsked = new CountDownLatch(1);
+        var childReply = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        startLlmServer(exchange -> {
+            if (calls.incrementAndGet() == 1) {
+                childAsked.countDown();
+                try {
+                    childReply.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+                LlmReplyFixture.send(exchange, simpleResponse("The logs show two failed deploys."));
+                return;
+            }
+            LlmReplyFixture.send(exchange, simpleResponse(RESUMED_REPLY));
+        });
+        configureProvider();
+        var parent = createAgent(parentName, "test-provider", "test-model");
+        var parentConv = ConversationService.create(parent, "web", "u-" + parentName);
+        var childAgent = createAgent(parentName + "-child", "test-provider", "test-model");
+        childAgent.parentAgent = parent;
+        childAgent.save();
+        var childConv = ConversationService.create(childAgent, childChannel, childPeer);
+        childConv.parentConversation = parentConv;
+        childConv.save();
+        var run = new SubagentRun();
+        run.parentAgent = parent;
+        run.childAgent = childAgent;
+        run.parentConversation = parentConv;
+        run.childConversation = childConv;
+        run.status = SubagentRun.Status.RUNNING;
+        run.save();
+        var runId = run.id;
+        var parentConvId = parentConv.id;
+        var childAgentId = childAgent.id;
+        var childConvId = childConv.id;
+        commitAndReopen();
+
+        var announcer = Thread.ofVirtual().start(() -> SubagentSpawnTool.runAsyncAndAnnounce(
+                runId, childAgentId, childConvId, parentConvId, parentName,
+                "session", "fresh", HELPER_LABEL, 3600, "Summarize the deploy logs"));
+        assertTrue(childAsked.await(30, TimeUnit.SECONDS), "test precondition: the child is in its model call");
+        assertEquals("{\"action\":\"yielded\",\"runId\":\"" + runId + "\"}",
+                invokeYieldOnVt(parent.id, parentConvId, "{\"runId\":\"" + runId + "\"}"),
+                "test precondition: the parent yielded on the run");
+        return new YieldedRun(parent.id, parentConvId, runId, childConvId, announcer, childReply);
+    }
+
+    /** The parent heard the kill as its next input and answered it, well before its yield watchdog. */
+    private static void assertParentResumedWithTheKill(YieldedRun yielded, String reason, List<String> parentReplies)
+            throws InterruptedException {
+        yielded.announcer().join(15_000);
+        assertFalse(yielded.announcer().isAlive(), "the parent resumes within seconds, not at its yield timeout");
+
+        EventLogger.flush();
+        JPA.em().clear();
+        List<Message> announces = Message.find("conversation.id = ?1 AND messageKind = ?2",
+                yielded.parentConvId(), SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
+        assertEquals(List.of(MessageRole.USER.value + ": Subagent killed (" + HELPER_LABEL + "): " + reason),
+                announces.stream().map(m -> m.role + ": " + m.content).toList(),
+                "the kill is the parent's next input");
+        var payload = JsonParser.parseString(announces.getFirst().metadata).getAsJsonObject();
+        assertEquals("KILLED", payload.get("status").getAsString());
+        assertEquals(reason, payload.get("reply").getAsString());
+        assertTrue(payload.get("yielded").getAsBoolean());
+
+        List<Message> replies = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id",
+                yielded.parentConvId(), MessageRole.ASSISTANT.value).fetch();
+        assertEquals(parentReplies, replies.stream().map(m -> m.content).toList(),
+                "the resumed parent answered the kill");
+        SubagentRun row = SubagentRun.findById(yielded.runId());
+        assertEquals(SubagentRun.Status.KILLED, row.status);
+        assertEquals(reason, row.outcome);
+    }
+
+    /** Runs {@code text} as the operator's chat request does: on its own thread, in a transaction it commits. */
+    private static String slashCommandOnVt(Long agentId, Long conversationId, String text) throws Exception {
+        return onVt(() -> Tx.run(() -> {
+            Agent agent = Agent.findById(agentId);
+            Conversation conversation = Conversation.findById(conversationId);
+            return Commands.handle(text, agent, "web", conversation.peerId, conversation).orElseThrow().responseText();
+        }));
+    }
+
+    private static <T> T onVt(Callable<T> body) throws Exception {
+        var result = new AtomicReference<T>();
+        var error = new AtomicReference<Exception>();
+        var thread = Thread.ofVirtual().start(() -> {
+            try {
+                result.set(body.call());
+            } catch (Exception e) {
+                error.set(e);
+            }
+        });
+        thread.join(30_000);
+        assertFalse(thread.isAlive(), "the call must complete within 30s");
+        if (error.get() != null) throw error.get();
+        return result.get();
     }
 
     // ───────── Failure text a guest may read (JCLAW-1603) ─────────
