@@ -894,7 +894,7 @@ public class ApiConversationsController extends Controller {
                     + "main reaches every agent's")
     public static void getBackgroundWork(Long id) {
         var conversation = requireConversation(id);
-        renderJSON(gson.toJson(BackgroundWork.of(conversation, AppClock.now(), RequestPrincipal::mayReachAgentScopedRow)));
+        renderJSON(gson.toJson(BackgroundWork.of(conversation, AppClock.now(), RequestPrincipal.scopedAgentId(null))));
     }
 
     /**

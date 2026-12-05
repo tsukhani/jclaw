@@ -38,7 +38,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 /**
  * A conversation's background work (JF-207): which subagent runs, coding runs, scrape jobs and task runs it lists,
@@ -53,7 +52,8 @@ class BackgroundWorkTest extends UnitTest {
 
     private static final Instant NOW = Instant.parse("2026-12-05T10:00:00Z");
     private static final Duration WAIT = Duration.ofSeconds(20);
-    private static final Predicate<Agent> EVERYONE = _ -> true;
+    /** The owner the operator's and main's listings pass: every agent's items. */
+    private static final Long EVERYONE = null;
 
     private final List<Agent> agents = new ArrayList<>();
     private final List<CountDownLatch> releases = new ArrayList<>();
@@ -239,19 +239,82 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
-    void anItemWhoseAgentTheCallerCannotReachIsLeftOut() {
+    void anAgentsListingHoldsOnlyItsOwnItemsOfEachKindRunningAndEnded() {
         var agent = agent("bw-reach");
         var operatorsAgent = agent("bw-reach-main");
         var helper = agent("bw-reach-helper");
         var chat = chat(agent, "web", null);
         var helperChat = chat(helper, "subagent", null);
-        var own = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(20));
+        var ownRun = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(60));
+        var foreignRun = subagentRun(operatorsAgent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(50));
+        var ownJob = scrapeJob(agent, chat, "https://own.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.createdAt = NOW.minusSeconds(40);
+        });
+        var foreignJob = scrapeJob(operatorsAgent, chat, "https://foreign.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.createdAt = NOW.minusSeconds(30);
+        });
+        var ownTask = taskRun(task(agent, "own-task", null, null), r -> {
+            r.ranFromConversationId = chat;
+            r.startedAt = NOW.minusSeconds(20);
+        });
         // The operator pointed another agent's task at this chat.
-        var foreign = taskRun(task(operatorsAgent, "operators-task", "web:" + chat, null),
+        var foreignTask = taskRun(task(operatorsAgent, "operators-task", "web:" + chat, null),
                 r -> r.startedAt = NOW.minusSeconds(10));
+        var ownEndedRun = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 6, "ok"));
+        var foreignEndedRun = subagentRun(operatorsAgent, helper, chat, helperChat,
+                r -> ended(r, SubagentRun.Status.COMPLETED, 5, "ok"));
+        var ownEndedJob = scrapeJob(agent, chat, "https://own-ended.test/",
+                j -> ended(j, ScrapeJob.State.SUCCEEDED, 4, null, null));
+        var foreignEndedJob = scrapeJob(operatorsAgent, chat, "https://foreign-ended.test/",
+                j -> ended(j, ScrapeJob.State.SUCCEEDED, 3, null, null));
+        var ownEndedTask = taskRun(task(agent, "own-ended", null, null),
+                r -> ended(r, chat, TaskRun.Status.COMPLETED, 2, null, "done"));
+        var foreignEndedTask = taskRun(task(operatorsAgent, "operators-ended", "web:" + chat, null),
+                r -> ended(r, null, TaskRun.Status.COMPLETED, 1, null, "done"));
 
-        assertEquals(List.of(own), ids(listing(chat, a -> a != null && a.id.equals(agent.id)).running()));
-        assertEquals(List.of(own, foreign), ids(listing(chat, EVERYONE).running()));
+        var asAgent = listing(chat, agent.id);
+        assertEquals(List.of(Kind.SUBAGENT + "#" + ownRun, Kind.SCRAPE + "#" + ownJob, Kind.TASK + "#" + ownTask),
+                keys(asAgent.running()));
+        assertEquals(List.of(Kind.TASK + "#" + ownEndedTask, Kind.SCRAPE + "#" + ownEndedJob,
+                Kind.SUBAGENT + "#" + ownEndedRun), keys(asAgent.ended()));
+
+        var asOperator = listing(chat, EVERYONE);
+        assertEquals(List.of(Kind.SUBAGENT + "#" + ownRun, Kind.SUBAGENT + "#" + foreignRun, Kind.SCRAPE + "#" + ownJob,
+                Kind.SCRAPE + "#" + foreignJob, Kind.TASK + "#" + ownTask, Kind.TASK + "#" + foreignTask),
+                keys(asOperator.running()));
+        assertEquals(List.of(Kind.TASK + "#" + foreignEndedTask, Kind.TASK + "#" + ownEndedTask,
+                Kind.SCRAPE + "#" + foreignEndedJob, Kind.SCRAPE + "#" + ownEndedJob,
+                Kind.SUBAGENT + "#" + foreignEndedRun, Kind.SUBAGENT + "#" + ownEndedRun), keys(asOperator.ended()));
+    }
+
+    @Test
+    void anAgentsOwnItemIsListedWhenTheCapIsFullOfItemsItCannotReach() {
+        var agent = agent("bw-reach-cap");
+        var operatorsAgent = agent("bw-reach-cap-main");
+        var chat = chat(agent, "web", null);
+        var operatorsTask = task(operatorsAgent, "operators-task", "web:" + chat, null);
+        // Every foreign run started before the agent's own, so a cap counted before the pin keeps only them.
+        var foreign = Tx.run(() -> {
+            var ids = new ArrayList<Long>();
+            for (int i = 0; i < BackgroundWork.MAX_PER_KIND; i++) {
+                var run = new TaskRun();
+                run.task = Task.findById(operatorsTask);
+                run.status = TaskRun.Status.RUNNING;
+                run.startedAt = NOW.minusSeconds(600L - i);
+                run.save();
+                ids.add(run.id);
+            }
+            return ids;
+        });
+        var own = taskRun(task(agent, "own-task", null, null), r -> {
+            r.ranFromConversationId = chat;
+            r.startedAt = NOW.minusSeconds(10);
+        });
+
+        assertEquals(List.of(own), ids(listing(chat, agent.id).running()));
+        assertEquals(foreign, ids(listing(chat, EVERYONE).running()), "the cap keeps each kind's oldest running items");
     }
 
     // ==================== how ended work is shown ====================
@@ -521,12 +584,16 @@ class BackgroundWorkTest extends UnitTest {
         return Tx.run(() -> ConversationService.create(Agent.findById(agent.id), channel, peer).id);
     }
 
-    private static BackgroundWork.Listing listing(Long chat, Predicate<Agent> reachable) {
-        return Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), NOW, reachable::test));
+    private static BackgroundWork.Listing listing(Long chat, Long owner) {
+        return Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), NOW, owner));
     }
 
     private static List<Long> ids(List<Item> items) {
         return items.stream().map(Item::id).toList();
+    }
+
+    private static List<String> keys(List<Item> items) {
+        return items.stream().map(i -> i.kind() + "#" + i.id()).toList();
     }
 
     private static SubagentRun newRun(Agent parent, Agent child, Long parentChat, Long childChat) {

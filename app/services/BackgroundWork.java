@@ -1,6 +1,5 @@
 package services;
 
-import models.Agent;
 import models.Conversation;
 import models.ScrapeJob;
 import models.SubagentRun;
@@ -23,7 +22,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 /**
  * A conversation's background work (JF-207): the subagent and coding runs it started, the scrape jobs it asked for,
@@ -50,6 +48,7 @@ public final class BackgroundWork {
     private static final String REMINDER = "reminder";
     private static final String WEB = "web";
     private static final String EVENT_CATEGORY = "background";
+    private static final String OWNER = "owner";
 
     private BackgroundWork() {}
 
@@ -112,24 +111,21 @@ public final class BackgroundWork {
     public record Listing(String asOf, List<Item> running, List<Item> ended) {}
 
     /**
-     * The background work of {@code conversation} as of {@code now}, leaving out items whose owning agent
-     * {@code reachable} refuses. Must run inside a JPA transaction.
+     * The background work of {@code conversation} as of {@code now}. Must run inside a JPA transaction.
+     *
+     * @param owner the agent whose items alone are listed, as {@code RequestPrincipal.scopedAgentId} pins a list:
+     *              a subagent run's parent agent, a scrape job's or a task's agent; null lists every agent's. Each
+     *              query is pinned before its cap, so items the caller cannot reach never crowd out its own.
      */
-    public static Listing of(Conversation conversation, Instant now, Predicate<@Nullable Agent> reachable) {
+    public static Listing of(Conversation conversation, Instant now, @Nullable Long owner) {
         var since = now.minus(ENDED_WINDOW);
         // Keyed by item, the ended read last: work that ends between the two reads is listed once, as ended.
         var byItem = new LinkedHashMap<String, Entry>();
         Consumer<Entry> add = e -> byItem.put(e.item().kind() + "#" + e.item().id(), e);
         for (var ended : List.of(false, true)) {
-            for (var run : subagentRuns(conversation.id, ended, since)) {
-                if (reachable.test(run.parentAgent)) add.accept(entry(run, now));
-            }
-            for (var job : scrapeJobs(conversation.id, ended, since)) {
-                if (reachable.test(job.agent)) add.accept(entry(job, now));
-            }
-            for (var run : taskRuns(conversation, ended, since)) {
-                if (reachable.test(run.task.agent)) add.accept(entry(run, now));
-            }
+            subagentRuns(conversation.id, owner, ended, since).forEach(run -> add.accept(entry(run, now)));
+            scrapeJobs(conversation.id, owner, ended, since).forEach(job -> add.accept(entry(job, now)));
+            taskRuns(conversation, owner, ended, since).forEach(run -> add.accept(entry(run, now)));
         }
         var entries = byItem.values();
         var tiebreak = Comparator.comparing((Entry e) -> e.item().kind()).thenComparing(e -> e.item().id());
@@ -230,33 +226,35 @@ public final class BackgroundWork {
     // Each kind reads its running and its ended work apart, so that however much ended in the window, a cap counted
     // over both never drops work still running.
 
-    private static List<SubagentRun> subagentRuns(Long conversationId, boolean ended, Instant since) {
+    private static List<SubagentRun> subagentRuns(Long conversationId, @Nullable Long owner, boolean ended, Instant since) {
         var which = ended ? "r.status <> :running AND r.endedAt >= :since ORDER BY r.endedAt DESC, r.id DESC"
                 : "r.status = :running ORDER BY r.startedAt ASC, r.id ASC";
         var query = JPA.em().createQuery("SELECT r FROM SubagentRun r JOIN FETCH r.parentAgent JOIN FETCH r.childAgent "
-                        + "JOIN FETCH r.childConversation WHERE r.parentConversation.id = :conversation AND " + which,
-                        SubagentRun.class)
+                        + "JOIN FETCH r.childConversation WHERE r.parentConversation.id = :conversation AND "
+                        + ownedBy("r.parentAgent", owner) + which, SubagentRun.class)
                 .setParameter("conversation", conversationId)
                 .setParameter("running", SubagentRun.Status.RUNNING)
                 .setMaxResults(MAX_PER_KIND);
         if (ended) query.setParameter("since", since);
+        if (owner != null) query.setParameter(OWNER, owner);
         return query.getResultList();
     }
 
-    private static List<ScrapeJob> scrapeJobs(Long conversationId, boolean ended, Instant since) {
+    private static List<ScrapeJob> scrapeJobs(Long conversationId, @Nullable Long owner, boolean ended, Instant since) {
         var which = ended ? "j.state NOT IN :unfinished AND j.completedAt >= :since ORDER BY j.completedAt DESC, j.id DESC"
                 : "j.state IN :unfinished ORDER BY j.createdAt ASC, j.id ASC";
         var query = JPA.em().createQuery("SELECT j FROM ScrapeJob j JOIN FETCH j.agent "
-                        + "WHERE j.conversation.id = :conversation AND " + which, ScrapeJob.class)
+                        + "WHERE j.conversation.id = :conversation AND " + ownedBy("j.agent", owner) + which, ScrapeJob.class)
                 .setParameter("conversation", conversationId)
                 .setParameter("unfinished", List.of(ScrapeJob.State.PENDING, ScrapeJob.State.RUNNING,
                         ScrapeJob.State.PAUSED, ScrapeJob.State.INTERRUPTED))
                 .setMaxResults(MAX_PER_KIND);
         if (ended) query.setParameter("since", since);
+        if (owner != null) query.setParameter(OWNER, owner);
         return query.getResultList();
     }
 
-    private static List<TaskRun> taskRuns(Conversation conversation, boolean ended, Instant since) {
+    private static List<TaskRun> taskRuns(Conversation conversation, @Nullable Long owner, boolean ended, Instant since) {
         var spec = DeliveryResolver.specFor(conversation).orElse(null);
         var linked = "r.ranFromConversationId = :conversation";
         if (spec != null) {
@@ -267,18 +265,24 @@ public final class BackgroundWork {
         var which = ended ? "r.status <> :running AND r.completedAt >= :since ORDER BY r.completedAt DESC, r.id DESC"
                 : "r.status = :running ORDER BY r.startedAt ASC, r.id ASC";
         var query = JPA.em().createQuery("SELECT r FROM TaskRun r JOIN FETCH r.task t LEFT JOIN FETCH t.agent "
-                        + "WHERE " + linked + " AND (t.payloadType IS NULL OR t.payloadType <> :reminder) AND " + which,
-                        TaskRun.class)
+                        + "WHERE " + linked + " AND (t.payloadType IS NULL OR t.payloadType <> :reminder) AND "
+                        + ownedBy("t.agent", owner) + which, TaskRun.class)
                 .setParameter("conversation", conversation.id)
                 .setParameter("reminder", REMINDER)
                 .setParameter("running", TaskRun.Status.RUNNING)
                 .setMaxResults(MAX_PER_KIND);
         if (ended) query.setParameter("since", since);
+        if (owner != null) query.setParameter(OWNER, owner);
         if (spec != null) {
             query.setParameter("spec", spec);
             if (!WEB.equals(conversation.channelType)) query.setParameter("agent", conversation.agent);
         }
         return query.getResultList();
+    }
+
+    /** The clause pinning a query to {@code owner}'s rows, which binds {@link #OWNER}; empty when it lists everyone's. */
+    private static String ownedBy(String agentPath, @Nullable Long owner) {
+        return owner == null ? "" : agentPath + ".id = :" + OWNER + " AND ";
     }
 
     // ==================== the items ====================

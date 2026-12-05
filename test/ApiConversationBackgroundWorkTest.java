@@ -1,6 +1,7 @@
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import controllers.RequestPrincipal;
 import models.Agent;
 import models.Conversation;
 import models.ScrapeJob;
@@ -10,8 +11,10 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.BackgroundWork;
 import services.ConversationService;
 import services.Tx;
 import services.scrape.ScrapeJobService;
@@ -21,6 +24,7 @@ import tools.scrape.ScrapeJobRequest;
 import utils.AppClock;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -149,10 +153,97 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
     }
 
     @Test
+    void anAgentSeesItsOwnWorkEvenWhenTheCapIsFullOfWorkItCannotReach() {
+        var agent = agent("bwapi-own");
+        var operatorsAgent = agent("bwapi-other");
+        var chat = Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "web", null).id);
+        var started = AppClock.now().minusSeconds(600);
+        // The operator pointed another agent's task at this chat; each of its runs started before the agent's own.
+        var foreign = Tx.run(() -> {
+            var task = task(operatorsAgent, "operators-digest");
+            task.setDelivery("web:" + chat, true);
+            task.save();
+            var ids = new ArrayList<Long>();
+            for (int i = 0; i < BackgroundWork.MAX_PER_KIND; i++) {
+                ids.add(runningTaskRun(task, null, started.plusSeconds(i)).id);
+            }
+            return ids;
+        });
+        var own = Tx.run(() -> runningTaskRun(task(agent, "own-digest"), chat, started.plusSeconds(300)).id);
+
+        var asOperator = work(chat);
+        assertEquals(foreign, ids(asOperator.getAsJsonArray("running")),
+                "the operator reaches every item, so the oldest " + BackgroundWork.MAX_PER_KIND + " task runs fill the cap");
+
+        clearCookies();
+        var asAgent = asAgent(agent.id, "/api/conversations/" + chat + "/background-work");
+        assertIsOk(asAgent);
+        assertEquals(List.of(own),
+                ids(JsonParser.parseString(getContent(asAgent)).getAsJsonObject().getAsJsonArray("running")));
+    }
+
+    @Test
+    void anAgentIsRefusedAnotherAgentsChat() {
+        var agent = agent("bwapi-caller");
+        var other = agent("bwapi-owner");
+        var othersChat = Tx.run(() -> ConversationService.create(Agent.findById(other.id), "web", null).id);
+        clearCookies();
+
+        var response = asAgent(agent.id, "/api/conversations/" + othersChat + "/background-work");
+
+        assertEquals(403, response.status.intValue());
+        assertEquals("Conversation " + othersChat + " belongs to another agent.",
+                JsonParser.parseString(getContent(response)).getAsJsonObject().get("message").getAsString());
+    }
+
+    @Test
     void aChatThatDoesNotExistIs404AndAnAnonymousRequestIs401() {
         assertEquals(404, GET("/api/conversations/999999999/background-work").status.intValue());
         clearCookies();
         assertEquals(401, GET("/api/conversations/1/background-work").status.intValue());
+    }
+
+    private static Task task(Agent agent, String name) {
+        var task = new Task();
+        task.agent = Agent.findById(agent.id);
+        task.name = name;
+        task.type = Task.Type.IMMEDIATE;
+        task.status = Task.Status.RUNNING;
+        task.save();
+        return task;
+    }
+
+    private static TaskRun runningTaskRun(Task task, Long ranFrom, Instant startedAt) {
+        var run = new TaskRun();
+        run.task = task;
+        run.status = TaskRun.Status.RUNNING;
+        run.ranFromConversationId = ranFrom;
+        run.startedAt = startedAt;
+        run.save();
+        return run;
+    }
+
+    /**
+     * A GET as {@code agentId}, stamped as {@code JClawApiTool} stamps it. The cookie jar is a JVM-global folded into
+     * every later request, so the agent's cookie this call earns is cleared before the next one.
+     */
+    private Http.Response asAgent(Long agentId, String url) {
+        try {
+            var request = newRequest();
+            request.headers.put("authorization",
+                    new Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+            request.headers.put(RequestPrincipal.AGENT_ID_HEADER,
+                    new Http.Header(RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
+            return GET(request, url);
+        } finally {
+            clearCookies();
+        }
+    }
+
+    private static List<Long> ids(JsonArray items) {
+        var ids = new ArrayList<Long>();
+        for (var element : items) ids.add(element.getAsJsonObject().get("id").getAsLong());
+        return ids;
     }
 
     private Agent agent(String prefix) {
