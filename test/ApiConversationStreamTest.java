@@ -1,3 +1,5 @@
+import agents.AgentRunner;
+import agents.TurnFrames;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
@@ -320,6 +322,65 @@ class ApiConversationStreamTest extends FunctionalTest {
             for (var event : live.subList(4, live.size())) expected.add(event(event));
             assertEquals(expected, chunks);
             join(releasing);
+        } finally {
+            unsubscribeWatching.run();
+        }
+    }
+
+    // --- a channel turn in a conversation open in Chat (JF-204) ---
+
+    @Test
+    void aTelegramTurnReachesTheChatViewOpenOnItsConversationAsItStreams() throws Exception {
+        login();
+        var sink = new ChannelTurnStopTest.RecordingSink();
+        var watching = new ConversationTurnStreamTest.RecordingSink();
+        Runnable unsubscribeWatching = () -> { };
+        // The rest of the reply comes only once the view has shown its first token.
+        try (var model = new HeldModel((held, exchange, request) -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                out.write(deltaChunk("It"));
+                out.flush();
+                held.awaitRelease();
+                out.write(deltaChunk(" is now."));
+                out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+            }
+        })) {
+            var peer = "telegram-open-" + UUID.randomUUID();
+            Agent agent = Tx.run(() -> {
+                var created = new Agent();
+                created.name = "telegram-agent-" + UUID.randomUUID().toString().substring(0, 8);
+                created.modelProvider = model.provider;
+                created.modelId = HeldModel.MODEL;
+                created.enabled = true;
+                created.save();
+                return created;
+            });
+            long conversation = Tx.run(() -> ConversationService.create(agent, "telegram", peer).id);
+            unsubscribeWatching = ConversationTurnStream.subscribe(conversation, null, watching);
+            var inbound = Thread.ofPlatform().start(() -> {
+                awaitSubscribers(conversation, 2);
+                AgentRunner.processInboundForAgentStreaming(agent, "telegram", peer, "What time is it?", _ -> sink);
+            });
+
+            var chunks = read(conversation, "", Map.of(), heard -> {
+                if (heard.getLast().contains("\"token\"")) model.release();
+                return heard.getLast().contains("\"complete\"");
+            });
+
+            join(inbound);
+            sink.awaitEnd();
+            assertEquals(List.of("update It", "update  is now.", "seal It is now."), sink.events());
+            var live = watching.awaitData(new String(TurnFrames.json(TurnFrames.complete("It is now.")),
+                    StandardCharsets.UTF_8));
+            assertEquals(ChannelTurnBroadcastTest.expectedFrames(conversation, List.of("It", " is now.")),
+                    ChannelTurnBroadcastTest.normalized(ConversationTurnStreamTest.data(live)));
+            var expected = new java.util.ArrayList<String>();
+            expected.add(OPEN);
+            for (var frame : live) expected.add(event(frame));
+            assertEquals(expected, chunks,
+                    "the view got each frame of the turn, its first token before the model sent the rest");
         } finally {
             unsubscribeWatching.run();
         }

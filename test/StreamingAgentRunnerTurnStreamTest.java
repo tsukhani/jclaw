@@ -1060,7 +1060,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
      * watchers' init also carries when the turn started (JF-202) and the turn's id (JF-226), which the tab's never
      * does; they go too.
      */
-    private static List<JsonElement> normalized(List<String> frames) {
+    static List<JsonElement> normalized(List<String> frames) {
         var trees = new ArrayList<JsonElement>();
         for (var frame : frames) {
             var tree = JsonParser.parseString(frame).getAsJsonObject();

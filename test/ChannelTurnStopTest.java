@@ -68,7 +68,7 @@ import java.util.function.Consumer;
 class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private static final String MODEL = "channel-stop-model";
-    private static final String ASK = "What time is it?";
+    static final String ASK = "What time is it?";
     private static final String NEXT = "And the date?";
     private static final String THIRD = "And the weather?";
     private static final String REPLY = "It is now.";
@@ -1322,7 +1322,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     /** The id {@link #startVoiceTurn} gives its turn, as {@code onUtterance} numbers one. */
-    private static final int VOICE_TURN = 7;
+    static final int VOICE_TURN = 7;
 
     /** What the stub TTS speaks every sentence as. */
     private static final TtsRouter.Spoken SPOKEN =
@@ -1331,19 +1331,19 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private static final Gson GSON = new Gson();
 
     /** The transcript frame a voice turn sends once the local ASR heard {@code text}. */
-    private static Map<String, Object> heard(String text) {
+    static Map<String, Object> heard(String text) {
         return Map.of("type", "transcript", "turn", VOICE_TURN, "text", text);
     }
 
     /** {@code frames} as the overlay's socket receives them, written as {@code Outbound.sendJson} writes a frame. */
     @SafeVarargs
-    private static List<JsonElement> wire(Map<String, ?>... frames) {
+    static List<JsonElement> wire(Map<String, ?>... frames) {
         return Arrays.stream(frames).map(frame -> JsonParser.parseString(GSON.toJson(frame))).toList();
     }
 
     /** The voice turn the next method starts, speaking every sentence as {@link #SPOKEN}. */
-    private static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
-                                            AtomicReference<AtomicBoolean> current, RecordingOverlay overlay)
+    static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
+                                    AtomicReference<AtomicBoolean> current, RecordingOverlay overlay)
             throws ReflectiveOperationException {
         return startVoiceTurn(convo, cancel, current, overlay, _ -> SPOKEN);
     }
@@ -1378,7 +1378,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     /** A voice turn's thread, and what it threw. */
-    private record VoiceTurn(Thread thread, AtomicReference<Throwable> failure) {
+    record VoiceTurn(Thread thread, AtomicReference<Throwable> failure) {
         void awaitEnd() throws InterruptedException {
             thread.join(30_000);
             assertFalse(thread.isAlive(), "the voice turn never ended");
