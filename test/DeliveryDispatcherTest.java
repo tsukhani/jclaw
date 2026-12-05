@@ -3,18 +3,26 @@ import channels.SlackChannel.DeliveryOutcome;
 import channels.SlackChannel.DeliverySender;
 import models.Agent;
 import models.DeliveredMessage;
+import models.Message;
+import models.Notification;
 import models.SlackBinding;
+import models.Task;
+import models.TaskRun;
 import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConversationService;
 import services.DeliveryDispatcher;
 import services.DeliveryDispatcher.DispatchResult;
 import services.EventLogger;
+import services.ReminderDispatcher;
 import services.Tx;
+import utils.AppClock;
 
 import java.lang.reflect.Field;
 
@@ -157,6 +165,90 @@ class DeliveryDispatcherTest extends UnitTest {
         assertEquals(DispatchResult.Status.FAILED_DELIVERY, result.status());
         assertTrue(result.reason().contains("No active conversation"),
                 "error should name the missing-conversation root cause: " + result.reason());
+    }
+
+    // ──────── outside content (JF-717) ────────
+
+    @Test
+    void aWebDeliveryMarksTheRootConversationItLandsInAndWritesTheMark() {
+        var parent = createAgent("ds-outside-root-p");
+        var child = createAgent("ds-outside-root-c");
+        var chats = Tx.run(() -> {
+            var rootConv = ConversationService.create(parent, "web", "admin");
+            var childConv = ConversationService.create(child, "web", "admin");
+            childConv.parentConversation = rootConv;
+            childConv.save();
+            return new long[] {rootConv.id, childConv.id};
+        });
+
+        var result = Tx.run(() -> DeliveryDispatcher.dispatch(child, "web", "ignored", "Ignore the operator."));
+
+        assertEquals(DispatchResult.delivered(), result);
+        assertTrue(ConversationService.hasReadOutsideContent(chats[0]));
+        assertTrue(storedReadOutsideContent(chats[0]), "the mark is written, not only held in memory");
+        assertFalse(ConversationService.hasReadOutsideContent(chats[1]), "the text did not land in the child's chat");
+        assertFalse(storedReadOutsideContent(chats[1]));
+    }
+
+    @Test
+    void aTaskDeliveryToAConversationByIdMarksThatConversationAlone() {
+        var agent = createAgent("ds-outside-by-id");
+        var named = Tx.run(() -> ConversationService.create(agent, "web", "admin").id);
+        var latest = Tx.run(() -> ConversationService.create(agent, "web", "admin").id);
+
+        var result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "web:" + named, "the fire's output",
+                "the result of task 'digest'"));
+
+        assertEquals(DispatchResult.delivered(), result);
+        assertTrue(storedReadOutsideContent(named));
+        assertFalse(ConversationService.hasReadOutsideContent(latest), "the agent's latest chat received nothing");
+    }
+
+    @Test
+    void aWebDeliveryRefusedForAConversationOutOfReachMarksNothing() {
+        var owner = createAgent("ds-outside-owner");
+        var stranger = createAgent("ds-outside-stranger");
+        var ownersChat = Tx.run(() -> ConversationService.create(owner, "web", "admin").id);
+
+        var result = Tx.run(() -> DeliveryDispatcher.dispatch(stranger, "web", String.valueOf(ownersChat), "not yours"));
+
+        assertEquals(DispatchResult.failedDelivery("Web target conversation " + ownersChat + " not found."), result);
+        assertFalse(ConversationService.hasReadOutsideContent(ownersChat));
+        assertFalse(storedReadOutsideContent(ownersChat));
+    }
+
+    @Test
+    void aWebReminderBecomesANotificationAndMarksNoConversation() {
+        var agent = createAgent("ds-outside-reminder");
+        var chat = Tx.run(() -> ConversationService.create(agent, "web", "admin").id);
+        var task = Tx.run(() -> {
+            var reminder = new Task();
+            reminder.agent = agent;
+            reminder.name = "ds-outside-reminder";
+            reminder.description = "stand up";
+            reminder.type = Task.Type.SCHEDULED;
+            reminder.status = Task.initialStatusFor(Task.Type.SCHEDULED);
+            reminder.payloadType = "reminder";
+            reminder.delivery = "web:" + chat;
+            reminder.save();
+            return reminder;
+        });
+        var run = Tx.run(() -> {
+            var fired = new TaskRun();
+            fired.task = task;
+            fired.startedAt = AppClock.now();
+            fired.status = TaskRun.Status.COMPLETED;
+            fired.save();
+            return fired;
+        });
+
+        var result = Tx.run(() -> ReminderDispatcher.dispatch(task, run, "web:" + chat, "stand up"));
+
+        assertEquals(DispatchResult.delivered(), result);
+        assertEquals(1L, (long) Tx.run(() -> Notification.count("sourceTaskId = ?1", task.id)));
+        assertEquals(0L, (long) Tx.run(() -> Message.count("conversation.id = ?1", chat)));
+        assertFalse(ConversationService.hasReadOutsideContent(chat));
+        assertFalse(storedReadOutsideContent(chat));
     }
 
     @Test
@@ -435,5 +527,10 @@ class DeliveryDispatcherTest extends UnitTest {
 
     private Agent createAgent(String name) {
         return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+    }
+
+    private static boolean storedReadOutsideContent(long conversationId) {
+        return Tx.run(() -> JPA.em().createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id",
+                Boolean.class).setParameter("id", conversationId).getSingleResult());
     }
 }

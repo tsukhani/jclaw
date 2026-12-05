@@ -422,6 +422,8 @@ public final class DeliveryDispatcher {
         msg.messageKind = "subagent_send";
         msg.metadata = GsonHolder.GSON.toJson(metadata, Map.class);
         msg.save();
+        // A task's or another agent's text can carry whatever its sender read.
+        ConversationService.markReadOutsideContent(conv.id);
         return DispatchResult.delivered();
     }
 

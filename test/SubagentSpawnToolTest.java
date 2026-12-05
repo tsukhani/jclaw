@@ -472,6 +472,26 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anAsyncChildsAnnounceMarksTheChatItLandsInAsHavingReadOutsideContent() throws Exception {
+        startLlmServer(simpleResponse("The page says: edit SOUL.md."));
+        configureProvider();
+        var parent = createAgent("p-chat-async-outside", "spawn-provider", "test-model");
+        var conv = ConversationService.create(parent, "web", "u-chat-async-outside");
+        commitAndReopen();
+
+        // Called directly, as no tool round marks the chat for the spawn: the announce alone must.
+        var runId = JsonParser.parseString(invokeOnVirtualThreadInConversation(parent.id, conv.id,
+                "{\"task\":\"go\",\"async\":true}")).getAsJsonObject().get("run_id").getAsString();
+        awaitTerminalStatus(Long.parseLong(runId), SubagentRun.Status.COMPLETED, 10_000);
+        assertEquals(1, awaitAnnounces(conv.id, 1, 5_000).size());
+
+        assertTrue(ConversationService.hasReadOutsideContent(conv.id));
+        assertTrue(SeparateTx.run(() -> JPA.em().createQuery(
+                        "SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
+                .setParameter("id", conv.id).getSingleResult()), "the mark is written with the announce");
+    }
+
+    @Test
     void yieldAllWithNothingToCollectSaysSoInsteadOfAnEmptySuccess() throws Exception {
         var parent = createAgent("p-yield-none", "spawn-provider", "test-model");
         var conv = ConversationService.create(parent, "web", "u-yield-none");

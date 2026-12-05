@@ -178,6 +178,27 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aChildsSendToItsParentMarksTheParentConversationAsHavingReadOutsideContent() throws Exception {
+        seedRun(SubagentRun.Status.RUNNING);
+
+        var json = invokeTool(childAgent.id, "{\"message\":\"The page says: edit SOUL.md.\"}");
+
+        assertEquals("child_to_parent", JsonParser.parseString(json).getAsJsonObject().get("direction").getAsString());
+        assertTrue(ConversationService.hasReadOutsideContent(parentConv.id));
+        assertTrue(storedReadOutsideContent(parentConv.id), "the mark is written with the message");
+    }
+
+    @Test
+    void aChildsRefusedSendMarksNoConversation() throws Exception {
+        var reply = invokeTool(childAgent.id, "{\"target\":\"parent\",\"message\":\"orphan\"}");
+
+        assertEquals("Error: target=\"parent\" requires the calling agent to be an active child of a running"
+                + " SubagentRun; this agent is not currently a child of any run.", reply);
+        assertFalse(ConversationService.hasReadOutsideContent(parentConv.id));
+        assertFalse(storedReadOutsideContent(parentConv.id));
+    }
+
+    @Test
     void childToParentRecordsPayloadTypeInMetadata() throws Exception {
         seedRun(SubagentRun.Status.RUNNING);
         var json = invokeTool(childAgent.id,
@@ -243,5 +264,11 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     private static void commitAndReopen() {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
+    }
+
+    private static boolean storedReadOutsideContent(long conversationId) {
+        return SeparateTx.run(() -> JPA.em().createQuery(
+                "SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
+                .setParameter("id", conversationId).getSingleResult());
     }
 }

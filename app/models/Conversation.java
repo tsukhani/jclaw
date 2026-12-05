@@ -74,9 +74,10 @@ public class Conversation extends TimestampedModel {
     public boolean pinned = false;
 
     /**
-     * JF-136: set once a tool brought outside content into this conversation, and never cleared: the model reads
-     * the whole conversation, so an agent edit to a persona file from here on waits for the operator. Not updatable:
-     * only {@code ConversationService}'s update sets it, so saving a copy loaded earlier cannot write false back.
+     * JF-136: set once outside content entered this conversation, a tool's result or another agent's or a task's
+     * delivered text, and never cleared: the model reads the whole conversation, so an agent edit to a persona file
+     * from here on waits for the operator. Not updatable: only {@code ConversationService}'s update sets it, so
+     * saving a copy loaded earlier cannot write false back.
      */
     @Column(name = "read_outside_content", nullable = false, updatable = false)
     @ColumnDefault("false")

@@ -189,9 +189,9 @@ public class ConversationService {
     }
 
     /**
-     * JF-136: record that a tool brought outside text into the conversation. A bulk update, so it does not count
-     * as activity, and once set it stays: an agent edit to a persona file in this conversation then waits for the
-     * operator.
+     * JF-136: record that outside text entered the conversation, a tool's result or what another agent or a task
+     * delivered into it. A bulk update, so it does not count as activity, and once set it stays: an agent edit to a
+     * persona file in this conversation then waits for the operator.
      */
     public static void markReadOutsideContent(Long conversationId) {
         noteReadOutsideContent(conversationId);
