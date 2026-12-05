@@ -59,6 +59,8 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
     private static HttpServer server;
     /** The assistant message content the mock returns for the next chat call. */
     private static volatile String nextAssistantContent = "{}";
+    /** The body of the last chat call the mock answered. */
+    private static volatile String lastRequestBody = "";
 
     private Path stagedDir;
     private Path promotedGlobal;
@@ -67,7 +69,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
     static void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
-            exchange.getRequestBody().readAllBytes(); // drain
+            lastRequestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             var body = completionJson(nextAssistantContent)
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -359,7 +361,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSkillBuiltForClaudeImportsFromAZipWithItsFilesIntact() throws Exception {
+    void aSkillBuiltForClaudeImportsFromAZipInTheVaultLayoutWithItsFilesUnchanged() throws Exception {
         var zip = stagedDir.resolve("claude-skill.zip");
         try (var out = new ZipOutputStream(Files.newOutputStream(zip))) {
             for (var entry : new String[][]{
@@ -381,10 +383,10 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
 
             assertTrue(result.ok(), result.message());
             assertEquals("claude-built-probe", result.skillName(), "the skill's own name, not the model's");
-            assertEquals(List.of(), result.flaggedFiles());
-            assertEquals(List.of(), result.warnings(), "no binary went unscanned and no file looks like a key");
-            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("LICENSE.txt")));
-            assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("scripts/requirements.txt")));
+            assertEquals(List.of(), result.warnings(), "no binary went unscanned");
+            assertEquals(List.of(), java.util.Objects.requireNonNull(result.conversion()).declared(), "no file holds a key");
+            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.txt")));
+            assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("tools/requirements.txt")));
             var skillMd = Files.readString(global.resolve("SKILL.md"));
             var info = SkillLoader.parseSkillContent(skillMd, null);
             assertEquals("Fills PDF forms. Use when the user has a PDF form.", info.description());
@@ -437,7 +439,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         answer.addProperty("SKILL.md", reviewed);
         nextAssistantContent = answer.toString();
 
-        assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather", false));
+        assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
 
         var promoted = Files.readString(promotedGlobal.resolve("weather/SKILL.md"));
         return java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(promoted).body()).strip();
@@ -691,16 +693,17 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
                 List.of("api.example-weather.com"), false, true, rule)), promotedDeclarations());
     }
 
-    /** A block that holds a pasted key is not restored: the reviewer masks it like any other. */
+    /** Converting cuts a key pasted into the block before the reviewer, or anything else, reads the skill (JF-410). */
     @Test
-    void aSecretsBlockHoldingAKeyIsLeftToTheReviewer() throws Exception {
-        var reviewed = """
+    void aKeyPastedIntoTheSecretsBlockIsCutBeforeTheReviewerSeesIt() throws Exception {
+        var converted = """
                 # Weather
 
                 ```secrets
-                WEATHER_API_KEY=[API_KEY]   # pasted by mistake
+                WEATHER_API_KEY=   # pasted by mistake
                 ```
                 """;
+        lastRequestBody = "";
         var body = promotedBody("""
                 ---
                 name: weather
@@ -711,9 +714,13 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
                 ```secrets
                 WEATHER_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake
                 ```
-                """, reviewed);
+                """, converted);
 
-        assertEquals(reviewed.strip(), body);
+        assertEquals(converted.strip(), body);
+        assertTrue(lastRequestBody.contains("WEATHER_API_KEY"), "the reviewer was asked: " + lastRequestBody);
+        assertFalse(lastRequestBody.contains("0123456789abcdef"), "the key never reaches the reviewer");
+        assertEquals(List.of(new SkillSecrets.Declared("WEATHER_API_KEY", "pasted by mistake", List.of(), false)),
+                promotedDeclarations());
     }
 
     // ==================== sanitizeWithLlm ====================

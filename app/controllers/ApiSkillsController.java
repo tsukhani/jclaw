@@ -27,6 +27,7 @@ import services.SkillPromotionService;
 import services.SkillRemoval;
 import services.SkillSecrets;
 import services.SkillSettings;
+import services.SkillVaultConverter;
 import services.Tx;
 import services.WorkspaceFiles;
 import services.catalog.CatalogPage;
@@ -92,13 +93,14 @@ public class ApiSkillsController extends Controller {
     private static final String KEY_PROVIDER = "provider";
     private static final String KEY_OWNER = "owner";
 
+    /** {@code oldFormat}: the library skill is not yet in the vault format (JF-410, M3's D21). */
     public record SkillView(String name, String description, boolean isGlobal, String location,
                             List<String> tools, List<String> commands, String author, String icon,
-                            String version, String folderName) {}
+                            String version, String folderName, boolean oldFormat) {}
 
     public record SkillDetailView(String name, String description, boolean isGlobal, String location,
                                   List<String> tools, List<String> commands, String author, String icon,
-                                  String version, String folderName, String content) {}
+                                  String version, String folderName, boolean oldFormat, String content) {}
 
     /**
      * One of an agent's skills. {@code needsValues}, the required secrets and settings it declares that the agent
@@ -186,11 +188,21 @@ public class ApiSkillsController extends Controller {
 
     public record SkillImportRequest(String source, String skillId, String provider, String owner) {}
 
-    /** {@code flaggedFiles}: an uploaded skill's files outside {@code credentials/} that look like they hold a key. */
+    /**
+     * An import's or upload's result (JF-410): {@code conversion}, what converting the skill to the vault format did,
+     * with {@code warnings} among its checks; {@code version}, the version now in the library, and
+     * {@code replacedVersion}, the one it replaced, null for a skill new to the library; {@code heldByAgents}, an agent
+     * holds a copy of a skill of this name. For {@code exists}, {@code replacedVersion} is the library's version and
+     * {@code replacesOldFormat} says whether that copy is in the old format.
+     */
     public record SkillImportResponse(String status, @Nullable String skillName, @Nullable String message,
-                                      List<String> flaggedFiles, List<String> warnings) {
-        public SkillImportResponse(String status, @Nullable String skillName, @Nullable String message) {
-            this(status, skillName, message, List.of(), List.of());
+                                      List<String> warnings, SkillVaultConverter.@Nullable Conversion conversion,
+                                      @Nullable String version, @Nullable String replacedVersion, boolean heldByAgents,
+                                      boolean replacesOldFormat) {
+
+        static SkillImportResponse of(String status, RegistrySkillImporter.ImportResult r) {
+            return new SkillImportResponse(status, r.skillName(), r.ok() ? null : r.message(), r.warnings(),
+                    r.conversion(), r.version(), r.replacedVersion(), r.heldByAgents(), r.replacesOldFormat());
         }
     }
 
@@ -207,7 +219,7 @@ public class ApiSkillsController extends Controller {
     @Operation(summary = "List all skills in the global registry")
     @AgentAccess(OPEN)
     public static void list() {
-        var skills = new ArrayList<SkillLoader.SkillInfo>();
+        var result = new ArrayList<HashMap<String, Object>>();
         var globalDir = SkillLoader.globalSkillsPath();
         if (Files.isDirectory(globalDir)) {
             try (var dirs = Files.list(globalDir)) {
@@ -215,15 +227,32 @@ public class ApiSkillsController extends Controller {
                     var skillFile = dir.resolve(SKILL_MD);
                     if (Files.exists(skillFile)) {
                         var info = SkillLoader.parseSkillFile(skillFile);
-                        if (info != null) skills.add(info);
+                        if (info != null) result.add(librarySkillToMap(info, dir));
                     }
                 });
             } catch (IOException _) {
                 // ignore
             }
         }
-        var result = skills.stream().map(s -> skillToMap(s, true)).toList();
         renderJSON(gson.toJson(result));
+    }
+
+    /**
+     * GET /api/skills/{name}/conversion — what converting the library skill to the vault format would do (JF-410, M3's
+     * D21): the viewer's Old format card names each value it would declare and each file it would move. Names and
+     * paths only, never a value.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SkillVaultConverter.Conversion.class)))
+    @Operation(summary = "What converting a library skill to the vault format would change")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the viewer's Old format card; no agent acts on a conversion")
+    public static void conversion(String name) {
+        var dir = resolveSkillName(SkillLoader.globalSkillsPath(), name);
+        if (!Files.isRegularFile(dir.resolve(SKILL_MD))) notFound();
+        try {
+            renderJSON(gson.toJson(SkillVaultConverter.convert(dir).conversion()));
+        } catch (IOException | UncheckedIOException e) {
+            ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Failed to read skill: " + e.getMessage());
+        }
     }
 
     /** GET /api/skills/catalogs — List the configured catalogs for the selector. */
@@ -300,18 +329,14 @@ public class ApiSkillsController extends Controller {
                 ? body.get(KEY_OWNER).getAsString() : null;
 
         var result = RegistrySkillImporter.importToGlobal(provider, source, skillId, owner);
-        if (!result.ok()) {
-            renderJSON(gson.toJson(new SkillImportResponse("failed", null, result.message())));
-        }
-        renderJSON(gson.toJson(new SkillImportResponse("imported", result.skillName(), null,
-                result.flaggedFiles(), result.warnings())));
+        renderJSON(gson.toJson(SkillImportResponse.of(result.ok() ? "imported" : "failed", result)));
     }
 
     /**
      * POST /api/skills/import — import an uploaded skill zip ({@code file}, multipart): JClaw's own
-     * export or a skill built for Claude. It runs the catalog import's checks, keeps the skill's file
-     * layout, and names any file outside {@code credentials/} that looks like it holds a key. One that
-     * would replace a library skill answers {@code exists} until it is sent again with {@code replace}.
+     * export or a skill built for Claude. It runs the catalog import's checks and converts the skill to
+     * the vault format, and the result says what converting changed. One that would replace a library
+     * skill answers {@code exists} until it is sent again with {@code replace}.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SkillImportResponse.class)))
     @Operation(summary = "Import an uploaded skill zip into the global registry")
@@ -323,14 +348,12 @@ public class ApiSkillsController extends Controller {
             throw ApiResponses.unreachable();
         }
         var result = RegistrySkillImporter.importZip(file.asFile().toPath(), file.getFileName(), replace);
-        if (result.outcome() == RegistrySkillImporter.Outcome.EXISTS) {
-            renderJSON(gson.toJson(new SkillImportResponse("exists", result.skillName(), result.message())));
-        }
-        if (!result.ok()) {
-            renderJSON(gson.toJson(new SkillImportResponse("failed", null, result.message())));
-        }
-        renderJSON(gson.toJson(new SkillImportResponse("imported", result.skillName(), null,
-                result.flaggedFiles(), result.warnings())));
+        var status = switch (result.outcome()) {
+            case EXISTS -> "exists";
+            case FAILED -> "failed";
+            case IMPORTED -> "imported";
+        };
+        renderJSON(gson.toJson(SkillImportResponse.of(status, result)));
     }
 
     /** GET /api/skills/{name} — Get a global skill with full content. */
@@ -339,7 +362,8 @@ public class ApiSkillsController extends Controller {
     @Operation(summary = "Get a global skill with its full SKILL.md content")
     @AgentAccess(OPEN)
     public static void get(String name) {
-        var path = resolveSkillName(SkillLoader.globalSkillsPath(), name).resolve(SKILL_MD);
+        var dir = resolveSkillName(SkillLoader.globalSkillsPath(), name);
+        var path = dir.resolve(SKILL_MD);
         if (!Files.exists(path)) notFound();
         try {
             var info = SkillLoader.parseSkillFile(path);
@@ -350,7 +374,7 @@ public class ApiSkillsController extends Controller {
                 ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Failed to read skill: " + name);
                 throw ApiResponses.unreachable();
             }
-            var map = skillToMap(info, true);
+            var map = librarySkillToMap(info, dir);
             map.put("content", Files.readString(path));
             renderJSON(gson.toJson(map));
         } catch (IOException e) {
@@ -1206,6 +1230,13 @@ public class ApiSkillsController extends Controller {
         ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
                 "'%s' is not a skill name: pass the skill's folder name, not a path.".formatted(name));
         return ApiResponses.unreachable();
+    }
+
+    /** A library skill's row, with {@code oldFormat} when converting it would change more than clutter (D21). */
+    private static HashMap<String, Object> librarySkillToMap(SkillLoader.SkillInfo s, Path dir) {
+        var map = skillToMap(s, true);
+        map.put("oldFormat", SkillVaultConverter.isOldFormat(dir));
+        return map;
     }
 
     private static HashMap<String, Object> skillToMap(SkillLoader.SkillInfo s, boolean isGlobal) {

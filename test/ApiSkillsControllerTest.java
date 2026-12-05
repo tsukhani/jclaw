@@ -1570,8 +1570,30 @@ class ApiSkillsControllerTest extends FunctionalTest {
         return com.google.gson.JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
+    private static String conversion(com.google.gson.JsonObject body, String part) {
+        return body.getAsJsonObject("conversion").get(part).toString();
+    }
+
+    private java.util.List<String> libraryFiles(String skill) throws Exception {
+        var dir = globalSkillsDir.resolve(skill);
+        try (var walk = Files.walk(dir)) {
+            return walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString().replace('\\', '/')).sorted().toList();
+        }
+    }
+
+    private java.util.List<String> declaredLines(String skill) {
+        var out = new java.util.ArrayList<String>();
+        for (var d : services.SkillSecrets.declared(globalSkillsDir.resolve(skill))) {
+            out.add(d.name() + " " + d.exampleHosts() + " # " + d.description());
+        }
+        for (var d : services.SkillSecrets.declaredSettings(globalSkillsDir.resolve(skill))) {
+            out.add("setting " + d.name() + " # " + d.description());
+        }
+        return out;
+    }
+
     @Test
-    void aJclawExportImportsBackAsTheSameSkill() throws Exception {
+    void aJclawExportImportsBackAsTheSameSkillWithItsCredentialsDeclared() throws Exception {
         login();
         var dir = globalSkillsDir.resolve("wa-notifier");
         Files.createDirectories(dir.resolve("tools"));
@@ -1608,22 +1630,31 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
         assertEquals("wa-notifier", body.get("skillName").getAsString());
-        assertEquals("[]", body.get("flaggedFiles").toString());
-        assertEquals(java.util.List.of("No malware scanner is set up, so this skill's binary files were not scanned: "
-                        + "tools/wacli. Set one up in Settings → Malware and Virus Scanners."),
-                warnings(body), "no scanner is set up in tests, so the binary is imported with a warning");
+        var unscanned = "No malware scanner is set up, so this skill's binary files were not scanned: "
+                + "tools/wacli. Set one up in Settings → Malware and Virus Scanners.";
+        assertEquals(java.util.List.of(unscanned), warnings(body),
+                "no scanner is set up in tests, so the binary is imported with a warning");
+        assertEquals("[{\"name\":\"API_TOKEN\",\"kind\":\"secret\",\"origin\":\"credentials/api.json (token)\"}]",
+                conversion(body, "declared"));
+        assertEquals("[{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,\"file\":null,"
+                + "\"reason\":null,\"text\":\"" + unscanned + "\"}]", conversion(body, "checks"));
+        assertEquals("1.2.0", body.get("version").getAsString());
+        assertTrue(body.get("replacedVersion").isJsonNull(), "the library held no copy");
+        assertFalse(body.get("heldByAgents").getAsBoolean());
         assertEquals(before, SkillLoader.parseSkillFile(dir.resolve("SKILL.md")), "the round trip changes no field");
         assertTrue(Files.isExecutable(dir.resolve("tools/wacli")), "the command still runs after the round trip");
-        assertEquals(MASKED_JSON, Files.readString(dir.resolve("credentials/api.json")));
+        assertEquals(java.util.List.of("SKILL.md", "tools/wacli"), libraryFiles("wa-notifier"));
+        assertEquals(java.util.List.of("API_TOKEN [] # From credentials/api.json (token)"), declaredLines("wa-notifier"));
         assertEquals(java.util.List.of("wacli"),
                 Tx.run(() -> SkillRegistryTool.findBySkill("wa-notifier").stream().map(r -> r.toolName).toList()));
     }
 
     @Test
-    void anUploadFlagsAFileOutsideCredentialsThatLooksLikeItHoldsAKey() throws Exception {
+    void anUploadsKeyFilesAreDeclaredAndRemovedAndItsDocumentsMoveToReferences() throws Exception {
         login();
         var upload = zipFile(
-                "notes/SKILL.md", "---\nname: notes\ndescription: Takes notes.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Notes\n",
+                "notes/SKILL.md", "---\nname: notes\ndescription: Takes notes.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Notes\n\n"
+                        + "See [the readme](README.md).\n",
                 "notes/config.json", "{\"apiKey\": \"sk-live-4f3c2a1b9e8d7c6b5a4f\"}",
                 "notes/credentials/api.json", API_JSON,
                 "notes/README.md", "Keep keys in credentials/.");
@@ -1633,17 +1664,27 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
-        assertEquals("[\"config.json\"]", body.get("flaggedFiles").toString(),
-                "a key outside credentials/ is named; the one inside it and the README are not");
-        assertEquals(java.util.List.of("These files look like they hold a key and stay readable to your agents: "
-                + "config.json. Remove the keys from them, and add each one in the skill's Secrets panel on the agent that uses it."), warnings(body));
-        assertEquals("{\"apiKey\": \"sk-live-4f3c2a1b9e8d7c6b5a4f\"}",
-                Files.readString(globalSkillsDir.resolve("notes/config.json")), "the upload keeps its layout");
+        assertEquals("[{\"name\":\"API_TOKEN\",\"kind\":\"secret\",\"origin\":\"credentials/api.json (token)\"},"
+                + "{\"name\":\"API_KEY\",\"kind\":\"secret\",\"origin\":\"config.json (apiKey)\"}]", conversion(body, "declared"));
+        assertEquals("[{\"path\":\"credentials/api.json\",\"outcome\":\"removed\",\"names\":[\"API_TOKEN\"],\"why\":null},"
+                + "{\"path\":\"config.json\",\"outcome\":\"removed\",\"names\":[\"API_KEY\"],\"why\":null}]",
+                conversion(body, "valueFiles"));
+        assertEquals("[{\"from\":\"README.md\",\"to\":\"references/README.md\",\"files\":1,\"linkUpdated\":true,\"note\":null}]",
+                conversion(body, "moved"));
+        assertEquals("[]", conversion(body, "checks"));
+        assertTrue(body.getAsJsonObject("conversion").get("declaresValues").getAsBoolean());
+        assertEquals(java.util.List.of("SKILL.md", "references/README.md"), libraryFiles("notes"));
+        var skillMd = Files.readString(globalSkillsDir.resolve("notes/SKILL.md"));
+        assertTrue(skillMd.contains("See [the readme](references/README.md).\n"), skillMd);
+        assertFalse(skillMd.contains("sk-live"), "no value reaches the library");
+        assertFalse(body.toString().contains("sk-live"), "no value reaches the result");
+        assertEquals(java.util.List.of("API_TOKEN [] # From credentials/api.json (token)", "API_KEY [] # From config.json (apiKey)"),
+                declaredLines("notes"));
     }
 
     /** JF-353: a SKILL.md's secrets block names secrets by design, so naming one is not "holding a key". */
     @Test
-    void anUploadIsNotFlaggedForDeclaringItsSecrets() throws Exception {
+    void anUploadThatDeclaresItsSecretsIsNotChangedByConverting() throws Exception {
         login();
         var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
                 + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
@@ -1655,15 +1696,15 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
-        assertEquals("[]", body.get("flaggedFiles").toString());
+        assertEquals("[]", conversion(body, "declared"));
+        assertEquals("[]", conversion(body, "valueFiles"));
         assertEquals(java.util.List.of(), warnings(body));
-        assertEquals(java.util.List.of("WEATHER_API_KEY"),
-                services.SkillSecrets.declared(globalSkillsDir.resolve("weather")).stream().map(d -> d.name()).toList(),
+        assertEquals(java.util.List.of("WEATHER_API_KEY [api.example.com] # The service's API key"), declaredLines("weather"),
                 "the imported skill still declares its secret");
     }
 
     @Test
-    void anUploadIsFlaggedWhenItsCommandsCarryAKeyRatherThanTheVariable() throws Exception {
+    void aKeyInAnUploadsCommandsIsDeclaredAndReplacedByItsName() throws Exception {
         login();
         var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
                 + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
@@ -1675,12 +1716,21 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
-        assertEquals("[\"SKILL.md\"]", body.get("flaggedFiles").toString());
+        assertEquals("[{\"name\":\"X_API_KEY\",\"kind\":\"secret\",\"origin\":\"SKILL.md (line 23)\"}]",
+                conversion(body, "declared"));
+        assertEquals("[{\"path\":\"SKILL.md\",\"outcome\":\"keys-replaced\",\"names\":[\"X_API_KEY\"],\"why\":null}]",
+                conversion(body, "valueFiles"));
+        var stored = Files.readString(globalSkillsDir.resolve("weather/SKILL.md"));
+        assertEquals("curl -s -H \"X-API-Key: $X_API_KEY\" \"https://api.example.com/v1/today\"",
+                stored.split("\n")[23 - 1], "the origin names the line the key stood on: " + stored);
+        assertFalse(stored.contains("0123456789abcdef"));
+        assertEquals(java.util.List.of("WEATHER_API_KEY [api.example.com] # The service's API key",
+                "X_API_KEY [] # From SKILL.md (line 23)"), declaredLines("weather"));
     }
 
     /** JF-357: a sign-in made of a declared setting and a declared secret is two references, not a value. */
     @Test
-    void anUploadIsNotFlaggedForSigningInWithADeclaredSettingAndSecret() throws Exception {
+    void aSignInFromADeclaredSettingAndSecretIsNoKey() throws Exception {
         login();
         var skillMd = "---\nname: nas\ndescription: Lists the NAS.\nmetadata:\n  jclaw-tools: \"\"\n---\n# NAS\n\n"
                 + "```secrets\nNAS_PASS=nas.example.com:5001   # The password\nsetting NAS_USER=admin   # The user\n```\n\n"
@@ -1692,12 +1742,13 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
-        assertEquals("[]", body.get("flaggedFiles").toString());
+        assertEquals("[]", conversion(body, "declared"));
+        assertEquals("[]", conversion(body, "valueFiles"));
     }
 
-    /** Only a declared secret's reference is not a value: an undeclared variable after a key header is judged as usual. */
+    /** A variable is a reference, declared or not: converting declares only a value. */
     @Test
-    void anUploadIsFlaggedForAKeyHeaderThatNamesNoDeclaredSecret() throws Exception {
+    void aKeyHeaderNamingAnUndeclaredVariableIsNoKey() throws Exception {
         login();
         var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
                 + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
@@ -1709,11 +1760,12 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
-        assertEquals("[\"SKILL.md\"]", body.get("flaggedFiles").toString());
+        assertEquals("[]", conversion(body, "declared"));
+        assertTrue(Files.readString(globalSkillsDir.resolve("weather/SKILL.md")).contains("X-API-Key: $OTHER_KEY"));
     }
 
     @Test
-    void anUploadIsFlaggedWhenItsSecretsBlockHoldsAValue() throws Exception {
+    void aValueInAnUploadsSecretsBlockIsRemovedAndTheOperatorIsTold() throws Exception {
         login();
         var skillMd = "---\nname: leaky\ndescription: Leaks.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Leaky\n\n"
                 + "```secrets\nLEAKY_API_KEY=0123456789abcdef0123456789abcdef   # pasted by mistake\n```\n";
@@ -1724,7 +1776,16 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertIsOk(response);
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
-        assertEquals("[\"SKILL.md\"]", body.get("flaggedFiles").toString());
+        assertEquals("[]", conversion(body, "declared"));
+        assertEquals("[{\"path\":\"SKILL.md\",\"outcome\":\"values-removed\",\"names\":[\"LEAKY_API_KEY\"],"
+                + "\"why\":\"its secrets section held them, where every agent reads them\"}]", conversion(body, "valueFiles"));
+        assertEquals("[{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,\"file\":null,"
+                + "\"reason\":null,\"text\":\"SKILL.md's secrets section held a value for"
+                + " LEAKY_API_KEY, which JClaw removed: add it in the skill's Secrets panel on the agent that uses it.\"}]",
+                conversion(body, "checks"));
+        var stored = Files.readString(globalSkillsDir.resolve("leaky/SKILL.md"));
+        assertTrue(stored.contains("```secrets\nLEAKY_API_KEY=   # pasted by mistake\n```\n"), stored);
+        assertEquals(java.util.List.of("LEAKY_API_KEY [] # pasted by mistake"), declaredLines("leaky"));
     }
 
     @Test
@@ -1759,6 +1820,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("notes", asked.get("skillName").getAsString());
         assertEquals("'notes' is already in the library at version 1.0.0. Replace it with this upload?",
                 asked.get("message").getAsString());
+        assertEquals("1.0.0", asked.get("replacedVersion").getAsString());
+        assertFalse(asked.get("replacesOldFormat").getAsBoolean());
         assertEquals(original, Files.readString(dir.resolve("SKILL.md")), "nothing is replaced before the operator says so");
 
         var replaced = jsonBody(POST("/api/skills/import", java.util.Map.of("replace", "true"),
@@ -1766,6 +1829,73 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
         assertEquals("imported", replaced.get("status").getAsString(), replaced.toString());
         assertEquals("Takes better notes.", SkillLoader.parseSkillFile(dir.resolve("SKILL.md")).description());
+        assertEquals("1.0.0", replaced.get("replacedVersion").getAsString());
+    }
+
+    @Test
+    void replacingAnOldFormatLibrarySkillSaysTheUploadIsConverted() throws Exception {
+        login();
+        var dir = seedGlobalSkill("notes", "notes", "Takes notes.");
+        Files.createDirectories(dir.resolve("credentials"));
+        Files.writeString(dir.resolve("credentials/api.json"), API_JSON);
+        var upload = zipFile("notes/SKILL.md", NEW_NOTES);
+
+        var asked = jsonBody(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+
+        assertEquals("exists", asked.get("status").getAsString(), asked.toString());
+        assertEquals("'notes' is already in the library at version 1.0.0, in the old format. Replace it with this upload?"
+                + " JClaw converts the upload to the vault format and tells you what it changed.", asked.get("message").getAsString());
+        assertTrue(asked.get("replacesOldFormat").getAsBoolean());
+        assertEquals(API_JSON, Files.readString(dir.resolve("credentials/api.json")), "nothing is replaced before the operator says so");
+    }
+
+    @Test
+    void anOldFormatLibrarySkillIsMarkedAndItsConversionListedWithoutChangingIt() throws Exception {
+        login();
+        var old = seedGlobalSkill("old-notes", "old-notes", "Takes notes.");
+        Files.createDirectories(old.resolve("credentials"));
+        Files.writeString(old.resolve("credentials/api.json"), API_JSON);
+        seedGlobalSkill("new-notes", "new-notes", "Takes notes.");
+
+        var list = com.google.gson.JsonParser.parseString(getContent(GET("/api/skills"))).getAsJsonArray();
+        var marks = new java.util.TreeMap<String, Boolean>();
+        list.forEach(e -> marks.put(e.getAsJsonObject().get("name").getAsString(), e.getAsJsonObject().get("oldFormat").getAsBoolean()));
+        assertEquals(java.util.Map.of("new-notes", false, "old-notes", true), marks);
+        assertTrue(jsonBody(GET("/api/skills/old-notes")).get("oldFormat").getAsBoolean());
+
+        var dryRun = jsonBody(GET("/api/skills/old-notes/conversion"));
+        assertEquals("[{\"name\":\"API_TOKEN\",\"kind\":\"secret\",\"origin\":\"credentials/api.json (token)\"}]",
+                dryRun.get("declared").toString());
+        assertFalse(dryRun.toString().contains("sk-live"), "names only, never a value");
+        assertEquals(API_JSON, Files.readString(old.resolve("credentials/api.json")), "a dry run changes nothing");
+        assertEquals(java.util.List.of("SKILL.md", "credentials/api.json"), libraryFiles("old-notes"));
+    }
+
+    @Test
+    void theConversionOfAnUnknownSkillIs404() {
+        login();
+        assertStatus(404, GET("/api/skills/no-such-skill/conversion"));
+    }
+
+    @Test
+    void theConversionNeedsAuth() {
+        assertStatus(401, GET("/api/skills/anything/conversion"));
+    }
+
+    @Test
+    void anAgentCannotReadAConversion() throws Exception {
+        seedGlobalSkill("probe", "probe", "A probe");
+        var request = newRequest();
+        request.headers.put("authorization",
+                new play.mvc.Http.Header("authorization", "Bearer " + AuthFixture.seedBearerToken()));
+        try {
+            var response = GET(request, "/api/skills/probe/conversion");
+
+            assertStatus(403, response);
+            assertTrue(getContent(response).contains("operator_only"), "got: " + getContent(response));
+        } finally {
+            clearCookies();
+        }
     }
 
     @Test

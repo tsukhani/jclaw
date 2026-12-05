@@ -68,63 +68,6 @@ class SkillPromotionServiceTest extends UnitTest {
         assertFalse(Files.exists(tmpDir));
     }
 
-    // ==================== enforceTextFilePath ====================
-
-    @Test
-    void skillMdStaysAtRoot() {
-        assertEquals("SKILL.md", SkillPromotionService.enforceTextFilePath("SKILL.md"));
-    }
-
-    @Test
-    void toolsSubdirStaysUnchanged() {
-        assertEquals("tools/helper.sh", SkillPromotionService.enforceTextFilePath("tools/helper.sh"));
-    }
-
-    @Test
-    void credentialsSubdirStaysUnchanged() {
-        assertEquals("credentials/config.json", SkillPromotionService.enforceTextFilePath("credentials/config.json"));
-    }
-
-    @Test
-    void jsonFileRelocatedToCredentials() {
-        assertEquals("credentials/config.json", SkillPromotionService.enforceTextFilePath("config.json"));
-    }
-
-    @Test
-    void yamlFileRelocatedToCredentials() {
-        assertEquals("credentials/settings.yaml", SkillPromotionService.enforceTextFilePath("settings.yaml"));
-    }
-
-    @Test
-    void ymlFileRelocatedToCredentials() {
-        assertEquals("credentials/secrets.yml", SkillPromotionService.enforceTextFilePath("secrets.yml"));
-    }
-
-    @Test
-    void envFileRelocatedToCredentials() {
-        assertEquals("credentials/.env", SkillPromotionService.enforceTextFilePath(".env"));
-    }
-
-    @Test
-    void propertiesFileRelocatedToCredentials() {
-        assertEquals("credentials/app.properties", SkillPromotionService.enforceTextFilePath("app.properties"));
-    }
-
-    @Test
-    void txtFileRelocatedToCredentials() {
-        assertEquals("credentials/notes.txt", SkillPromotionService.enforceTextFilePath("notes.txt"));
-    }
-
-    @Test
-    void nonCredentialFileStaysAtRoot() {
-        assertEquals("README.md", SkillPromotionService.enforceTextFilePath("README.md"));
-    }
-
-    @Test
-    void nonCredentialPyFileStaysAtRoot() {
-        assertEquals("script.py", SkillPromotionService.enforceTextFilePath("script.py"));
-    }
-
     // ==================== stripCredentialsJson ====================
 
     @Test

@@ -38,8 +38,9 @@ public final class SkillSanitizer {
             You are a security reviewer. You will receive text files from an AI agent's skill folder.
             A skill folder has this structure:
             - SKILL.md — the main skill instructions, BODY ONLY (the YAML frontmatter has already been extracted and will be reinjected verbatim after your review, so do NOT emit or fabricate frontmatter for SKILL.md)
-            - credentials.json — already pre-stripped, no action needed
             - tools/ — optional tool scripts that may contain hardcoded secrets or personal data
+            - references/ — optional documents and data the instructions point to
+            A `$NAME` reference and the ```secrets block's names and hosts are not secrets: leave them as they are.
 
             Your job is to identify and redact any secrets, API keys, tokens, passwords, bearer tokens, \
             webhook URLs, personal information (names, emails, phone numbers, addresses, usernames), \

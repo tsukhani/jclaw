@@ -1,0 +1,200 @@
+package services;
+
+import org.jspecify.annotations.Nullable;
+import utils.SecretRedactor;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Where the keys in a skill's text file are, for the vault converter (JF-410, M3's D26): the runs
+ * {@link SecretRedactor#redact} masks, less those that hold no value (a {@code $NAME} reference, a placeholder such as
+ * {@code <your-api-key>}, or code that reads one, such as {@code os.environ["X"]}), each with the name written beside
+ * it and the name its shape suggests. The redactor is built to over-mask a log, so this is what keeps a document's
+ * examples and a script's own variables from being read as keys.
+ */
+final class SkillKeyFinder {
+
+    private SkillKeyFinder() {}
+
+    /** A key at {@code [start, end)} of the text, on line {@code line} (1-based). */
+    record Found(int start, int end, String value, @Nullable String beside, @Nullable String shape, int line) {}
+
+    private static final String MASK = SecretRedactor.MASK;
+    private static final Pattern REFERENCE = Pattern.compile(
+            "\\$\\{?[A-Za-z_]\\w*+}?|%[A-Za-z_]\\w*+%|\\$env:[A-Za-z_]\\w*+|\\{\\{.*}}|\\{[^{}]*}|<[^<>]*>|\\[[^\\[\\]]*]");
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "(?i)your|example|placeholder|changeme|change[-_]me|dummy|sample|replace|insert|redacted|xxxx|\\*\\*\\*|\\.\\.\\.|…|<|>|\\$\\{");
+    private static final Pattern CODE = Pattern.compile(
+            "(?i)environ|getenv|process\\.env|\\bENV\\[|\\$ENV\\{|System\\.get|\\.get\\(|\\(|\\{.*}|^f[\"']|^args\\.|^self\\.|^this\\.|^config\\.|^opts?\\.|^options\\.");
+    /** Quotes and brackets around a value, and the punctuation of the sentence it ends. */
+    private static final Pattern EDGES = Pattern.compile("^[\"'`(\\[]++|[\"'`)\\],.;:!?]++$");
+    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z_]*+(?:\\.[A-Za-z_]++)*+");
+    /** A host name, as a declaration's example hosts give it: {@code public-api.gamma.app}, {@code nas.lan:5001}. */
+    private static final Pattern HOST = Pattern.compile("(?:[a-z0-9-]{1,63}+\\.)++[a-z]{2,24}+(?::\\d{1,5}+)?");
+    private static final Pattern BESIDE = Pattern.compile("([A-Za-z_][\\w.-]{0,127}+)$");
+    private static final Set<String> NO_NAME = Set.of("AUTHORIZATION", "COOKIE", "BEARER", "BASIC", "U", "USER", "P");
+
+    private static final List<Shape> SHAPES = List.of(
+            new Shape(Pattern.compile("sk-ant-[A-Za-z0-9_-]{20,}+"), "ANTHROPIC_API_KEY"),
+            new Shape(Pattern.compile("sk-[A-Za-z0-9_-]{20,}+"), "OPENAI_API_KEY"),
+            new Shape(Pattern.compile("gh[pousr]_[A-Za-z0-9]{20,}+"), "GITHUB_TOKEN"),
+            new Shape(Pattern.compile("xox[abprs]-[A-Za-z0-9-]{10,}+"), "SLACK_TOKEN"),
+            new Shape(Pattern.compile("AKIA[0-9A-Z]{16}"), "AWS_ACCESS_KEY_ID"),
+            new Shape(Pattern.compile("eyJ[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]{8,}+"), "JWT"),
+            new Shape(Pattern.compile("\\d{8,10}:[A-Za-z0-9_-]{35}"), "TELEGRAM_BOT_TOKEN"),
+            new Shape(Pattern.compile("-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\\s\\S]*"), "PRIVATE_KEY"));
+
+    private record Shape(Pattern pattern, String name) {}
+
+    /** The keys in {@code text}, in order; empty when it holds none. Positions in {@code ignore} are never reported. */
+    static List<Found> find(String text, @Nullable Span ignore) {
+        var spans = maskedSpans(text);
+        if (spans.isEmpty()) return List.of();
+        var out = new ArrayList<Found>();
+        for (var span : spans) {
+            if (ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
+            var value = text.substring(span.start(), span.end());
+            if (span.exact() && !isAValue(value)) continue;
+            out.add(new Found(span.start(), span.end(), value, besideName(text, span.start()), shapeName(text, span.start(), value),
+                    lineOf(text, span.start())));
+        }
+        return out;
+    }
+
+    /**
+     * A range of the text: {@code [start, end)}. Not {@code exact} when it is a whole line the redactor changed but
+     * whose masks could not be placed: all of it is then taken as the key.
+     */
+    record Span(int start, int end, boolean exact) {
+
+        Span(int start, int end) {
+            this(start, end, true);
+        }
+    }
+
+    /**
+     * The runs {@link SecretRedactor#redact} replaces, found by lining its output up with {@code text}: each mask
+     * stands where the text holds a value, and what lies between two masks is copied unchanged. A text that already
+     * holds the mask, or that cannot be lined up, is read as one run per masked line, so a key is never missed.
+     */
+    static List<Span> maskedSpans(String text) {
+        var redacted = SecretRedactor.redact(text);
+        if (redacted.equals(text)) return List.of();
+        var aligned = text.contains(MASK) ? null : align(text, redacted);
+        return aligned != null ? aligned : maskedLines(text);
+    }
+
+    private static @Nullable List<Span> align(String text, String redacted) {
+        var parts = redacted.split(Pattern.quote(MASK), -1);
+        if (!text.startsWith(parts[0])) return null;
+        var spans = new ArrayList<Span>();
+        int at = parts[0].length();
+        for (int i = 1; i < parts.length; i++) {
+            var between = parts[i];
+            int end;
+            if (i == parts.length - 1) {
+                end = text.length() - between.length();
+                if (!text.endsWith(between) || end <= at) return null;
+            } else {
+                if (between.isEmpty()) return null;
+                end = text.indexOf(between, at + 1);
+                if (end < 0) return null;
+            }
+            spans.add(new Span(at, end));
+            at = end + between.length();
+        }
+        return spans;
+    }
+
+    /** The masked runs of each line the redactor changes, or the whole line, less its leading space, as one run. */
+    private static List<Span> maskedLines(String text) {
+        var out = new ArrayList<Span>();
+        int start = 0;
+        while (start <= text.length()) {
+            int nl = text.indexOf('\n', start);
+            int end = nl < 0 ? text.length() : nl;
+            var line = text.substring(start, end);
+            var redacted = SecretRedactor.redact(line);
+            if (!redacted.equals(line)) {
+                var aligned = line.contains(MASK) ? null : align(line, redacted);
+                if (aligned != null) {
+                    for (var span : aligned) out.add(new Span(start + span.start(), start + span.end()));
+                } else {
+                    int lead = 0;
+                    while (lead < line.length() && Character.isWhitespace(line.charAt(lead))) lead++;
+                    out.add(new Span(start + lead, end, false));
+                }
+            }
+            if (nl < 0) break;
+            start = nl + 1;
+        }
+        return out;
+    }
+
+    /**
+     * Whether a masked run holds a value rather than a reference to one, a placeholder, or code. A run with a key's
+     * shape is a value unless it is plainly a placeholder.
+     */
+    static boolean isAValue(String raw) {
+        var v = EDGES.matcher(raw.strip()).replaceAll("");
+        if (v.isEmpty() || REFERENCE.matcher(v).matches() || PLACEHOLDER.matcher(v).find()) return false;
+        if (v.chars().distinct().count() <= 2) return false;
+        boolean shaped = !SecretRedactor.redactShapes(v).equals(v);
+        if (shaped) return true;
+        // A key is one word; a run with a space in it is the prose a header's mask runs on into.
+        if (v.chars().anyMatch(Character::isWhitespace) || CODE.matcher(v).find() || HOST.matcher(v).matches()) return false;
+        // A bare word with no digit is a variable or a word of prose, not a key: token=token, password: required.
+        return !(IDENTIFIER.matcher(v).matches() && v.chars().noneMatch(Character::isDigit));
+    }
+
+    /**
+     * The name written just before the value, as {@code SLACK_BOT_TOKEN=} or {@code "api_key": "} give it, past the
+     * quotes, the separator and an auth scheme; null when there is none or it names only a header.
+     */
+    static @Nullable String besideName(String text, int start) {
+        int i = start;
+        int lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+        var before = text.substring(Math.max(lineStart, start - 160), i);
+        var trimmed = before.replaceFirst("(?i)(?:bearer|basic|token|digest)\\s++$", "")
+                .replaceFirst("[\\s\"'`:=\\\\]++$", "");
+        var m = BESIDE.matcher(trimmed);
+        if (!m.find()) return null;
+        var name = SkillValueFiles.name(m.group(1).replaceFirst("^-++", ""));
+        return name.isEmpty() || NO_NAME.contains(name) ? null : name;
+    }
+
+    /** The name a value's shape gives it, {@code xoxb-…} giving SLACK_TOKEN; a URL's password is PASSWORD. */
+    static @Nullable String shapeName(String text, int start, String value) {
+        var v = value.strip();
+        for (var shape : SHAPES) {
+            if (shape.pattern().matcher(v).matches()) return shape.name();
+        }
+        if (start > 3 && text.lastIndexOf("://", start) > text.lastIndexOf('\n', start) && text.startsWith("@", start + value.length())) {
+            return "PASSWORD";
+        }
+        return null;
+    }
+
+    private static int lineOf(String text, int at) {
+        int line = 1;
+        for (int i = 0; i < at; i++) {
+            if (text.charAt(i) == '\n') line++;
+        }
+        return line;
+    }
+
+    /** {@code text} with each found key replaced by {@code $NAME}, {@code names} holding each one's name in order. */
+    static String replace(String text, List<Found> found, List<String> names) {
+        var out = new StringBuilder(text.length());
+        int at = 0;
+        for (int i = 0; i < found.size(); i++) {
+            var f = found.get(i);
+            out.append(text, at, f.start()).append('$').append(names.get(i));
+            at = f.end();
+        }
+        return out.append(text, at, text.length()).toString();
+    }
+}

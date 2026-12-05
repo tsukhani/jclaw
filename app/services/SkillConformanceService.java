@@ -47,8 +47,8 @@ import java.util.regex.Pattern;
  *       exist or the import is rejected, and {@code jclaw-commands} is derived strictly
  *       from the binaries actually on disk — never from the model.</li>
  * </ul>
- * {@link SkillPromotionService#publishToGlobal} then scans and publishes the skill
- * with its file layout unchanged.
+ * {@link SkillPromotionService#publish} then scans the skill, converts it to the
+ * vault format and publishes it.
  */
 public final class SkillConformanceService {
 

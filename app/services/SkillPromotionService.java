@@ -11,7 +11,6 @@ import models.AgentSkillAllowedTool;
 import models.AgentSkillConfig;
 import models.SkillRegistryTool;
 import org.jspecify.annotations.Nullable;
-import play.Logger;
 import utils.AppClock;
 
 import java.io.IOException;
@@ -26,8 +25,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 
 import static java.util.stream.Collectors.joining;
 
@@ -36,7 +33,7 @@ import static java.util.stream.Collectors.joining;
  * and copying global skills into agent workspaces.
  *
  * <p>This service owns the multi-step workflows (hash comparison, version
- * checks, malware scanning, directory structure enforcement, LLM sanitization,
+ * checks, malware scanning, conversion to the vault format, LLM sanitization,
  * atomic staging).
  */
 public class SkillPromotionService {
@@ -46,8 +43,6 @@ public class SkillPromotionService {
     // Canonical file/path constants for the skill folder layout.
     private static final String SKILL_FILE_NAME = "SKILL.md";
     private static final String SKILLS_DIR = "skills";
-    private static final String TOOLS_DIR_PREFIX = "tools/";
-    private static final String CREDENTIALS_DIR_PREFIX = "credentials/";
 
     private static final String EVENT_CATEGORY_SKILLS = "skills";
 
@@ -284,40 +279,53 @@ public class SkillPromotionService {
 
         if (skipForGlobalCheck(skillDir, skillName)) return;
 
-        publishToGlobal(skillDir, skillName);
+        Agent agent = Agent.findById(agentId);
+        publish(skillDir, skillName, agent == null ? null : agent.name);
     }
 
-    /**
-     * Shared publish core behind both agent promotion and registry import:
-     * malware scan → read → enforce structure → strip credentials → LLM-sanitize
-     * → atomic write to the global registry. The caller owns any source-specific
-     * gating beforehand — promotion's capability + hash-noop checks, or the
-     * registry importer's conformance pass (which has already rewritten SKILL.md
-     * to the skill-creator contract by the time we get here). Returns true on a
-     * completed write, false when a gate (malware scan, unreadable files) refused;
-     * the refusal is already logged + notified.
-     */
+    /** As {@link #publish}, for a caller that needs only whether the skill reached the registry. */
     public static boolean publishToGlobal(Path skillDir, @Nullable String skillName) {
-        return publishToGlobal(skillDir, skillName, false);
+        return publish(skillDir, skillName, null) != null;
     }
 
     /**
-     * @param keepLayout true for a skill imported from a public catalog, whose files stay where
-     *                   their author put them; false for an agent's workspace skill, which is sorted
-     *                   into {@code credentials/} (blanked) and {@code tools/} so an agent's secrets
-     *                   never reach the shared registry
+     * Shared publish core behind both agent promotion and registry import: malware scan → convert to the vault format
+     * ({@link SkillVaultConverter}, JF-410) → LLM-sanitize → atomic write to the global registry. Conversion runs
+     * before the sanitizer, so no value a credentials or key file held reaches a model, the registry or a log. The
+     * caller owns any source-specific gating beforehand — promotion's capability + hash-noop checks, or the registry
+     * importer's conformance pass. {@code skillDir} is only read. Returns what converting did on a completed write, or
+     * null when a gate (malware scan, unreadable files, a failed write) refused; the refusal is already logged and
+     * notified. {@code promotedFrom}: the agent whose copy a promotion publishes, for the {@code skill.promoted} event.
      */
-    public static boolean publishToGlobal(Path skillDir, @Nullable String skillName, boolean keepLayout) {
-        if (!checkMalwareScan(skillDir, skillName)) return false;
+    public static SkillVaultConverter.@Nullable Conversion publish(Path skillDir, @Nullable String skillName,
+                                                                   @Nullable String promotedFrom) {
+        if (!checkMalwareScan(skillDir, skillName)) return null;
 
-        var sourceTextFiles = new LinkedHashMap<String, String>();
-        var sourceBinaryFiles = new ArrayList<String>();
-        if (!readSourceFiles(skillDir, sourceTextFiles, sourceBinaryFiles)) return false;
-
-        var textFiles = keepLayout ? sourceTextFiles : enforceTextFileStructure(sourceTextFiles);
-        var binaryFiles = keepLayout ? sourceBinaryFiles : enforceBinaryFileStructure(sourceBinaryFiles);
-
-        stripCredentialFiles(textFiles);
+        SkillVaultConverter.Converted converted;
+        try {
+            converted = SkillVaultConverter.convert(skillDir);
+        } catch (IOException | UncheckedIOException e) {
+            EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to read skill files: " + e.getMessage());
+            NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
+                    KEY_SKILL_NAME, String.valueOf(skillName),
+                    KEY_ERROR, "Could not read the skill's files: " + e.getMessage()));
+            return null;
+        }
+        var textFiles = new LinkedHashMap<String, String>();
+        var binaryFiles = new LinkedHashMap<String, SkillVaultConverter.Output>();
+        for (var entry : converted.files().entrySet()) {
+            var out = entry.getValue();
+            if (!SkillLoader.isTextFile(entry.getKey())) {
+                binaryFiles.put(entry.getKey(), out);
+                continue;
+            }
+            try {
+                textFiles.put(entry.getKey(), out.text() != null ? out.text() : Files.readString(out.source()));
+            } catch (IOException e) {
+                // A file named as text that is not UTF-8 is carried as it is, not dropped.
+                binaryFiles.put(entry.getKey(), out);
+            }
+        }
 
         SkillLoader.FrontmatterSplit originalSplit = stashFrontmatter(textFiles);
         var declared = declarationsToRestore(textFiles);
@@ -327,8 +335,8 @@ public class SkillPromotionService {
         restoreDeclaration(declared, sanitized);
         reinjectFrontmatter(originalSplit, sanitized);
 
-        writeToGlobalRegistry(skillDir, skillName, sanitized, binaryFiles);
-        return true;
+        var conversion = converted.conversion();
+        return writeToGlobalRegistry(skillName, sanitized, binaryFiles, conversion, promotedFrom) ? conversion : null;
     }
 
     /**
@@ -369,7 +377,8 @@ public class SkillPromotionService {
         if (!Files.isDirectory(globalDirCheck) || !Files.exists(globalDirCheck.resolve(SKILL_FILE_NAME))) {
             return false;
         }
-        return isIdenticalToGlobal(skillDir, globalDirCheck, skillName)
+        // Promoting an unchanged copy is one way to convert an old-format library skill (M3's D13).
+        return (!SkillVaultConverter.isOldFormat(globalDirCheck) && isIdenticalToGlobal(skillDir, globalDirCheck, skillName))
                 || isDowngrade(skillDir, globalDirCheck, skillName);
     }
 
@@ -385,64 +394,6 @@ public class SkillPromotionService {
                         + ". Remove the flagged file(s) and try again."
         ));
         return false;
-    }
-
-    /** Returns false on IO error (with event-log emitted). */
-    private static boolean readSourceFiles(Path skillDir,
-                                            LinkedHashMap<String, String> textFiles,
-                                            ArrayList<String> binaryFiles) {
-        try (var walk = Files.walk(skillDir)) {
-            walk.filter(Files::isRegularFile).forEach(file -> {
-                var relName = skillDir.relativize(file).toString();
-                try {
-                    if (SkillLoader.isTextFile(relName)) {
-                        textFiles.put(relName, Files.readString(file));
-                    } else {
-                        binaryFiles.add(relName);
-                    }
-                } catch (IOException e) {
-                    // Don't silently drop a file the promotion is meant to carry:
-                    // an unreadable source is a real gap the operator should see.
-                    Logger.warn("Skipping unreadable skill file '%s' during promotion: %s",
-                            relName, e.getMessage());
-                }
-            });
-            return true;
-        } catch (IOException e) {
-            EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to read skill files: " + e.getMessage());
-            return false;
-        }
-    }
-
-    private static LinkedHashMap<String, String> enforceTextFileStructure(
-            LinkedHashMap<String, String> sourceTextFiles) {
-        var textFiles = new LinkedHashMap<String, String>();
-        for (var entry : sourceTextFiles.entrySet()) {
-            textFiles.put(enforceTextFilePath(entry.getKey()), entry.getValue());
-        }
-        return textFiles;
-    }
-
-    private static ArrayList<String> enforceBinaryFileStructure(ArrayList<String> sourceBinaryFiles) {
-        var binaryFiles = new ArrayList<String>();
-        for (var binFile : sourceBinaryFiles) {
-            if (binFile.startsWith(TOOLS_DIR_PREFIX)) {
-                binaryFiles.add(binFile);
-            } else {
-                var fileName = baseName(binFile);
-                binaryFiles.add(TOOLS_DIR_PREFIX + fileName);
-                EventLogger.info(EVENT_CATEGORY_SKILLS, "Relocated binary '%s' → 'tools/%s'".formatted(binFile, fileName));
-            }
-        }
-        return binaryFiles;
-    }
-
-    private static void stripCredentialFiles(LinkedHashMap<String, String> textFiles) {
-        for (var key : textFiles.keySet().stream().toList()) {
-            if (key.startsWith(CREDENTIALS_DIR_PREFIX)) {
-                textFiles.put(key, stripCredentialsJson(textFiles.get(key)));
-            }
-        }
     }
 
     /**
@@ -575,9 +526,9 @@ public class SkillPromotionService {
         return false;
     }
 
-    private static void writeToGlobalRegistry(Path skillDir, @Nullable String skillName,
-                                               LinkedHashMap<String, String> sanitized,
-                                               List<String> binaryFiles) {
+    private static boolean writeToGlobalRegistry(@Nullable String skillName, LinkedHashMap<String, String> sanitized,
+                                                 Map<String, SkillVaultConverter.Output> binaryFiles,
+                                                 SkillVaultConverter.Conversion conversion, @Nullable String promotedFrom) {
         var globalDir = SkillLoader.globalSkillsPath();
         var targetDir = globalDir.resolve(skillName);
         var stagingDir = globalDir.resolve(skillName + ".promoting-" + AppClock.now().toEpochMilli());
@@ -590,11 +541,8 @@ public class SkillPromotionService {
 
         try {
             AtomicDirSwap.stageAndSwap(targetDir, stagingDir, backupDir, replacingExisting, staging -> {
-                Files.createDirectories(staging.resolve("credentials"));
-                Files.createDirectories(staging.resolve("tools"));
                 writeSanitizedTextFiles(staging, sanitized);
-                stageBinaryFiles(skillDir, staging, binaryFiles);
-                pruneEmptyConventionDirs(staging);
+                stageBinaryFiles(staging, binaryFiles);
             });
             SkillLoader.clearCache();
 
@@ -603,11 +551,15 @@ public class SkillPromotionService {
 
             var action = replacingExisting ? "replaced" : "created";
             EventLogger.info(EVENT_CATEGORY_SKILLS, "Promotion of '%s' completed (%s)".formatted(skillName, action));
-            NotificationBus.publishDetached("skill.promoted", Map.of(
-                    KEY_SKILL_NAME, skillName,
-                    "folderName", skillName,
-                    "replaced", replacingExisting
-            ));
+            var event = new HashMap<String, Object>();
+            event.put(KEY_SKILL_NAME, skillName);
+            event.put("folderName", skillName);
+            event.put("replaced", replacingExisting);
+            event.put("conversion", conversion);
+            event.put("heldByAgents", promotedFrom != null || (skillName != null && heldByAnyAgent(skillName)));
+            if (promotedFrom != null) event.put("promotedFrom", promotedFrom);
+            NotificationBus.publishDetached("skill.promoted", event);
+            return true;
         } catch (IOException e) {
             // stageAndSwap already removed the staging dir on failure.
             EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to write promoted skill: " + e.getMessage());
@@ -615,7 +567,21 @@ public class SkillPromotionService {
                     KEY_SKILL_NAME, skillName,
                     KEY_ERROR, e.getMessage()
             ));
+            return false;
         }
+    }
+
+    /**
+     * Whether any agent holds a copy of a skill named {@code skillName}: such an agent shows Needs values once it
+     * updates to a converted version (M3's D8), so a result names updating too.
+     */
+    public static boolean heldByAnyAgent(String skillName) {
+        List<Agent> agents = Tx.run(() -> Agent.findAll());
+        for (var agent : agents) {
+            var copy = AgentService.workspacePath(agent.name).resolve(SKILLS_DIR).resolve(skillName).resolve(SKILL_FILE_NAME);
+            if (Files.isRegularFile(copy)) return true;
+        }
+        return false;
     }
 
     /**
@@ -642,46 +608,16 @@ public class SkillPromotionService {
         }
     }
 
-    private static void stageBinaryFiles(Path skillDir, Path stagingDir,
-                                          List<String> binaryFiles) throws IOException {
-        for (var sourceName : binaryFiles) {
-            var sourceOpt = resolveBinarySource(skillDir, sourceName);
-            if (sourceOpt.isPresent() && Files.exists(sourceOpt.get())) {
-                var source = sourceOpt.get();
-                var staged = stagingDir.resolve(sourceName);
-                Files.createDirectories(staged.getParent());
-                Files.copy(source, staged, StandardCopyOption.REPLACE_EXISTING);
-            }
-        }
-    }
-
-    /**
-     * Resolve a binary's on-disk location. Tries the canonical path first; if
-     * the file isn't there (the structure enforcer relocated it into tools/),
-     * falls back to walking skillDir for any file with the same basename.
-     */
-    private static Optional<Path> resolveBinarySource(Path skillDir, String sourceName) throws IOException {
-        var source = skillDir.resolve(sourceName);
-        if (Files.exists(source)) return Optional.of(source);
-        var fileName = baseName(sourceName);
-        try (var srcWalk = Files.walk(skillDir)) {
-            return srcWalk.filter(Files::isRegularFile)
-                    .filter(f -> f.getFileName().toString().equals(fileName))
-                    .findFirst();
-        }
-    }
-
-    /** Remove credentials/ and tools/ from staging when nothing was placed in them. */
-    private static void pruneEmptyConventionDirs(Path stagingDir) throws IOException {
-        for (var subDir : List.of("credentials", "tools")) {
-            var dir = stagingDir.resolve(subDir);
-            if (!Files.isDirectory(dir)) continue;
-            boolean empty;
-            try (var entries = Files.list(dir)) {
-                empty = entries.findAny().isEmpty();
-            }
-            if (empty) {
-                Files.delete(dir);
+    private static void stageBinaryFiles(Path stagingDir, Map<String, SkillVaultConverter.Output> binaryFiles)
+            throws IOException {
+        for (var entry : binaryFiles.entrySet()) {
+            var staged = stagingDir.resolve(entry.getKey());
+            Files.createDirectories(staged.getParent());
+            var out = entry.getValue();
+            if (out.text() != null) {
+                Files.writeString(staged, out.text());
+            } else {
+                Files.copy(out.source(), staged, StandardCopyOption.REPLACE_EXISTING);
             }
         }
     }
@@ -722,16 +658,6 @@ public class SkillPromotionService {
     }
 
     /**
-     * Last path segment of a {@code /}-separated relative path.
-     * {@code lastIndexOf('/')} returns -1 when there's no slash, so
-     * {@code +1} yields 0 and the whole string is returned — no
-     * {@code contains("/")} guard needed.
-     */
-    private static String baseName(String path) {
-        return path.substring(path.lastIndexOf('/') + 1);
-    }
-
-    /**
      * Recursively delete {@code dir}. Thin delegate to
      * {@link AtomicDirSwap#deleteRecursive} (JCLAW-727) — retained here as the
      * stable entry point for existing callers (controllers, importer, tests).
@@ -740,20 +666,7 @@ public class SkillPromotionService {
         AtomicDirSwap.deleteRecursive(dir);
     }
 
-    private static final Set<String> CREDENTIAL_EXTENSIONS = Set.of(
-            ".json", ".txt", ".env", ".yaml", ".yml", ".properties"
-    );
-
-    public static String enforceTextFilePath(String path) {
-        if (path.startsWith(TOOLS_DIR_PREFIX) || path.startsWith(CREDENTIALS_DIR_PREFIX)) return path;
-        if (path.equals(SKILL_FILE_NAME)) return path;
-        var lower = path.toLowerCase();
-        for (var ext : CREDENTIAL_EXTENSIONS) {
-            if (lower.endsWith(ext)) return CREDENTIALS_DIR_PREFIX + path;
-        }
-        return path;
-    }
-
+    /** A JSON credentials file with every value blanked, for an export or a read of an agent's older copy. */
     public static String stripCredentialsJson(@Nullable String content) {
         try {
             var json = JsonParser.parseString(content).getAsJsonObject();

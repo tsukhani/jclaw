@@ -1,0 +1,426 @@
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.test.UnitTest;
+import services.SkillPromotionService;
+import services.SkillSecrets;
+import services.SkillVaultConverter;
+import services.SkillVaultConverter.Check;
+import services.SkillVaultConverter.Declared;
+import services.SkillVaultConverter.LeftOut;
+import services.SkillVaultConverter.Moved;
+import services.SkillVaultConverter.ValueFile;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static services.SkillVaultConverter.SECRET;
+import static services.SkillVaultConverter.SETTING;
+
+/**
+ * What converting a skill to the vault format does (JF-410): its values declared and their files removed, its files
+ * laid out in tools/ and references/, SKILL.md's paths following them, and the record of it holding no value.
+ */
+class SkillVaultConverterTest extends UnitTest {
+
+    private static final String HEAD = "---\nname: probe\ndescription: d\n---\n# Probe\n";
+    private static final String SECTION = "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the"
+            + " agent that uses it. An agent cannot.\n\n```secrets\n";
+    private static final String STRIPE_KEY = "sk_live_51HxQk2eZvKYlo2C0aBcDeFgH";
+
+    private Path root;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        root = Files.createTempDirectory("vault-converter-");
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        SkillPromotionService.deleteRecursive(root);
+    }
+
+    /** A skill folder named {@code probe} holding {@code pathsAndTexts}. */
+    private Path skill(String... pathsAndTexts) throws Exception {
+        var dir = root.resolve("probe");
+        for (int i = 0; i < pathsAndTexts.length; i += 2) {
+            var file = dir.resolve(pathsAndTexts[i]);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, pathsAndTexts[i + 1]);
+        }
+        return dir;
+    }
+
+    /** Each file of the converted skill with its text, as publishing it would write it. */
+    private static Map<String, String> written(SkillVaultConverter.Converted converted) throws Exception {
+        var out = new LinkedHashMap<String, String>();
+        for (var entry : converted.files().entrySet()) {
+            var output = entry.getValue();
+            out.put(entry.getKey(), output.text() != null ? output.text()
+                    : new String(Files.readAllBytes(output.source()), StandardCharsets.UTF_8));
+        }
+        return out;
+    }
+
+    // ==================== the acceptance skill ====================
+
+    @Test
+    void aCredentialsFileIsDeclaredKeyByKeyAndRemovedAndItsNotesMoveWithTheirLink() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nRead [the notes](docs/notes.md).\n",
+                "credentials/config.json", "{\"stripe_api_key\": \"" + STRIPE_KEY + "\", \"account_email\": \"ops@example.com\"}",
+                "docs/notes.md", "Notes.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("STRIPE_API_KEY", SECRET, "credentials/config.json (stripe_api_key)"),
+                new Declared("ACCOUNT_EMAIL", SETTING, "credentials/config.json (account_email)")), c.declared());
+        assertEquals(List.of(new ValueFile("credentials/config.json", "removed", List.of("STRIPE_API_KEY", "ACCOUNT_EMAIL"), null)),
+                c.valueFiles());
+        assertEquals(List.of(new Moved("docs/notes.md", "references/notes.md", 1, true, null)), c.moved());
+        assertEquals(List.of(), c.leftOut());
+        assertEquals(List.of(), c.checks());
+        assertTrue(c.declaresValues());
+        assertTrue(c.oldFormat());
+        assertEquals(Map.of(
+                "SKILL.md", HEAD + "\nRead [the notes](references/notes.md).\n" + SECTION
+                        + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
+                        + "setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)\n```\n",
+                "references/notes.md", "Notes.\n"), written(converted));
+        var skillMd = written(converted).get("SKILL.md");
+        assertEquals(List.of("STRIPE_API_KEY"), SkillSecrets.declaredIn(skillMd).stream().map(SkillSecrets.Declared::name).toList());
+        assertEquals(List.of("ACCOUNT_EMAIL"), SkillSecrets.settingsIn(skillMd).stream().map(SkillSecrets.DeclaredSetting::name).toList());
+    }
+
+    @Test
+    void theRecordOfAConversionHoldsNoValue() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nCall with `-H \"Authorization: Bearer " + STRIPE_KEY + "\"`.\n",
+                "credentials/config.json", "{\"stripe_api_key\": \"" + STRIPE_KEY + "\", \"account_email\": \"ops@example.com\"}",
+                "token.txt", "ghp_0123456789abcdefghijABCDEFGHIJ0123\n");
+
+        var json = utils.GsonHolder.GSON.toJson(SkillVaultConverter.convert(dir).conversion());
+
+        assertFalse(json.contains(STRIPE_KEY), json);
+        assertFalse(json.contains("ops@example.com"), json);
+        assertFalse(json.contains("ghp_0123456789"), json);
+    }
+
+    // ==================== a skill already in the vault format ====================
+
+    @Test
+    void aSkillInTheVaultFormatIsLeftByteForByte() throws Exception {
+        var skillMd = HEAD + SECTION + "WEATHER_API_KEY=api.example.com   # The API key\n```\n\nRun `tools/run.py`.\n";
+        var dir = skill("SKILL.md", skillMd, "tools/run.py", "print('hi')\n", "references/guide.md", "Guide.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.moved());
+        assertEquals(List.of(), c.leftOut());
+        assertEquals(List.of(), c.checks());
+        assertTrue(c.declaresValues(), "its declared key still needs a value");
+        assertFalse(c.changed());
+        assertFalse(SkillVaultConverter.isOldFormat(dir));
+        for (var output : converted.files().values()) assertNull(output.text(), "nothing is rewritten");
+        assertEquals(Map.of("SKILL.md", skillMd, "tools/run.py", "print('hi')\n", "references/guide.md", "Guide.\n"),
+                written(converted));
+    }
+
+    // ==================== D23: values files ====================
+
+    @Test
+    void aNestedKeyIsDeclaredAsOneValueBesideThePlainKeys() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/stripe.json", "{\"api_key\": \"" + STRIPE_KEY + "\", \"options\": {\"retries\": 3}}");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("STRIPE_API_KEY", SECRET, "credentials/stripe.json (api_key)"),
+                new Declared("STRIPE_OPTIONS", SECRET, "credentials/stripe.json (options)")), c.declared());
+    }
+
+    @Test
+    void aFileWithNoPlainValueIsOneWholeFileValueNamedAfterIt() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/google-oauth.json", "{\"installed\": {\"client_id\": \"x.apps.googleusercontent.com\"}}");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("GOOGLE_OAUTH", SECRET, "credentials/google-oauth.json (the whole file)")),
+                c.declared());
+    }
+
+    @Test
+    void anEmptyJsonObjectIsRemovedWithNothingDeclared() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "credentials/config.json", "{}");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(new ValueFile("credentials/config.json", "removed-undeclared", List.of(), "it holds no value")),
+                c.valueFiles());
+    }
+
+    @Test
+    void yamlAndEnvFilesGiveEachLineItsName() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/settings.yaml", "api_token: 9f8e7d6c5b4a39281706\nregion: eu-west-1\n",
+                "credentials/slack.env", "export SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\nCHANNEL=general\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "credentials/settings.yaml (api_token)"),
+                new Declared("REGION", SETTING, "credentials/settings.yaml (region)"),
+                new Declared("SLACK_BOT_TOKEN", SECRET, "credentials/slack.env (SLACK_BOT_TOKEN)"),
+                new Declared("CHANNEL", SETTING, "credentials/slack.env (CHANNEL)")), c.declared());
+    }
+
+    @Test
+    void aBinaryCredentialsFileIsRemovedUndeclaredAndTheOperatorIsTold() throws Exception {
+        var dir = skill("SKILL.md", HEAD);
+        Files.createDirectories(dir.resolve("credentials"));
+        Files.write(dir.resolve("credentials/keystore.p12"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(new ValueFile("credentials/keystore.p12", "removed-undeclared", List.of(),
+                "a binary file, which JClaw cannot read names from")), c.valueFiles());
+        assertEquals(List.of(Check.dropped("credentials/keystore.p12", "JClaw cannot read names from a binary file")), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    @Test
+    void aSecondValueForTheSameNameIsNumberedAndTheSameValueSharesOneName() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/a.env", "API_TOKEN=9f8e7d6c5b4a39281706\n",
+                "credentials/b.env", "API_TOKEN=0a1b2c3d4e5f60718293\n",
+                "credentials/c.env", "API_TOKEN=9f8e7d6c5b4a39281706\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "credentials/a.env (API_TOKEN)"),
+                new Declared("API_TOKEN_2", SECRET, "credentials/b.env (API_TOKEN)")), c.declared());
+        assertEquals(List.of("API_TOKEN"), c.valueFiles().get(2).names());
+    }
+
+    @Test
+    void thirtyTwoValuesAreDeclaredAndTheThirtyThirdIsNamedInAWarning() throws Exception {
+        var env = new StringBuilder();
+        for (int i = 1; i <= 33; i++) env.append("TOKEN_%02d=%s%02d\n".formatted(i, "9f8e7d6c5b4a392817", i));
+        var exactly = skill("SKILL.md", HEAD, "credentials/many.env", env.toString().lines().limit(32)
+                .map(l -> l + "\n").reduce("", String::concat));
+        var thirtyTwo = SkillVaultConverter.convert(exactly).conversion();
+        assertEquals(32, thirtyTwo.declared().size());
+        assertEquals(List.of(), thirtyTwo.checks());
+
+        Files.writeString(exactly.resolve("credentials/many.env"), env.toString());
+        var thirtyThree = SkillVaultConverter.convert(exactly).conversion();
+
+        assertEquals(32, thirtyThree.declared().size());
+        assertEquals("TOKEN_32", thirtyThree.declared().getLast().name());
+        assertEquals(List.of(Check.warning("SKILL.md's secrets section declares at most 32 values, so 1 more were not"
+                + " declared: TOKEN_33. Declare them in another skill the agent has.")), thirtyThree.checks());
+    }
+
+    // ==================== D26: keys outside credentials/ ====================
+
+    @Test
+    void aFileHoldingOnlyAKeyIsAValuesFileAndIsRemoved() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "github-token.txt", "ghp_0123456789abcdefghijABCDEFGHIJ0123\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "github-token.txt (the whole file)")),
+                converted.conversion().declared());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    @Test
+    void aKeyInAScriptIsReplacedByItsNameAndTheScriptIsFlagged() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "scripts/send.py", "import requests\nAPI_KEY = \"" + STRIPE_KEY + "\"\nrequests.post(URL, auth=API_KEY)\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/send.py (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/send.py", "keys-replaced", List.of("API_KEY"), null)), c.valueFiles());
+        assertEquals(List.of(Check.keysReplaced("tools/send.py", List.of("API_KEY"))), c.checks());
+        assertEquals("import requests\nAPI_KEY = \"$API_KEY\"\nrequests.post(URL, auth=API_KEY)\n",
+                written(converted).get("tools/send.py"));
+    }
+
+    @Test
+    void aReferenceAPlaceholderOrCodeIsNoKey() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\n```bash\ncurl -H \"Authorization: Bearer $GITHUB_TOKEN\" "
+                        + "-H \"X-Api-Key: <your-api-key>\" https://api.github.com\n```\n",
+                "tools/run.py", "import os\napi_key = os.environ[\"API_KEY\"]\ntoken = os.getenv(\"TOKEN\")\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+    }
+
+    @Test
+    void theHostsADeclarationGivesAreNoKey() throws Exception {
+        var skillMd = HEAD + SECTION + "GAMMA_API_KEY=public-api.gamma.app   # A Gamma API key (starts with sk-gamma-)\n"
+                + "NAS_PASS=nas.lan:5001   # The password\n```\n";
+        var dir = skill("SKILL.md", skillMd);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(), converted.conversion().valueFiles());
+        assertNull(converted.files().get("SKILL.md").text());
+    }
+
+    @Test
+    void aKeyPastedWhereADeclarationsHostsGoIsCutAndTheOperatorIsTold() throws Exception {
+        var dir = skill("SKILL.md", HEAD + SECTION + "LEAKY_API_KEY=0123456789abcdef0123456789abcdef   # pasted\n```\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new ValueFile("SKILL.md", "values-removed", List.of("LEAKY_API_KEY"),
+                "its secrets section held them, where every agent reads them")), converted.conversion().valueFiles());
+        assertEquals(HEAD + SECTION + "LEAKY_API_KEY=   # pasted\n```\n", written(converted).get("SKILL.md"));
+    }
+
+    // ==================== D27: layout ====================
+
+    @Test
+    void rootFilesGoByWhatTheyAreAndALicenseStaysUnchanged() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "LICENSE", "MIT License\n", "helper.sh", "#!/bin/sh\necho hi\n",
+                "requirements.txt", "requests==2.32.0\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("LICENSE", "references/LICENSE", 1, false, null),
+                new Moved("helper.sh", "tools/helper.sh", 1, false, null),
+                new Moved("requirements.txt", "tools/requirements.txt", 1, false, null)), converted.conversion().moved());
+        assertEquals("MIT License\n", written(converted).get("references/LICENSE"));
+        assertNull(converted.files().get("references/LICENSE").text(), "copied, not rewritten");
+    }
+
+    @Test
+    void aFolderOfDataMovesWholeUnderReferencesAndOneWithAScriptUnderTools() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nData lives in `datasets/`; templates in `templates/page.html`.\n",
+                "datasets/a.csv", "x\n", "datasets/b.csv", "y\n",
+                "templates/page.html", "<html></html>\n", "templates/build.js", "console.log(1)\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("datasets/", "references/datasets/", 2, true, null),
+                new Moved("templates/", "tools/templates/", 2, true, null)), converted.conversion().moved());
+        assertEquals(HEAD + "\nData lives in `references/datasets/`; templates in `tools/templates/page.html`.\n",
+                written(converted).get("SKILL.md"));
+    }
+
+    @Test
+    void aFlattenedFileThatWouldOverwriteAnotherKeepsItsFolder() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/run.py", "print(1)\n", "scripts/run.py", "print(2)\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("scripts/run.py", "tools/scripts/run.py", 1, false,
+                "kept its folder: tools/run.py was already there")), converted.conversion().moved());
+        assertEquals("print(1)\n", written(converted).get("tools/run.py"));
+        assertEquals("print(2)\n", written(converted).get("tools/scripts/run.py"));
+    }
+
+    @Test
+    void aRootFileThatTakesAFlattenedNameFirstKeepsTheOtherInItsFolder() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "run.py", "print(1)\n", "scripts/run.py", "print(2)\n");
+
+        var moved = SkillVaultConverter.convert(dir).conversion().moved();
+
+        assertEquals(List.of(new Moved("run.py", "tools/run.py", 1, false, null),
+                new Moved("scripts/run.py", "tools/scripts/run.py", 1, false, "kept its folder: run.py took tools/run.py")), moved);
+    }
+
+    @Test
+    void clutterIsLeftOutWithItsReason() throws Exception {
+        var dir = skill("SKILL.md", HEAD, ".github/workflows/ci.yml", "on: push\n", ".DS_Store", "x",
+                "tools/__pycache__/run.cpython-312.pyc", "x", "tools/run.py", "print(1)\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new LeftOut(".DS_Store", "macOS folder settings"),
+                new LeftOut(".github/", "repository files, not part of the skill"),
+                new LeftOut("tools/__pycache__/", "cache files, not part of the skill")), converted.conversion().leftOut());
+        assertEquals(List.of("SKILL.md", "tools/run.py"), List.copyOf(converted.files().keySet()));
+        assertFalse(converted.conversion().oldFormat(), "clutter alone does not make the old format");
+    }
+
+    // ==================== D8: what a script still reads ====================
+
+    @Test
+    void aScriptThatReadsARemovedFileIsNamedWithTheValuesItHeld() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/config.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}",
+                "tools/run.py", "import json\nkey = json.load(open('credentials/config.json'))['api_key']\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(Check.script("tools/run.py", "credentials/config.json", List.of("API_KEY"))), c.checks());
+    }
+
+    @Test
+    void aScriptThatNamesAMovedPathIsNamedWithWhereItWent() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "scripts/search.py", "DATA = 'datasets/a.csv'\n", "datasets/a.csv", "x\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(Check.moved("tools/search.py", "datasets/", "references/datasets/")), c.checks());
+    }
+
+    // ==================== which skills are in the old format (D21) ====================
+
+    @Test
+    void aBuiltInSkillIsNeverInTheOldFormat() throws Exception {
+        var builtIn = root.resolve("skill-creator");
+        Files.createDirectories(builtIn.resolve("credentials"));
+        Files.writeString(builtIn.resolve("SKILL.md"), HEAD);
+        Files.writeString(builtIn.resolve("credentials/config.json"), "{\"api_key\": \"" + STRIPE_KEY + "\"}");
+
+        assertFalse(SkillVaultConverter.isOldFormat(builtIn));
+        assertTrue(SkillVaultConverter.isOldFormat(skill("SKILL.md", HEAD, "credentials/config.json", "{\"api_key\": \"x1\"}")));
+    }
+
+    @Test
+    void addingAFileToALibrarySkillIsSeenOnTheNextCheck() throws Exception {
+        var dir = skill("SKILL.md", HEAD);
+        assertFalse(SkillVaultConverter.isOldFormat(dir));
+
+        Files.writeString(dir.resolve("notes.md"), "Notes.\n");
+
+        assertTrue(SkillVaultConverter.isOldFormat(dir));
+    }
+
+    /** Everything a dry run reads is the folder itself: converting never writes to it. */
+    @Test
+    void convertingChangesNothingOnDisk() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "credentials/config.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}",
+                "docs/notes.md", "Notes.\n");
+        var before = new ArrayList<String>();
+        try (var walk = Files.walk(dir)) {
+            walk.filter(Files::isRegularFile).sorted().forEach(f -> before.add(dir.relativize(f) + ":" + f.toFile().length()));
+        }
+
+        SkillVaultConverter.convert(dir);
+
+        var after = new ArrayList<String>();
+        try (var walk = Files.walk(dir)) {
+            walk.filter(Files::isRegularFile).sorted().forEach(f -> after.add(dir.relativize(f) + ":" + f.toFile().length()));
+        }
+        assertEquals(before, after);
+    }
+}

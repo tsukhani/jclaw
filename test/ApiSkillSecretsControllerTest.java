@@ -1699,6 +1699,55 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertEquals(List.of("config.env"), keptPaths(), "a file naming nothing the skill declares is never used up");
     }
 
+    // ==================== a converted declaration names its kept file and key (JF-410, M3's D15) ====================
+
+    @Test
+    void aConvertedDeclarationTakesTheKeyItNamesFromTheKeptJsonFileAndTheFileGoesOnceEachIsStored() throws Exception {
+        declare("demo", "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
+                + "setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)\n"
+                + "OPTIONS=   # From credentials/config.json (options)\n");
+        var id = keep("credentials/config.json", "{\"stripe_api_key\": \"" + VALUE + "\", \"account_email\": \"ops@example.com\","
+                + " \"options\": {\"retries\": 3}}");
+        assertEquals("[\"STRIPE_API_KEY\",\"OPTIONS\",\"ACCOUNT_EMAIL\"]", missingOf("demo"));
+
+        assertIsOk(put("STRIPE_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"api.stripe.com\"]}"));
+        assertEquals(VALUE, plaintext(stored("STRIPE_API_KEY")), "only the key the declaration names is stored");
+        assertEquals(List.of("credentials/config.json"), keptPaths(), "ACCOUNT_EMAIL and OPTIONS still wait");
+
+        var email = putSetting("ACCOUNT_EMAIL", "{" + keptJson(id) + "}");
+        assertIsOk(email);
+        assertEquals("ops@example.com", json(email).get("value").getAsString());
+        assertEquals(List.of("credentials/config.json"), keptPaths(), "OPTIONS still waits");
+
+        assertIsOk(put("OPTIONS", "{" + keptJson(id) + ",\"hosts\":[\"api.stripe.com\"]}"));
+        assertEquals("{\"retries\":3}", plaintext(stored("OPTIONS")), "a nested key is stored as its JSON");
+        assertEquals(List.of(), keptPaths(), "each name declared from it has a value");
+        assertEquals("[]", missingOf("demo"));
+    }
+
+    @Test
+    void aWholeFileDeclarationTakesTheWholeKeptFile() throws Exception {
+        declare("demo", "GOOGLE=   # From credentials/google.json (the whole file)\n");
+        var text = "{\"installed\": {\"client_id\": \"x\", \"client_secret\": \"" + VALUE + "\"}}";
+        var id = keep("credentials/google.json", text + "\n");
+
+        assertIsOk(put("GOOGLE", "{" + keptJson(id) + ",\"hosts\":[\"oauth2.googleapis.com\"]}"));
+
+        assertEquals(text, plaintext(stored("GOOGLE")));
+        assertEquals(List.of(), keptPaths());
+    }
+
+    /** A declaration naming another file, or a key the kept file no longer holds, reads the file as before. */
+    @Test
+    void aDeclarationNamingAKeyTheKeptFileLacksReadsTheFileAsBefore() throws Exception {
+        declare("demo", "NAS_PASS=   # From credentials/nas.json (password)\n");
+        var id = keep("credentials/nas.json", "{\"pass\": \"" + VALUE + "\"}");
+
+        assertIsOk(put("NAS_PASS", "{" + keptJson(id) + ",\"hosts\":[\"nas.example.com\"]}"));
+
+        assertEquals("{\"pass\": \"" + VALUE + "\"}", plaintext(stored("NAS_PASS")), "no key to take, so the whole file");
+    }
+
     // ==================== the skill's own copy goes with a used-up kept file (JF-405) ====================
 
     /** Put {@code content} at {@code path} in demo's own folder, as an update carries a kept file back into it. */

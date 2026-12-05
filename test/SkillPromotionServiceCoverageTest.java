@@ -11,6 +11,7 @@ import services.AgentService;
 import services.NotificationBus;
 import services.SkillPromotionService;
 import services.SkillSanitizer;
+import services.SkillSecrets;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -448,14 +449,9 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         SkillRegistryTool.deleteBySkill("widget");
     }
 
-    /**
-     * promoteInBackground with a credentials/ file in the workspace exercises
-     * the stripCredentialsJson branch (lines 297-301 of SkillPromotionService).
-     * The promoted global copy must have the credentials value redacted but
-     * keep the JSON key.
-     */
+    /** A workspace skill's credentials/ is declared and left behind: no value of it reaches the library (JF-410). */
     @Test
-    void promoteStripsCredentialsBeforeGlobalRegistry() throws Exception {
+    void promoteDeclaresAWorkspacesCredentialsAndLeavesTheirValuesBehind() throws Exception {
         var agent = createAgent("promote-e2e-credentials");
         installSkillCreatorWorkspace(agent);
         SkillLoader.clearCache();
@@ -473,25 +469,30 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 Duration.ofSeconds(5));
         assertNotNull(payload);
 
-        var promotedConfig = Files.readString(
-                globalSkillsDir.resolve("widget").resolve("credentials").resolve("config.json"));
-        assertFalse(promotedConfig.contains("sk-leak-me"),
-                "credentials value must be stripped: " + promotedConfig);
-        assertTrue(promotedConfig.contains("apiKey"),
-                "credentials key preserved: " + promotedConfig);
-        assertTrue(promotedConfig.contains("[CREDENTIAL]"),
-                "stripped values replaced with placeholder: " + promotedConfig);
+        var event = com.google.gson.JsonParser.parseString(payload.strip().substring("data: ".length()))
+                .getAsJsonObject().getAsJsonObject("data");
+        var conversion = event.getAsJsonObject("conversion");
+        assertEquals("[{\"name\":\"API_KEY\",\"kind\":\"secret\",\"origin\":\"credentials/config.json (apiKey)\"},"
+                + "{\"name\":\"BASE_URL\",\"kind\":\"setting\",\"origin\":\"credentials/config.json (baseUrl)\"}]",
+                conversion.get("declared").toString());
+        assertTrue(event.get("heldByAgents").getAsBoolean(), "the promoting agent holds it");
+        assertEquals(agent.name, event.get("promotedFrom").getAsString());
+        assertFalse(payload.contains("sk-leak-me"), "no value reaches the notification");
+        var global = globalSkillsDir.resolve("widget");
+        assertEquals(java.util.List.of("SKILL.md"), relativeFiles(global));
+        assertFalse(Files.readString(global.resolve("SKILL.md")).contains("sk-leak-me"));
+        assertEquals(java.util.List.of("API_KEY"),
+                SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
+        assertEquals(java.util.List.of("BASE_URL"),
+                SkillSecrets.declaredSettings(global).stream().map(SkillSecrets.DeclaredSetting::name).toList());
+        assertTrue(Files.exists(credsDir.resolve("config.json")), "the agent's own copy keeps its values");
 
         SkillRegistryTool.deleteBySkill("widget");
     }
 
-    /**
-     * Binary files in the workspace get relocated under tools/ in the global
-     * copy (lines 285-294). Workspace has a stray .png at the root; the
-     * promoted global registry should carry it under tools/.
-     */
+    /** A picture at a workspace skill's root is a reference: it moves to references/, unchanged (JF-410). */
     @Test
-    void promoteRelocatesBinaryFilesUnderTools() throws Exception {
+    void promoteMovesARootPictureToReferences() throws Exception {
         var agent = createAgent("promote-e2e-binary");
         installSkillCreatorWorkspace(agent);
         SkillLoader.clearCache();
@@ -499,7 +500,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         var workspaceWidget = AgentService.workspacePath(agent.name)
                 .resolve("skills").resolve("widget");
         writeSkillMd(workspaceWidget, "widget", "1.0.0");
-        // 1x1 PNG (a tiny but plausible binary) at the root of the workspace skill
         var png = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
         Files.write(workspaceWidget.resolve("icon.png"), png);
 
@@ -508,10 +508,9 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 Duration.ofSeconds(5));
         assertNotNull(payload);
 
-        assertTrue(Files.exists(globalSkillsDir.resolve("widget").resolve("tools").resolve("icon.png")),
-                "binary at root must be relocated under tools/");
-        assertFalse(Files.exists(globalSkillsDir.resolve("widget").resolve("icon.png")),
-                "binary must NOT remain at the root of the promoted skill");
+        var global = globalSkillsDir.resolve("widget");
+        assertEquals(java.util.List.of("SKILL.md", "references/icon.png"), relativeFiles(global));
+        assertArrayEquals(png, Files.readAllBytes(global.resolve("references/icon.png")));
 
         SkillRegistryTool.deleteBySkill("widget");
     }
@@ -682,10 +681,9 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertEquals("no frontmatter here", payload.get("notes.md"), "other files untouched");
     }
 
-    // A catalog import's files are public, so they keep the layout their author gave them: Anthropic's skills
-    // ship LICENSE.txt, requirements.txt and fonts, which promotion's sorting would blank or move.
+    // Anthropic's skills ship LICENSE.txt, a scripts/ folder and fonts: each lands in tools/ or references/ (JF-410).
     @Test
-    void anImportedSkillKeepsItsFileLayout() throws Exception {
+    void aPublishedSkillTakesTheVaultLayoutWithItsFilesUnchanged() throws Exception {
         var staged = Files.createTempDirectory("skill-import-layout-");
         try {
             Files.writeString(staged.resolve("SKILL.md"),
@@ -698,14 +696,15 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             Files.createDirectories(staged.resolve("tools"));
             Files.write(staged.resolve("tools/wacli"), new byte[]{0x7F, 'E', 'L', 'F', 2});
 
-            assertTrue(SkillPromotionService.publishToGlobal(staged, "layout-probe", true));
+            assertTrue(SkillPromotionService.publishToGlobal(staged, "layout-probe"));
 
             var global = globalSkillsDir.resolve("layout-probe");
-            assertEquals(java.util.List.of("LICENSE.txt", "SKILL.md", "canvas-fonts/Arsenal-Regular.ttf",
-                    "scripts/requirements.txt", "tools/wacli"), relativeFiles(global));
-            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("LICENSE.txt")));
-            assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("scripts/requirements.txt")));
-            assertArrayEquals(new byte[]{0, 1, 0, 0, 9}, Files.readAllBytes(global.resolve("canvas-fonts/Arsenal-Regular.ttf")));
+            assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.txt", "references/canvas-fonts/Arsenal-Regular.ttf",
+                    "tools/requirements.txt", "tools/wacli"), relativeFiles(global));
+            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.txt")));
+            assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("tools/requirements.txt")));
+            assertArrayEquals(new byte[]{0, 1, 0, 0, 9},
+                    Files.readAllBytes(global.resolve("references/canvas-fonts/Arsenal-Regular.ttf")));
             assertEquals(java.util.List.of("wacli"),
                     SkillRegistryTool.findBySkill("layout-probe").stream().map(r -> r.toolName).toList());
         } finally {
@@ -715,20 +714,23 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anAgentsSkillIsStillSortedIntoCredentialsAndTools() throws Exception {
+    void anAgentsValuesFileIsDeclaredAndItsValueNeverReachesTheRegistry() throws Exception {
         var staged = Files.createTempDirectory("skill-promote-layout-");
         try {
             Files.writeString(staged.resolve("SKILL.md"), "---\nname: sorted-probe\ndescription: d\n---\n# Body\n");
-            Files.writeString(staged.resolve("config.json"), "{\"apiKey\": \"sk-live-123\"}");
+            Files.writeString(staged.resolve("config.json"), "{\"apiKey\": \"sk-live-1234567890abcdefghij\"}");
             Files.createDirectories(staged.resolve("bin"));
             Files.write(staged.resolve("bin/helper"), new byte[]{0x7F, 'E', 'L', 'F', 2});
 
-            assertTrue(SkillPromotionService.publishToGlobal(staged, "sorted-probe", false));
+            assertTrue(SkillPromotionService.publishToGlobal(staged, "sorted-probe"));
 
             var global = globalSkillsDir.resolve("sorted-probe");
-            assertEquals(java.util.List.of("SKILL.md", "credentials/config.json", "tools/helper"), relativeFiles(global));
-            assertFalse(Files.readString(global.resolve("credentials/config.json")).contains("sk-live-123"),
-                    "an agent's credential file is blanked on its way to the registry");
+            assertEquals(java.util.List.of("SKILL.md", "tools/helper"), relativeFiles(global));
+            var skillMd = Files.readString(global.resolve("SKILL.md"));
+            assertFalse(skillMd.contains("sk-live-1234567890abcdefghij"));
+            assertEquals(java.util.List.of("API_KEY"),
+                    SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
+            assertEquals("From config.json (apiKey)", SkillSecrets.declared(global).getFirst().description());
         } finally {
             SkillPromotionService.deleteRecursive(staged);
             SkillRegistryTool.deleteBySkill("sorted-probe");

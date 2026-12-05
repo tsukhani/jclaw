@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -422,9 +423,14 @@ public final class KeptSkillFiles {
                                                     List<String> hosts, boolean setCapture,
                                                     SkillSecrets.@Nullable Capture capture) throws IOException {
         var text = text(file);
-        var reading = reading(text, name, pathOf(file));
+        var keyed = keyedReading(skillDir, text, name, pathOf(file));
+        var reading = keyed != null ? keyed : reading(text, name, pathOf(file));
         var saved = SkillSecrets.put(owner, skill, name, reading.value(), hosts, setCapture, capture);
-        afterImport(owner, skill, skillDir, file, reading.whole() ? null : text, name, "secret " + name);
+        if (keyed != null) {
+            afterKeyedImport(owner, skill, skillDir, file, text, "secret " + name);
+        } else {
+            afterImport(owner, skill, skillDir, file, reading.whole() ? null : text, name, "secret " + name);
+        }
         return saved;
     }
 
@@ -432,12 +438,75 @@ public final class KeptSkillFiles {
     public static SkillSettings.Listing importSetting(Agent owner, String skill, Path skillDir, Path file, String name)
             throws IOException {
         var text = text(file);
-        var reading = reading(text, name, pathOf(file));
+        var keyed = keyedReading(skillDir, text, name, pathOf(file));
+        var reading = keyed != null ? keyed : reading(text, name, pathOf(file));
         // A whole file is most often a key, which a setting would show in clear and hand to every command.
         if (reading.whole()) throw new SkillSecrets.Refused("A setting takes its value from a NAME=value line.");
         var saved = SkillSettings.put(owner, skill, name, reading.value());
-        afterImport(owner, skill, skillDir, file, text, name, "setting " + name);
+        if (keyed != null) {
+            afterKeyedImport(owner, skill, skillDir, file, text, "setting " + name);
+        } else {
+            afterImport(owner, skill, skillDir, file, text, name, "setting " + name);
+        }
         return saved;
+    }
+
+    /**
+     * {@code "From credentials/config.json (stripe_api_key)"}: the description the vault converter writes for a value
+     * it declared from a file (JF-410), naming the file and the key, or {@code the whole file}.
+     */
+    private static final Pattern ORIGIN = Pattern.compile("From (\\S++) \\((.+)\\)");
+    private static final String WHOLE_FILE = "the whole file";
+
+    /**
+     * The names the skill in {@code skillDir} declares as coming from the file at {@code path}, by the description
+     * the vault converter wrote, each with its key, or null for the whole file.
+     */
+    private static Map<String, @Nullable String> fromOrigin(Path skillDir, String path) {
+        var out = new LinkedHashMap<String, @Nullable String>();
+        for (var d : SkillSecrets.declared(skillDir)) addOrigin(out, d.name(), d.description(), path);
+        for (var d : SkillSecrets.declaredSettings(skillDir)) addOrigin(out, d.name(), d.description(), path);
+        return out;
+    }
+
+    private static void addOrigin(Map<String, @Nullable String> out, String name, String description, String path) {
+        var m = ORIGIN.matcher(description);
+        if (m.matches() && m.group(1).equals(path)) out.put(name, m.group(2).equals(WHOLE_FILE) ? null : m.group(2));
+    }
+
+    /**
+     * What a kept file gives {@code name} when the skill declares the name as coming from that file (M3's D15): the
+     * value of the key its description names, a nested one as its JSON, or the whole file. Null when the declaration
+     * names no such file or the file no longer holds the key, so the file is read as {@link #reading} reads it.
+     */
+    private static @Nullable Reading keyedReading(Path skillDir, String text, String name, String path) {
+        var origins = fromOrigin(skillDir, path);
+        if (!origins.containsKey(name)) return null;
+        var key = origins.get(name);
+        if (key == null) return new Reading(text.strip(), true);
+        for (var v : SkillValueFiles.read(path, text)) {
+            if (key.equals(v.key())) return new Reading(v.value(), false);
+        }
+        return null;
+    }
+
+    /**
+     * As {@link #afterImport}, for a file whose values the skill declares by key: deleted once each name declared from
+     * it has a value, and the skill's own copy with it when every key it holds is one of those.
+     */
+    private static void afterKeyedImport(Agent owner, String skill, Path skillDir, Path file, String text, String storedAs) {
+        var origins = fromOrigin(skillDir, pathOf(file));
+        var provided = SkillSecrets.provided(owner);
+        var waiting = origins.keySet().stream().filter(n -> provided.holder(n) == null).toList();
+        if (!waiting.isEmpty()) {
+            EventLogger.info(LOG_CATEGORY, owner.name, null, "Kept file %s of skill %s stored as %s and kept for %s"
+                    .formatted(pathOf(file), skill, storedAs, String.join(", ", waiting)));
+            return;
+        }
+        boolean onlyDeclared = true;
+        for (var v : SkillValueFiles.read(pathOf(file), text)) onlyDeclared &= origins.containsValue(v.key());
+        deleteAfterCommit(owner, skill, file, "Kept file %s of skill %s stored as %s and deleted"
+                .formatted(pathOf(file), skill, storedAs), onlyDeclared ? skillDir : null);
     }
 
     /** What a kept file's text gives one name; {@code whole} when the text has no assignment and is the value. */
@@ -566,6 +635,15 @@ public final class KeptSkillFiles {
             try {
                 text = text(file);
             } catch (IOException | SkillSecrets.Refused _) {
+                continue;
+            }
+            var keyed = fromOrigin(skillDir, pathOf(file)).keySet();
+            if (!keyed.isEmpty()) {
+                var provided = SkillSecrets.provided(owner);
+                if (keyed.stream().allMatch(n -> provided.holder(n) != null)) {
+                    deleteAfterCommit(owner, skill, file, "Kept file %s of skill %s deleted: each name declared from it"
+                            .formatted(pathOf(file), skill) + " has a value", null);
+                }
                 continue;
             }
             if (!declaredIn(text, declared).isEmpty() && waiting(owner, declared, text).isEmpty()) {
