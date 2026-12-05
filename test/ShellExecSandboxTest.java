@@ -782,6 +782,41 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-345: where bwrap cannot start the fence's user namespace, neither a command nor a stdio MCP server starts
+     * behind the fence, and the refusal names the cause; where it can, the same command runs. The stand-in prints
+     * what a setuid bwrap printed in the dev image under a seccomp profile that refuses new user namespaces.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFenceStartsNothingWhereBwrapCannotStartItsUserNamespace() throws IOException {
+        assumeWorkingSandbox();
+        var refused = List.of("/bin/sh", "-c", "echo 'bwrap: Creating new namespace failed: Operation not permitted'; exit 1");
+        var reason = "'bwrap' cannot start the Main Agent's user namespace: "
+                + "bwrap: Creating new namespace failed: Operation not permitted";
+        var marker = "jf345-userns-" + UUID.randomUUID().toString().substring(0, 8);
+        var command = "echo x > " + marker;
+        var args = new JsonObject();
+        args.addProperty("command", command);
+        var written = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(marker);
+
+        try {
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable(command, reason)),
+                    HarnessSandbox.callWithMainFenceProbeForTest(refused, () -> tool.execute(args.toString(), main())));
+            var mcp = HarnessSandbox.callWithMainFenceProbeForTest(refused, () -> assertThrows(
+                    HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMcpServer(
+                            List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of())));
+            assertEquals(reason, mcp.getMessage());
+            assertFalse(Files.exists(written), "nothing ran");
+
+            var ran = HarnessSandbox.callWithMainFenceProbeForTest(List.of("true"), () -> run(main(), command));
+            assertEquals(0, ran.get("exitCode").getAsInt(), ran.toString());
+            assertEquals("x\n", Files.readString(written));
+        } finally {
+            Files.deleteIfExists(written);
+        }
+    }
+
+    /**
      * JF-345: where nothing can say whether a listener holds JClaw's own attach socket, here one JClaw may not write
      * to, neither a command nor a stdio MCP server starts behind the fence, and nothing at the path is removed.
      */

@@ -127,33 +127,43 @@ file is expected to be a socket"), a connection is refused, and `rm` and `mv` fa
 one; a setuid bwrap made none, and with the bind alone `jcmd` attached through `/proc/<pid>/root/tmp`
 (`SandboxJvmAttachTest.onLinuxTheMainAgentsFencedShellFindsJclawsOwnSocketAtNoPath`,
 `ShellExecSandboxTest.onLinuxTheMainAgentsFencedShellCannotReadJclawsEnvironment`). JDK 25's `jcmd` falls back to `/tmp`
-when `/proc/<pid>/root` is refused, so another JVM still attaches. The bind needs the socket in place: over a missing
-path bwrap leaves an empty file in the host's `/tmp`, which the operator's `jcmd` refuses, and which the JVM's rename
-replaces when it starts listening, in front of a fenced command still running. So `services.OwnAttachListener.own()`
-starts JClaw's listener first, as `jcmd` does (a trigger file in `/tmp`, then SIGQUIT), and the fence fails closed
-when none answers within 10 s. Its probe, a non-blocking connect that sends nothing, removes what is at the socket's
-path only when the connection is refused, so a socket left behind or a file gives way. HotSpot serves one client at a
-time with a backlog of 5, and while the operator's `jcmd GC.heap_dump` or a profiler holds the listener the kernel
-turns a probe away with EAGAIN once 6 wait: removing the socket then would detach every running fence's bind from it
-and put the listener JClaw starts next in their reach
-(`OwnAttachListenerTest.aListenerWithAFullQueueKeepsItsSocketAndGetsNoSignal`). A socket that neither takes nor
-refuses the connection counts as listening; a path it cannot probe otherwise, such as a socket JClaw may not write to,
-refuses the run (`ShellExecSandboxTest.onLinuxTheFenceStartsNothingWhenJclawsOwnSocketCannotBeProbed`). Under
-`-XX:+DisableAttachMechanism` no listener can start, so nothing is bound; under `-Xrs`, where SIGQUIT would end the
-JVM, none is sent, and HotSpot has started its listener at boot, so the fence covers that one. Since the fence always
-asks for a user namespace, `HarnessSandbox.mainFenceProbe` launches one before its first run: a setuid bwrap on a host
-with user namespaces turned off passes the readiness probe, and every fenced command would otherwise fail inside bwrap
-rather than be refused naming the cause (measured in the dev image under a setuid bwrap, with a seccomp profile that
-refuses new user namespaces standing in for such a host: the readiness probe passed, the fence probe failed, and
-`ShellExecSandboxTest`'s fenced runs were refused with "'bwrap' cannot start the Main Agent's user namespace"). The
-trust folder stays a read-only bind, since `/tmp` is not replaced. Measured in the dev image (bubblewrap 0.11.1), as
-uid 1000 with bwrap as installed and setuid and as root, with those tests, `OwnAttachListenerTest` and
-`McpServerFenceTest`; the run tests skip on the build host. Left open on both platforms: a command started before
-JClaw restarts can reach the new JVM's socket, whose name its sandbox never covered. On Linux, one still running when
-something outside removes the socket, such as a temp cleaner, reaches the listener JClaw starts next, and the fence
-keeps the host's `/run` and `/tmp`, so a fenced command can probably have a same-user service, `systemd-run --user` or
-a tmux server, start a process outside the fence that attaches to JClaw and reads its hidden folders, which defeats
-JF-325's file fence too (JF-684). All inferences, not measured.
+when `/proc/<pid>/root` is refused, so another JVM still attaches if it shares the host's `/tmp`; one with a `/tmp` of
+its own, in a container or a service with a private `/tmp`, is out of reach: `jcmd` fails after 10.5 s ("Unable to open
+socket file"), and the JVM prints a thread dump at each SIGQUIT it sends (measured in the dev image, six in one run).
+The bind needs the socket in place: over a missing path bwrap leaves an empty file in the host's `/tmp`, which the
+operator's `jcmd` refuses, and which the JVM's rename replaces when it starts listening, in front of a fenced command
+still running. So `services.OwnAttachListener.own()` starts JClaw's listener first, as `jcmd` does (a trigger file in
+`/tmp`, then SIGQUIT), and the fence fails closed when none answers within 10 s. Its probe, a non-blocking connect that
+sends nothing, removes what is at the socket's path only when the connection is refused, so a socket left behind or a
+file gives way. HotSpot serves one client at a time with a backlog of 5, and while the operator's `jcmd GC.heap_dump` or
+a profiler holds the listener the kernel turns a probe away with EAGAIN once 6 wait: removing the socket then would
+detach every running fence's bind from it and put the listener JClaw starts next in their reach
+(`OwnAttachListenerTest.aListenerWithAFullQueueKeepsItsSocketAndGetsNoSignal`). A socket that neither takes nor refuses
+the connection counts as listening; a path it cannot probe otherwise, such as a socket JClaw may not write to, refuses
+the run (`ShellExecSandboxTest.onLinuxTheFenceStartsNothingWhenJclawsOwnSocketCannotBeProbed`). Under
+`-XX:+DisableAttachMechanism` no listener can start, so nothing is bound; under `-Xrs`, where SIGQUIT would end the JVM,
+none is sent, and HotSpot has started its listener at boot, so the fence covers that one. Since the fence always asks
+for a user namespace, `HarnessSandbox.mainFenceProbe` launches one before its first run: a setuid bwrap on a host with
+user namespaces turned off passes the readiness probe, and every fenced command would otherwise fail inside bwrap rather
+than be refused naming the cause (measured in the dev image under a setuid bwrap, with a seccomp profile that refuses
+new user namespaces standing in for such a host: the readiness probe passed, the fence probe failed, and
+`ShellExecSandboxTest`'s fenced runs were refused with "'bwrap' cannot start the Main Agent's user namespace";
+`ShellExecSandboxTest.onLinuxTheFenceStartsNothingWhereBwrapCannotStartItsUserNamespace` takes that refusal through
+`HarnessSandbox.callWithMainFenceProbeForTest`). The trust folder stays a read-only bind, since `/tmp` is not replaced.
+Measured in the dev image (bubblewrap 0.11.1), as uid 1000 with bwrap as installed and setuid and as root, with those
+tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the run tests skip on the build host. Left open (JF-686): on
+Linux a fenced command still running when anything outside removes the socket, a temp cleaner or the operator, attaches
+to JClaw with nothing more: the unlink detaches the fence's bind, and the command writes `/tmp/.attach_pid<pid>` and
+sends SIGQUIT, on which HotSpot binds a new socket (measured in the dev image: the fenced `jcmd` refused, then after an
+`rm` outside the same command printed the VM version). On both platforms a command started before JClaw restarts can
+reach the new JVM's socket, whose name its sandbox never covered (inferred). A `/tmp` of the fence's own would close
+both, but the fenced command must still attach to every other JVM, and they listen in the host's `/tmp`; a PID namespace
+of its own is declined for the same reason and for `ps` and `kill`, and would not stop JClaw restarting the listener
+itself. A bind over `.java_pid<pid>.tmp`, where HotSpot binds before its rename, would do nothing: HotSpot unlinks that
+path first, which detaches the bind (measured: inside such a fence the path was gone once the listener started). Also
+left open, inferred, not measured: the fence keeps the host's `/run` and `/tmp`, so a fenced command can probably have a
+same-user service, `systemd-run --user` or a tmux server, start a process outside the fence that attaches to JClaw and
+reads its hidden folders, which defeats JF-325's file fence too (JF-684).
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the

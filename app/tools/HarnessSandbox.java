@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * JCLAW-672: opt-in OS sandbox around a coding-harness process. When enabled
@@ -219,6 +220,9 @@ public final class HarnessSandbox {
 
     /** Whether {@link #mainFenceProbe} launched here; as with {@link #bwrapLaunched}, a failure is probed again. */
     private static volatile boolean mainFenceUserNamespaceLaunched;
+
+    /** Bound only by {@link #callWithMainFenceProbeForTest}: no host a test runs on can turn its user namespaces off. */
+    private static final ScopedValue<List<String>> MAIN_FENCE_PROBE_FOR_TEST = ScopedValue.newInstance();
 
     /** Which PID namespace a custom agent's run gets here, once a launch has shown it; a failure is probed again. */
     private static volatile @Nullable LinuxPids customAgentPids;
@@ -913,11 +917,25 @@ public final class HarnessSandbox {
      * reason to make bwrap setuid, passes it; the fence always asks for one ({@link #mainFenceLinuxArgv}).
      */
     private static @Nullable String mainFenceUserNamespaceFailure() {
+        if (MAIN_FENCE_PROBE_FOR_TEST.isBound()) {
+            var probe = ExecutableProbeSupport.probeCapturing(MAIN_FENCE_PROBE_FOR_TEST.get(), "");
+            return probe.available() ? null : failureLine(probe);
+        }
         if (mainFenceUserNamespaceLaunched) return null;
         var probe = ExecutableProbeSupport.probeCapturing(mainFenceProbe(RUNS_AS_ROOT), "");
         if (!probe.available()) return failureLine(probe);
         mainFenceUserNamespaceLaunched = true;
         return null;
+    }
+
+    /**
+     * Test seam (JF-345): run {@code body} with {@code probe} launched in place of {@link #mainFenceProbe}, every
+     * time and with nothing kept, so the refusal a host with user namespaces turned off gets can be taken on demand.
+     * Bound on this thread only, which is the thread {@code ShellExecTool.execute} and an MCP server's start wrap
+     * on. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T> T callWithMainFenceProbeForTest(List<String> probe, Supplier<T> body) {
+        return ScopedValue.where(MAIN_FENCE_PROBE_FOR_TEST, List.copyOf(probe)).call(body::get);
     }
 
     /** {@link #BWRAP_PROBE} as the Main Agent's fence starts it, in a user namespace of its own. Public so a test can pin it. */

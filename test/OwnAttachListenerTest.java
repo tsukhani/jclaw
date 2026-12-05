@@ -128,7 +128,7 @@ class OwnAttachListenerTest extends UnitTest {
 
     /** Nothing can say whether a listener holds a socket this process may not write to, nor what a broken link names. */
     @Test
-    void aPathThatNeitherTakesNorRefusesTheConnectionCannotBeProbed() throws IOException {
+    void aSocketThisProcessMayNotWriteToOrABrokenLinkCannotBeProbed() throws IOException {
         assumeFalse(runsAsRoot(), "root connects to a socket whatever its mode");
         var path = scratch.resolve("s.sock");
         try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
