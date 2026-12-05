@@ -9,6 +9,8 @@ import channels.TelegramChannel;
 import channels.TelegramReactionNotifier;
 import channels.TelegramStreamingSink;
 import channels.WhatsAppStreamingSink;
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
+import play.mvc.Http;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
@@ -44,6 +47,7 @@ import utils.CircuitBreakers;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -441,7 +445,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = reachedThenHeldAfterFirstToken(reached, release);
         var cancel = new AtomicBoolean();
         var current = new AtomicReference<>(cancel);
-        var overlay = new RecordingVoiceSink();
+        var overlay = new RecordingOverlay();
         var answered = new CountDownLatch(1);
         var queuedAnswer = new AtomicReference<String>();
         var turn = startVoiceTurn(convo, cancel, current, overlay);
@@ -465,7 +469,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         awaitIdle(convo.id);
 
         assertEquals(QUEUED, queuedAnswer.get());
-        assertEquals(List.of(heard(ASK), Map.of("type", "flush"), Map.of("type", "turn_complete", "turn", VOICE_TURN)),
+        assertEquals(wire(heard(ASK), Map.of("type", "flush"), Map.of("type", "turn_complete", "turn", VOICE_TURN)),
                 overlay.frames(), "the stop flushes the playback and ends the turn, and the turn sends nothing after");
         assertNull(current.get(), "the stopped turn is no longer the overlay's");
         assertEquals(0, ConversationQueue.getQueueSize(convo.id));
@@ -475,15 +479,47 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStopWhileTheTurnSpeaksPlaysNothingAfterItsFlushAndTurnComplete() throws Exception {
+        var convo = seedConversation("voice");
+        var release = new CountDownLatch(1);
+        first = heldAfter(REPLY + " ", "Bye.", release);
+        var synthStarted = new CountDownLatch(1);
+        var synthRelease = new CountDownLatch(1);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var turn = startVoiceTurn(convo, cancel, current, overlay, _ -> {
+            synthStarted.countDown();
+            await(synthRelease);
+            return SPOKEN;
+        });
+        try {
+            assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the turn is speaking its reply");
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            overlay.awaitFrames(4);
+        } finally {
+            synthRelease.countDown();
+            release.countDown();
+        }
+        turn.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), Map.of("type", "reply", "turn", VOICE_TURN, "text", REPLY),
+                        Map.of("type", "flush"), Map.of("type", "turn_complete", "turn", VOICE_TURN)),
+                overlay.frames(), "neither the sentence synthesizing at the stop nor the rest of the reply plays");
+        assertNull(current.get(), "the stopped turn is no longer the overlay's");
+    }
+
+    @Test
     void aVoiceTurnNobodyStopsSpeaksItsReplyAndEndsItselfOnce() throws Exception {
         var convo = seedConversation("voice");
         var cancel = new AtomicBoolean();
-        var overlay = new RecordingVoiceSink();
+        var overlay = new RecordingOverlay();
 
         startVoiceTurn(convo, cancel, new AtomicReference<>(cancel), overlay).awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(List.of(heard(ASK),
+        assertEquals(wire(heard(ASK),
                 Map.of("type", "reply", "turn", VOICE_TURN, "text", REPLY),
                 Map.of("type", "audio", "turn", VOICE_TURN, "index", 0, "audio", "AQID", "engine", "sidecar",
                         "degraded", false),
@@ -499,7 +535,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = reachedThenHeldAfterFirstToken(reached, release);
         var cancel = new AtomicBoolean();
         var current = new AtomicReference<>(cancel);
-        var overlay = new RecordingVoiceSink();
+        var overlay = new RecordingOverlay();
         var turn = startVoiceTurn(convo, cancel, current, overlay);
         try {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn asked the model");
@@ -512,7 +548,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(1, 500), "the overlay got " + overlay.frames());
-        assertEquals(List.of(heard(ASK)), overlay.frames());
+        assertEquals(wire(heard(ASK)), overlay.frames());
     }
 
     // --- a web turn's Stop keeps the queue (JF-227) ---
@@ -1287,33 +1323,52 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     /** The id {@link #startVoiceTurn} gives its turn, as {@code onUtterance} numbers one. */
     private static final int VOICE_TURN = 7;
 
+    /** What the stub TTS speaks every sentence as. */
+    private static final TtsRouter.Spoken SPOKEN =
+            new TtsRouter.Spoken(new byte[] {1, 2, 3}, TtsEngine.SIDECAR, false);
+
+    private static final Gson GSON = new Gson();
+
     /** The transcript frame a voice turn sends once the local ASR heard {@code text}. */
     private static Map<String, Object> heard(String text) {
         return Map.of("type", "transcript", "turn", VOICE_TURN, "text", text);
     }
 
+    /** {@code frames} as the overlay's socket receives them, written as {@code Outbound.sendJson} writes a frame. */
+    @SafeVarargs
+    private static List<JsonElement> wire(Map<String, ?>... frames) {
+        return Arrays.stream(frames).map(frame -> JsonParser.parseString(GSON.toJson(frame))).toList();
+    }
+
+    /** The voice turn the next method starts, speaking every sentence as {@link #SPOKEN}. */
+    private static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
+                                            AtomicReference<AtomicBoolean> current, RecordingOverlay overlay)
+            throws ReflectiveOperationException {
+        return startVoiceTurn(convo, cancel, current, overlay, _ -> SPOKEN);
+    }
+
     /**
      * {@code VoiceController.runTurn} on a thread of its own, as {@code onUtterance} starts it, for an utterance the
-     * local ASR hears as {@link #ASK} and with every sentence spoken as the bytes 1, 2, 3.
+     * local ASR hears as {@link #ASK}, speaking each sentence with {@code tts}.
      */
     private static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
-                                            AtomicReference<AtomicBoolean> current, VoiceTurnSpeaker.Sink overlay)
+                                            AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
+                                            VoiceTurnSpeaker.Synthesizer tts)
             throws ReflectiveOperationException {
         var bindingType = Class.forName("controllers.VoiceController$VoiceBinding");
         var newBinding = bindingType.getDeclaredConstructor(Agent.class, String.class, Long.class);
         newBinding.setAccessible(true);
         var binding = newBinding.newInstance(convo.agent, "admin", convo.id);
         var runTurn = VoiceController.class.getDeclaredMethod("runTurn", bindingType, AsrSidecarClient.class,
-                byte[].class, AtomicBoolean.class, AtomicReference.class, int.class, VoiceTurnSpeaker.Sink.class);
+                byte[].class, AtomicBoolean.class, AtomicReference.class, int.class, Http.Outbound.class, Object.class);
         runTurn.setAccessible(true);
-        var engines = new SpeechEngines(_ -> ASK,
-                _ -> new TtsRouter.Spoken(new byte[] {1, 2, 3}, TtsEngine.SIDECAR, false));
+        var engines = new SpeechEngines(_ -> ASK, tts);
         var failure = new AtomicReference<Throwable>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 // No ASR client: a transcription that got past the stub fails on it rather than start the sidecar.
-                SpeechEngines.callWithStubsForTest(engines, () ->
-                        runTurn.invoke(null, binding, null, new byte[0], cancel, current, VOICE_TURN, overlay));
+                SpeechEngines.callWithStubsForTest(engines, () -> runTurn.invoke(null, binding, null, new byte[0],
+                        cancel, current, VOICE_TURN, overlay, overlay.writeLock));
             } catch (Throwable t) {
                 failure.set(t);
             }
@@ -1330,20 +1385,39 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
     }
 
-    /** The voice overlay's socket: every frame sent to it. */
-    static final class RecordingVoiceSink implements VoiceTurnSpeaker.Sink {
-        private final List<Map<String, Object>> frames = new ArrayList<>(); // guarded by this
+    /**
+     * The voice overlay's socket: every frame written to it, each of which must hold {@link #writeLock}, the lock that
+     * keeps a turn winding down and its successor from interleaving their frames.
+     */
+    static final class RecordingOverlay extends Http.Outbound {
+        final Object writeLock = new Object();
+        private final List<JsonElement> frames = new ArrayList<>(); // guarded by this
+        private final List<String> unlocked = new ArrayList<>(); // guarded by this
+
+        @Override public void send(String data) {
+            boolean locked = Thread.holdsLock(writeLock);
+            synchronized (this) {
+                frames.add(JsonParser.parseString(data));
+                if (!locked) unlocked.add(data);
+                notifyAll();
+            }
+        }
+
+        @Override public void sendBinary(byte[] data) {
+            throw new UnsupportedOperationException("the overlay's frames are JSON");
+        }
 
         @Override public boolean isOpen() {
             return true;
         }
 
-        @Override public synchronized void send(Map<String, Object> frame) {
-            frames.add(frame);
-            notifyAll();
+        @Override public void close() {
+            // A voice turn never closes the overlay's socket; the session does.
         }
 
-        synchronized List<Map<String, Object>> frames() {
+        /** Every frame so far, failing if one was written without the socket's write lock. */
+        synchronized List<JsonElement> frames() {
+            assertEquals(List.of(), unlocked, "frames written outside the socket's write lock");
             return List.copyOf(frames);
         }
 
@@ -1413,14 +1487,19 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     /** A streamed reply whose first token goes out at once and whose rest waits for {@code release}. */
     private static Responder heldAfterFirstToken(CountDownLatch release) {
+        return heldAfter("Hel", "lo", release);
+    }
+
+    /** A streamed reply that sends {@code before} at once and {@code after} once {@code release} opens. */
+    private static Responder heldAfter(String before, String after, CountDownLatch release) {
         return exchange -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             try (var out = exchange.getResponseBody()) {
-                out.write(deltaChunk("Hel"));
+                out.write(deltaChunk(before));
                 out.flush();
                 release.await(30, TimeUnit.SECONDS);
-                out.write(deltaChunk("lo"));
+                out.write(deltaChunk(after));
                 out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
             }
         };
