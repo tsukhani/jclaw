@@ -720,15 +720,19 @@ public final class SkillVaultConverter {
         /**
          * A file outside {@code credentials/} that is read into the vault. A file of named values or a key file is,
          * whatever its values look like (comment 17431), unless it is a template whose values are examples; a document
-         * never is. Other JSON or YAML is data unless it holds a real value, since a spec, a file of endpoints and a
-         * page's labels all name keys; another file of {@code NAME=value} lines is one when the redactor masks a value
-         * in it; and any other file is one when it holds keys and nothing else, as a PEM file does.
+         * never is. Other JSON or YAML is data unless it holds a real value, or is flat and holds a value beside a
+         * credential's name, since a spec, a file of endpoints and a page's labels all name keys; another file of
+         * {@code NAME=value} lines is one when the redactor masks a value in it; and any other file is one when it
+         * holds keys and nothing else, as a PEM file does.
          */
         private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
             if (SkillValueFiles.isDocument(path)) return false;
             boolean template = isTemplate(path);
             if (!template && (isNamedValuesFile(path) || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) return true;
-            if (SkillValueFiles.isStructured(path, text)) return !template && !found.isEmpty();
+            if (SkillValueFiles.isStructured(path, text)) {
+                return !template && (!found.isEmpty()
+                        || SkillValueFiles.onlyValues(path, text) && SkillKeyFinder.flagsACredential(text));
+            }
             if (SkillValueFiles.onlyValues(path, text)) {
                 return !found.isEmpty() || !template && SkillKeyFinder.flagsAValue(text);
             }

@@ -1,9 +1,12 @@
 package services;
 
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -41,6 +44,8 @@ final class SkillKeyFinder {
     /** A URL, as a {@code token_uri} gives one: an endpoint, unless a run in it reads as a key, as a webhook's does. */
     private static final Pattern URL = Pattern.compile("(?i)[a-z][a-z0-9+.-]{1,31}+://\\S++");
     private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
+    /** An address in running text, ending before a quote, a bracket or a space. */
+    private static final Pattern URL_IN_TEXT = Pattern.compile("(?i)(?<![\\w.+-])[a-z][a-z0-9+.-]{1,31}+://[^\\s\"'`<>()\\[\\]{}]++");
     /** The name of the header a key goes in, as an API spec gives it: {@code X-API-Key}. */
     private static final Pattern HEADER_NAME = Pattern.compile("(?i)x(?:-[a-z]++)++");
     private static final Set<String> NO_NAME = Set.of("AUTHORIZATION", "COOKIE", "BEARER", "BASIC", "U", "USER", "P");
@@ -59,16 +64,40 @@ final class SkillKeyFinder {
 
     /** The keys in {@code text}, in order; empty when it holds none. Positions in {@code ignore} are never reported. */
     static List<Found> find(String text, @Nullable Span ignore) {
-        var spans = maskedSpans(text);
+        var spans = withWebhooks(text, maskedSpans(text));
         if (spans.isEmpty()) return List.of();
         var out = new ArrayList<Found>();
         for (var span : spans) {
             if (ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
             var value = text.substring(span.start(), span.end());
-            if (span.exact() && !isAValue(value)) continue;
-            out.add(new Found(span.start(), span.end(), value, besideName(text, span.start()), shapeName(text, span.start(), value),
+            var beside = besideName(text, span.start());
+            if (span.exact() && !isAValue(value, beside)) continue;
+            out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), value),
                     lineOf(text, span.start())));
         }
+        return out;
+    }
+
+    /**
+     * {@code masked} with each address written beside a webhook's name, as {@code SLACK_WEBHOOK_URL=} gives one: the
+     * address is the credential, and the redactor masks none, since its token is a run it has no shape for.
+     */
+    private static List<Span> withWebhooks(String text, List<Span> masked) {
+        List<Span> out = null;
+        var m = URL_IN_TEXT.matcher(text);
+        while (m.find()) {
+            int start = m.start();
+            int end = m.end();
+            while (end > start && ".,;:!?".indexOf(text.charAt(end - 1)) >= 0) end--;
+            int stop = end;
+            if (!namesAWebhook(besideName(text, start)) || masked.stream().anyMatch(s -> s.start() < stop && s.end() > start)) {
+                continue;
+            }
+            if (out == null) out = new ArrayList<>(masked);
+            out.add(new Span(start, end));
+        }
+        if (out == null) return masked;
+        out.sort(Comparator.comparingInt(Span::start));
         return out;
     }
 
@@ -156,20 +185,68 @@ final class SkillKeyFinder {
     /**
      * Whether a masked run holds a value rather than a reference to one, a placeholder, code, or what a spec or a
      * config of endpoints names beside a key's name: a URL, a header's name, or a JSON or YAML structure. A run with a
-     * key's shape is a value unless it is plainly a placeholder.
+     * key's shape is a value unless it is plainly a placeholder, and so is a URL whose name {@code beside} it says it
+     * is a credential, as a webhook's is. A run starting with a brace or a bracket is structure only when it parses
+     * as such, since a password can start with one.
      */
-    static boolean isAValue(String raw) {
+    static boolean isAValue(String raw, @Nullable String beside) {
         var v = stripEdges(raw);
         if (holdsNothing(v)) return false;
         boolean shaped = !SecretRedactor.redactShapes(v).equals(v);
         if (shaped) return true;
         var trimmed = raw.strip();
-        if (trimmed.startsWith("{") || trimmed.startsWith("[") || HEADER_NAME.matcher(v).matches()) return false;
-        if (URL.matcher(v).matches()) return holdsAKeyRun(v);
+        if (isStructure(trimmed) || HEADER_NAME.matcher(v).matches()) return false;
+        if (URL.matcher(v).matches()) return holdsAKeyRun(v) || namesASecret(beside);
         // A key is one word; a run with a space in it is the prose a header's mask runs on into.
         if (v.chars().anyMatch(Character::isWhitespace) || CODE.matcher(v).find() || HOST.matcher(v).matches()) return false;
         // A bare word with no digit is a variable or a word of prose, not a key: token=token, password: required.
         return !(IDENTIFIER.matcher(v).matches() && v.chars().noneMatch(Character::isDigit));
+    }
+
+    /** A JSON object or array, or a YAML flow collection, which Gson's lenient reading also takes. */
+    private static boolean isStructure(String trimmed) {
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false;
+        try {
+            var parsed = JsonParser.parseString(trimmed);
+            return parsed.isJsonObject() || parsed.isJsonArray();
+        } catch (JsonParseException _) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether the name beside an address says the address is a credential: a webhook's, or one whose last part is a
+     * credential's word, as {@code slack_token} is, while {@code token_uri} and {@code auth_endpoint} name endpoints.
+     */
+    private static boolean namesASecret(@Nullable String beside) {
+        if (beside == null) return false;
+        var parts = beside.split("_");
+        return namesAWebhook(beside) || SkillSecrets.looksLikeCredential(parts[parts.length - 1]);
+    }
+
+    private static boolean namesAWebhook(@Nullable String beside) {
+        if (beside == null) return false;
+        for (var part : beside.split("_")) {
+            if (part.contains("WEBHOOK") || part.equals("HOOK")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a flat file of values holds a value the redactor masks beside a name ending in a credential's word, as
+     * {@code password} or {@code db_token} do, whatever its shape: a password of plain words or holding a space
+     * counts. A name such as {@code password_hint} or {@code token_uri} says something about a key, and a placeholder,
+     * a reference or a label repeating its own name ({@code "password": "Password"}) holds none.
+     */
+    static boolean flagsACredential(String text) {
+        for (var span : maskedSpans(text)) {
+            var v = stripEdges(text.substring(span.start(), span.end()));
+            var beside = besideName(text, span.start());
+            if (holdsNothing(v) || beside == null || SkillValueFiles.name(v).equals(beside)) continue;
+            var parts = beside.split("_");
+            if (SkillSecrets.looksLikeCredential(parts[parts.length - 1])) return true;
+        }
+        return false;
     }
 
     /** Whether {@code v} holds a run of 20 or more letters and digits mixing both, as a webhook URL's token does. */
@@ -197,9 +274,9 @@ final class SkillKeyFinder {
             var v = stripEdges(raw);
             int lineEnd = text.indexOf('\n', span.end());
             var rest = text.substring(span.end(), lineEnd < 0 ? text.length() : lineEnd);
-            if (!holdsNothing(v) && !isAValue(raw) && IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find()
-                    && LINE_END.matcher(rest).matches()
-                    && !SkillValueFiles.name(v).equals(besideName(text, span.start()))) {
+            var beside = besideName(text, span.start());
+            if (!holdsNothing(v) && !isAValue(raw, beside) && IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find()
+                    && LINE_END.matcher(rest).matches() && !SkillValueFiles.name(v).equals(beside)) {
                 return true;
             }
         }

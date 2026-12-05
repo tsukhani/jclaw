@@ -1104,6 +1104,81 @@ class SkillVaultConverterTest extends UnitTest {
         assertFalse(record.contains("51HXQK2EZVKYLO2C0ABCDEFGH"), record);
     }
 
+    /**
+     * A webhook's address is the credential, so one beside a webhook's name is a value whatever its token looks like,
+     * and so is an address beside a name ending in a credential's word; an endpoint such as token_uri and a
+     * placeholder address are not (comment 17471).
+     */
+    @Test
+    void aWebhookAddressIsAValueAndAnEndpointOrAPlaceholderIsNot() throws Exception {
+        var hook = "https://hooks.slack.com/services/T0AB12CD3/B0EF45GH6/abcdefghijklmnopqrstuvwx";
+        var dir = skill("SKILL.md", HEAD,
+                "references/example.md", "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/YOUR/WEBHOOK/URL\n",
+                "references/legacy.md", "slack_token: https://hooks.slack.com/services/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\n",
+                "references/oauth.md", "token_uri: https://oauth2.googleapis.com/token\n",
+                "references/setup.md", "Post with SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0AB12CD3/B0EF45GH6/"
+                        + "qrstuvwxyzabcdefghijklmn and wait.\n",
+                "tools/notify.json", "{\"webhook_url\": \"" + hook + "\", \"channel\": \"ops\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("NOTIFY_WEBHOOK_URL", SECRET, "tools/notify.json (webhook_url)"),
+                new Declared("NOTIFY_CHANNEL", SETTING, "tools/notify.json (channel)"),
+                new Declared("SLACK_TOKEN", SECRET, "references/legacy.md (line 1)"),
+                new Declared("SLACK_WEBHOOK_URL", SECRET, "references/setup.md (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/notify.json", "removed", List.of("NOTIFY_WEBHOOK_URL", "NOTIFY_CHANNEL"), null),
+                new ValueFile("references/legacy.md", "keys-replaced", List.of("SLACK_TOKEN"), null),
+                new ValueFile("references/setup.md", "keys-replaced", List.of("SLACK_WEBHOOK_URL"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        var written = written(converted);
+        assertEquals(List.of("SKILL.md", "references/example.md", "references/legacy.md", "references/oauth.md",
+                "references/setup.md"), List.copyOf(written.keySet()));
+        assertEquals("SLACK_WEBHOOK_URL=https://hooks.slack.com/services/YOUR/WEBHOOK/URL\n", written.get("references/example.md"));
+        assertEquals("slack_token: $SLACK_TOKEN\n", written.get("references/legacy.md"));
+        assertEquals("token_uri: https://oauth2.googleapis.com/token\n", written.get("references/oauth.md"));
+        assertEquals("Post with SLACK_WEBHOOK_URL=$SLACK_WEBHOOK_URL and wait.\n", written.get("references/setup.md"));
+    }
+
+    /**
+     * A flat JSON or YAML file, whatever its name, is a values file when a value sits beside a name ending in a
+     * credential's word, a password of plain words included; a label repeating its own name, a password policy's hint
+     * and a flat list of endpoints stay. A value starting with a bracket is a value unless it parses as structure.
+     */
+    @Test
+    void aFlatFileHoldingAPasswordBesideItsNameIsAValuesFileAndLabelsPoliciesAndEndpointsStay() throws Exception {
+        var labels = "{\n  \"title\": \"Sign in\",\n  \"password\": \"Password\",\n  \"submit\": \"Submit\"\n}\n";
+        var policy = "{\"password_min_length\": 12, \"password_hint\": \"Use a passphrase\"}";
+        var endpoints = "{\"token_uri\": \"https://oauth2.googleapis.com/token\","
+                + " \"auth_uri\": \"https://accounts.google.com/o/oauth2/auth\"}";
+        var dir = skill("SKILL.md", HEAD,
+                "references/note.md", "password: [Tr0ub4dor\n",
+                "tools/account.json", "{\"user\": \"bob\", \"password\": \"correct horse battery\"}",
+                "tools/endpoints.json", endpoints,
+                "tools/i18n/en.json", labels,
+                "tools/login.yaml", "login: bob\npassword: correcthorsebattery\n",
+                "tools/policy.json", policy);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ACCOUNT_USER", SETTING, "tools/account.json (user)"),
+                new Declared("ACCOUNT_PASSWORD", SECRET, "tools/account.json (password)"),
+                new Declared("LOGIN", SETTING, "tools/login.yaml (login)"),
+                new Declared("LOGIN_PASSWORD", SECRET, "tools/login.yaml (password)"),
+                new Declared("PASSWORD", SECRET, "references/note.md (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/account.json", "removed", List.of("ACCOUNT_USER", "ACCOUNT_PASSWORD"), null),
+                new ValueFile("tools/login.yaml", "removed", List.of("LOGIN", "LOGIN_PASSWORD"), null),
+                new ValueFile("references/note.md", "keys-replaced", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", written(converted).get("SKILL.md"),
+                "references/note.md", "password: $PASSWORD\n",
+                "tools/endpoints.json", endpoints,
+                "tools/i18n/en.json", labels,
+                "tools/policy.json", policy), written(converted));
+        assertFalse(allText(converted).contains("horse"), allText(converted));
+    }
+
     @Test
     void aKeyInAScriptIsReplacedByItsNameAndTheScriptIsFlagged() throws Exception {
         var dir = skill("SKILL.md", HEAD,
