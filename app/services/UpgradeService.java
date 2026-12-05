@@ -361,12 +361,16 @@ public final class UpgradeService {
 
     /**
      * {@link #requestUpgrade}'s hand-off once its guards passed: record the upgrade for the next boot to report, then
-     * spawn the helper, forgetting the record when the spawn fails, since JClaw then stays up.
+     * spawn the helper, forgetting the record when the spawn fails, since JClaw then stays up. Only
+     * {@code requestUpgrade} calls it in production ({@code UpgradeServiceTest} pins that); it is public because a
+     * source checkout, where the tests run, is refused before it.
      *
+     * @throws IllegalArgumentException if the plan's target is not a release version
      * @throws IllegalStateException in test mode without {@link #spawnerForTest}
      * @throws IOException if the helper process cannot be started
      */
     public static Plan handOff(Plan plan) throws IOException {
+        requireReleaseVersion(plan.targetVersion());
         var spawner = spawnerForTest;
         if (spawner == null && Play.runningInTestMode()) {
             // A test that forgot the stub would launch the real upgrade against this checkout.
@@ -415,7 +419,7 @@ public final class UpgradeService {
      * upgrade that replaced it.
      */
     public static @Nullable Status status() {
-        var file = RestartService.restartFile(Path.of(STATUS_FILE).getFileName().toString()).toFile();
+        var file = statusFile().toFile();
         if (!file.isFile()) return null;
         try {
             var json = JsonParser.parseString(Files.readString(file.toPath())).getAsJsonObject();
@@ -431,6 +435,11 @@ public final class UpgradeService {
             // an upgrade runs; the next poll a second later gets a whole one.
             return null;
         }
+    }
+
+    /** {@link #STATUS_FILE}; each test JVM, which shares the checkout, keeps its own. */
+    public static Path statusFile() {
+        return RestartService.restartFile(Path.of(STATUS_FILE).getFileName().toString());
     }
 
     private static @Nullable String str(JsonObject json, String key) {

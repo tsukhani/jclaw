@@ -169,6 +169,43 @@ class UpgradeServiceTest extends UnitTest {
         assertEquals(List.of(), SystemEvents.allForTest());
     }
 
+    @Test
+    void aHandOffRefusesATargetThatIsNotAReleaseVersionBeforeRecordingOrSpawningAnything() {
+        var spawned = new ArrayList<UpgradeService.Plan>();
+        UpgradeService.spawnerForTest = spawned::add;
+        var forged = new UpgradeService.Plan(List.of("jclaw.sh", "upgrade", "--yes", "--version", "v99.0.0/../evil"),
+                "1.0.39", "99.0.0/../evil", "bundle");
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> UpgradeService.handOff(forged));
+
+        assertEquals("Not a release version: '99.0.0/../evil' — expected MAJOR.MINOR.PATCH, for example 0.17.78.",
+                thrown.getMessage());
+        assertEquals(List.of(), spawned);
+        assertEquals(List.of(), SystemEvents.allForTest());
+    }
+
+    /**
+     * A source checkout is refused before {@code handOff}, so no test drives {@code requestUpgrade} to it: this pins
+     * that the request goes through it, and that nothing else does.
+     */
+    @Test
+    void onlyRequestUpgradeHandsOffAndOnlyTheHandOffSpawnsTheHelper() {
+        assertEquals(List.of("requestUpgrade"), callersInUpgradeService("handOff"));
+        assertEquals(List.of("handOff"), callersInUpgradeService("spawn"));
+    }
+
+    /** The methods anywhere in {@code app/} that call {@code UpgradeService.<method>}, by name. */
+    private static List<String> callersInUpgradeService(String method) {
+        return ArchitectureTest.APP_CLASSES.stream()
+                .flatMap(c -> c.getMethodCallsFromSelf().stream())
+                .filter(call -> call.getTargetOwner().getName().equals(UpgradeService.class.getName())
+                        && call.getName().equals(method))
+                .map(call -> call.getOrigin().getOwner().getName().equals(UpgradeService.class.getName())
+                        ? call.getOrigin().getName() : call.getOrigin().getFullName())
+                .distinct()
+                .toList();
+    }
+
     private static List<String> described(List<SystemEvents.SystemEvent> events) {
         return events.stream().map(e -> "%s asked by %s in conversation %s for %s, %s".formatted(e.kind().subcommand(),
                 e.agent(), e.conversationId(), e.detail(), e.deliveredAt() == null ? "undelivered" : "delivered"))

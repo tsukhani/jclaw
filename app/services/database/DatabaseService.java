@@ -619,8 +619,13 @@ public final class DatabaseService {
         }
     }
 
+    /** {@link #STATUS_FILE}; each test JVM, which shares the checkout, keeps its own. */
+    public static Path statusFile() {
+        return RestartService.restartFile(Path.of(STATUS_FILE).getFileName().toString());
+    }
+
     public static @Nullable LastOperation lastOperation() {
-        var file = RestartService.restartFile(Path.of(STATUS_FILE).getFileName().toString());
+        var file = statusFile();
         if (!Files.isRegularFile(file)) {
             return null;
         }

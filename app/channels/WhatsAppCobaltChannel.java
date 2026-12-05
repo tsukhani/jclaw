@@ -56,6 +56,14 @@ public final class WhatsAppCobaltChannel implements Channel {
     /** Bound on a single outbound Cobalt call before we treat it as failed. */
     private static final long SEND_TIMEOUT_SECONDS = 30;
 
+    /** One text send on a binding's live session, the Cobalt socket a test stands in for. */
+    @FunctionalInterface
+    public interface TextSender {
+        SendResult send(Long bindingId, String peerId, String text);
+    }
+
+    static TextSender textSender = WhatsAppCobaltChannel::trySendLive;
+
     private final Long bindingId;
 
     private WhatsAppCobaltChannel(Long bindingId) {
@@ -91,7 +99,11 @@ public final class WhatsAppCobaltChannel implements Channel {
 
     @Override
     public SendResult trySend(String peerId, String text) {
-        var wa = liveSession();
+        return textSender.send(bindingId, peerId, text);
+    }
+
+    private static SendResult trySendLive(Long bindingId, String peerId, String text) {
+        var wa = liveSession(bindingId);
         if (wa == null) return SendResult.FAILED;
         var jid = toJid(peerId);
         if (jid == null) return SendResult.FAILED;
@@ -234,6 +246,10 @@ public final class WhatsAppCobaltChannel implements Channel {
     /** The connected Cobalt handle for this binding, or null when no live,
      *  connected session exists. */
     private @Nullable Whatsapp liveSession() {
+        return liveSession(bindingId);
+    }
+
+    private static @Nullable Whatsapp liveSession(Long bindingId) {
         var session = WhatsAppCobaltRunner.session(bindingId);
         if (session == null || !session.isConnected()) return null;
         return session.whatsapp();

@@ -98,7 +98,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     void setup() throws Exception {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
-        ConfigService.set("app.timezone", "UTC");
+        // The notice and drain threads read it off this test's thread, so it commits now.
+        SeparateTx.run(() -> ConfigService.set("app.timezone", "UTC"));
         Files.deleteIfExists(SystemEvents.file());
         Files.deleteIfExists(RestartService.statusFile());
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -138,7 +139,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
         llmServer.stop(0);
         for (var name : agentNames) deleteRecursive(AgentService.workspacePath(name));
-        ConfigService.delete("app.timezone");
+        SeparateTx.run(() -> ConfigService.delete("app.timezone"));
         Files.deleteIfExists(SystemEvents.file());
         Files.deleteIfExists(RestartService.statusFile());
     }

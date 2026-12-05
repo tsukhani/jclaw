@@ -1,3 +1,4 @@
+import channels.Channel.SendResult;
 import channels.ChannelTransport;
 import channels.SlackChannel;
 import channels.SlackChannel.DeliveryOutcome;
@@ -6,6 +7,8 @@ import channels.SlackWebApi;
 import channels.SlackWebApi.ChannelResolution;
 import channels.SlackWebApi.DmOpener;
 import channels.TelegramChannel;
+import channels.WhatsAppCobaltChannel;
+import channels.WhatsAppCobaltChannel.TextSender;
 import channels.WhatsAppCobaltRunner;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -19,8 +22,9 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import play.db.jpa.JPA;
+import play.Play;
 import play.test.Fixtures;
+import play.test.UnitTest;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -36,21 +40,26 @@ import services.SystemEvents;
 import services.SystemEvents.Kind;
 import services.SystemEvents.SystemEvent;
 import services.Tx;
+import services.UpgradeService;
+import services.database.DatabaseService;
 import utils.AppClock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -60,7 +69,7 @@ import java.util.concurrent.TimeUnit;
  * JF-351: once JClaw is back after a hand-off that stopped it, the operator's own direct messages, and the
  * conversation that asked, are told what stopped it, when it went down and came back, and how it ended.
  */
-class SystemEventDeliveryTest extends TransactionalUnitTest {
+class SystemEventDeliveryTest extends UnitTest {
 
     private static final Instant HANDED_OFF = Instant.parse("2030-01-01T00:00:00Z");
     private static final Instant STOPPED = HANDED_OFF.plusSeconds(2);
@@ -70,23 +79,36 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
 
     private record Sent(String chatId, String text) {}
 
+    /** A WhatsApp Web send, as it reaches the binding's Cobalt socket. */
+    private record WhatsAppSent(Long bindingId, String peerId, String text) {}
+
     private static final String UNDELIVERED = "The notice that JClaw is back was not delivered to the operator's direct message";
 
     private static final Field SENDER_FIELD;
     private static final Field DM_OPENER_FIELD;
+    private static final Field WHATSAPP_SENDER_FIELD;
+    private static final Field HELD_FIELD;
     static {
         try {
             SENDER_FIELD = SlackChannel.class.getDeclaredField("deliverySender");
             SENDER_FIELD.setAccessible(true);
             DM_OPENER_FIELD = SlackWebApi.class.getDeclaredField("dmOpener");
             DM_OPENER_FIELD.setAccessible(true);
+            WHATSAPP_SENDER_FIELD = WhatsAppCobaltChannel.class.getDeclaredField("textSender");
+            WHATSAPP_SENDER_FIELD.setAccessible(true);
+            HELD_FIELD = WhatsAppCobaltRunner.class.getDeclaredField("HELD");
+            HELD_FIELD.setAccessible(true);
         } catch (NoSuchFieldException e) {
             throw new IllegalStateException(e);
         }
     }
 
     private @Nullable Object originalSender;
+    private @Nullable Object originalWhatsAppSender;
     private final List<String> slackSent = new CopyOnWriteArrayList<>();
+    private volatile DeliveryOutcome slackOutcome = DeliveryOutcome.delivered();
+    private final List<WhatsAppSent> whatsAppSent = new CopyOnWriteArrayList<>();
+    private volatile SendResult whatsAppResult = SendResult.OK;
     private final List<Long> conversationIds = new ArrayList<>();
 
     @BeforeEach
@@ -97,13 +119,20 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         originalSender = SENDER_FIELD.get(null);
         SENDER_FIELD.set(null, (DeliverySender) (token, target, text) -> {
             slackSent.add(token + " -> " + target + ": " + text);
-            return DeliveryOutcome.delivered();
+            return slackOutcome;
+        });
+        originalWhatsAppSender = WHATSAPP_SENDER_FIELD.get(null);
+        WHATSAPP_SENDER_FIELD.set(null, (TextSender) (bindingId, peerId, text) -> {
+            whatsAppSent.add(new WhatsAppSent(bindingId, peerId, text));
+            return whatsAppResult;
         });
     }
 
     @AfterEach
     void teardown() throws Exception {
         SENDER_FIELD.set(null, originalSender);
+        WHATSAPP_SENDER_FIELD.set(null, originalWhatsAppSender);
+        SystemEventDelivery.pollForTest = null;
         conversationIds.forEach(ConversationQueue::forgetForTest);
         ConfigService.delete("app.timezone");
         clearFiles();
@@ -216,29 +245,36 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         var whatsAppOwner = agent("wa-owner");
         var pairedOnly = agent("wa-paired-only");
         var cloud = agent("wa-cloud");
-        var whatsAppBindings = List.of(
-                bindWhatsApp(whatsAppOwner, WhatsAppTransport.WHATSAPP_WEB, "+60 12-345 6789", null),
-                // The paired account is the agent's own number, and a Cloud API default target may be a customer.
-                bindWhatsApp(pairedOnly, WhatsAppTransport.WHATSAPP_WEB, null, null),
-                bindWhatsApp(cloud, WhatsAppTransport.CLOUD_API, null, "60999000111"));
+        var ownerBinding = bindWhatsApp(whatsAppOwner, WhatsAppTransport.WHATSAPP_WEB, "+60 12-345 6789", null);
+        // The paired account is the agent's own number.
+        var pairedOnlyBinding = bindWhatsApp(pairedOnly, WhatsAppTransport.WHATSAPP_WEB, null, null);
+        // An owner number left on a Cloud API binding is not read: its default target may be a customer.
+        var cloudBinding = bindWhatsApp(cloud, WhatsAppTransport.CLOUD_API, "+60 19-888 7777", "60999000111");
         var whatsAppAgents = Set.of(whatsAppOwner.name, pairedOnly.name, cloud.name);
         var restart = recordAt(HANDED_OFF, Kind.RESTART, null, null);
 
         List<Sent> sent;
-        List<EventLogger.Captured> whatsAppUndelivered;
+        List<Integer> heldAtDelivery;
+        List<EventLogger.Captured> whatsAppEvents;
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
             TelegramChannel.installForTest(disabledToken, telegram.telegramUrl());
-            whatsAppUndelivered = EventLogger.captureMatchingForTest(
+            var held = new ArrayList<Integer>();
+            whatsAppEvents = EventLogger.captureMatchingForTest(
                     e -> e.agentId() != null && whatsAppAgents.contains(e.agentId()) && e.category().equals("restart"),
                     seen -> {
                         deliverAt(BACK, restart, null, null);
-                        assertEquals(List.of(), List.copyOf(seen), "held until the WhatsApp Web session logs in");
-                        // No socket stands behind the session, so the owner's send runs and is reported undelivered.
-                        whatsAppBindings.forEach(binding -> WhatsAppCobaltRunner.sessionConnected(binding.id));
-                        awaitAtLeastOne(seen);
+                        // Every send but WhatsApp Web's has run by now; those wait for their session to log in.
+                        for (var binding : List.of(ownerBinding, pairedOnlyBinding, cloudBinding)) {
+                            held.add(heldSends(binding.id));
+                        }
+                        assertEquals(List.of(), whatsAppSent, "held until the WhatsApp Web session logs in");
+                        List.of(ownerBinding, pairedOnlyBinding, cloudBinding)
+                                .forEach(binding -> WhatsAppCobaltRunner.sessionConnected(binding.id));
+                        awaitSize(whatsAppSent, held.stream().mapToInt(Integer::intValue).sum());
                     });
+            heldAtDelivery = held;
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -249,9 +285,60 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
                 + "08:00:30 (Asia/Kuala_Lumpur). No result was recorded for it.";
         assertEquals(List.of(new Sent("111", notice)), sent);
         assertEquals(List.of("xoxb-351-owner -> U444: " + notice), slackSent);
-        assertEquals(List.of("WARN whatsapp " + whatsAppOwner.name + " " + UNDELIVERED),
-                whatsAppUndelivered.stream().map(e -> e.level() + " " + e.channel() + " " + e.agentId() + " "
-                        + e.message()).toList());
+        assertEquals(List.of(1, 0, 0), heldAtDelivery, "one send held, on the owner's binding");
+        assertEquals(List.of(new WhatsAppSent(ownerBinding.id, "60123456789@s.whatsapp.net", notice)), whatsAppSent);
+        assertEquals(List.of(), whatsAppEvents, "no WhatsApp send was refused or given up");
+    }
+
+    @Test
+    void anOwnerDirectMessageTheChannelRefusesIsReportedUndeliveredForThatOwnerAlone() throws Exception {
+        var slackAgent = agent("slack-refused");
+        bindSlack(slackAgent, "xoxb-351-refused", "U444");
+        var whatsAppAgent = agent("wa-refused");
+        var binding = bindWhatsApp(whatsAppAgent, WhatsAppTransport.WHATSAPP_WEB, "+60 12-345 6789", null);
+        slackOutcome = DeliveryOutcome.failed("channel_not_found");
+        whatsAppResult = SendResult.REJECTED;
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, null, null);
+        var agents = Set.of(slackAgent.name, whatsAppAgent.name);
+
+        var undelivered = EventLogger.captureMatchingForTest(
+                e -> e.agentId() != null && agents.contains(e.agentId()) && e.category().equals("restart"),
+                seen -> {
+                    deliverAt(BACK, restart, null, null);
+                    assertEquals(List.of("WARN slack " + slackAgent.name + " " + UNDELIVERED), described(seen),
+                            "Slack refuses at once");
+                    WhatsAppCobaltRunner.sessionConnected(binding.id);
+                    awaitSize(seen, 2);
+                });
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). No result was recorded for it.";
+        assertEquals(List.of("xoxb-351-refused -> U444: " + notice), slackSent);
+        assertEquals(List.of(new WhatsAppSent(binding.id, "60123456789@s.whatsapp.net", notice)), whatsAppSent);
+        assertEquals(List.of("WARN slack " + slackAgent.name + " " + UNDELIVERED,
+                "WARN whatsapp " + whatsAppAgent.name + " " + UNDELIVERED), described(undelivered));
+    }
+
+    @Test
+    void aWhatsAppAskerIsToldInItsOwnConversationAndItsOwnerIsNotToldAgainThere() throws Exception {
+        var asking = agent("wa-asker");
+        var binding = bindWhatsApp(asking, WhatsAppTransport.WHATSAPP_WEB, "+60 12-345 6789", null);
+        var asker = conversation(asking, "whatsapp", "60123456789@s.whatsapp.net", "restart JClaw");
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, asker.id);
+        writeRestartStatus(HANDED_OFF, "done", "");
+        var held = hold(asker);
+
+        deliverAt(BACK, restart, held, null);
+        int heldAtDelivery = heldSends(binding.id);
+        WhatsAppCobaltRunner.sessionConnected(binding.id);
+        awaitSize(whatsAppSent, heldAtDelivery);
+        awaitNotBusy(asker);
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+        assertEquals(1, heldAtDelivery, "the asker's notice alone, since its conversation is the owner's DM");
+        assertEquals(List.of(new WhatsAppSent(binding.id, "60123456789@s.whatsapp.net", notice)), whatsAppSent);
+        assertEquals(List.of("restart JClaw", notice), contents(asker));
     }
 
     @Test
@@ -470,16 +557,10 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
     void anAskerIsHeldWhileTheResultIsPendingAndToldOnceJclawShRecordsIt() throws Exception {
         var asking = agent("asker");
         var web = conversation(asking, "web", "admin", "restart JClaw");
-        // The notice is sent from a thread of its own, which reads only what is committed.
-        JPA.em().getTransaction().commit();
-        JPA.em().getTransaction().begin();
         var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, web.id);
         writeRestartStatus(HANDED_OFF, "running", "");
-        long generation = ConversationQueue.holdForNotice(web.id);
-        var held = new InboundRecoverySweep.HeldAsker(web.id, generation, HANDED_OFF.minus(Duration.ofHours(1)),
-                HANDED_OFF.plusSeconds(10), null);
 
-        deliverAt(BACK, restart, held, null);
+        deliverAt(BACK, restart, hold(web), null);
 
         assertTrue(ConversationQueue.isBusy(web.id), "the asker is held until its notice is sent");
         assertEquals(List.of("restart JClaw"), contents(web));
@@ -489,6 +570,148 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
                 + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). The restart succeeded."), contents(web));
+    }
+
+    @Test
+    void aResultStillPendingWhenTheWaitRunsOutIsToldAsPendingAndTheAskerIsReleased() throws Exception {
+        var asking = agent("asker");
+        var web = conversation(asking, "web", "admin", "restart JClaw");
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, web.id);
+        writeRestartStatus(HANDED_OFF, "running", "");
+        SystemEventDelivery.pollForTest = Duration.ofMillis(1);
+        var published = new CopyOnWriteArrayList<Map<String, Object>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_SYSTEM_BACK.equals(type)) published.add(data);
+        });
+
+        try {
+            deliverAt(BACK, restart, hold(web), null);
+            awaitNotBusy(web);
+            awaitSize(published, 1);
+        } finally {
+            unsubscribe.run();
+        }
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). Its result was still not recorded 3 minutes later.";
+        assertEquals(List.of("restart JClaw", notice), contents(web));
+        assertEquals(List.of("pending Its result was still not recorded 3 minutes later."),
+                published.stream().map(data -> data.get("outcome") + " " + data.get("result")).toList());
+    }
+
+    @Test
+    void anInterruptedWaitTellsTheAskerItsResultWasNotRecordedYetAndReleasesIt() throws Exception {
+        var asking = agent("asker");
+        var web = conversation(asking, "web", "admin", "restart JClaw");
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, asking.name, web.id);
+        writeRestartStatus(HANDED_OFF, "running", "");
+        var earlier = noticeThreads();
+
+        deliverAt(BACK, restart, hold(web), null);
+        var waiting = noticeThreads().stream().filter(t -> !earlier.contains(t)).findFirst().orElseThrow();
+        // Only while it sleeps between polls: the notice thread reads the database once the wait ends.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (waiting.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.sleep(5);
+        waiting.interrupt();
+        awaitNotBusy(web);
+
+        assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
+                + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). Its result was not recorded yet."),
+                contents(web));
+    }
+
+    // --- a hand-off that failed before it stopped JClaw ---
+
+    @Test
+    void anUpgradeThatFailedBeforeItsStopTellsNobodyAndOneThatFailedAfterItIsTold() throws Exception {
+        var telegramAgent = agent("tg");
+        var token = "351-tg-" + UUID.randomUUID();
+        bindTelegram(telegramAgent, token, "111", true);
+        var stopped = HANDED_OFF.plus(Duration.ofMinutes(10));
+        var download = recordAt(HANDED_OFF, Kind.UPGRADE, null, null, "1.0.40");
+        // A CLI restart ten minutes after the download failed stopped this JVM, and its shutdown stamped the time.
+        SystemEvents.markStopped(stopped, HANDED_OFF);
+        var later = HANDED_OFF.plus(Duration.ofMinutes(20));
+        var swap = recordAt(later, Kind.UPGRADE, null, null, "1.0.40");
+        SystemEvents.markStopped(later.plusSeconds(5), later);
+        var events = SystemEvents.allForTest();
+
+        List<Sent> sent;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            writeUpgradeStatus("failed", "Download failed.", "2030-01-01T00:00:01Z");
+            recordedAt(UpgradeService.statusFile(), stopped.minusMillis(1));
+            deliverAt(stopped.plusSeconds(30), events.get(0), null, null);
+            writeUpgradeStatus("failed", "Could not replace the install directory.", "2030-01-01T00:20:01Z");
+            recordedAt(UpgradeService.statusFile(), later.plusSeconds(5));
+            deliverAt(later.plusSeconds(60), events.get(1), null, null);
+            sent = sentMessages(telegram);
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+
+        assertEquals(List.of(new Sent("111", "JClaw is back after the upgrade you asked for. It went down at "
+                + "08:20:05 and was back at 08:21:00 (Asia/Kuala_Lumpur). Could not replace the install directory.")),
+                sent);
+        assertEquals(List.of(download.id() + " delivered", swap.id() + " delivered"), SystemEvents.allForTest().stream()
+                .map(e -> e.id() + (e.deliveredAt() == null ? " pending" : " delivered")).toList(),
+                "the untold one is marked too, so no later boot tells it");
+    }
+
+    @Test
+    void afterAHardStopARestartWhoseHelperFailedBeforeTheLastMessageTellsNobodyAndOneThatFailedAfterIsTold()
+            throws Exception {
+        var telegramAgent = agent("tg");
+        var token = "351-tg-" + UUID.randomUUID();
+        bindTelegram(telegramAgent, token, "111", true);
+        var neverStopped = recordAt(HANDED_OFF, Kind.RESTART, null, null);
+        var stoppedIt = recordAt(HANDED_OFF.plus(Duration.ofMinutes(30)), Kind.RESTART, null, null);
+        // No shutdown stamped either: the newest message stands in for when each run stopped.
+        var lastMessageBefore = HANDED_OFF.plus(Duration.ofMinutes(20));
+        var lastMessageAfter = stoppedIt.occurredAt().plusSeconds(2);
+
+        List<Sent> sent;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            writeRestartStatus(HANDED_OFF, "failed", "JClaw did not stop");
+            recordedAt(RestartService.statusFile(), lastMessageBefore.minusMillis(1));
+            deliverAt(lastMessageBefore.plus(Duration.ofMinutes(5)), neverStopped, null, lastMessageBefore);
+            writeRestartStatus(stoppedIt.occurredAt(), "failed", "JClaw did not start");
+            recordedAt(RestartService.statusFile(), lastMessageAfter);
+            deliverAt(lastMessageAfter.plus(Duration.ofMinutes(5)), stoppedIt, null, lastMessageAfter);
+            sent = sentMessages(telegram);
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+
+        assertEquals(List.of(new Sent("111", "JClaw is back after the restart you asked for. It went down at "
+                + "08:30:00 and was back at 08:35:02 (Asia/Kuala_Lumpur). The restart failed: JClaw did not start.")),
+                sent);
+        assertEquals(List.of(true, true), SystemEvents.allForTest().stream().map(e -> e.deliveredAt() != null).toList(),
+                "the untold one is marked too, so no later boot tells it");
+    }
+
+    // --- how a repair that recovered only part of the file reads ---
+
+    @Test
+    void aRepairJclawShRecordsAsDoneButIncompleteIsAFailure() throws IOException {
+        writeDatabaseStatus("repair", "done", "Repair incomplete — the damaged file is kept for another attempt");
+        assertEquals(new Result(Outcome.FAILED, "Repair incomplete — the damaged file is kept for another attempt."),
+                SystemEventDelivery.resultOf(event(Kind.REPAIR), BACK));
+
+        writeDatabaseStatus("repair", "done", "Repair complete");
+        assertEquals(new Result(Outcome.SUCCEEDED, "Repair complete."),
+                SystemEventDelivery.resultOf(event(Kind.REPAIR), BACK));
+    }
+
+    @Test
+    void jclawShRecordsAnIncompleteRepairWithTheMessageTheNoticeReads() throws IOException {
+        var script = Files.readString(Play.applicationPath.toPath().resolve("jclaw.sh"));
+
+        assertTrue(script.contains("db_status_json repair \"done\" \"Repair incomplete — the damaged file is kept for "
+                + "another attempt\""), "jclaw.sh no longer records an incomplete repair as SystemEventDelivery reads it");
     }
 
     // --- helpers ---
@@ -525,70 +748,108 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         }
     }
 
-    private static void awaitAtLeastOne(List<EventLogger.Captured> seen) {
+    private static void awaitSize(List<?> list, int size) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         try {
-            while (seen.isEmpty() && System.nanoTime() < deadline) Thread.sleep(20);
-            // A second send, which only a regression makes, starts beside the first.
-            Thread.sleep(300);
+            while (list.size() < size && System.nanoTime() < deadline) Thread.sleep(20);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
     }
 
+    /** The sends held for the binding's session to log in, each of which runs once when it does. */
+    private static int heldSends(Long bindingId) {
+        try {
+            var held = (Map<?, ?>) HELD_FIELD.get(null);
+            var queue = (Queue<?>) held.get(bindingId);
+            return queue == null ? 0 : queue.size();
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static List<String> described(List<EventLogger.Captured> events) {
+        return events.stream().map(e -> e.level() + " " + e.channel() + " " + e.agentId() + " " + e.message()).toList();
+    }
+
+    private static Set<Thread> noticeThreads() {
+        var threads = new HashSet<Thread>();
+        for (var thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("system-event-notice")) threads.add(thread);
+        }
+        return threads;
+    }
+
+    /** As the boot holds the asker before the notice goes out. */
+    private static InboundRecoverySweep.HeldAsker hold(Conversation conversation) {
+        long generation = ConversationQueue.holdForNotice(conversation.id);
+        return new InboundRecoverySweep.HeldAsker(conversation.id, generation, HANDED_OFF.minus(Duration.ofHours(1)),
+                HANDED_OFF.plusSeconds(10), null);
+    }
+
     private Agent agent(String label) {
-        var agent = new Agent();
-        agent.name = "jf351-" + label + "-" + UUID.randomUUID().toString().substring(0, 8);
-        agent.modelProvider = "openrouter";
-        agent.modelId = "gpt-4.1";
-        agent.enabled = true;
-        agent.save();
-        return agent;
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "jf351-" + label + "-" + UUID.randomUUID().toString().substring(0, 8);
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            return agent;
+        });
     }
 
     private Conversation conversation(Agent agent, String channelType, String peerId, String userText) {
-        var conversation = ConversationService.create(agent, channelType, peerId);
-        ConversationService.appendUserMessage(conversation, userText);
+        var conversation = Tx.run(() -> {
+            var created = ConversationService.create((Agent) Agent.findById(agent.id), channelType, peerId);
+            ConversationService.appendUserMessage(created, userText);
+            return created;
+        });
         conversationIds.add(conversation.id);
         return conversation;
     }
 
     private static void bindTelegram(Agent agent, String token, String ownerUserId, boolean enabled) {
-        var binding = new TelegramBinding();
-        binding.agent = agent;
-        binding.botToken = token;
-        binding.telegramUserId = ownerUserId;
-        binding.transport = ChannelTransport.POLLING;
-        binding.enabled = enabled;
-        binding.save();
+        Tx.run(() -> {
+            var binding = new TelegramBinding();
+            binding.agent = Agent.findById(agent.id);
+            binding.botToken = token;
+            binding.telegramUserId = ownerUserId;
+            binding.transport = ChannelTransport.POLLING;
+            binding.enabled = enabled;
+            binding.save();
+        });
     }
 
     private static void bindSlack(Agent agent, String token, @Nullable String ownerUserId) {
-        var binding = new SlackBinding();
-        binding.agent = agent;
-        binding.botToken = token;
-        binding.signingSecret = "sec";
-        binding.ownerUserId = ownerUserId;
-        binding.enabled = true;
-        binding.save();
+        Tx.run(() -> {
+            var binding = new SlackBinding();
+            binding.agent = Agent.findById(agent.id);
+            binding.botToken = token;
+            binding.signingSecret = "sec";
+            binding.ownerUserId = ownerUserId;
+            binding.enabled = true;
+            binding.save();
+        });
     }
 
     private static WhatsAppBinding bindWhatsApp(Agent agent, WhatsAppTransport transport, @Nullable String ownerNumber,
                                                 @Nullable String defaultTarget) {
-        var binding = new WhatsAppBinding();
-        binding.agent = agent;
-        binding.transport = transport;
-        binding.ownerNumber = ownerNumber;
-        binding.pairedJid = transport == WhatsAppTransport.WHATSAPP_WEB ? "60111222333@s.whatsapp.net" : null;
-        binding.defaultTarget = defaultTarget;
-        binding.enabled = true;
-        binding.save();
-        return binding;
+        return Tx.run(() -> {
+            var binding = new WhatsAppBinding();
+            binding.agent = Agent.findById(agent.id);
+            binding.transport = transport;
+            binding.ownerNumber = ownerNumber;
+            binding.pairedJid = transport == WhatsAppTransport.WHATSAPP_WEB ? "60111222333@s.whatsapp.net" : null;
+            binding.defaultTarget = defaultTarget;
+            binding.enabled = true;
+            binding.save();
+            return binding;
+        });
     }
 
     private static List<String> contents(Conversation conversation) {
-        JPA.em().clear();
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversation.id).fetch();
             return messages.stream().map(m -> m.content).toList();
@@ -616,13 +877,13 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
     }
 
     private static void writeUpgradeStatus(String phase, String message, String startedAt) throws IOException {
-        write(RestartService.restartFile("upgrade-status.json"), """
+        write(UpgradeService.statusFile(), """
                 {"phase":"%s","pct":0,"message":"%s","fromVersion":"1.0.39","toVersion":"1.0.40","startedAt":"%s"}"""
                 .formatted(phase, message, startedAt));
     }
 
     private static void writeDatabaseStatus(String op, String phase, String message) throws IOException {
-        write(RestartService.restartFile("database-status.json"), """
+        write(DatabaseService.statusFile(), """
                 {"op":"%s","phase":"%s","message":"%s","startedAt":"2030-01-01T00:00:00Z","backup":""}"""
                 .formatted(op, phase, message));
     }
@@ -632,9 +893,14 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         Files.writeString(file, json);
     }
 
+    /** When jclaw.sh last wrote {@code file}, which says whether a failure came before the stop. */
+    private static void recordedAt(Path file, Instant at) throws IOException {
+        Files.setLastModifiedTime(file, FileTime.from(at));
+    }
+
     private static void clearFiles() throws IOException {
-        for (var file : List.of(SystemEvents.file(), RestartService.statusFile(),
-                RestartService.restartFile("upgrade-status.json"), RestartService.restartFile("database-status.json"))) {
+        for (var file : List.of(SystemEvents.file(), RestartService.statusFile(), UpgradeService.statusFile(),
+                DatabaseService.statusFile())) {
             Files.deleteIfExists(file);
         }
     }

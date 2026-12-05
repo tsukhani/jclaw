@@ -19,6 +19,9 @@ import services.database.DatabaseService;
 import utils.AppClock;
 import utils.RestartNarrator;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -45,6 +48,15 @@ public final class SystemEventDelivery {
     static final int RESULT_POLLS = 180;
 
     private static final Duration POLL = Duration.ofSeconds(1);
+
+    /**
+     * Test seam: when non-null, the pause between the polls for a pending result, so a test runs the whole wait in
+     * moments. The notice still names the wait it stands for.
+     */
+    public static volatile @Nullable Duration pollForTest;
+
+    /** The start of the message jclaw.sh records as a repair's "done" when the engine recovered only part of the file. */
+    static final String REPAIR_INCOMPLETE = "Repair incomplete";
 
     /** A hand-off stops its JVM within seconds; a JVM that ran on past this was not stopped by it. */
     static final Duration STALE_AFTER = InboundRecoverySweep.NOTE_LOOKBACK;
@@ -92,29 +104,34 @@ public final class SystemEventDelivery {
      * Deliver {@code event}'s notice once, and end {@code asker}'s hold after it: at once when its result is known,
      * else on a thread of its own once jclaw.sh records it.
      *
-     * @param asker        the conversation that asked, held for the notice; null when no conversation is told
-     * @param lastDbWrite  the previous run's last database write ({@link InboundRecoverySweep#previousRunStopped}),
-     *                     which stands in for when it stopped after a hard stop that stamped no event; null for none
+     * @param asker         the conversation that asked, held for the notice; null when no conversation is told
+     * @param lastMessageAt the newest message the previous run saved ({@link InboundRecoverySweep#previousRunStopped}),
+     *                      which stands in for when it stopped after a hard stop that stamped no event; null for none.
+     *                      A run idle for over an hour before a hard stop therefore reads as having stopped earlier
      */
-    public static void deliver(SystemEvent event, @Nullable HeldAsker asker, @Nullable Instant lastDbWrite) {
+    public static void deliver(SystemEvent event, @Nullable HeldAsker asker, @Nullable Instant lastMessageAt) {
         var back = AppClock.now();
         var stoppedAt = event.stoppedAt();
-        var ranUntil = stoppedAt != null ? stoppedAt : lastDbWrite;
+        var ranUntil = stoppedAt != null ? stoppedAt : lastMessageAt;
         if (ranUntil != null && ranUntil.isAfter(event.occurredAt().plus(STALE_AFTER))) {
-            SystemEvents.markDelivered(event.id(), back);
-            EventLogger.info(CATEGORY, "The %s recorded at %s did not stop JClaw, which ran until %s, so nobody is told JClaw is back"
-                    .formatted(event.kind().subcommand(), event.occurredAt(), ranUntil));
-            release(asker, false);
+            untold(event, asker, back, "did not stop JClaw, which ran until " + ranUntil);
             return;
         }
         var result = resultOf(event, back);
+        // jclaw.sh gave up before its stop step (a failed download, a checksum mismatch), and JClaw ran on until
+        // something else stopped it.
+        if (result.outcome() == Outcome.FAILED && ranUntil != null && recordedBefore(event.kind(), ranUntil)) {
+            untold(event, asker, back, "failed before it stopped JClaw, which ran until " + ranUntil);
+            return;
+        }
         if (result.outcome() != Outcome.PENDING) {
             deliverNow(event, asker, result, back);
             return;
         }
+        var poll = Objects.requireNonNullElse(pollForTest, POLL);
         // A platform thread: it sleeps between polls, which a virtual thread must not do on a timed wait (JDK-8373224).
         Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("system-event-notice").start(() -> {
-            var awaited = awaitResult(event, back);
+            var awaited = awaitResult(event, back, poll);
             // The notice reads and writes the database, and an H2 read on an interrupted thread closes its file.
             if (Thread.interrupted()) {
                 EventLogger.info(CATEGORY, "The wait for the %s's result was interrupted, so its notice goes without it"
@@ -124,10 +141,18 @@ public final class SystemEventDelivery {
         });
     }
 
-    private static Result awaitResult(SystemEvent event, Instant back) {
-        for (int poll = 0; poll < RESULT_POLLS; poll++) {
+    /** Marks {@code event} delivered with nobody told, since it did not bring JClaw down. */
+    private static void untold(SystemEvent event, @Nullable HeldAsker asker, Instant back, String why) {
+        SystemEvents.markDelivered(event.id(), back);
+        EventLogger.info(CATEGORY, "The %s recorded at %s %s, so nobody is told JClaw is back"
+                .formatted(event.kind().subcommand(), event.occurredAt(), why));
+        release(asker, false);
+    }
+
+    private static Result awaitResult(SystemEvent event, Instant back, Duration poll) {
+        for (int i = 0; i < RESULT_POLLS; i++) {
             try {
-                Thread.sleep(POLL);
+                Thread.sleep(poll);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return new Result(Outcome.PENDING, "Its result was not recorded yet.");
@@ -136,7 +161,7 @@ public final class SystemEventDelivery {
             if (result.outcome() != Outcome.PENDING) return result;
         }
         return new Result(Outcome.PENDING, "Its result was still not recorded %d minutes later."
-                .formatted(RESULT_POLLS / 60));
+                .formatted(POLL.multipliedBy(RESULT_POLLS).toMinutes()));
     }
 
     private static void deliverNow(SystemEvent event, @Nullable HeldAsker asker, Result result, Instant back) {
@@ -214,10 +239,30 @@ public final class SystemEventDelivery {
             return unrecorded();
         }
         var noun = noun(event.kind());
+        var message = last.message();
         return switch (Objects.requireNonNullElse(last.phase(), "")) {
-            case "done" -> new Result(Outcome.SUCCEEDED, sentenceOr(last.message(), "The " + noun + " succeeded."));
-            case "failed" -> new Result(Outcome.FAILED, sentenceOr(last.message(), "The " + noun + " failed."));
+            case "done" -> message != null && message.startsWith(REPAIR_INCOMPLETE)
+                    ? new Result(Outcome.FAILED, sentence(message))
+                    : new Result(Outcome.SUCCEEDED, sentenceOr(message, "The " + noun + " succeeded."));
+            case "failed" -> new Result(Outcome.FAILED, sentenceOr(message, "The " + noun + " failed."));
             default -> new Result(Outcome.PENDING, "");
+        };
+    }
+
+    /** Whether jclaw.sh last wrote {@code kind}'s result file before {@code at}; false when it cannot be read. */
+    private static boolean recordedBefore(Kind kind, Instant at) {
+        try {
+            return Files.getLastModifiedTime(statusFile(kind)).toInstant().isBefore(at);
+        } catch (IOException _) {
+            return false;
+        }
+    }
+
+    private static Path statusFile(Kind kind) {
+        return switch (kind) {
+            case RESTART -> RestartService.statusFile();
+            case UPGRADE -> UpgradeService.statusFile();
+            case RESTORE, REPAIR, COMPACT -> DatabaseService.statusFile();
         };
     }
 
