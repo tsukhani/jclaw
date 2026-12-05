@@ -397,7 +397,7 @@ public class ConversationQueue {
         NOTICE,
         /** The operator's, which the stop sent itself, before the next queued message ran (decision 6). */
         SENT,
-        /** Owes the person nothing more: their own {@code /stop} answered them, or the reply was saved first. */
+        /** Owes the person nothing more: their own {@code /stop} answered them. */
         SILENT
     }
 
@@ -417,7 +417,8 @@ public class ConversationQueue {
      * find the conversation idle, or its turn one the operator cannot stop ({@link #operatorStoppable}), or stop it as
      * {@link #stop} does. Only a stopped turn changes anything. The next queued message then takes the conversation,
      * unless {@link #stopDropsQueue} drops the queue, and on a Telegram, Slack or WhatsApp conversation the person who
-     * sent the stopped message is told (JF-197b).
+     * sent the stopped message is told (JF-197b). There a turn whose reply is saved is found idle: all it has left is
+     * to send that reply (JF-263).
      */
     public static OperatorStop stopOperatorTurn(Long conversationId, @Nullable String channelType) {
         return stopOperatorTurn(conversationId, channelType, true);
@@ -528,14 +529,13 @@ public class ConversationQueue {
                 markerFailure = e;
                 unanswered = true;
             }
+            // A channel turn whose reply is saved keeps the conversation only to send it (JF-263): handed on now, the
+            // next message's reply would land among that reply's messages.
+            if (owed != null && !unanswered && !state.ownerRequestPending) return OperatorStop.IDLE;
             var stop = owed;
-            if (owed == ChannelStop.NOTICE) {
-                if (!unanswered && !state.ownerRequestPending) {
-                    stop = ChannelStop.SILENT;
-                } else if (state.ownerNotice != null) {
-                    notice = state.ownerNotice;
-                    stop = ChannelStop.SENT;
-                }
+            if (owed == ChannelStop.NOTICE && state.ownerNotice != null) {
+                notice = state.ownerNotice;
+                stop = ChannelStop.SENT;
             }
             // Before the flag: a turn that sees it set must find what the stop owes its channel.
             if (stop != null) CHANNEL_STOPS.put(stopped, stop);

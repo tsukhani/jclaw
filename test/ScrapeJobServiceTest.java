@@ -1,10 +1,15 @@
 import agents.AgentRunner;
+import agents.QueueDrainOrchestrator;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
+import llm.LlmResilience;
+import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageRole;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
 import models.TelegramBinding;
@@ -12,6 +17,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.Tx;
 import services.scrape.ScrapeJobService;
@@ -22,8 +29,10 @@ import tools.scrape.CrawlListener;
 import tools.scrape.PageHarvest;
 import tools.scrape.ScrapeJobRequest;
 import tools.scrape.WebScrapeSettings;
+import utils.CircuitBreakers;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -41,7 +51,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Background scrape jobs (JCLAW-1272), driven through {@link ScrapeJobService} with a crawler each
- * test supplies, so no page is fetched and no model is called.
+ * test supplies, so no page is fetched; the one test that runs a completion turn calls a stub model on a local port.
  *
  * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates,
  * so no earlier class's rows reach an assertion. Setup and reads commit in a transaction of their own,
@@ -50,6 +60,7 @@ import java.util.function.BooleanSupplier;
 class ScrapeJobServiceTest extends UnitTest {
 
     private static final Duration WAIT = Duration.ofSeconds(20);
+    private static final String MODEL = "scrape-reply-model";
     private static final ScrapeJobService.CompletionTurn NO_TURN = (agent, conversation, owner) -> {};
 
     private final List<Agent> agents = new ArrayList<>();
@@ -493,46 +504,75 @@ class ScrapeJobServiceTest extends UnitTest {
 
     @Test
     void theCompletionReplyGoesOutOnATelegramConversationAndWaitsWhenItIsQueued() throws Exception {
-        var agent = agent("sj-telegram");
-        var token = "sj-tg-" + System.nanoTime();
-        var peer = "4242";
-        Tx.run(() -> {
-            var binding = new TelegramBinding();
-            binding.agent = Agent.findById(agent.id);
-            binding.botToken = token;
-            binding.telegramUserId = peer;
-            binding.transport = ChannelTransport.POLLING;
-            binding.enabled = true;
-            binding.save();
-            return null;
+        var summary = "Here is the summary.";
+        var provider = "sj-model-" + UUID.randomUUID().toString().substring(0, 8);
+        var llm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        llm.createContext("/chat/completions", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            LlmReplyFixture.send(exchange, ("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
+                    + "\"content\":\"%s\"},\"finish_reason\":\"stop\"}],"
+                    + "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}").formatted(summary));
         });
-        var telegramId = conversation(agent, "telegram", peer);
-        var webId = conversation(agent, "web", "u-sj-telegram");
-        var deliver = AgentRunner.class.getDeclaredMethod("deliverResumed",
-                Agent.class, Conversation.class, AgentRunner.RunResult.class);
-        deliver.setAccessible(true);
+        llm.start();
+        try {
+            registerModel(provider, "http://127.0.0.1:" + llm.getAddress().getPort());
+            var agent = agent("sj-telegram", provider, MODEL);
+            var token = "sj-tg-" + System.nanoTime();
+            var peer = "4242";
+            Tx.run(() -> {
+                var binding = new TelegramBinding();
+                binding.agent = Agent.findById(agent.id);
+                binding.botToken = token;
+                binding.telegramUserId = peer;
+                binding.transport = ChannelTransport.POLLING;
+                binding.enabled = true;
+                binding.save();
+                return null;
+            });
+            var telegramId = conversation(agent, "telegram", peer);
+            var webId = conversation(agent, "web", "u-sj-telegram");
 
-        try (var mock = new MockTelegramServer()) {
-            mock.start();
-            TelegramChannel.installForTest(token, mock.telegramUrl());
-            try {
-                var telegram = Tx.run(() -> (Conversation) Conversation.findById(telegramId));
-                var web = Tx.run(() -> (Conversation) Conversation.findById(webId));
+            try (var mock = new MockTelegramServer()) {
+                mock.start();
+                TelegramChannel.installForTest(token, mock.telegramUrl());
+                try {
+                    var telegram = jobFinishedIn(telegramId);
+                    onFreshThread(() -> AgentRunner.resumeAndDeliver(agent, telegram));
+                    assertEquals(List.of(summary), sentTexts(mock), "the reply goes out on the Telegram chat");
 
-                deliver.invoke(null, agent, telegram, new AgentRunner.RunResult("Here is the summary.", telegram, false));
-                assertEquals(1, mock.countRequests("sendMessage"), "the reply goes out on the Telegram chat");
-                assertTrue(mock.requests().getLast().body().contains("Here is the summary"));
+                    long generation = ConversationQueue.tryAcquireOwnership(telegramId,
+                            new ConversationQueue.QueuedMessage("held", "telegram", peer, agent), null);
+                    assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation,
+                            "test precondition: the conversation was free");
+                    jobFinishedIn(telegramId);
+                    onFreshThread(() -> AgentRunner.resumeAndDeliver(agent, telegram));
+                    assertEquals(List.of(summary), sentTexts(mock),
+                            "a queued turn is sent by the queue's drain when it runs, not here");
 
-                deliver.invoke(null, agent, telegram, new AgentRunner.RunResult(
-                        "Your message has been queued and will be processed shortly.", telegram, false));
-                assertEquals(1, mock.countRequests("sendMessage"),
-                        "a queued turn is sent by the queue's drain when it runs, not here");
+                    QueueDrainOrchestrator.runOwned(telegramId, generation,
+                            ConversationQueue.drain(telegramId, generation));
+                    await(() -> !ConversationQueue.isBusy(telegramId), "the drained turn ends");
+                    assertEquals(List.of(summary, summary), sentTexts(mock), "the drain sent the queued turn's reply");
 
-                deliver.invoke(null, agent, web, new AgentRunner.RunResult("Here is the summary.", web, false));
-                assertEquals(1, mock.countRequests("sendMessage"), "web chat reads the persisted reply instead");
-            } finally {
-                TelegramChannel.clearForTest(token);
+                    var web = jobFinishedIn(webId);
+                    onFreshThread(() -> AgentRunner.resumeAndDeliver(agent, web));
+                    assertEquals(summary, lastReply(webId), "the web turn ran");
+                    assertEquals(List.of(summary, summary), sentTexts(mock),
+                            "web chat reads the persisted reply instead");
+                } finally {
+                    TelegramChannel.clearForTest(token);
+                }
             }
+        } finally {
+            llm.stop(0);
+            Tx.run(() -> {
+                for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
+                    ConfigService.delete("provider." + provider + suffix);
+                }
+                return null;
+            });
+            ProviderRegistry.refresh();
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
     }
 
@@ -645,10 +685,69 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     private Agent agent(String prefix) {
+        return agent(prefix, "openrouter", "gpt-4.1");
+    }
+
+    private Agent agent(String prefix, String provider, String model) {
         var name = prefix + "-" + (System.nanoTime() % 1_000_000_000L);
-        var agent = Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = Tx.run(() -> AgentService.create(name, provider, model));
         agents.add(agent);
         return agent;
+    }
+
+    /** A stub provider answering at {@code baseUrl}, registered before this returns. */
+    private static void registerModel(String provider, String baseUrl) throws InterruptedException {
+        Tx.run(() -> {
+            ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
+            ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+            ConfigService.set("provider." + provider + ".models",
+                    "[{\"id\":\"" + MODEL + "\",\"name\":\"Scrape reply\",\"contextWindow\":100000,\"maxTokens\":4096}]");
+            return null;
+        });
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
+        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+            ProviderRegistry.refresh();
+            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
+        }
+        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+    }
+
+    /** A finished job's completion row, which the resumed turn answers; returns the conversation. */
+    private static Conversation jobFinishedIn(Long conversationId) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            ConversationService.appendUserMessage(conversation, "Background scrape job 1 finished.");
+            return conversation;
+        });
+    }
+
+    private static String lastReply(Long conversationId) {
+        return Tx.run(() -> {
+            Message reply = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC", conversationId,
+                    MessageRole.ASSISTANT.value).first();
+            return reply == null ? null : reply.content;
+        });
+    }
+
+    private static List<String> sentTexts(MockTelegramServer telegram) {
+        return telegram.requests().stream()
+                .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                .toList();
+    }
+
+    private static void onFreshThread(Runnable body) throws InterruptedException {
+        var error = new AtomicReference<Throwable>();
+        var thread = Thread.ofVirtual().start(() -> {
+            try {
+                body.run();
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        thread.join(WAIT.toMillis());
+        assertFalse(thread.isAlive(), "the turn ends within " + WAIT);
+        if (error.get() != null) throw new AssertionError(error.get());
     }
 
     private static Long conversation(Agent agent, String channel, String peer) {

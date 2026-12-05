@@ -42,9 +42,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * exception cases.
  *
  * <p>A Telegram, Slack or WhatsApp turn releases only once its reply is sent (JF-263): the streamed turn after its
- * sink's seal or error returns, a sync or drained one after the send {@link AgentRunner} makes before releasing.
- * The reply can go out as several messages, and a message waiting behind the turn would otherwise run, and its
- * reply reach the chat, between them.
+ * sink's seal or error returns, its files uploaded, a sync or drained one after the send {@link AgentRunner} makes
+ * before releasing. The reply can go out as several messages, and a message waiting behind the turn would otherwise
+ * run, and its reply reach the chat, between them. The one send left detached is Telegram's document copy of a photo
+ * the reply already showed (JCLAW-126), an upload seen to stall for minutes.
  */
 public final class QueueDrainOrchestrator {
 

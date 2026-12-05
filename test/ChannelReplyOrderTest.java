@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import agents.QueueDrainOrchestrator;
 import channels.ChannelStreamingSink;
 import channels.ChannelTransport;
+import channels.SlackStreamingSink;
 import channels.TelegramChannel;
 import channels.TelegramStreamingSink;
 import com.google.gson.JsonArray;
@@ -29,12 +30,14 @@ import services.ConversationService;
 import services.Tx;
 import utils.CircuitBreakers;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,9 +45,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * JF-263: a Telegram, Slack or WhatsApp turn keeps its conversation until every message of its reply is sent, so the
- * reply of a message waiting behind it cannot reach the chat in between; a web turn frees its conversation before its
- * terminal frame, so a client that fires its next request on that frame is never told "queued".
+ * JF-263: a Telegram, Slack or WhatsApp turn keeps its conversation until every message of its reply is sent, its files
+ * included, so the reply of a message waiting behind it cannot reach the chat in between, and a stop in that time has
+ * nothing left to stop; a web turn frees its conversation before its terminal frame, so a client that fires its next
+ * request on that frame is never told "queued".
  */
 class ChannelReplyOrderTest extends UnitTest {
 
@@ -74,6 +78,8 @@ class ChannelReplyOrderTest extends UnitTest {
     private final AtomicBoolean firstTaken = new AtomicBoolean();
     /** When set, the first model call fails with it instead of answering. */
     private volatile @Nullable Integer firstStatus;
+    /** What the first model call answers. */
+    private volatile String firstReply = STORY;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -162,6 +168,88 @@ class ChannelReplyOrderTest extends UnitTest {
         }));
     }
 
+    @Test
+    void aMessageArrivingWhileATurnRunsIsToldItIsQueuedThroughItsOwnSendAndAnsweredAfterTheReply() throws Exception {
+        var told = new CopyOnWriteArrayList<String>();
+        // The reaction notifier's and the webhooks' send: the queued notice goes there, not to the turn ahead's.
+        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, _) ->
+                AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
+                        id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null)),
+                () -> AgentRunner.processInboundForAgent(agent(), "telegram", PEER, NEXT,
+                        (peer, text) -> told.add(peer + " " + text))));
+        assertEquals(List.of(PEER + " " + QUEUED), told);
+    }
+
+    @Test
+    void aSendThatThrowsReachesTheCallerAndStillFreesTheConversationForTheWaitingMessage() throws Exception {
+        var conversationId = conversation("telegram", PEER);
+        var failure = new AtomicReference<Throwable>();
+        var turn = Thread.ofVirtual().start(() -> {
+            try {
+                AgentRunner.processInboundForAgent(agent(), "telegram", PEER, ASK, (_, _) -> {
+                    throw new IllegalStateException("Telegram is down");
+                });
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        queueBehindTheModelCall(conversationId, "telegram", PEER);
+        turn.join(30_000);
+        assertFalse(turn.isAlive(), "the first turn's call never returned");
+        awaitIdle(conversationId);
+
+        assertInstanceOf(IllegalStateException.class, failure.get());
+        assertEquals("Telegram is down", failure.get().getMessage());
+        assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
+                rows(conversationId));
+    }
+
+    // --- a stop while the reply is being sent: nothing to stop, and the waiting message still runs after it ---
+
+    @Test
+    void aStopWhileAStreamedChannelReplyIsSentStopsNothingAndTheWaitingMessageRunsAfterIt() throws Exception {
+        var peer = "telegram-peer-" + UUID.randomUUID();
+        var conversationId = conversation("telegram", peer);
+        var sink = new SlowSink(conversationId);
+        var stops = new CopyOnWriteArrayList<ConversationQueue.OperatorStop>();
+        sink.whileEnding = () -> stopBothWays(conversationId, stops);
+        AgentRunner.processInboundForAgentStreaming(agent(), "telegram", peer, ASK, _ -> sink);
+        queueBehindTheModelCall(conversationId, "telegram", peer);
+        sink.awaitEnd();
+        awaitIdle(conversationId);
+
+        assertEquals(List.of(ConversationQueue.OperatorStop.IDLE, ConversationQueue.OperatorStop.IDLE), stops);
+        assertEquals(List.of("seal " + STORY), sink.events());
+        assertEquals(List.of("user " + ASK, "assistant " + STORY), sink.rowsAtItsEnd(),
+                "while the reply was being sent the waiting message had not run");
+        assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
+                rows(conversationId));
+    }
+
+    @Test
+    void aStopWhileASyncChannelTurnSendsItsReplyStopsNothingAndTheWaitingMessageRunsAfterIt() throws Exception {
+        var conversationId = conversation("telegram", PEER);
+        var stops = new CopyOnWriteArrayList<ConversationQueue.OperatorStop>();
+        var sent = new CopyOnWriteArrayList<String>();
+        var rowsWhenSent = new AtomicReference<List<String>>();
+        var turn = Thread.ofVirtual().start(() -> AgentRunner.processInboundForAgent(agent(), "telegram", PEER, ASK,
+                (_, text) -> {
+                    stopBothWays(conversationId, stops);
+                    sent.add(text);
+                    rowsWhenSent.set(rows(conversationId));
+                }));
+        queueBehindTheModelCall(conversationId, "telegram", PEER);
+        turn.join(30_000);
+        assertFalse(turn.isAlive(), "the first turn's call never returned");
+        awaitIdle(conversationId);
+
+        assertEquals(List.of(ConversationQueue.OperatorStop.IDLE, ConversationQueue.OperatorStop.IDLE), stops);
+        assertEquals(List.of(STORY), sent);
+        assertEquals(List.of("user " + ASK, "assistant " + STORY), rowsWhenSent.get());
+        assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
+                rows(conversationId));
+    }
+
     // --- Slack and WhatsApp: the waiting message runs only once the reply is sent ---
 
     @ParameterizedTest(name = "{0}")
@@ -199,6 +287,27 @@ class ChannelReplyOrderTest extends UnitTest {
         assertEquals(List.of("user " + ASK, "user " + NEXT, "assistant " + REPLY), rows(conversationId));
     }
 
+    @Test
+    void aSlackReplysLinkedFileIsUploadedBeforeTheWaitingMessageRuns() throws Exception {
+        var agent = agent();
+        firstReply = "The story is saved as [annealing.md](annealing.md).";
+        AgentService.writeWorkspaceFile(agent.name, "annealing.md", "# Annealing");
+        var peer = "slack-peer-" + UUID.randomUUID();
+        var conversationId = conversation("slack", peer);
+        var slack = new SlowUploadSlacker(conversationId);
+        AgentRunner.processInboundForAgentStreaming(agent, "slack", peer, ASK,
+                _ -> new SlackStreamingSink(peer, null, "U1", slack, 0L, agent.name));
+        queueBehindTheModelCall(conversationId, "slack", peer);
+        slack.awaitUpload();
+        awaitIdle(conversationId);
+
+        assertEquals(List.of("annealing.md"), slack.uploaded);
+        assertEquals(List.of("user " + ASK, "assistant " + firstReply), slack.rowsAtUploadEnd,
+                "while the file was being uploaded the waiting message had not run");
+        assertEquals(List.of("user " + ASK, "assistant " + firstReply, "user " + NEXT, "assistant " + REPLY),
+                rows(conversationId));
+    }
+
     // --- web: the next request, fired on the terminal frame, starts ---
 
     @Test
@@ -225,8 +334,8 @@ class ChannelReplyOrderTest extends UnitTest {
         assertTrue(nextEnded.await(30, TimeUnit.SECONDS), "the next turn never ended");
         awaitIdle(conversationId);
 
+        assertEquals(REPLY, nextReply.get(), "the next request's reply, or why it never started");
         assertEquals(AgentRunner.TurnStart.Outcome.STARTED, nextStart.get().outcome());
-        assertEquals(REPLY, nextReply.get());
         assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
                 rows(conversationId));
     }
@@ -243,6 +352,11 @@ class ChannelReplyOrderTest extends UnitTest {
      * marker, any other as its text.
      */
     private List<String> chatWithAMessageWaitingBehind(FirstTurn first) throws Exception {
+        return chatWithAMessageWaitingBehind(first, null);
+    }
+
+    /** {@link #chatWithAMessageWaitingBehind(FirstTurn)} that queues {@link #NEXT} with {@code enqueue}, when given. */
+    private List<String> chatWithAMessageWaitingBehind(FirstTurn first, @Nullable Runnable enqueue) throws Exception {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
             telegram.respondWithDelay("sendMessage", 200, MESSAGE_SENT, SEND_MS);
@@ -256,7 +370,11 @@ class ChannelReplyOrderTest extends UnitTest {
                         failure.set(t);
                     }
                 });
-                queueBehindTheModelCall(conversationId, "telegram", PEER);
+                if (enqueue == null) {
+                    queueBehindTheModelCall(conversationId, "telegram", PEER);
+                } else {
+                    queueBehindTheModelCall(conversationId, enqueue);
+                }
                 turn.join(30_000);
                 assertFalse(turn.isAlive(), "the first turn's call never returned");
                 if (failure.get() != null) throw new AssertionError(failure.get());
@@ -271,14 +389,27 @@ class ChannelReplyOrderTest extends UnitTest {
 
     /** Waits for the first turn's model call, queues {@link #NEXT} behind it as an inbound message is, then lets it answer. */
     private void queueBehindTheModelCall(Long conversationId, String channel, String peer) throws InterruptedException {
+        queueBehindTheModelCall(conversationId, () -> assertFalse(ConversationQueue.tryAcquire(conversationId,
+                new ConversationQueue.QueuedMessage(NEXT, channel, peer, agent())),
+                "test precondition: the message waits behind the running turn"));
+    }
+
+    /** Waits for the first turn's model call, queues {@link #NEXT} behind it with {@code enqueue}, then lets it answer. */
+    private void queueBehindTheModelCall(Long conversationId, Runnable enqueue) throws InterruptedException {
         try {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first turn reached the model");
-            assertFalse(ConversationQueue.tryAcquire(conversationId,
-                    new ConversationQueue.QueuedMessage(NEXT, channel, peer, agent())),
+            enqueue.run();
+            assertEquals(1, ConversationQueue.getQueueSize(conversationId),
                     "test precondition: the message waits behind the running turn");
         } finally {
             release.countDown();
         }
+    }
+
+    /** The operator's Stop, then the person's own {@code /stop} on the channel, each outcome added to {@code stops}. */
+    private static void stopBothWays(Long conversationId, List<ConversationQueue.OperatorStop> stops) {
+        stops.add(ConversationQueue.stopOperatorTurn(conversationId, "telegram"));
+        stops.add(ConversationQueue.stopOperatorTurn(conversationId, "telegram", false));
     }
 
     private static String label(String text) {
@@ -307,7 +438,7 @@ class ChannelReplyOrderTest extends UnitTest {
                 return;
             }
         }
-        LlmReplyFixture.send(exchange, completion(answersNext ? REPLY : STORY));
+        LlmReplyFixture.send(exchange, completion(answersNext ? REPLY : firstReply));
     }
 
     private static String completion(String content) {
@@ -338,6 +469,8 @@ class ChannelReplyOrderTest extends UnitTest {
         private final List<String> events = new ArrayList<>(); // guarded by this
         private final CountDownLatch ended = new CountDownLatch(1);
         private volatile List<String> rowsAtItsEnd = List.of();
+        /** Run on the turn's thread as the sink starts to end, while the turn still owns its conversation. */
+        volatile Runnable whileEnding = () -> { };
 
         SlowSink(Long conversationId) {
             this.conversationId = conversationId;
@@ -379,6 +512,7 @@ class ChannelReplyOrderTest extends UnitTest {
             synchronized (this) {
                 events.add(event);
             }
+            whileEnding.run();
             try {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
                 while (!rows(conversationId).contains("user " + NEXT) && System.nanoTime() < deadline) {
@@ -401,6 +535,71 @@ class ChannelReplyOrderTest extends UnitTest {
 
         void awaitEnd() throws InterruptedException {
             assertTrue(ended.await(30, TimeUnit.SECONDS), "the turn never ended its sink; heard " + events());
+        }
+    }
+
+    /**
+     * Slack, as {@link SlackStreamingSink} reaches it, whose file upload takes as long as a large one does: up to a
+     * second, or until a turn of the waiting message saves its request. It records the conversation's rows as the
+     * upload ends.
+     */
+    private static final class SlowUploadSlacker implements SlackStreamingSink.Slacker {
+        private final Long conversationId;
+        final List<String> uploaded = new CopyOnWriteArrayList<>();
+        private final CountDownLatch uploadEnded = new CountDownLatch(1);
+        volatile List<String> rowsAtUploadEnd = List.of();
+
+        SlowUploadSlacker(Long conversationId) {
+            this.conversationId = conversationId;
+        }
+
+        @Override public @Nullable String startStream(String channelId, @Nullable String threadTs,
+                                                      @Nullable String recipientUserId, String initialMarkdown) {
+            return null;
+        }
+
+        @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
+            return true;
+        }
+
+        @Override public boolean stopStream(String channelId, String ts) {
+            return true;
+        }
+
+        @Override public void setStatus(String channelId, @Nullable String threadTs, String status) {
+            // no assistant thread here
+        }
+
+        @Override public void postFallback(String channelId, String text, @Nullable String threadTs) {
+            // the reply's text plays no part in the order
+        }
+
+        @Override public String postMessage(String channelId, String text, @Nullable String threadTs) {
+            return "1700000000.0001";
+        }
+
+        @Override public boolean editMessage(String channelId, String ts, String text) {
+            return true;
+        }
+
+        @Override public boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
+                                            @Nullable String caption) {
+            uploaded.add(displayName);
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                while (!rows(conversationId).contains("user " + NEXT) && System.nanoTime() < deadline) {
+                    Thread.sleep(20);
+                }
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            rowsAtUploadEnd = rows(conversationId);
+            uploadEnded.countDown();
+            return true;
+        }
+
+        void awaitUpload() throws InterruptedException {
+            assertTrue(uploadEnded.await(30, TimeUnit.SECONDS), "the sink never uploaded the file");
         }
     }
 

@@ -108,9 +108,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     private final @Nullable String recipientUserId;
     private final Slacker slacker;
     private final long throttleMs;
-    // JCLAW-345: seal-time outbound file upload. Null on the test-injected path
-    // (those tests don't exercise uploads), which disables the dispatch.
-    private final @Nullable String botToken;
+    // JCLAW-345: the workspace the reply's file links resolve in. Null disables their upload at seal.
     private final @Nullable String agentName;
     private final StringBuilder pending = new StringBuilder();
     private @Nullable String streamTs;  // native stream ts; null until first token (lazy start)
@@ -139,24 +137,24 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
      *  drives the seal-time upload of any files the agent linked in its reply (JCLAW-345). */
     public SlackStreamingSink(String channelId, @Nullable String threadTs, @Nullable String recipientUserId,
                               String botToken, @Nullable String teamId, String agentName) {
-        this(channelId, threadTs, recipientUserId, live(botToken, teamId), APPEND_THROTTLE_MS, botToken, agentName);
+        this(channelId, threadTs, recipientUserId, live(botToken, teamId), APPEND_THROTTLE_MS, agentName);
     }
 
     /** Test seam: inject the Slacker and append throttle (0 = flush every update). */
     public SlackStreamingSink(String channelId, @Nullable String threadTs, @Nullable String recipientUserId,
                               Slacker slacker, long throttleMs) {
-        this(channelId, threadTs, recipientUserId, slacker, throttleMs, null, null);
+        this(channelId, threadTs, recipientUserId, slacker, throttleMs, null);
     }
 
-    private SlackStreamingSink(String channelId, @Nullable String threadTs, @Nullable String recipientUserId,
-                               Slacker slacker, long throttleMs,
-                               @Nullable String botToken, @Nullable String agentName) {
+    /** Test seam: {@link #SlackStreamingSink(String, String, String, Slacker, long)} whose seal also uploads, through
+     *  {@code slacker}, the files in {@code agentName}'s workspace that the reply links. */
+    public SlackStreamingSink(String channelId, @Nullable String threadTs, @Nullable String recipientUserId,
+                              Slacker slacker, long throttleMs, @Nullable String agentName) {
         this.channelId = channelId;
         this.threadTs = threadTs;
         this.recipientUserId = recipientUserId;
         this.slacker = slacker;
         this.throttleMs = throttleMs;
-        this.botToken = botToken;
         this.agentName = agentName;
     }
 
@@ -319,12 +317,10 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 // post the full formatted reply once.
                 slacker.postFallback(channelId, fullText, threadTs);
             }
-            // JCLAW-345: upload any files the agent linked in its reply (the prose was
-            // already streamed above). No-op on the test-injected path (botToken/agentName
-            // null) and when the reply has no workspace-file links.
-            SlackOutboundPlanner.dispatchFiles(channelId, threadTs, agentName, fullText, botToken);
-            // Upload this turn's tool-generated media, which is delivered out-of-band and so
-            // is NOT linked in the prose above (dispatchFiles never sees it).
+            // In line, not on a thread of their own (JF-263): a channel turn keeps its conversation only until seal
+            // returns, and a waiting message's reply must not reach the thread ahead of these files.
+            uploadLinkedFiles(fullText);
+            // Tool-generated media is delivered out-of-band, so the reply never links it.
             deliverGeneratedAttachments();
             clearStatus();
         } finally {
@@ -421,30 +417,46 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     }
 
     /**
+     * JCLAW-345: upload each workspace file the agent linked in its reply, once per file. External URLs are left in
+     * the prose, never fetched and re-uploaded, matching OpenClaw.
+     */
+    private void uploadLinkedFiles(String fullText) {
+        if (agentName == null || fullText.isBlank()) return;
+        for (var fs : SlackOutboundPlanner.fileSegments(fullText, agentName)) {
+            upload(fs.file(), fs.displayName(), SlackOutboundPlanner.caption(fs));
+        }
+    }
+
+    /**
      * Upload this turn's tool-generated attachments as Slack files. They are
      * persisted out-of-band and the generating tool tells the model NOT to link
      * them in prose (a fabricated URL would render broken on the web transport),
-     * so {@link SlackOutboundPlanner#dispatchFiles} — which only sees text links —
-     * never sends them, while the web UI still renders them from the DB/SSE. Each
-     * file is resolved to disk in a short JPA transaction, then uploaded through
-     * the {@link Slacker} seam on a spawned virtual thread (mirroring
-     * {@code dispatchFiles}) so a large upload never blocks the turn. No-op when
-     * the turn produced none. Slack renders each file by type natively, so there's
-     * no per-kind routing as on Telegram.
+     * so {@link #uploadLinkedFiles}, which only sees text links, never sends them,
+     * while the web UI still renders them from the DB/SSE. Each file is resolved to
+     * disk in a short JPA transaction and uploaded outside it. Slack renders each
+     * file by type natively, so there's no per-kind routing as on Telegram.
      */
     private void deliverGeneratedAttachments() {
-        if (generatedAttachmentUuids.isEmpty()) return;
-        var files = new ArrayList<AttachmentService.ResolvedGeneratedFile>();
         for (var uuid : generatedAttachmentUuids) {
-            var media = Tx.run(() -> AttachmentService.resolveGeneratedForSend(uuid));
-            if (media != null) files.add(media);
-        }
-        if (files.isEmpty()) return;
-        Thread.ofVirtual().name("slack-upload").start(() -> {
-            for (var m : files) {
-                slacker.uploadFile(channelId, threadTs, m.file(), m.displayName(), null);
+            try {
+                var media = Tx.run(() -> AttachmentService.resolveGeneratedForSend(uuid));
+                if (media != null) upload(media.file(), media.displayName(), null);
+            } catch (RuntimeException e) {
+                EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
+                        "Generated media delivery failed for %s: %s".formatted(uuid, e.getMessage()));
             }
-        });
+        }
+    }
+
+    // The reply has gone out by now: a failed file must not reach the turn, whose error path would post an error
+    // notice after it.
+    private void upload(File file, String displayName, @Nullable String caption) {
+        try {
+            slacker.uploadFile(channelId, threadTs, file, displayName, caption);
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
+                    "File upload failed for %s: %s".formatted(displayName, e.getMessage()));
+        }
     }
 
     /** Whether the draft, as last written, shows tool progress and no reply text, whatever tokens wait unflushed. */

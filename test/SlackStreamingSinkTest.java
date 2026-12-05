@@ -99,8 +99,12 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
             return editResult;
         }
 
+        /** An upload of the file so named throws, as a network failure inside the uploader would. */
+        String failUploadOf;
+
         @Override public boolean uploadFile(String peerId, String threadTs, File file, String displayName, String caption) {
             uploaded.add(displayName);
+            if (displayName.equals(failUploadOf)) throw new IllegalStateException("upload refused");
             return true;
         }
     }
@@ -242,16 +246,54 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         assertTrue(f.posted.isEmpty(), "the status line carries it, not a draft");
     }
 
-    // ── Out-of-band generated-media delivery (generate_image et al.) ──
+    // ── Files: the ones the reply links, and out-of-band generated media (generate_image et al.) ──
     //
     // A tool-generated attachment is persisted out-of-band and the generating tool
-    // tells the model NOT to link it in prose, so SlackOutboundPlanner.dispatchFiles
-    // (text-links only) never sends it — the image was silently dropped on Slack while
-    // the web UI rendered it from the DB/SSE. The runner now feeds the sink the uuids;
-    // seal must resolve each persisted file and upload it via the Slacker seam.
+    // tells the model NOT to link it in prose, so the linked-file upload never sends
+    // it — the image was silently dropped on Slack while the web UI rendered it from
+    // the DB/SSE. The runner now feeds the sink the uuids; seal must resolve each
+    // persisted file and upload it via the Slacker seam. Every upload is done by the
+    // time seal returns (JF-263): a channel turn frees its conversation then.
 
     @Test
-    void generatedAttachmentUploadedToSlackAtSeal() throws Exception {
+    void aFileTheReplyLinksIsUploadedOnceBeforeSealReturns() {
+        var agent = AgentService.create("slack-linked-file-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "annealing.md", "# Annealing");
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C-linked", null, "U1", f, 0L, agent.name);
+
+        sink.seal("The story is saved as [annealing.md](annealing.md), and again [here](annealing.md).");
+
+        assertEquals(List.of("annealing.md"), f.uploaded);
+    }
+
+    @Test
+    void aReplyLinkingNoWorkspaceFileUploadsNothing() {
+        var agent = AgentService.create("slack-no-file-agent", "openrouter", "gpt-4.1");
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C-linked", null, "U1", f, 0L, agent.name);
+
+        sink.seal("See [the docs](https://example.com/annealing.md) and [a missing file](missing.md).");
+
+        assertEquals(List.of(), f.uploaded);
+    }
+
+    @Test
+    void aFailedUploadNeitherSkipsTheNextFileNorEscapesTheSeal() {
+        var agent = AgentService.create("slack-failed-upload-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "first.md", "# First");
+        AgentService.writeWorkspaceFile(agent.name, "second.md", "# Second");
+        var f = new FakeSlacker();
+        f.failUploadOf = "first.md";
+        var sink = new SlackStreamingSink("C-linked", null, "U1", f, 0L, agent.name);
+
+        sink.seal("Saved [first.md](first.md) and [second.md](second.md).");
+
+        assertEquals(List.of("first.md", "second.md"), f.uploaded);
+    }
+
+    @Test
+    void generatedAttachmentUploadedToSlackAtSeal() {
         var agent = AgentService.create("slack-genmedia-agent", "openrouter", "gpt-4.1");
         var uuid = Tx.run(() -> {
             var conv = ConversationService.findOrCreate(agent, "slack", "C-genmedia");
@@ -265,23 +307,15 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         sink.collectGeneratedAttachments(List.of(uuid));
         sink.seal("Here's the chart.");
 
-        // The upload runs on a spawned virtual thread — poll for it.
-        long deadline = System.currentTimeMillis() + 3000;
-        while (f.uploaded.isEmpty() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
         assertEquals(List.of("chart.png"), f.uploaded,
                 "the out-of-band generated image must be uploaded to Slack at seal");
     }
 
     @Test
-    void noUploadWhenNoGeneratedMediaCollected() throws Exception {
+    void noUploadWhenNoGeneratedMediaCollected() {
         var f = new FakeSlacker();
         var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
         sink.seal("just text");
-        // Nothing was collected → deliverGeneratedAttachments is a no-op; give any stray
-        // background thread a brief window to (not) fire.
-        Thread.sleep(50);
         assertTrue(f.uploaded.isEmpty(), "a turn with no generated attachment must upload nothing");
     }
 

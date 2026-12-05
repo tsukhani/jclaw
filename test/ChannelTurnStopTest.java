@@ -210,7 +210,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterTheReplyIsSavedDeliversTheReplyAndNoNotice() {
+    void aStopAfterTheReplyIsSavedStopsNothingAndTheReplyIsDeliveredWithNoNotice() {
         var convo = seedConversation("telegram");
         var saved = new CountDownLatch(1);
         var stopped = new CountDownLatch(1);
@@ -237,7 +237,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             }
         });
 
-        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(), "the turn still held its conversation");
+        // All the turn has left is sending its reply, which the next message's reply must not overtake (JF-263).
+        assertEquals(ConversationQueue.OperatorStop.IDLE, stop.get());
         assertEquals(List.of("update " + REPLY, "seal " + REPLY), turn.events());
         assertEquals(List.of("user " + ASK, "assistant " + REPLY), rows(convo.id));
     }
