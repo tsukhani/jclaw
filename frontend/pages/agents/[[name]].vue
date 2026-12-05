@@ -17,6 +17,7 @@ import { FocusScope } from 'reka-ui'
 import AgentToolDetail from '~/components/agents/AgentToolDetail.vue'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { vEquationRegions } from '~/utils/equation-regions'
 import {
   INVISIBLE_RULE,
   backdropHtml,
@@ -3397,6 +3398,7 @@ const agentKinds = [
             <!-- eslint-disable vue/no-v-html -- renderMarkdown output is DOMPurify-sanitized; markPreview only adds marks -->
             <div
               v-if="workspaceContent"
+              v-equation-regions
               class="md-preview text-sm text-fg-primary"
               v-html="workspacePreviewHtml"
             />
@@ -3665,6 +3667,7 @@ const agentKinds = [
                 >
                   <!-- eslint-disable vue/no-v-html -- renderMarkdown output is DOMPurify-sanitized -->
                   <div
+                    v-equation-regions
                     class="md-preview text-[13px] text-fg-primary"
                     data-testid="full-prompt-rendered"
                     v-html="promptTextHtml"

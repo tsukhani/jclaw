@@ -6,6 +6,7 @@
  */
 import { ArrowsPointingInIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { vEquationRegions } from '~/utils/equation-regions'
 import {
   mergedListLabel, summaryCoversLabel, summaryHeadline, summaryStatusLabel, summaryStatusSentence, type SummaryMarker,
 } from '~/utils/summary-markers'
@@ -103,6 +104,7 @@ const statusClass = computed(() => ({
       </dl>
       <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify before returning. -->
       <div
+        v-equation-regions
         class="prose-chat mt-3 border-t border-border pt-2 text-sm text-fg-primary"
         data-testid="summary-marker-text"
         v-html="renderMarkdown(marker.compaction.summary, agentId)"

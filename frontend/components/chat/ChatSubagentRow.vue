@@ -3,6 +3,7 @@ import { ExclamationTriangleIcon, UsersIcon } from '@heroicons/vue/24/outline'
 import { ref } from 'vue'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { vEquationRegions } from '~/utils/equation-regions'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import type { Message } from '~/types/api'
@@ -85,6 +86,7 @@ function subagentAnnounceTruncated(m: Message): boolean {
         <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify before returning. -->
         <div
           ref="reply"
+          v-equation-regions
           v-visual-figures
           v-youtube-embeds
           class="prose-chat prose-chat-ring-inset px-3 py-2 text-sm text-fg-strong overflow-x-auto break-words"

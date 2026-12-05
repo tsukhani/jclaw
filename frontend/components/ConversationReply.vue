@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { vEquationRegions } from '~/utils/equation-regions'
 import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
@@ -16,6 +17,7 @@ useScrollRegion(box, 'Reply content, scrolls sideways')
   <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify before returning. -->
   <div
     ref="box"
+    v-equation-regions
     v-structure-viewers="agentId"
     v-visual-figures
     v-youtube-embeds

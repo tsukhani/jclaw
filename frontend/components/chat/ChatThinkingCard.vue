@@ -4,6 +4,7 @@ import { LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid'
 import { onUpdated, ref } from 'vue'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { vEquationRegions } from '~/utils/equation-regions'
 import { markScrollRegion } from '~/utils/scroll-region'
 
 // The Unsloth-style reasoning card: a "Thought for Xs" header (lightbulb +
@@ -78,6 +79,7 @@ onUpdated(() => {
     <div
       v-if="!collapsed"
       ref="body"
+      v-equation-regions
       data-reasoning-body
       class="prose-chat prose-chat-ring-inset px-4 pb-4 pt-3 text-sm text-fg-primary break-words max-h-80 overflow-y-auto border-t border-neutral-200 dark:border-neutral-700"
       v-html="isStreaming ? streamHtml : renderMarkdown(reasoning, agentId)"

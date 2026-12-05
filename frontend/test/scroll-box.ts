@@ -52,3 +52,9 @@ export function stubScrollBoxes(sizeOf: (el: HTMLElement) => Partial<BoxSize> | 
 }
 
 export const regionMarks = (el: Element) => [el.getAttribute('tabindex'), el.getAttribute('role'), el.getAttribute('aria-label')]
+
+/** The TeX a KaTeX box renders, from the annotation its MathML carries. */
+export const katexTex = (el: Element) => el.querySelector('annotation')?.textContent ?? ''
+
+/** Each display equation in `root`, by its TeX, with the marks it carries; inline math has no display box. */
+export const equationMarks = (root: Element) => [...root.querySelectorAll('.katex-display')].map(el => [katexTex(el), regionMarks(el)])

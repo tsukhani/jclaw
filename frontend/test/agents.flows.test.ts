@@ -5,6 +5,7 @@ import type { H3Event } from 'h3'
 import { defineComponent, h } from 'vue'
 import Agents from '~/pages/agents/[[name]].vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
+import { equationMarks, katexTex, stubScrollBoxes } from './scroll-box'
 import { openPicker, pickerOption, pickerOptions, pickerValue, typeInPicker } from './searchable-select-driver'
 
 /**
@@ -190,6 +191,17 @@ afterEach(() => {
   if (_state.open) _resolve(false)
   document.body.querySelectorAll('[role="dialog"]').forEach(el => el.remove())
 })
+
+const WIDE_TEX = String.raw`\int_0^1 x^2\,dx = \frac{1}{3}, \quad \sum_{k=1}^{n} \binom{n}{k} = 2^n - 1`
+const NARROW_TEX = 'E = mc^2'
+const EQUATIONS = `Score each answer by\n\n$$${WIDE_TEX}$$\n\nor\n\n$$${NARROW_TEX}$$`
+const EQUATION_REGION = ['0', 'region', 'Equation, scrolls sideways']
+
+/** Sizes the wide equation's box wider than its pane and the narrow one's as fitting. */
+function stubEquationBoxes() {
+  const sizes = new Map([[WIDE_TEX, { scrollWidth: 291, clientWidth: 138 }], [NARROW_TEX, { scrollWidth: 138, clientWidth: 138 }]])
+  return stubScrollBoxes(el => el.classList.contains('katex-display') ? sizes.get(katexTex(el)) : undefined)
+}
 
 /** The helper agent with the JF-239 compaction-model fields set as `extra` says. */
 function helperWithCompaction(extra: Record<string, unknown>) {
@@ -961,6 +973,23 @@ describe('Agents page — workspace file edit/save', () => {
     expect(component.find('textarea').exists()).toBe(true)
     expect(preview().exists()).toBe(true)
   })
+
+  it('makes a display equation wider than the preview a named region, and leaves one that fits alone (JF-703)', async () => {
+    setupAgentsApi()
+    const file = registerEndpoint('/api/agents/2/workspace/AGENT.md', () => ({ content: EQUATIONS }))
+    const boxes = stubEquationBoxes()
+    try {
+      const component = await mountSuspended(Agents)
+      await flushPromises()
+      await openHelperEdit(component)
+      await vi.waitFor(() => expect(equationMarks(component.get('.md-preview').element))
+        .toEqual([[WIDE_TEX, EQUATION_REGION], [NARROW_TEX, [null, null, null]]]))
+    }
+    finally {
+      boxes.restore()
+      file()
+    }
+  })
 })
 
 describe('Agents page — Inspect prompt dialog', () => {
@@ -1268,6 +1297,38 @@ describe('Agents page — Inspect prompt dialog', () => {
     await flushPromises()
     expect(raw().exists()).toBe(true)
     expect(rendered().exists()).toBe(true)
+  })
+
+  it('makes a display equation wider than the rendered prompt a named region, and leaves one that fits alone (JF-703)', async () => {
+    registerEndpoint('/api/agents/2/prompt-breakdown', () => ({
+      totalChars: 100,
+      totalTokenEstimate: 25,
+      cacheBoundaryMarker: '',
+      cacheablePrefixChars: 80,
+      staticPrefixChars: 80,
+      coreMemoryChars: 0,
+      variableSuffixChars: 20,
+      sections: [{ name: 'Identity', chars: 100, tokens: 25 }],
+      skills: [],
+      tools: [],
+    }))
+    registerEndpoint('/api/agents/2/prompt-text', () => ({ text: EQUATIONS }))
+    setupAgentsApi()
+    const boxes = stubEquationBoxes()
+    try {
+      const component = await mountSuspended(Agents)
+      await flushPromises()
+      await openHelperEdit(component)
+      await component.findAll('button').find(b => b.text().trim() === 'Inspect prompt')!.trigger('click')
+      await flushPromises()
+      await component.find('[data-testid="view-full-prompt"]').trigger('click')
+      await flushPromises()
+      expect(equationMarks(component.get('[data-testid="full-prompt-rendered"]').element))
+        .toEqual([[WIDE_TEX, EQUATION_REGION], [NARROW_TEX, [null, null, null]]])
+    }
+    finally {
+      boxes.restore()
+    }
   })
 
   it('closes the dialog when the close button is clicked', async () => {

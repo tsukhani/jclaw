@@ -15,6 +15,7 @@ import {
   UsersIcon,
 } from '@heroicons/vue/24/outline'
 import { averageSpeed, formatTokensPerSec, renderMarkdown, writingSpeed } from '~/utils/chat-markdown'
+import { vEquationRegions } from '~/utils/equation-regions'
 import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
@@ -304,6 +305,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
         <div
           v-if="msg.messageKind === 'subagent_send'"
           v-structure-viewers="agentId"
+          v-equation-regions
           v-visual-figures
           v-youtube-embeds
           class="prose-chat inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base break-words"
@@ -491,6 +493,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           v-else-if="msg._key === streamingMessageKey ? !!streamContent : !!msg.content"
           ref="prose"
           v-structure-viewers="agentId"
+          v-equation-regions
           v-visual-figures
           v-youtube-embeds="msg._key !== streamingMessageKey"
           class="prose-chat text-fg-primary text-base overflow-x-auto break-words"
