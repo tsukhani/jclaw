@@ -40,7 +40,8 @@ function credentialsParagraph(): Segment[] | null {
   const paths = monoList(files.map(f => f.path))
   const names = declaredFrom(files)
   if (names.length) {
-    const lead: Segment[] = /^```secrets\b/m.test(props.skillMd ?? '')
+    // Until SKILL.md is read, only the text that is true either way: its values are not declared there.
+    const lead: Segment[] = props.skillMd === null || /^```secrets\b/m.test(props.skillMd)
       ? [{ t: 'It keeps a ' }, folder, { t: ' folder of blank placeholders (' }, ...paths,
           { t: ') whose values its SKILL.md does not declare. So an agent that adds it does not show Needs values for them: ' }]
       : [{ t: 'Its SKILL.md has no secrets section, and it keeps a ' }, folder, { t: ' folder of blank placeholders (' },

@@ -5,6 +5,7 @@ import { readBody, readMultipartFormData } from 'h3'
 import { defineComponent, h } from 'vue'
 import Skills from '~/pages/skills/[[name]].vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
+import SkillOldFormatCard from '~/components/SkillOldFormatCard.vue'
 import type { SkillConversion, SkillImportResult } from '~/types/api'
 
 /**
@@ -525,6 +526,18 @@ describe('an old-format library skill', () => {
       'It keeps a credentials/ folder of blank placeholders (credentials/notion.json) whose values its SKILL.md does not '
       + 'declare. So an agent that adds it does not show Needs values for them: its scripts read their keys from that '
       + 'folder in the agent\'s copy. Converting declares NOTION_API_TOKEN and NOTION_DATABASE_ID in SKILL.md and removes the folder.')
+  })
+
+  it('a card whose SKILL.md is not read yet claims nothing about its secrets section', async () => {
+    const card = await mountSuspended(SkillOldFormatCard, { props: { conversion: NOTION, skillMd: null, agentsWithCopies: [] } })
+
+    expect(text(card.find('[data-cause="credentials"]').element)).toBe(
+      'It keeps a credentials/ folder of blank placeholders (credentials/notion.json) whose values its SKILL.md does not '
+      + 'declare. So an agent that adds it does not show Needs values for them: its scripts read their keys from that '
+      + 'folder in the agent\'s copy. Converting declares NOTION_API_TOKEN and NOTION_DATABASE_ID in SKILL.md and removes the folder.')
+    expect(card.findAll('p').map(p => text(p.element)).at(-1)).toBe('To convert it, import it from the catalog again, upload its '
+      + 'zip again, or promote an agent\'s copy of it. JClaw then tells you what it changed, and names any script that still '
+      + 'reads a file it removes.')
   })
 
   it('a skill in the format opens with no mark, no card and no dry run', async () => {
