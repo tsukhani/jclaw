@@ -33,6 +33,8 @@ final class SkillKeyFinder {
     /** Quotes and brackets around a value, and the punctuation of the sentence it ends. */
     private static final Pattern EDGES = Pattern.compile("^[\"'`(\\[]++|[\"'`)\\],.;:!?]++$");
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z_]*+(?:\\.[A-Za-z_]++)*+");
+    /** What may follow a value at the end of its line: closing quotes and brackets, and a sentence's stop. */
+    private static final Pattern LINE_END = Pattern.compile("[\\s\"'`)}\\],;.]*+");
     /** A host name, as a declaration's example hosts give it: {@code public-api.gamma.app}, {@code nas.lan:5001}. */
     private static final Pattern HOST = Pattern.compile("(?:[a-z0-9-]{1,63}+\\.)++[a-z]{2,24}+(?::\\d{1,5}+)?");
     private static final Pattern BESIDE = Pattern.compile("([A-Za-z_][\\w.-]{0,127}+)$");
@@ -159,6 +161,28 @@ final class SkillKeyFinder {
         if (v.chars().anyMatch(Character::isWhitespace) || CODE.matcher(v).find() || HOST.matcher(v).matches()) return false;
         // A bare word with no digit is a variable or a word of prose, not a key: token=token, password: required.
         return !(IDENTIFIER.matcher(v).matches() && v.chars().noneMatch(Character::isDigit));
+    }
+
+    /**
+     * Whether the redactor masks a run in {@code text} that {@link #find} leaves only because it is one word with no
+     * digit, as a password of plain words is: such a run may be a value JClaw does not replace, so a check names its
+     * file. It must end its line, as a value written out does, since a label in prose runs on into more words
+     * ({@code secret: using it}); a reference, a placeholder and code are none. Positions in {@code ignore} are never
+     * read.
+     */
+    static boolean leavesAWord(String text, @Nullable Span ignore) {
+        for (var span : maskedSpans(text)) {
+            if (!span.exact() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
+            var raw = text.substring(span.start(), span.end());
+            var v = stripEdges(raw);
+            int lineEnd = text.indexOf('\n', span.end());
+            var rest = text.substring(span.end(), lineEnd < 0 ? text.length() : lineEnd);
+            if (!holdsNothing(v) && !isAValue(raw) && IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find()
+                    && LINE_END.matcher(rest).matches()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether a value a values file gives is one, rather than a reference, a placeholder or a run such as xxxx. */

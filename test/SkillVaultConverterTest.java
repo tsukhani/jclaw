@@ -426,6 +426,157 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * Only real code in tools/ keeps what it holds (comment 17431): a values or key file is never code, whatever its
+     * mode, as conformance once marked every file it took for a binary executable, and a text file that starts with
+     * {@code MZ} is no Windows program. A data file with the executable bit is data.
+     */
+    @Test
+    void aValuesOrKeyFileIsNeverCodeWhateverItsModeOrFirstBytes() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "tools/.env", "DB_PASSWORD=correcthorsebatterystaple\n",
+                "tools/mz.txt", "MZ_API_PASSWORD=correcthorsebatterystaple\n",
+                "tools/datasets/colors.csv", "ghp_0123456789abcdefghijABCDEFGHIJ0123\n",
+                "tools/run.py", "load_dotenv('.env')\n");
+        Files.write(dir.resolve("tools/client.p12"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+        for (var path : List.of("tools/.env", "tools/client.p12", "tools/datasets/colors.csv")) {
+            Files.setPosixFilePermissions(dir.resolve(path), java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "tools/.env (DB_PASSWORD)"),
+                new Declared("COLORS", SECRET, "tools/datasets/colors.csv (the whole file)"),
+                new Declared("MZ_API_PASSWORD", SECRET, "tools/mz.txt (MZ_API_PASSWORD)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/.env", "removed", List.of("DB_PASSWORD"), null),
+                new ValueFile("tools/client.p12", "removed-undeclared", List.of(), "a binary file, which JClaw cannot read names from"),
+                new ValueFile("tools/datasets/colors.csv", "removed", List.of("COLORS"), null),
+                new ValueFile("tools/mz.txt", "removed", List.of("MZ_API_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.script("tools/run.py", "tools/.env", List.of("DB_PASSWORD")),
+                Check.dropped("tools/client.p12", "JClaw cannot read names from a binary file")), c.checks());
+        assertEquals(List.of("SKILL.md", "tools/run.py"), List.copyOf(converted.files().keySet()));
+        assertTrue(c.oldFormat(), "a library copy holding them is marked");
+    }
+
+    /**
+     * A file is a program by an executable's header or a shebang: ELF, Mach-O, a Java class, or a Windows program whose
+     * {@code MZ} header points at its {@code PE} signature. Two letters at the start of a text are not one.
+     */
+    @Test
+    void onlyAnExecutablesHeaderOrAShebangMakesAFileRunnable() throws Exception {
+        var dir = Files.createDirectories(root.resolve("runnable"));
+        var pe = new byte[0x48];
+        pe[0] = 'M';
+        pe[1] = 'Z';
+        pe[0x3C] = 0x40;
+        pe[0x40] = 'P';
+        pe[0x41] = 'E';
+        var notPe = pe.clone();
+        notPe[0x41] = 'X';
+        var pastTheEnd = pe.clone();
+        pastTheEnd[0x3C] = 0x46;
+        var cases = new LinkedHashMap<String, byte[]>();
+        cases.put("elf", new byte[]{0x7F, 'E', 'L', 'F', 2});
+        cases.put("macho", new byte[]{(byte) 0xCF, (byte) 0xFA, (byte) 0xED, (byte) 0xFE, 7});
+        cases.put("class", new byte[]{(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, 0});
+        cases.put("shebang", "#!/bin/sh\necho hi\n".getBytes(StandardCharsets.UTF_8));
+        cases.put("pe", pe);
+        cases.put("pe-without-signature", notPe);
+        cases.put("pe-signature-past-the-end", pastTheEnd);
+        cases.put("mz-text", "MZ_API_PASSWORD=correcthorsebatterystaple\n".getBytes(StandardCharsets.UTF_8));
+        cases.put("one-byte", new byte[]{'#'});
+        cases.put("empty", new byte[0]);
+        var runnable = new ArrayList<String>();
+        for (var entry : cases.entrySet()) {
+            var file = dir.resolve(entry.getKey());
+            Files.write(file, entry.getValue());
+            if (SkillVaultConverter.isRunnable(file)) runnable.add(entry.getKey());
+        }
+
+        assertEquals(List.of("elf", "macho", "class", "shebang", "pe"), runnable);
+    }
+
+    /**
+     * A PDF or Word document in tools/ is a document as anywhere else (comment 17427: no PDFs in a skill folder): its
+     * text becomes a Markdown reference read for keys, and one with no text is left out. A web page in tools/ is used
+     * as it is.
+     */
+    @Test
+    void aDocumentInToolsBecomesAMarkdownReferenceOrIsLeftOut() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nRead `tools/manual.pdf`.\n",
+                "tools/run.py", "print(1)\n", "tools/page.html", "<html><body>Hi</body></html>\n");
+        pdf(dir.resolve("tools/manual.pdf"), "password: Tr0ub4dor&3xyz");
+        pdf(dir.resolve("tools/scan.pdf"), null);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Moved("tools/manual.pdf", "references/manual.md", 1, true,
+                "converted to Markdown: its text only, without its layout or images")), c.moved());
+        assertEquals(List.of(new LeftOut("tools/scan.pdf", "a document with no text JClaw can read")), c.leftOut());
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "references/manual.md (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/manual.md", "keys-replaced", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.warning("tools/scan.pdf was left out: JClaw found no text in it, and a skill keeps a"
+                + " document only as Markdown.")), c.checks());
+        var written = written(converted);
+        assertEquals("password: $PASSWORD\n", written.get("references/manual.md"));
+        assertEquals(List.of("SKILL.md", "references/manual.md", "tools/page.html", "tools/run.py"),
+                List.copyOf(converted.files().keySet()));
+        assertTrue(written.get("SKILL.md").startsWith(HEAD + "\nRead `references/manual.md`.\n"), written.get("SKILL.md"));
+        assertTrue(SkillVaultConverter.isOldFormat(dir), "the library marks it before its text is read");
+    }
+
+    /**
+     * An INI or TOML file of sections is a values file when the redactor flags a value in it, whatever the value looks
+     * like: each value is named by its key, with its section in front where two sections share a key.
+     */
+    @Test
+    void aSectionedIniOrTomlFileIsAValuesFile() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "config.ini", "; the database\n[db]\npassword = correct horse battery staple\nuser = ops\n",
+                "tools/settings.toml", "[api]\napi_key = \"Xk9#mQ2vLp8wRt\"\n\n[backup.api]\napi_key = \"correct horse battery staple\"\n",
+                "tools/display.ini", "[ui]\ntheme = dark\n",
+                "tools/sync.py", "cfg = tomllib.load(open('settings.toml', 'rb'))\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "config.ini (db.password)"),
+                new Declared("USER", SETTING, "config.ini (db.user)"),
+                new Declared("API_API_KEY", SECRET, "tools/settings.toml (api.api_key)"),
+                new Declared("BACKUP_API_API_KEY", SECRET, "tools/settings.toml (backup.api.api_key)")), c.declared());
+        assertEquals(List.of(new ValueFile("config.ini", "removed", List.of("PASSWORD", "USER"), null),
+                new ValueFile("tools/settings.toml", "removed", List.of("API_API_KEY", "BACKUP_API_API_KEY"), null)),
+                c.valueFiles());
+        assertEquals(List.of(Check.script("tools/sync.py", "tools/settings.toml", List.of("API_API_KEY", "BACKUP_API_API_KEY"))),
+                c.checks());
+        assertEquals(List.of("SKILL.md", "tools/display.ini", "tools/sync.py"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains("correct horse"), allText(converted));
+        assertFalse(allText(converted).contains("Xk9#"), allText(converted));
+    }
+
+    /**
+     * A file JClaw keeps in which the redactor flags a word JClaw did not take for a key, such as a password of plain
+     * words ending its line, is named in a check, so the operator learns of it; a reference to a value, and a label
+     * that runs on into prose, are no such word.
+     */
+    @Test
+    void aKeptFileThatMayStillHoldAValueIsNamedInACheck() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nSign in with `password: $DB_PASSWORD`.\n",
+                "references/setup.md", "# Setup\n\npassword: correcthorsebatterystaple\n",
+                "references/usage.md", "# Usage\n\nSet `password: $DB_PASSWORD` first.\n\nName the renewed secret: `using"
+                        + " SHOP_KEY in header api-key`.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(Check.warning("references/setup.md looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(List.of(), c.declared());
+        assertEquals("# Setup\n\npassword: correcthorsebatterystaple\n", written(converted).get("references/setup.md"));
+    }
+
+    /**
      * A script is named only for a file it reads: reading the template beside a removed .env is not reading the .env,
      * and a word such as token in its code is not the removed credentials/token.
      */

@@ -11,6 +11,8 @@ import org.yaml.snakeyaml.error.YAMLException;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,11 +22,12 @@ import java.util.regex.Pattern;
 /**
  * How the vault converter (JF-410) reads a file of values: a skill's {@code credentials/} file, or a file outside that
  * folder holding values and nothing else. It names each value as the operator ruled on JF-410: a {@code NAME=value} or
- * {@code NAME: value} line by its name, a top-level JSON or YAML key by the key, prefixed with the file's stem unless
- * the stem is {@code config}, {@code credentials} or {@code secrets}, and a file with no plain top-level value (string,
- * number or boolean) as one whole value named after the file. A nested key beside plain ones is one value holding its
- * JSON. The values are read only to tell a secret from a setting and one file's value from another's; none is returned
- * to a caller that writes or logs.
+ * {@code NAME: value} line by its name, with its section in front where two sections of an INI or TOML file share it,
+ * a top-level JSON or YAML key by the key, prefixed with the file's stem unless the stem is {@code config},
+ * {@code credentials} or {@code secrets}, and a file with no plain top-level value (string, number or boolean) as one
+ * whole value named after the file. A nested key beside plain ones is one value holding its JSON. The values are read
+ * only to tell a secret from a setting and one file's value from another's; none is returned to a caller that writes
+ * or logs.
  */
 final class SkillValueFiles {
 
@@ -45,6 +48,10 @@ final class SkillValueFiles {
             ".htm", ".tex", ".org");
     /** Files whose {@code NAME: value} lines are values; anywhere else such a line is a label in prose, as "Run:" is. */
     private static final Set<String> COLON_EXTENSIONS = Set.of(".yaml", ".yml", ".properties");
+    /** Files of {@code [section]}s whose comments may start with {@code ;}: INI and TOML. */
+    private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".toml");
+    /** An INI or TOML section header, {@code [db]}, {@code [backup.api]} or a TOML array's {@code [[servers]]}. */
+    private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
     private static final Gson GSON = new Gson();
     private static final Pattern CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
     private static final Pattern NOT_NAME = Pattern.compile("[^A-Z0-9]++");
@@ -84,7 +91,8 @@ final class SkillValueFiles {
             var mapping = yamlMapping(text);
             if (mapping != null) return objectValues(path, stem, mapping, stripped);
         }
-        var assignments = assignments(text, Colons.ANY);
+        // A credentials file of sections, as AWS writes one, splits as an INI file does.
+        var assignments = assignments(text, Colons.ANY, true, isSectioned(path));
         if (assignments != null) return assignments;
         return List.of(new Value(wholeFileName(path), null, stripped));
     }
@@ -110,8 +118,14 @@ final class SkillValueFiles {
         }
         var lower = path.toLowerCase(Locale.ROOT);
         boolean colons = COLON_EXTENSIONS.stream().anyMatch(lower::endsWith);
-        return assignments(text, colons ? Colons.VALUED : Colons.NONE) != null
+        boolean sectioned = isSectioned(path);
+        return assignments(text, colons ? Colons.VALUED : Colons.NONE, sectioned, sectioned) != null
                 || stripped.lines().count() == 1 && !stripped.contains(" ");
+    }
+
+    private static boolean isSectioned(String path) {
+        var lower = path.toLowerCase(Locale.ROOT);
+        return SECTIONED_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
 
     /**
@@ -199,19 +213,44 @@ final class SkillValueFiles {
      */
     private enum Colons { ANY, VALUED, NONE }
 
-    /** Each {@code NAME=value} line by its name, or null when a line that is not blank or a comment is no such line. */
-    private static @Nullable List<Value> assignments(String text, Colons colons) {
-        var out = new ArrayList<Value>();
+    private record Assignment(@Nullable String section, String key, String value) {}
+
+    /**
+     * Each {@code NAME=value} line by its name, or null when a line that is not blank, a comment or, where
+     * {@code sections}, a section header, is no such line. A key two sections share is named with its section in
+     * front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
+     */
+    private static @Nullable List<Value> assignments(String text, Colons colons, boolean sections, boolean semicolons) {
+        var found = new ArrayList<Assignment>();
+        String section = null;
         for (var line : text.split("\\R")) {
             var trimmed = line.strip();
-            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) continue;
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")
+                    || semicolons && trimmed.startsWith(";")) {
+                continue;
+            }
+            var header = SECTION.matcher(trimmed);
+            if (sections && header.matches() && !header.group(1).isBlank()) {
+                section = header.group(1).strip();
+                continue;
+            }
             var m = ASSIGNMENT.matcher(line);
             if (!m.matches()) return null;
             boolean colon = m.group(2).equals(":");
             if (colon && (colons == Colons.NONE || colons == Colons.VALUED && m.group(3).isEmpty())) return null;
-            out.add(new Value(name(m.group(1)), m.group(1), unquote(m.group(3))));
+            found.add(new Assignment(section, m.group(1), unquote(m.group(3))));
         }
-        return out.isEmpty() ? null : out;
+        if (found.isEmpty()) return null;
+        var sharedBy = new HashMap<String, Set<String>>();
+        for (var a : found) sharedBy.computeIfAbsent(name(a.key()), _ -> new HashSet<>()).add(String.valueOf(a.section()));
+        var out = new ArrayList<Value>();
+        for (var a : found) {
+            boolean shared = sharedBy.getOrDefault(name(a.key()), Set.of()).size() > 1;
+            var key = a.section() == null ? a.key() : a.section() + "." + a.key();
+            out.add(new Value(shared && a.section() != null ? name(a.section() + "_" + a.key()) : name(a.key()), key,
+                    a.value()));
+        }
+        return out;
     }
 
     private static String unquote(String value) {

@@ -340,24 +340,40 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertEquals(List.of("wacli"), info.commands());
     }
 
+    /**
+     * A command is an executable, wherever it sits: tools/ holds the data, keys and files code uses as they are too
+     * (JF-410), and none of those is a command or is marked executable.
+     */
     @Test
-    void onlyExecutablesBecomeCommandsNotFontsOrDocuments() throws Exception {
+    void onlyExecutablesBecomeCommandsNotFontsDataKeysOrDocuments() throws Exception {
         stageForeignSkill();
         Files.createDirectories(stagedDir.resolve("canvas-fonts"));
         Files.write(stagedDir.resolve("canvas-fonts/Arsenal-Regular.ttf"), new byte[]{0, 1, 0, 0, 0});
         Files.write(stagedDir.resolve("theme-showcase.pdf"), "%PDF-1.7".getBytes(StandardCharsets.US_ASCII));
         Files.createDirectories(stagedDir.resolve("bin"));
         Files.write(stagedDir.resolve("bin/helper"), new byte[]{0x7F, 'E', 'L', 'F', 2});
-        Files.createDirectories(stagedDir.resolve("tools"));
-        Files.write(stagedDir.resolve("tools/wacli"), new byte[]{1, 2, 3});
+        Files.createDirectories(stagedDir.resolve("tools/datasets"));
+        Files.write(stagedDir.resolve("tools/wacli"), new byte[]{(byte) 0xCF, (byte) 0xFA, (byte) 0xED, (byte) 0xFE, 7});
+        Files.write(stagedDir.resolve("tools/blob"), new byte[]{1, 2, 3});
+        Files.write(stagedDir.resolve("tools/client.p12"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+        Files.writeString(stagedDir.resolve("tools/.env.local"), "DB_PASSWORD=correcthorsebatterystaple\n");
+        Files.writeString(stagedDir.resolve("tools/datasets/colors.csv"), "red,#f00\n");
+        Files.writeString(stagedDir.resolve("tools/mz.txt"), "MZ_PASSWORD=correcthorsebatterystaple\n");
+        Files.write(stagedDir.resolve("tools/logo.png"), new byte[]{(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'});
         nextAssistantContent = "{\"name\": \"cool-skill\", \"description\": \"d\", \"icon\": \"🧪\", \"tools\": [\"exec\"]}";
 
         var result = SkillConformanceService.conform(stagedDir, "fallback-id", "owner/repo");
 
         assertTrue(result.ok(), result.message());
         assertEquals(List.of("helper", "wacli"),
-                SkillLoader.parseSkillContent(Files.readString(stagedDir.resolve("SKILL.md")), null).commands(),
-                "a binary is a command when it sits in tools/ or is an executable");
+                SkillLoader.parseSkillContent(Files.readString(stagedDir.resolve("SKILL.md")), null).commands());
+        var executable = new java.util.ArrayList<String>();
+        try (var walk = Files.walk(stagedDir)) {
+            for (var file : walk.filter(Files::isRegularFile).sorted().toList()) {
+                if (Files.isExecutable(file)) executable.add(stagedDir.relativize(file).toString());
+            }
+        }
+        assertEquals(List.of("bin/helper", "tools/wacli"), executable);
     }
 
     @Test

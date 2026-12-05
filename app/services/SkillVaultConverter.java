@@ -17,7 +17,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.CharBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
@@ -242,8 +244,13 @@ public final class SkillVaultConverter {
     private static final Set<String> MARKDOWN_EXTENSIONS = Set.of(".md", ".markdown", ".mdx");
     /** Documents whose text is kept as it is, under a Markdown name. */
     private static final Set<String> TEXT_DOCUMENTS = Set.of(".txt", ".rst", ".adoc", ".org");
-    /** Documents whose text Tika extracts; a page in a templates folder is used as it is instead. */
+    /** Documents whose text Tika extracts; a page in tools/ or a templates folder is used as it is instead. */
     private static final Set<String> RICH_DOCUMENTS = Set.of(".pdf", ".doc", ".docx", ".odt", ".rtf", ".html", ".htm");
+    /**
+     * Documents a skill keeps only as Markdown wherever they sit, tools/ and a templates folder included: the operator's
+     * rule of comment 17427 that a skill folder holds no PDF.
+     */
+    private static final Set<String> OFFICE_DOCUMENTS = Set.of(".pdf", ".doc", ".docx", ".odt", ".rtf");
     private static final Set<String> TEMPLATE_FOLDERS = Set.of("templates", "template");
     /**
      * Names a file of values or keys goes by: one of these JClaw cannot read as text is dropped with its check line,
@@ -251,6 +258,8 @@ public final class SkillVaultConverter {
      */
     private static final Set<String> KEY_FILE_EXTENSIONS = Set.of(".env", ".json", ".yaml", ".yml", ".properties",
             ".ini", ".toml", ".cfg", ".conf", ".pem", ".p12", ".pfx", ".jks", ".keystore");
+    /** A key's or a certificate's names, which are never code either, whatever the file's mode or first bytes. */
+    private static final Set<String> CERTIFICATE_EXTENSIONS = Set.of(".key", ".der", ".crt", ".cer");
     /** Extensions that make a name a file of their kind rather than a license's id, as in {@code notice.json}. */
     private static final Set<String> FILE_EXTENSIONS = Set.of("py", "sh", "bash", "zsh", "js", "mjs", "cjs", "ts", "rb",
             "pl", "php", "ps1", "lua", "exe", "dll", "so", "dylib", "jar", "json", "yaml", "yml", "env", "properties",
@@ -384,6 +393,54 @@ public final class SkillVaultConverter {
         return true;
     }
 
+    /**
+     * Whether {@code file} is a program: it starts with a shebang, or with the header of an ELF, Mach-O or Java class
+     * file, or of a Windows program, whose {@code MZ} must point at its {@code PE} signature, since a values file can
+     * start with those two letters too.
+     */
+    public static boolean isRunnable(Path file) throws IOException {
+        try (var channel = Files.newByteChannel(file)) {
+            var head = read(channel, 0, DOS_HEADER_BYTES);
+            if (head.length < 2) return false;
+            if (head[0] == '#' && head[1] == '!') return true;
+            if (head[0] == 'M' && head[1] == 'Z') {
+                if (head.length < DOS_HEADER_BYTES) return false;
+                long at = ByteBuffer.wrap(head, PE_POINTER_AT, 4).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
+                return at >= DOS_HEADER_BYTES && Arrays.equals(read(channel, at, PE_SIGNATURE.length), PE_SIGNATURE);
+            }
+            return head.length >= 4 && EXECUTABLE_MAGIC.contains(ByteBuffer.wrap(head, 0, 4).getInt());
+        }
+    }
+
+    private static final int DOS_HEADER_BYTES = 0x40;
+    private static final int PE_POINTER_AT = 0x3C;
+    private static final byte[] PE_SIGNATURE = {'P', 'E', 0, 0};
+    /** ELF, Mach-O thin in either byte order, and a Java class file or a fat Mach-O, which share one. */
+    private static final Set<Integer> EXECUTABLE_MAGIC = Set.of(0x7F454C46, 0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE,
+            0xCFFAEDFE, 0xCAFEBABE);
+
+    /** Up to {@code n} bytes of the file from {@code at}: fewer where it ends first. */
+    private static byte[] read(SeekableByteChannel channel, long at, int n) throws IOException {
+        channel.position(at);
+        var buffer = ByteBuffer.allocate(n);
+        while (buffer.hasRemaining()) {
+            if (channel.read(buffer) <= 0) break;
+        }
+        return Arrays.copyOf(buffer.array(), buffer.position());
+    }
+
+    /** A name a file of values or keys goes by, a template's aside. */
+    static boolean isKeyFileName(String path) {
+        var name = fileName(path).toLowerCase(Locale.ROOT);
+        if (name.equals(".env") || name.startsWith(".env.") && !isTemplate(path)) return true;
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && KEY_FILE_EXTENSIONS.contains(name.substring(dot));
+    }
+
+    private static boolean isTemplate(String path) {
+        return TEMPLATE_NAME.matcher(fileName(path)).find();
+    }
+
     private static String fileName(String path) {
         return path.substring(path.lastIndexOf('/') + 1);
     }
@@ -406,6 +463,8 @@ public final class SkillVaultConverter {
         private final Map<String, List<String>> removed = new LinkedHashMap<>();
         /** Kept text files too large to read for keys, named in a check. */
         private final List<String> unread = new ArrayList<>();
+        /** Kept files holding a word the redactor masks that JClaw does not take for a key, named in a check. */
+        private final List<String> leftWords = new ArrayList<>();
         private final Set<String> credentialsValues = new HashSet<>();
         private final Map<String, Kind> kinds = new HashMap<>();
         /** Documents left out because JClaw found no text in them, or they were too large to read. */
@@ -456,8 +515,10 @@ public final class SkillVaultConverter {
                 if (path.equals(SKILL_MD)) {
                     var text = skillMdWithoutDeclaredValues();
                     if (text == null) continue;
-                    var found = SkillKeyFinder.find(text, declarationBlock(text));
+                    var block = declarationBlock(text);
+                    var found = SkillKeyFinder.find(text, block);
                     if (!found.isEmpty()) inPlace.put(path, found);
+                    if (SkillKeyFinder.leavesAWord(text, block)) leftWords.add(path);
                 } else {
                     scan(path, inPlace);
                 }
@@ -494,6 +555,10 @@ public final class SkillVaultConverter {
                 checks.add(Check.warning("%s holds only the first %,d characters of %s's text.".formatted(
                         placed.getOrDefault(path, path), MAX_DOCUMENT_CHARS, path)));
             }
+            for (var path : leftWords) {
+                checks.add(Check.warning("%s looks like it holds a value JClaw did not replace: check it."
+                        .formatted(placed.getOrDefault(path, path))));
+            }
             checks.sort(Comparator.comparingInt(Run::rank));
 
             var files = new LinkedHashMap<String, Output>();
@@ -516,7 +581,7 @@ public final class SkillVaultConverter {
          * declared and removed, unless it is real code, which keeps what it holds; any other key is replaced in place.
          */
         private void scan(String path, Map<String, List<SkillKeyFinder.Found>> inPlace) throws IOException {
-            boolean code = kind(path) == Kind.CODE;
+            boolean code = keepsWhatItHolds(path);
             String text;
             if (isRichDocument(path)) {
                 if (!extract) return;
@@ -537,9 +602,12 @@ public final class SkillVaultConverter {
             var found = SkillKeyFinder.find(text, null);
             if (!code && !rewritten.containsKey(path) && isValuesFile(path, text, found)) {
                 readValuesFile(path);
-            } else if (!found.isEmpty()) {
-                inPlace.put(path, found);
+                return;
             }
+            if (!found.isEmpty()) inPlace.put(path, found);
+            // A script names its own variables after the redactor's words, as password=password, so only data and
+            // documents are named for a value JClaw leaves.
+            if (kind(path) != Kind.CODE && SkillKeyFinder.leavesAWord(text, null)) leftWords.add(path);
         }
 
         // -------------------------------------------------------------- values
@@ -587,14 +655,6 @@ public final class SkillVaultConverter {
             return !README_NAMES.contains(fileName(path).toLowerCase(Locale.ROOT)) || text(path) == null;
         }
 
-        /** A name a file of values or keys goes by, a template's aside. */
-        private static boolean isKeyFileName(String path) {
-            var name = fileName(path).toLowerCase(Locale.ROOT);
-            if (name.equals(".env") || name.startsWith(".env.") && !isTemplate(path)) return true;
-            int dot = name.lastIndexOf('.');
-            return dot > 0 && KEY_FILE_EXTENSIONS.contains(name.substring(dot));
-        }
-
         /**
          * A file outside {@code credentials/} that holds values and nothing else, or keys and nothing else, as a PEM
          * file does. A document never is one. In a file of values, or in JSON or YAML, every value the redactor masks
@@ -610,10 +670,6 @@ public final class SkillVaultConverter {
                 return !isTemplate(path) && (!found.isEmpty() || SkillKeyFinder.flagsAValue(text));
             }
             return !found.isEmpty() && coversAll(text, found);
-        }
-
-        private static boolean isTemplate(String path) {
-            return TEMPLATE_NAME.matcher(fileName(path)).find();
         }
 
         /** A check's place: each script's lines as they were found, then dropped files, then warnings. */
@@ -713,10 +769,9 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * Code is a script, a manifest its scripts install from, a file with the executable bit, a shebang or a
-         * binary's magic. A document is prose in another format than Markdown, or a text file with no extension such
-         * as a README; anything else that is not Markdown or a license is used as it is, and so is any file in a
-         * templates folder.
+         * Code is what {@link #isTool} says. A document is prose in another format than Markdown, or a text file with
+         * no extension such as a README; anything else that is not Markdown or a license is used as it is, and so is
+         * any file in a templates folder but a PDF or a word processor's document.
          */
         private Kind classify(String path) throws IOException {
             if (isTool(path)) return Kind.CODE;
@@ -724,16 +779,19 @@ public final class SkillVaultConverter {
             if (isLicense(name)) return Kind.LICENSE;
             var lower = name.toLowerCase(Locale.ROOT);
             if (endsWithAny(lower, MARKDOWN_EXTENSIONS)) return Kind.MARKDOWN;
-            if (inTemplatesFolder(path)) return Kind.AS_IS;
+            if (inTemplatesFolder(path) && !endsWithAny(lower, OFFICE_DOCUMENTS)) return Kind.AS_IS;
             if (endsWithAny(lower, TEXT_DOCUMENTS) || endsWithAny(lower, RICH_DOCUMENTS)) return Kind.DOCUMENT;
             if (name.indexOf('.') < 0 && text(path) != null) return Kind.DOCUMENT;
             return Kind.AS_IS;
         }
 
-        /** A document whose text Tika extracts, outside tools/, where every file stays as it is. */
+        /**
+         * A document whose text Tika extracts: a PDF or a word processor's anywhere, and a web page outside tools/,
+         * where one is used as it is.
+         */
         private boolean isRichDocument(String path) throws IOException {
-            return !path.startsWith(TOOLS) && kind(path) == Kind.DOCUMENT
-                    && endsWithAny(fileName(path).toLowerCase(Locale.ROOT), RICH_DOCUMENTS);
+            return kind(path) == Kind.DOCUMENT && endsWithAny(fileName(path).toLowerCase(Locale.ROOT),
+                    path.startsWith(TOOLS) ? OFFICE_DOCUMENTS : RICH_DOCUMENTS);
         }
 
         private static boolean endsWithAny(String lower, Set<String> extensions) {
@@ -751,13 +809,32 @@ public final class SkillVaultConverter {
             return false;
         }
 
-        /** A tool: a script, a manifest its scripts install from, a file with the executable bit, a shebang or a binary. */
+        /**
+         * A tool: real code, or a file with no extension and the executable bit, as a shell script with no shebang is.
+         * A values or key file is never one, whatever its mode or first bytes: conformance marks the programs it finds
+         * executable, and an older import marked every binary in tools/.
+         */
         private boolean isTool(String path) throws IOException {
+            if (isRealCode(path)) return true;
+            var name = fileName(path);
+            return name.indexOf('.') < 0 && Files.isExecutable(dir.resolve(path));
+        }
+
+        /** A script, a manifest its scripts install from, or a program by its header or shebang. */
+        private boolean isRealCode(String path) throws IOException {
             var name = fileName(path);
             if (MANIFESTS.contains(name)) return true;
-            if (endsWithAny(name.toLowerCase(Locale.ROOT), SCRIPT_EXTENSIONS)) return true;
-            var file = dir.resolve(path);
-            return Files.isExecutable(file) || runnable(file);
+            var lower = name.toLowerCase(Locale.ROOT);
+            if (isKeyFileName(path) || endsWithAny(lower, CERTIFICATE_EXTENSIONS)) return false;
+            return endsWithAny(lower, SCRIPT_EXTENSIONS) || isRunnable(dir.resolve(path));
+        }
+
+        /**
+         * Whether a file keeps the values it holds, replacing only keys: real code alone does (comment 17431), so a
+         * text file the executable bit alone made a tool still goes to the vault when it holds only values.
+         */
+        private boolean keepsWhatItHolds(String path) throws IOException {
+            return kind(path) == Kind.CODE && isRealCode(path);
         }
 
         /**
@@ -794,7 +871,7 @@ public final class SkillVaultConverter {
         /**
          * Where each file that moves goes, by its old path; a file that stays is not in the map. What stays takes its
          * path first, then files at the root, then those in references/ that become Markdown or leave it, then
-         * flattened folders, then the folders that move whole.
+         * flattened folders and the documents that leave tools/, then the folders that move whole.
          */
         private Map<String, String> place(List<String> kept) throws IOException {
             var takenBy = new HashMap<String, String>();
@@ -806,7 +883,8 @@ public final class SkillVaultConverter {
                 if (removed.containsKey(path) || textless.contains(path) || path.equals(SKILL_MD)) continue;
                 var top = top(path);
                 if (path.startsWith(TOOLS)) {
-                    takenBy.put(path, path);
+                    if (isRichDocument(path)) flattened.add(path);
+                    else takenBy.put(path, path);
                 } else if (top == null) {
                     roots.add(path);
                 } else if (path.startsWith(REFERENCES)) {
@@ -1141,16 +1219,6 @@ public final class SkillVaultConverter {
             }
         }
 
-        /** A shebang, or an executable's magic: ELF, Mach-O, PE or a Java class. */
-        private static boolean runnable(Path file) throws IOException {
-            var h = head(file, 4);
-            if (h.length < 2) return false;
-            if (h[0] == '#' && h[1] == '!' || h[0] == 'M' && h[1] == 'Z') return true;
-            if (h.length < 4) return false;
-            int word = ((h[0] & 0xFF) << 24) | ((h[1] & 0xFF) << 16) | ((h[2] & 0xFF) << 8) | (h[3] & 0xFF);
-            return word == 0x7F454C46 || word == 0xFEEDFACE || word == 0xFEEDFACF || word == 0xCEFAEDFE
-                    || word == 0xCFFAEDFE || word == 0xCAFEBABE;
-        }
 
         // -------------------------------------------------------------- declarations
 

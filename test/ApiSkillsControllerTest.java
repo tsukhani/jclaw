@@ -2048,6 +2048,78 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 declaredLines("words"));
     }
 
+    /**
+     * Comment 17431: only real code in tools/ keeps what it holds. Conformance marks the binaries it takes for commands
+     * executable before the conversion reads the skill, so a values file, a keystore or a dataset there must not be
+     * taken for one: each gets the full check, and only a real executable becomes a command.
+     */
+    @Test
+    void anUploadsValuesKeyAndDataFilesInToolsGetTheFullCheckAndOnlyAnExecutableIsACommand() throws Exception {
+        login();
+        var entries = new java.util.LinkedHashMap<String, byte[]>();
+        entries.put("vaulted/SKILL.md", utf8("---\nname: vaulted\ndescription: Syncs a database.\nmetadata:\n"
+                + "  jclaw-tools: \"\"\n---\n# Vaulted\n"));
+        entries.put("vaulted/tools/.env.local", utf8("DB_PASSWORD=correcthorsebatterystaple\n"));
+        entries.put("vaulted/tools/client.p12", new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+        entries.put("vaulted/tools/datasets/colors.csv", utf8("red,#f00\n"));
+        entries.put("vaulted/tools/run.py", utf8("load_dotenv('.env.local')\n"));
+        entries.put("vaulted/tools/wacli", new byte[]{0x7F, 'E', 'L', 'F', 2, 0, 9});
+
+        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", zipBytes(entries)));
+
+        assertIsOk(response);
+        var body = jsonBody(response);
+        assertEquals("imported", body.get("status").getAsString(), body.toString());
+        assertEquals("[{\"name\":\"DB_PASSWORD\",\"kind\":\"secret\",\"origin\":\"tools/.env.local (DB_PASSWORD)\"}]",
+                conversion(body, "declared"));
+        assertEquals("[{\"path\":\"tools/.env.local\",\"outcome\":\"removed\",\"names\":[\"DB_PASSWORD\"],\"why\":null},"
+                + "{\"path\":\"tools/client.p12\",\"outcome\":\"removed-undeclared\",\"names\":[],"
+                + "\"why\":\"a binary file, which JClaw cannot read names from\"}]", conversion(body, "valueFiles"));
+        var unscanned = "No malware scanner is set up, so this skill's binary files were not scanned: "
+                + "tools/datasets/colors.csv, tools/wacli. Set one up in Settings → Malware and Virus Scanners.";
+        assertEquals("[{\"kind\":\"script\",\"script\":\"tools/run.py\",\"reads\":\"tools/.env.local\",\"names\":[\"DB_PASSWORD\"],"
+                + "\"movedTo\":null,\"file\":null,\"reason\":null,\"text\":null},"
+                + "{\"kind\":\"dropped\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,"
+                + "\"file\":\"tools/client.p12\",\"reason\":\"JClaw cannot read names from a binary file\",\"text\":null},"
+                + "{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,\"file\":null,"
+                + "\"reason\":null,\"text\":\"" + unscanned + "\"}]", conversion(body, "checks"));
+        assertEquals(java.util.List.of("SKILL.md", "tools/datasets/colors.csv", "tools/run.py", "tools/wacli"),
+                libraryFiles("vaulted"));
+        assertEquals(java.util.List.of("wacli"),
+                Tx.run(() -> SkillRegistryTool.findBySkill("vaulted").stream().map(r -> r.toolName).toList()));
+        assertFalse(Files.isExecutable(globalSkillsDir.resolve("vaulted/tools/datasets/colors.csv")), "data stays data");
+        assertTrue(Files.isExecutable(globalSkillsDir.resolve("vaulted/tools/wacli")), "the command runs");
+        assertEquals(java.util.List.of("DB_PASSWORD [] # From tools/.env.local (DB_PASSWORD)"), declaredLines("vaulted"));
+    }
+
+    /**
+     * The ticket's third criterion: no value from a credentials file reaches a log line or an event. Every event logged
+     * while the upload runs is read; an address and a password of plain words pass the redactor, so a leak would show.
+     */
+    @Test
+    void anUploadLogsNoValueItsCredentialsFileHeld() throws Exception {
+        login();
+        var upload = zipFile(
+                "ledger/SKILL.md", "---\nname: ledger\ndescription: Keeps the ledger.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Ledger\n",
+                "ledger/credentials/config.json", "{\"ledger_password\": \"correcthorsebatterystaple\","
+                        + " \"ledger_email\": \"books@ledger-example.com\"}");
+        var values = java.util.List.of("correcthorsebatterystaple", "books@ledger-example.com");
+
+        java.util.function.BiPredicate<services.EventLogger.Captured, String> holds =
+                (e, text) -> e.message().contains(text) || String.valueOf(e.details()).contains(text);
+
+        var logged = services.EventLogger.captureMatchingForTest(
+                e -> holds.test(e, "'ledger'") || values.stream().anyMatch(v -> holds.test(e, v)),
+                _ -> assertEquals("imported", jsonBody(POST("/api/skills/import", java.util.Map.of(),
+                        java.util.Map.of("file", upload))).get("status").getAsString()));
+
+        assertTrue(logged.stream().anyMatch(e -> e.message().startsWith("Imported skill 'ledger' from an uploaded zip")),
+                "the upload's own events were read: " + logged);
+        assertEquals(java.util.List.of(), logged.stream().filter(e -> values.stream().anyMatch(v -> holds.test(e, v))).toList());
+        assertEquals(java.util.List.of("LEDGER_PASSWORD [] # From credentials/config.json (ledger_password)",
+                "setting LEDGER_EMAIL # From credentials/config.json (ledger_email)"), declaredLines("ledger"));
+    }
+
     /** JF-353: a SKILL.md's secrets block names secrets by design, so naming one is not "holding a key". */
     @Test
     void anUploadThatDeclaresItsSecretsIsNotChangedByConverting() throws Exception {

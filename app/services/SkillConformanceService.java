@@ -15,7 +15,6 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -223,7 +222,7 @@ public final class SkillConformanceService {
      *       any {@code unknown} name → REJECT (the LLM failed to map it).</li>
      *   <li><b>commands</b> — derived ONLY from {@code stagedBinaries} (the files
      *       actually on disk, see {@link #stagedCommandFiles}), never from the model. This satisfies both contract
-     *       directions by construction: every tools/ binary is declared, and every
+     *       directions by construction: every staged program is declared, and every
      *       declared command exists. A binary whose name is not one word is REJECTED:
      *       the list is stored space-separated, so it would read back as several.</li>
      *   <li><b>icon</b> — non-blank; defaults to 🛠️.</li>
@@ -376,15 +375,17 @@ public final class SkillConformanceService {
     // --- helpers ---
 
     /**
-     * The staged binaries that are commands: every non-text file in {@code tools/}, JClaw's folder
-     * for them, and an executable anywhere else. A font, image or archive in an imported skill's own
-     * folders is an asset, not a command; the malware scan still vets it.
+     * The staged binaries that are commands: each file no text by its name that is a program by its header or
+     * shebang ({@link SkillVaultConverter#isRunnable}), wherever it sits. tools/ also holds the data, keys, fonts and
+     * images code uses as they are (JF-410), so sitting there makes no file a command, and a values or key file's
+     * name never is one: marking one executable would make the vault converter keep what it holds.
      */
     private static List<Path> stagedCommandFiles(Path stagedDir) {
         try (var walk = Files.walk(stagedDir)) {
             return walk.filter(Files::isRegularFile)
-                    .filter(p -> !SkillLoader.isTextFile(p.getFileName().toString()))
-                    .filter(p -> stagedDir.relativize(p).startsWith("tools") || isExecutable(p))
+                    .filter(p -> !SkillLoader.isTextFile(p.getFileName().toString())
+                            && !SkillVaultConverter.isKeyFileName(p.getFileName().toString()))
+                    .filter(SkillConformanceService::isRunnable)
                     .toList();
         } catch (IOException e) {
             EventLogger.warn(CATEGORY, "Conformance: could not list staged binaries: " + e.getMessage());
@@ -392,20 +393,12 @@ public final class SkillConformanceService {
         }
     }
 
-    /** ELF, Mach-O (thin or fat), PE, or a script with a shebang line. */
-    private static boolean isExecutable(Path file) {
-        var head = new byte[4];
-        int read;
-        try (var in = Files.newInputStream(file)) {
-            read = in.readNBytes(head, 0, head.length);
+    private static boolean isRunnable(Path file) {
+        try {
+            return SkillVaultConverter.isRunnable(file);
         } catch (IOException _) {
             return false;
         }
-        if (read >= 2 && ((head[0] == 'M' && head[1] == 'Z') || (head[0] == '#' && head[1] == '!'))) return true;
-        if (read < 4) return false;
-        var magic = ByteBuffer.wrap(head).getInt();
-        return magic == 0x7F454C46 || magic == 0xFEEDFACE || magic == 0xFEEDFACF
-                || magic == 0xCEFAEDFE || magic == 0xCFFAEDFE || magic == 0xCAFEBABE;
     }
 
     /**

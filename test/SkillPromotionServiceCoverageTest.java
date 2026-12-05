@@ -501,6 +501,47 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         SkillRegistryTool.deleteBySkill("widget");
     }
 
+    /**
+     * The ticket's third criterion for promotion: no value from a credentials file reaches a log line or an event. Every
+     * event logged while it runs, on any thread, is read; an address and a password of plain words pass the redactor,
+     * so a leak would show.
+     */
+    @Test
+    void promotionLogsNoValueTheWorkspacesCredentialsHeld() throws Exception {
+        var agent = createAgent("promote-e2e-quiet");
+        installSkillCreatorWorkspace(agent);
+        SkillLoader.clearCache();
+        var workspaceSkill = AgentService.workspacePath(agent.name).resolve("skills").resolve("quietledger");
+        writeSkillMd(workspaceSkill, "quietledger", "1.0.0");
+        Files.createDirectories(workspaceSkill.resolve("credentials"));
+        Files.writeString(workspaceSkill.resolve("credentials/config.json"),
+                "{\"ledger_password\": \"correcthorsebatterystaple\", \"ledger_email\": \"books@ledger-example.com\"}");
+        var values = java.util.List.of("correcthorsebatterystaple", "books@ledger-example.com");
+        java.util.function.BiPredicate<services.EventLogger.Captured, String> holds =
+                (e, text) -> e.message().contains(text) || String.valueOf(e.details()).contains(text);
+
+        var payload = new AtomicReference<String>();
+        var logged = services.EventLogger.captureMatchingForTest(
+                e -> holds.test(e, "'quietledger'") || values.stream().anyMatch(v -> holds.test(e, v)),
+                _ -> {
+                    try {
+                        payload.set(waitForEvent("skill.promoted",
+                                () -> SkillPromotionService.promoteInBackground(workspaceSkill, "quietledger", agent.id),
+                                Duration.ofSeconds(5)));
+                    } catch (InterruptedException e) {
+                        // Not re-interrupted: this thread goes on to touch H2, which an interrupt closes.
+                        throw new IllegalStateException(e);
+                    }
+                });
+
+        assertNotNull(payload.get());
+        assertTrue(logged.stream().anyMatch(e -> e.message().equals("Promotion of 'quietledger' completed (created)")),
+                "the promotion's own events were read: " + logged);
+        assertEquals(java.util.List.of(), logged.stream().filter(e -> values.stream().anyMatch(v -> holds.test(e, v))).toList());
+        assertFalse(values.stream().anyMatch(payload.get()::contains), "no value reaches the notification: " + payload.get());
+        SkillRegistryTool.deleteBySkill("quietledger");
+    }
+
     /** A picture at a workspace skill's root is used as it is, so it moves to tools/, unchanged (JF-410). */
     @Test
     void promoteMovesARootPictureToTools() throws Exception {
