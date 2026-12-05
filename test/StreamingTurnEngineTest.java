@@ -49,6 +49,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -87,6 +89,7 @@ class StreamingTurnEngineTest extends UnitTest {
     private final List<String> bodies = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new CopyOnWriteArrayList<>();
     private HttpServer llmServer;
+    private ExecutorService serverThreads;
     private String provider;
     private String fallbackProvider;
 
@@ -96,10 +99,17 @@ class StreamingTurnEngineTest extends UnitTest {
         provider = "jf203-" + UUID.randomUUID().toString().substring(0, 8);
         fallbackProvider = provider + "-fb";
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // A held call must not hold up the calls behind it, or a call the turn makes after a stop never shows.
+        serverThreads = Executors.newCachedThreadPool();
+        llmServer.setExecutor(serverThreads);
         llmServer.createContext("/chat/completions", exchange -> {
             try {
-                int call = bodies.size();
-                bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                int call;
+                synchronized (bodies) {
+                    call = bodies.size();
+                    bodies.add(body);
+                }
                 script.get(Math.min(call, script.size() - 1)).respond(exchange);
             } catch (Exception _) {
                 exchange.close();
@@ -114,6 +124,7 @@ class StreamingTurnEngineTest extends UnitTest {
     void tearDown() {
         try {
             if (llmServer != null) llmServer.stop(0);
+            if (serverThreads != null) serverThreads.shutdownNow();
             for (var name : new String[] {provider, fallbackProvider}) {
                 for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
                     ConfigService.delete("provider." + name + suffix);
@@ -752,30 +763,93 @@ class StreamingTurnEngineTest extends UnitTest {
     // --- stops and kills ---
 
     @Test
-    void aStopDuringAnUnreadCallEndsTheTurnWithoutWaitingForTheModel() throws Exception {
+    void aStopDuringAnUnreadCallEndsTheTurnWithoutWaitingForTheModel() {
+        var held = new HeldCall();
+        script.add(held);
         var convo = seedConversation("web");
-        var reached = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        script.add(exchange -> {
-            reached.countDown();
-            release.await(30, TimeUnit.SECONDS);
-            LlmReplyFixture.send(exchange, reply("Too late."));
-        });
-        var outcome = new AtomicReference<TurnOutcome>();
-        var turn = Thread.ofPlatform().start(() -> outcome.set(runOnCallerThread(convo, "Hi", acquire(), new Tab(),
-                false)));
-        try {
-            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
-            assertTrue(ConversationQueue.stop(convo.id), "test precondition: the turn held the conversation");
-            assertTrue(turn.join(Duration.ofSeconds(10)), "the stop ends the call the turn was waiting on");
-        } finally {
-            release.countDown();
-        }
 
-        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false),
-                outcome.get());
+        var outcome = stoppedOnceHeld(convo, "Hi", new Tab(), held);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
         assertEquals(1, bodies.size());
         assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+    }
+
+    @Test
+    void aStopDuringAnUnreadSynthesisRetryAfterAnEmptyContinuationAsksNoOtherModel() {
+        var held = new HeldCall();
+        script.addAll(List.of(json(toolCall()), json(reply("")), held, json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var outcome = stoppedOnceHeld(convo, ASK, tab, held);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the stop that ended the retry also ends the turn, so the fallback is not asked");
+        assertStoppedNotFailed(tab);
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok",
+                "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+    }
+
+    @Test
+    void aStopDuringAnUnreadRetryOfAnEmptyFirstReplyAsksNoOtherModel() {
+        var held = new HeldCall();
+        script.addAll(List.of(json(reply("", "length")), held, json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var outcome = stoppedOnceHeld(convo, "Hi", tab, held);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the stop that ended the retry also ends the turn, so the fallback is not asked");
+        assertStoppedNotFailed(tab);
+        assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+    }
+
+    @Test
+    void aStopDuringAnUnreadContinuationsTrimmedResendEndsTheTurnStoppedNotFailed() {
+        ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, "0");
+        try {
+            var held = new HeldCall();
+            script.addAll(List.of(json(toolCall()), contextLengthRefusal(), held));
+            var convo = seedConversation("web");
+            seedExchange(convo, OLDEST, "Short answer.");
+            var tab = new Tab();
+
+            var outcome = stoppedOnceHeld(convo, ASK, tab, held);
+
+            assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false),
+                    outcome);
+            assertEquals(3, bodies.size());
+            assertFalse(bodies.get(2).contains(OLDEST), "test precondition: the held call is the trimmed resend");
+            assertStoppedNotFailed(tab);
+            assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok",
+                    "assistant: " + ConversationService.STOP_MARKER_CONTENT), rowsAfterTheSeededExchange(convo.id));
+        } finally {
+            ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
+        }
+    }
+
+    @Test
+    void aStopDuringAnUnreadFirstCallsTrimmedResendEndsTheTurnStoppedNotFailed() {
+        var held = new HeldCall();
+        script.addAll(List.of(contextLengthRefusal(), held));
+        var convo = seedConversation("web");
+        seedExchange(convo, OLDEST, "Short answer.");
+        var tab = new Tab();
+
+        var outcome = stoppedOnceHeld(convo, "Hi", tab, held);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
+        assertEquals(2, bodies.size());
+        assertFalse(bodies.get(1).contains(OLDEST), "test precondition: the held call is the trimmed resend");
+        assertStoppedNotFailed(tab);
+        assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT),
+                rowsAfterTheSeededExchange(convo.id));
     }
 
     @Test
@@ -982,6 +1056,48 @@ class StreamingTurnEngineTest extends UnitTest {
             terminalThread.set(Thread.currentThread());
             ended.countDown();
         }
+    }
+
+    /** A model call that waits to answer until the test lets it, so a stop can land while the turn waits on it. */
+    private static final class HeldCall implements Responder {
+        final CountDownLatch reached = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public void respond(HttpExchange exchange) throws Exception {
+            reached.countDown();
+            release.await(30, TimeUnit.SECONDS);
+            LlmReplyFixture.send(exchange, reply("Too late."));
+        }
+    }
+
+    /** An unread turn on {@code convo}, its conversation stopped while the turn waits on {@code held}. */
+    private static TurnOutcome stoppedOnceHeld(Conversation convo, String message, Tab tab, HeldCall held) {
+        var outcome = new AtomicReference<TurnOutcome>();
+        var turn = Thread.ofPlatform().start(() -> outcome.set(runOnCallerThread(convo, message, acquire(), tab,
+                false)));
+        try {
+            assertTrue(held.reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the held call");
+            assertTrue(ConversationQueue.stop(convo.id), "test precondition: the turn held the conversation");
+            assertTrue(turn.join(Duration.ofSeconds(10)), "the stop ends the call the turn was waiting on");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        } finally {
+            held.release.countDown();
+        }
+        return outcome.get();
+    }
+
+    private static void assertStoppedNotFailed(Tab tab) {
+        assertNull(tab.error.get(), "the turn's callbacks hear a stop, not an error");
+        assertTrue(tab.cancelled.get());
+    }
+
+    /** {@link #rows} less the exchange {@link #seedExchange} put first. */
+    private static List<String> rowsAfterTheSeededExchange(Long conversationId) {
+        var all = rows(conversationId);
+        return all.subList(2, all.size());
     }
 
     private static TurnOutcome runOnCallerThread(Conversation convo, String message, TurnOwnership ownership, Tab tab,

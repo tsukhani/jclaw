@@ -70,9 +70,12 @@ public final class CancellationManager {
 
     /**
      * Poll an accumulator for completion, checking for cancellation every
-     * 5 s. Returns {@code true} if the accumulator completed, {@code false}
-     * if canceled (in which case the cancellation has already been
-     * logged via {@link #checkCancelled}).
+     * 5 s. Returns {@code true} if the accumulator completed with the turn
+     * still live, {@code false} if the turn was canceled while it waited or
+     * by the time the call settled (in which case the cancellation has
+     * already been logged via {@link #checkCancelled}). A stop settles a
+     * call no reader watches itself, on the stop's error
+     * ({@link StreamedCall}), so the wait can end without seeing the flag.
      */
     static boolean awaitAccumulatorOrCancel(LlmProvider.StreamAccumulator accumulator,
                                             @Nullable AtomicBoolean isCancelled,
@@ -82,7 +85,7 @@ public final class CancellationManager {
         while (!accumulator.awaitCompletion(5000)) {
             if (checkCancelled(isCancelled, agent, channelType, cb)) return false;
         }
-        return true;
+        return !checkCancelled(isCancelled, agent, channelType, cb);
     }
 
     /**

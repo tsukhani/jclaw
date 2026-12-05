@@ -965,8 +965,7 @@ public final class ToolCallLoopRunner {
         var accumulator = StreamedCall.start(ctx.provider(), ctx.fallback(),
                 modelId, sendMessages, ctx.tools(), ctx.cb().onToken(), ctx.cb().onReasoning(),
                 maxTokens, ctx.thinkingMode(), ctx.channelType());
-        if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, ctx.isCancelled(), ctx.agent(), null, ctx.cb())
-                || ctx.isCancelled().get()) {
+        if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, ctx.isCancelled(), ctx.agent(), null, ctx.cb())) {
             return null;
         }
         if (refusedForLength(accumulator) != null) {
