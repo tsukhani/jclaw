@@ -392,6 +392,8 @@ By default, a coding harness runs with the operator's own account permissions. I
 * **Linux** wraps it in `bwrap`. The visible filesystem is built from nothing, so secrets are absent rather than merely denied. Only the session directory is writable, and only the harness's declared state paths (its own config, for example `~/.claude`) are bound back. JClaw's own folders are hidden too, even when JClaw is installed outside your home folder.
 * **Windows** is supported through **WSL2** (it uses the Linux path). Native Windows and WSL1 have no sandbox.
 
+A confined run also cannot attach to JClaw's own Java process, for example with `jcmd`, or send a signal to a program outside the run. It can still attach to a Java program it starts itself, such as a test run or a Gradle build. It cannot reach a program outside the sandbox through a socket file, such as Docker or your SSH agent, unless the harness declares that socket. No harness declares one today. On macOS the socket the system uses to look up network names stays open, and the run cannot remove or rename a socket file, even one it made. On Linux the run gets empty `/run` and `/var/run` folders of its own, so the Docker and Podman sockets are not there, but a socket file in another folder can still be reached.
+
 The sandbox **fails closed**. If it is enabled where no mechanism is available (native Windows, WSL1, or a WSL2 kernel with unprivileged user namespaces disabled), the run is aborted with an actionable error rather than launched unsandboxed. The **acp.sandbox** control says when this host lacks `sandbox-exec` or `bwrap` (it cannot detect a `bwrap` whose namespaces are disabled). Network egress stays open; the harness needs its API. Off by default.
 
 ## Where to go next

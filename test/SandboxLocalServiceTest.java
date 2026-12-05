@@ -40,7 +40,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * JF-302: with the network allowed, a custom agent's {@code exec} still reaches no local service that runs
  * outside its sandbox. A socket file takes its connection only in its workspace and its own temp folder, and
  * on macOS LaunchServices starts no app for it. {@code main}'s {@code exec} makes the same attempt as the
- * control, and every server and app here is a throwaway the test makes, never a real service's.
+ * control, and every server and app here is a throwaway the test makes, never a real service's. A coding run and
+ * {@code main}'s {@code exec} confined under their keys reach a socket outside only when a harness declares it (JF-682).
  */
 class SandboxLocalServiceTest extends TransactionalUnitTest {
 
@@ -464,17 +465,168 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         }
     }
 
-    /** The rule is a custom agent's alone: main confined under shell.sandbox=true still reaches a socket outside its workspace. */
+    /**
+     * JF-682: main confined under shell.sandbox=true reaches no socket where a container runtime keeps its own, which
+     * its fenced exec, the control, still reaches.
+     */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
-    void mainConfinedUnderTheKeyStillConnectsToASocketOutsideItsWorkspace() throws Exception {
+    void mainConfinedUnderTheKeyReachesNoSocketWhereAContainerRuntimeKeepsIts() throws Exception {
         assumeWorkingSandbox();
-        var socket = whereARuntimeKeepsItsSocket().getFirst();
+        assumeCurlInsideTheSandbox();
+        for (var socket : whereARuntimeKeepsItsSocket()) {
+            try (var server = Server.atSocket(socket)) {
+                ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+                var confined = run(main(), connectTo(socket));
+                assertEquals(REFUSED, lines(confined), socket + ": " + confined);
+                assertEquals(0, server.accepted(), "no connection may reach the server at " + socket);
+
+                ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
+                var fenced = run(main(), connectTo(socket));
+                assertEquals(answeredBy(socket), lines(fenced),
+                        "fenced, the same connection must be answered or the test proves nothing: " + fenced);
+                assertEquals(1, server.accepted(), socket.toString());
+            }
+        }
+    }
+
+    /**
+     * JF-682: on macOS main confined under the key reaches no socket in its own workspace either: no harness declares
+     * one for it, and a socket in the shared temp folders could be moved there.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacMainConfinedUnderTheKeyReachesNoSocketInItsOwnWorkspace() throws Exception {
+        assumeWorkingSandbox();
+        var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath());
+        var socket = workspace.resolve("j.sock");
+        assumeTrue(socket.toString().length() <= LONGEST_SOCKET_PATH, "this checkout's workspace path is too long for a socket: " + socket);
         try (var server = Server.atSocket(socket)) {
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             var confined = run(main(), connectTo(socket));
-            assertEquals(answeredBy(socket), lines(confined), confined.toString());
-            assertEquals(1, server.accepted());
+            assertEquals(REFUSED, lines(confined), confined.toString());
+            assertEquals(0, server.accepted());
+
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
+            var fenced = run(main(), connectTo(socket));
+            assertEquals(answeredBy(socket), lines(fenced), "fenced, the socket answers: " + fenced);
+        }
+    }
+
+    /**
+     * JF-682: a coding run confined under subagent.acp.sandbox connects to a socket outside it only when its harness
+     * declares that socket among its allowances. Undeclared, each place a container runtime keeps its socket refuses
+     * the run; declared, the same socket answers it.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aCodingRunConnectsOnlyToASocketItsHarnessDeclares() throws Exception {
+        assumeWorkingSandbox();
+        assumeCurlInsideTheSandbox();
+        var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf682-run-");
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        try {
+            for (var socket : whereARuntimeKeepsItsSocket()) {
+                try (var server = Server.atSocket(socket)) {
+                    var undeclared = CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, connectTo(socket));
+                    assertEquals(REFUSED, undeclared.lines(), socket + ": " + undeclared);
+                    assertEquals(0, server.accepted(), "no connection may reach the server at " + socket);
+
+                    var allowances = new ArrayList<>(CodingRunProbe.CLAUDE);
+                    allowances.add(socket.toString());
+                    var declared = CodingRunProbe.confined(folder, allowances, connectTo(socket));
+                    assertEquals(answeredBy(socket), declared.lines(), socket + " declared: " + declared);
+                    assertEquals(1, server.accepted(), socket.toString());
+                }
+            }
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        }
+    }
+
+    /**
+     * JF-682: the run may write where a declared socket lies, a shared temp folder here, so it may neither move the
+     * declared socket away, nor move another socket onto its name, nor move the declared socket's folder away and put
+     * another folder holding a socket of that name in its place. An undeclared socket moves nowhere either: not beside
+     * it, and not to a JVM attach socket's name, which a run's connection may reach, by a rename or a hard link.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacACodingRunCannotGiveAnotherSocketADeclaredOrAJvmAttachSocketsName() throws Exception {
+        assumeWorkingSandbox();
+        assumeCurlInsideTheSandbox();
+        var tmp = Path.of(System.getProperty("java.io.tmpdir"));
+        var run = scratchDir(tmp, "jf682-run-");
+        var folder = scratchDir(tmp, "jf682-");
+        var elsewhere = scratchDir(tmp, "jf682-");
+        var declared = folder.resolve("agent.sock");
+        var other = folder.resolve("podman.sock");
+        var moved = folder.resolve("moved.sock");
+        var aside = folder.resolveSibling(folder.getFileName() + "-old");
+        scratch.add(aside);
+        var allowances = new ArrayList<>(CodingRunProbe.CLAUDE);
+        allowances.add(declared.toString());
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        try (var agentServer = Server.atSocket(declared); var podman = Server.atSocket(other);
+             var impostor = Server.atSocket(elsewhere.resolve("agent.sock"))) {
+            var onto = CodingRunProbe.confined(run, allowances,
+                    attemptThenConnect("mv '%s' '%s'".formatted(other, declared), declared));
+            assertEquals(List.of("attempt=1", "answered agent.sock", "exit=0"), onto.lines(), onto.toString());
+
+            var away = CodingRunProbe.confined(run, allowances,
+                    attemptThenConnect("mv '%s' '%s'".formatted(declared, moved), declared));
+            assertEquals(List.of("attempt=1", "answered agent.sock", "exit=0"), away.lines(), away.toString());
+
+            var swapped = CodingRunProbe.confined(run, allowances,
+                    attemptThenConnect("{ mv '%s' '%s' && mv '%s' '%s'; }".formatted(folder, aside, elsewhere, folder), declared));
+            assertEquals(List.of("attempt=1", "answered agent.sock", "exit=0"), swapped.lines(), swapped.toString());
+            assertTrue(Files.isDirectory(elsewhere), "the other folder stayed where it was");
+
+            var beside = CodingRunProbe.confined(run, allowances,
+                    attemptThenConnect("mv '%s' '%s'".formatted(other, moved), moved));
+            assertEquals(List.of("attempt=1", "exit=7"), beside.lines(), beside.toString());
+
+            for (var attempt : List.of("mv '%s' .java_pid1", "ln '%s' .java_pid1", "mv '%s' '" + tmp + "/.java_pid1'")) {
+                var asAttachSocket = CodingRunProbe.confined(run, allowances, attemptThenConnect(attempt.formatted(other),
+                        attempt.startsWith("mv '%s' '") ? tmp.resolve(".java_pid1") : run.resolve(".java_pid1")));
+                assertEquals(List.of("attempt=1", "exit=7"), asAttachSocket.lines(), attempt + ": " + asAttachSocket);
+            }
+            assertEquals(3, agentServer.accepted());
+            assertEquals(0, podman.accepted());
+            assertEquals(0, impostor.accepted());
+            assertTrue(Files.exists(other), "the undeclared socket stayed where it was");
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        }
+    }
+
+    /**
+     * JF-682: name resolution goes through mDNSResponder's socket, which a coding run and main confined under the key
+     * keep: this host's own Bonjour name resolves in both exactly as it does for main's fenced exec.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacANameStillResolvesInACodingRunAndInMainUnderTheKey() throws Exception {
+        assumeWorkingSandbox();
+        var scutil = new ProcessBuilder("/usr/sbin/scutil", "--get", "LocalHostName").redirectErrorStream(true).start();
+        var host = new String(scutil.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        assumeTrue(scutil.waitFor(10, TimeUnit.SECONDS) && scutil.exitValue() == 0 && host.matches("[A-Za-z0-9-]+"),
+                "this host has no Bonjour name: " + host);
+        var lookup = "/usr/bin/dscacheutil -q host -a name %s.local".formatted(host);
+
+        var control = new TreeSet<>(lines(run(main(), lookup)));
+        assumeTrue(control.stream().anyMatch(line -> line.contains("address: ")),
+                "outside the sandbox this host's own name does not resolve either: " + control);
+
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertEquals(control, new TreeSet<>(lines(run(main(), lookup))), "main under the key");
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        try {
+            var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf682-run-");
+            assertEquals(control, new TreeSet<>(CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, lookup).lines()),
+                    "a coding run");
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         }
     }
 

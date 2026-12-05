@@ -22,6 +22,9 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   `HarnessSandboxTest.linuxBindsTheWriteRootAfterTheHomeTmpfs` pins that order on every host.
   Allowances follow the write root as `--ro-bind-try`: readable here, but writable on macOS.
 
+A run either key below confines also signals nothing outside it, cannot attach to JClaw's own JVM and reaches a Unix
+socket outside it only where its harness declares one (JF-682, below).
+
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
 operator's own web chat or voice mode):
@@ -285,9 +288,9 @@ file is absent.
 code into a JVM or dump its heap, and JClaw's own holds the internal bearer token. HotSpot's attach
 handshake has two steps: SIGQUIT makes the JVM look for a trigger file (`.attach_pid<pid>`, in its
 working directory or its temp directory) and start a listener, and the client then connects to the
-listener's socket, `.java_pid<pid>` in that temp directory. Both are refused, and both rules are
-the custom agent's alone: `main`'s `exec` and a coding harness keep their profiles
-(`HarnessSandboxTest.macOnlyACustomAgentsRunCarriesTheLocalServiceSignalAndJvmAttachDenies`).
+listener's socket, `.java_pid<pid>` in that temp directory. Both are refused, for every JVM outside the run. A run
+either key confines refuses both for JClaw's own JVM alone, so it still attaches to a JVM it starts (JF-682, below;
+`HarnessSandboxTest.macKeyConfinedRunsEndWithTheSocketSignalAndOwnAttachDeniesAndACustomAgentsKeepsItsOwn`).
 
 - **macOS** — `customAgentMacosProfile` ends the profile with two denies, last so that no grant
   outranks them. `(deny signal (require-not (target same-sandbox)))`: SIGQUIT, like every other
@@ -316,10 +319,11 @@ agent's `exec` used to stop a process of the operator's (measured with throwaway
 and in both container images), and JClaw runs as that same user. Now a signal reaches only the
 processes of the run that sends it. Each run
 is a sandbox of its own, so it does not reach what an earlier run of the same agent left in the
-background either: `exec` stops that for the agent, from the JVM. The rule is the custom agent's
-alone: `main`'s `exec` and a coding harness signal as before
-(`SandboxSignalTest.mainsExecStillSignalsAProcessOutsideItWithAndWithoutTheKey`,
-`HarnessSandboxTest.linuxOnlyACustomAgentsArgvIsInItsOwnPidNamespaceAndSession`).
+background either: `exec` stops that for the agent, from the JVM. Since JF-682 a run under either key
+takes the same rules, and only `main`'s fenced `exec` signals as before
+(`SandboxSignalTest.mainsFencedExecStillSignalsAProcessOutsideItButNotUnderTheKey`,
+`SandboxSignalTest.aCodingRunCannotSignalAProcessOutsideItButStillSignalsItsOwn`,
+`HarnessSandboxTest.linuxAConfinedRunsArgvIsInItsOwnPidNamespaceAndSession`).
 
 - **macOS** — `(deny signal (require-not (target same-sandbox)))`, where `same-sandbox` is one
   `sandbox-exec` launch. Measured on 27.0.1 with throwaway `sleep` processes: each of signal 0, HUP,
@@ -352,7 +356,7 @@ alone: `main`'s `exec` and a coding harness signal as before
   (an inference, not measured); `jclaw.sh` stops JClaw by pid, which never reached one. The run's
   `--proc /proc` is the PID namespace's own procfs, where the kernel mounts one. In Docker it does not: the runtime mounts over parts of `/proc`, and the kernel then
   refuses a new procfs to a user namespace (`Can't mount proc on /newroot/proc: Operation not
-  permitted`, under `seccomp-bwrap.json`, as root and as uid 1000). So `customAgentPids` starts
+  permitted`, under `seccomp-bwrap.json`, as root and as uid 1000). So `confinedRunPids` starts
   `pidNamespaceProbe` (the readiness probe with `--unshare-user`, `--unshare-pid` and `--new-session`) with `--proc /proc`, and where that fails, without it, keeping the `/proc` the
   root bind brings (`LinuxPids.OWN_UNDER_OUTER_PROC`, logged once). A success is kept for the JVM's
   life; where neither starts, the run is refused with `shell_sandbox_unavailable`, never started in
@@ -403,9 +407,8 @@ only in its workspace and in its own temp folder on macOS, and on Linux the fold
 their sockets are empty for it. The macOS rule refuses every socket but a few instead of
 naming the known ones: on the Mac it was measured on, the shared temp folder alone held the control
 sockets of several other programs, none of them a container runtime, which no list would have named.
-Like the JVM attach rules it is the custom agent's alone: `main`'s `exec` and a coding harness keep their
-profiles (`SandboxLocalServiceTest.mainConfinedUnderTheKeyStillConnectsToASocketOutsideItsWorkspace`,
-`HarnessSandboxTest.macOnlyACustomAgentsRunCarriesTheLocalServiceSignalAndJvmAttachDenies`).
+A run either key confines follows the operator's ruling instead, which gives it no socket of its own workspace
+(JF-682, below).
 
 - **macOS** — `customAgentMacosProfile` adds `(deny network-outbound (remote unix-socket))`, then an
   allow for the workspace, for the run's own temp folder and for `/private/var/run/mDNSResponder`, which
@@ -485,6 +488,58 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | A service on a loopback TCP port (macOS, Linux) | answered | Kept: the network is allowed, and a local port is part of it. `shell.sandbox.network=deny` closes it. |
 | The preferences daemon, `defaults` (macOS) | a write to a throwaway domain inside was read back outside | Kept, and not closed here: it is a Mach service, not a socket, and denying one takes its own measurement of which tools stop working. The keychain service is the same case: it answered a lookup for an item that does not exist, and reading a real item was not measured. The clipboard was empty, so it was not measured. |
 
+**A run under either key reaches neither JClaw's JVM nor a socket its harness did not declare (JF-682).** A coding
+run under `subagent.acp.sandbox` and `main`'s `exec` under `shell.sandbox` kept the base profile, where `jcmd
+<JClaw's pid> VM.version` answered from inside (measured on macOS 27.2.1 for both): an attached client reads from
+JClaw's memory what the hidden folders hide. And a local service that runs unconfined as the operator acts outside
+the sandbox for whoever connects. The operator's ruling for Unix sockets: denied, but for the ones a harness declares
+through `HarnessAdapter#sandboxAllowances` (such as the ssh-agent's, for a `git push`); `main`'s confined shell gets
+none. The diarization and audio ffmpeg runs go through the same wrap and get the same rules.
+
+- **macOS** — `keyConfinedMacosProfile`: the base profile, then, unless the network is denied,
+  `(deny network-outbound (remote unix-socket))` with allows for mDNSResponder's socket, for a JVM's attach socket
+  (`regex #"/\.java_pid[0-9]+$"`) and for each socket the harness declares, then
+  `(deny signal (require-not (target same-sandbox)))` and the attach deny keyed to JClaw's pid that the Main Agent's
+  fence ends with, last so no grant outranks them. A declared socket is an allowance that is a Unix socket as the
+  run starts (`HarnessSandbox.declaredSockets`), named by its real path. No adapter declares one today (Claude Code's
+  and Pi's allowances are folders and a file), so a coding run reaches no socket outside but name resolution's and
+  its own JVMs'. The run writes to the shared
+  temp folders, so two more rules keep a socket's name from being given to another: no socket may be renamed or
+  hard linked but a JVM's attach socket (`.java_pid<pid>` and the `.tmp` name HotSpot binds first), and neither a
+  declared socket nor a folder above it may be renamed or removed. Without the second, a declared socket's folder
+  moved away and another holding a socket of the same name moved into its place was answered (measured); without
+  the first, a foreign socket renamed or hard linked to a `.java_pid` name would take the allow (by the rule, not
+  measured). With them, `mv`, `ln` and
+  `renamex_np` with `RENAME_SWAP` fail with `Operation not permitted`, a symlink at a `.java_pid` name opens nothing
+  behind it, and a folder may still move but its socket keeps its own name
+  (`SandboxLocalServiceTest.onMacACodingRunCannotGiveAnotherSocketADeclaredOrAJvmAttachSocketsName`). The cost: such
+  a run cannot remove a socket file it made, wherever it lies (`rm` fails with `Operation not permitted`), and
+  connects to no socket of its own but a JVM's, so a tool that talks to itself through a socket file fails, Python's
+  `multiprocessing.Manager` among them (an inference from the rule, not measured). A custom agent's run gets a temp
+  folder of its own for that, but a key-confined run keeps the shared one, where a folder it made can be moved into
+  its write root, so its write root reopens no socket either
+  (`onMacMainConfinedUnderTheKeyReachesNoSocketInItsOwnWorkspace`). A JVM the run starts still attaches, and its
+  attach socket is gone once it stops (`SandboxJvmAttachTest.aCodingRunStillAttachesToAJvmItStartsItself`). Another
+  JVM outside the run that is already listening still attaches too: the SIGQUIT that starts a listener is refused,
+  but the rule names JClaw's pid alone, and so, by the same rule, may a new JClaw JVM for a run that outlives a
+  restart (an inference). `open` is not refused either, as it is for a custom agent. All three are left open: JF-695.
+  Under `shell.sandbox.network=deny` `(deny network*)` already refuses every socket, a JVM's attach socket included.
+- **Linux** — `linuxArgv(argv, writeRoot, allowances, configKey, ownRuntime, pids)` gives the run what a custom
+  agent's has: `--unshare-user`, a PID namespace and a session of its own (`confinedRunPids`), and runtime folders of
+  its own over `/run` and `/var/run`. JClaw's pid then names nothing in the run, the kernel refuses `/proc/<pid>/root`
+  and `/proc/<pid>/cwd` across the user namespace, which led to the host's `/tmp` and JClaw's attach socket, and the
+  sockets services keep under `/run` are gone; a declared socket is bound back read-only after them, which still
+  takes a connection. A JVM the run starts keeps its attach socket in the run's own `/tmp`. What stays open, as bwrap
+  decides what is mounted and not what is connected to: a socket in the write root or under a folder the harness
+  declares, and the table's Linux rows, a socket file elsewhere on the root and an abstract socket while the network
+  is allowed
+  (`HarnessSandboxTest.linuxAKeyConfinedRunIsInNamespacesOfItsOwnWithItsOwnRuntimeFolders`). Measured by hand in
+  the dev image as uid 1000 with these flags, under both `/proc` shapes, against a stand-in JVM started outside:
+  `kill -0` reached it under the old argv and fails under the new one; `jcmd` to it failed under both, since a bwrap
+  that is not setuid makes a user namespace anyway, so the attach was open only where bwrap is setuid (an inference,
+  not measured); and `jcmd` to a JVM started inside answered under both. The Linux run tests in `SandboxJvmAttachTest`, `SandboxSignalTest` and
+  `SandboxLocalServiceTest` skip off Linux, so JClaw's own code has not run them there.
+
 **Readiness is a launch, not a lookup.** `HarnessSandbox.availability()` is the one check behind
 `GET /api/sandbox`, every key-confined `wrap` and `wrapCustomAgentShell`. On Linux it runs
 `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp true` (`ExecutableProbeSupport.probeCapturing`'s
@@ -496,8 +551,9 @@ profile when bwrap stops at `setting up uid map` (JF-413); a success is cached f
 failure is probed again on the next call. On macOS it is still the `sandbox-exec` lookup. Where it
 fails, a custom agent's `exec` returns `ToolErrorTemplates.shellSandboxUnavailable` (`shell_sandbox_unavailable`)
 and starts nothing; `main`'s under `shell.sandbox` keeps the `SandboxUnavailableException` abort.
-On Linux a custom agent's run needs one launch more, `customAgentPids` (above), which picks its PID
-namespace and refuses the run the same way where none starts; `GET /api/sandbox` does not report it.
+On Linux a custom agent's run, and since JF-682 any run under either key, needs one launch more,
+`confinedRunPids` (above), which picks its PID namespace and refuses the run the same way where none starts;
+`GET /api/sandbox` does not report it.
 
 **Docker.** The image installs `bubblewrap`, and `docker-compose.yml` starts the container with
 `security_opt: ["seccomp=./seccomp-bwrap.json"]`: Docker's default profile (moby/profiles

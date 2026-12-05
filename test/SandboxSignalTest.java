@@ -29,8 +29,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-303: a signal from a custom agent's {@code exec} reaches only the processes of that same run. A process
  * outside its sandbox, and one an earlier run of its own left in the background, refuse it; {@code exec}
- * stops the second for the agent from outside the sandbox. {@code main}'s {@code exec} sends the same
- * signals as the control. Every process signaled here is a throwaway the test starts: a signal aimed at a
+ * stops the second for the agent from outside the sandbox. {@code main}'s fenced {@code exec} sends the same
+ * signals as the control. A coding run and {@code main}'s {@code exec} confined under their keys are held to the same
+ * rule (JF-682). Every process signaled here is a throwaway the test starts: a signal aimed at a
  * whole process group is sent only inside a session the test starts for it, never in the test JVM's own.
  */
 class SandboxSignalTest extends TransactionalUnitTest {
@@ -249,24 +250,57 @@ class SandboxSignalTest extends TransactionalUnitTest {
         }
     }
 
-    /** main's exec is as before: unconfined and confined under shell.sandbox alike, its signal reaches a process outside. */
+    /**
+     * main's fenced exec signals a process outside it as before, while confined under shell.sandbox=true it signals
+     * none, as a custom agent's run (JF-682).
+     */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
-    void mainsExecStillSignalsAProcessOutsideItWithAndWithoutTheKey() throws Exception {
+    void mainsFencedExecStillSignalsAProcessOutsideItButNotUnderTheKey() throws Exception {
+        assumeWorkingSandbox();
         var first = startSleep();
-        var unconfined = run(main(), "kill %d; echo term=$?".formatted(first.pid()));
-        assertEquals(List.of("term=0"), lines(unconfined));
-        assertTrue(first.waitFor(10, TimeUnit.SECONDS), unconfined.toString());
+        assertEquals(ShellExecTool.Confinement.FENCE, ShellExecTool.confinement(main(), true));
+        var fenced = run(main(), "kill %d; echo term=$?".formatted(first.pid()));
+        assertEquals(List.of("term=0"), lines(fenced));
+        assertTrue(first.waitFor(10, TimeUnit.SECONDS), fenced.toString());
         assertEquals(143, first.exitValue());
 
-        assumeWorkingSandbox();
         var second = startSleep();
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         assertEquals(ShellExecTool.Confinement.KEY, ShellExecTool.confinement(main(), true));
-        var confined = run(main(), "kill %d; echo term=$?".formatted(second.pid()));
-        assertEquals(List.of("term=0"), lines(confined));
-        assertTrue(second.waitFor(10, TimeUnit.SECONDS), confined.toString());
-        assertEquals(143, second.exitValue());
+        var confined = run(main(), everySignalAt(second.pid()));
+        assertEquals(SIGNALS.stream().map(signal -> signal + "=1").toList(), lines(confined), confined.toString());
+        assertTrue(second.isAlive(), "no signal may have reached the process outside the sandbox");
+    }
+
+    /**
+     * JF-682: a coding run confined under subagent.acp.sandbox signals no process outside it, and the same kill run
+     * unconfined ends that process. Inside the run a signal is still delivered.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aCodingRunCannotSignalAProcessOutsideItButStillSignalsItsOwn() throws Exception {
+        assumeWorkingSandbox();
+        var folder = Files.createTempDirectory("jclaw-jf682-run-");
+        try {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+            var outside = startSleep();
+
+            var confined = CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, everySignalAt(outside.pid()));
+            assertEquals(SIGNALS.stream().map(signal -> signal + "=1").toList(), confined.lines(), confined.toString());
+            assertTrue(outside.isAlive(), "no signal may have reached the process outside the sandbox");
+
+            var own = CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, "sleep 4803 & kill $!; wait $!; echo status=$?");
+            assertEquals("status=143", own.lines().getLast(), "the job took the TERM its own run sent: " + own);
+
+            var control = CodingRunProbe.unconfined(folder, "kill %d; echo term=$?".formatted(outside.pid()));
+            assertEquals(List.of("term=0"), control.lines(), "unconfined, the same kill must land or the test proves nothing");
+            assertTrue(outside.waitFor(10, TimeUnit.SECONDS), control.toString());
+            assertEquals(143, outside.exitValue());
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+            deleteDir(folder);
+        }
     }
 
     private static ProcessHandle awaitSleeper(String command) throws InterruptedException {

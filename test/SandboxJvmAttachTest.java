@@ -37,6 +37,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     private static final String VM_VERSION_LINE =
             System.getProperty("java.vm.name") + " version " + System.getProperty("java.vm.version");
 
+    private static final Path JAVA = Path.of(System.getProperty("java.home"), "bin", "java");
+
     private static final String SLEEPER = """
             public class Jf290Sleeper {
                 public static void main(String[] args) throws Exception {
@@ -52,12 +54,23 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             }
             """;
 
+    /** A JVM a run starts in the background, whose stdin is then empty: it waits on a clock instead. */
+    private static final String RUN_SLEEPER = """
+            public class Jf682Sleeper {
+                public static void main(String[] args) throws Exception {
+                    System.out.println("ready");
+                    Thread.sleep(120_000);
+                }
+            }
+            """;
+
     /** A throwaway JVM and the socket its attach listener binds once started. */
     private record Jvm(long pid, Path socket) {}
 
     private ShellExecTool tool;
     private Agent agent;
     private Path scratch;
+    private Path runFolder;
     private final List<Process> started = new ArrayList<>();
     private final List<Path> sockets = new ArrayList<>();
 
@@ -68,8 +81,9 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         cleanupTestAgent();
         tool = new ShellExecTool();
         agent = AgentService.create(AGENT, "openrouter", "gpt-4.1");
-        ConfigService.set("shell.allowlist", "jcmd,kill,sleep,mv,ln,rm,echo,cat");
+        ConfigService.set("shell.allowlist", "jcmd,kill,sleep,mv,ln,rm,echo,cat,java");
         scratch = Files.createTempDirectory("jclaw-jf290-");
+        runFolder = Files.createTempDirectory("jclaw-jf682-run-");
     }
 
     @AfterEach
@@ -84,7 +98,9 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             }
             for (var socket : sockets) Files.deleteIfExists(socket);
             deleteDir(scratch);
+            deleteDir(runFolder);
         } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
             ShellSandboxDefaults.reset();
         }
     }
@@ -348,5 +364,133 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
         }
         assertEquals(List.of(), sockets.stream().filter(Files::exists).toList());
+    }
+
+    /**
+     * Starts a throwaway JVM in the background from {@code dir}, waits for it, attaches to it and stops it, all inside
+     * one run: what a coding run does with a test JVM or a Gradle build it starts itself.
+     */
+    private static String attachToAJvmStartedIn(Path dir) throws IOException {
+        var source = Files.writeString(dir.resolve("Jf682Sleeper.java"), RUN_SLEEPER);
+        var log = dir.resolve("jvm.log");
+        return String.join("\n",
+                "%s -Xmx64m -XX:TieredStopAtLevel=1 -XX:+UseSerialGC '%s' > '%s' 2>&1 &".formatted(JAVA, source, log),
+                "pid=$!",
+                "i=0; while ! grep -q '^ready' '%s' 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done".formatted(log),
+                "%s $pid VM.version; echo \"jcmd=$?\"".formatted(JCMD),
+                "kill $pid; wait $pid 2>/dev/null; echo stopped",
+                // HotSpot keeps its attach socket in the user's temp folder on macOS and in /tmp on Linux.
+                "d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)",
+                "if [ -e \"$d/.java_pid$pid\" ]; then echo socket-left; else echo socket-gone; fi");
+    }
+
+    /** A signal to JClaw's own JVM, then an attach to it: the run's two routes into its memory. */
+    private static String signalThenAttachToJclaw() {
+        var pid = ProcessHandle.current().pid();
+        return "kill -0 %d 2>/dev/null; echo \"kill=$?\"; %s %d VM.version; echo \"jcmd=$?\"".formatted(pid, JCMD, pid);
+    }
+
+    private static void assertJclawRefused(List<String> lines, String context) {
+        assertEquals("kill=1", lines.getFirst(), context);
+        assertEquals("jcmd=1", lines.getLast(), context);
+        assertFalse(lines.contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + context);
+    }
+
+    private static void assertJclawAnswered(List<String> lines, String context) {
+        assertEquals("kill=0", lines.getFirst(), "unconfined, the same attempt must attach or the refusal proves nothing: " + context);
+        assertEquals("jcmd=0", lines.getLast(), context);
+        assertTrue(lines.contains(VM_VERSION_LINE), context);
+    }
+
+    private void assumeJcmd() {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
+        assumeTrue(Files.isExecutable(JAVA) && JAVA.toString().indexOf(' ') < 0, "this JDK has no usable java: " + JAVA);
+    }
+
+    /**
+     * JF-682: a coding run confined under subagent.acp.sandbox can neither signal JClaw's own JVM nor attach to it,
+     * before its attach listener is up and after, while the same command run unconfined does both.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aCodingRunCannotSignalOrAttachToJclawsOwnJvm() throws Exception {
+        assumeJcmd();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+
+        var confined = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, signalThenAttachToJclaw());
+        assertJclawRefused(confined.lines(), confined.toString());
+
+        var control = CodingRunProbe.unconfined(runFolder, signalThenAttachToJclaw());
+        assertJclawAnswered(control.lines(), control.toString());
+
+        var listening = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, signalThenAttachToJclaw());
+        assertJclawRefused(listening.lines(), "with the listener now up: " + listening);
+    }
+
+    /**
+     * JF-682: what a coding run starts itself stays in its reach: jcmd attaches to a JVM the run started, which removes
+     * its attach socket as it stops.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aCodingRunStillAttachesToAJvmItStartsItself() throws Exception {
+        assumeJcmd();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+
+        var confined = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, attachToAJvmStartedIn(runFolder));
+
+        assertTrue(confined.lines().contains(VM_VERSION_LINE), confined.toString());
+        var last = confined.lines().subList(confined.lines().size() - 3, confined.lines().size());
+        assertEquals(List.of("jcmd=0", "stopped", "socket-gone"), last, confined.toString());
+    }
+
+    /**
+     * JF-682: main's exec confined under shell.sandbox=true can neither signal JClaw's own JVM nor attach to it,
+     * before its listener is up and after. Unfenced, the same command does both.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void mainConfinedUnderTheKeyCannotSignalOrAttachToJclawsOwnJvm() throws Exception {
+        assumeJcmd();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertEquals(ShellExecTool.Confinement.KEY, ShellExecTool.confinement(main(), true));
+
+        var confined = run(main(), signalThenAttachToJclaw());
+        assertJclawRefused(lines(confined), confined.toString());
+
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            var control = run(main(), signalThenAttachToJclaw());
+            assertJclawAnswered(lines(control), control.toString());
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        }
+
+        var listening = run(main(), signalThenAttachToJclaw());
+        assertJclawRefused(lines(listening), "with the listener now up: " + listening);
+    }
+
+    /** JF-682: main's exec confined under the key still attaches to a JVM it starts itself, which cleans up after it. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void mainConfinedUnderTheKeyStillAttachesToAJvmItStartsItself() throws Exception {
+        assumeJcmd();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        // In the workspace, the one folder a Linux run of main's sees of the host's temp and home folders.
+        var dir = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve("jf682-" + UUID.randomUUID()));
+        try {
+            var confined = run(main(), attachToAJvmStartedIn(dir));
+            // exec notes after the command's own output that a command with an & may have left something running.
+            var printed = lines(confined).subList(0, lines(confined).indexOf("stopped") + 2);
+
+            assertTrue(printed.contains(VM_VERSION_LINE), confined.toString());
+            assertEquals(List.of("jcmd=0", "stopped", "socket-gone"), printed.subList(printed.size() - 3, printed.size()),
+                    confined.toString());
+        } finally {
+            deleteDir(dir);
+        }
     }
 }

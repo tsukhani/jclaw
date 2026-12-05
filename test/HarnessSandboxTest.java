@@ -169,10 +169,11 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * On Linux a custom agent's run is linuxArgv in its own user and PID namespaces and its own session, under
-     * shell.sandbox's network rule, with the key itself unset, plus runtime folders of its own before the $HOME
-     * tmpfs. Its /proc is the PID namespace's own where this host mounts one, and the one the root bind brings
-     * where it does not. It has a /tmp of its own already, so its TMPDIR is left alone.
+     * On Linux a custom agent's run is the argv main's exec gets under shell.sandbox, in its own user and PID
+     * namespaces and its own session with runtime folders of its own before the $HOME tmpfs, under shell.sandbox's
+     * network rule with the key itself unset, plus the custom agent's own binds and hidden folders. Its /proc is the
+     * PID namespace's own where this host mounts one, and the one the root bind brings where it does not. It has a
+     * /tmp of its own already, so its TMPDIR is left alone.
      */
     @Test
     void linuxCustomAgentWrapIsTheShellArgvInItsOwnNamespacesAndSessionUnderTheNetworkRule() throws Exception {
@@ -200,11 +201,9 @@ class HarnessSandboxTest extends UnitTest {
                 int afterMounts = indexOfPair(wrapped, "--tmpfs", "/tmp") + (ownProc ? 4 : 2);
                 int homeTmpfs = indexOfPair(wrapped, "--tmpfs", System.getProperty("user.home"));
                 assertEquals(List.of("--tmpfs", "/run"), wrapped.subList(afterMounts, afterMounts + 2), "argv=" + wrapped);
+                var ownRuntime = List.copyOf(wrapped.subList(afterMounts, homeTmpfs));
+                var pids = ownProc ? HarnessSandbox.LinuxPids.OWN : HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC;
                 var asMains = new ArrayList<>(wrapped);
-                asMains.subList(afterMounts, homeTmpfs).clear();
-                asMains.remove("--unshare-pid");
-                asMains.remove("--new-session");
-                if (!ownProc) asMains.addAll(indexOfPair(asMains, "--tmpfs", "/tmp") + 2, List.of("--proc", "/proc"));
                 int writeBind = indexOfPair(asMains, "--bind", SandboxHiddenRoots.canonical(session).toString());
                 int pinned = indexOfPair(asMains, "--bind-try", SandboxHiddenRoots.canonical(session).resolve("skills").toString());
                 assertTrue(pinned > writeBind && writeBind >= 0, "skills/ is bound onto itself after the workspace, argv=" + wrapped);
@@ -221,18 +220,20 @@ class HarnessSandboxTest extends UnitTest {
                 // Once any class in this JVM starts the secrets proxy its trust folder stays, and both wraps bind it.
                 var trust = services.secrets.SecretProxy.trustFolder();
                 var trustBind = trust == null ? List.<String>of() : List.of(SandboxHiddenRoots.canonical(trust).toString());
-                assertEquals(HarnessSandbox.inOwnUserNamespace(
-                        HarnessSandbox.linuxArgv(argv, root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY)), asMains,
-                        "network=" + network);
+                assertEquals(HarnessSandbox.linuxArgv(argv, root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY, ownRuntime, pids),
+                        asMains, "network=" + network);
             }
         } finally {
             ShellSandboxDefaults.reset();
         }
     }
 
-    /** main's profile, byte for byte as before JF-165: the home folder stays readable. */
+    /**
+     * The base profile a key-confined run's begins with, byte for byte as before JF-165: the home folder stays
+     * readable. JF-682's rules follow it (macKeyConfinedProfileRefusesSocketsSignalsAndJclawsAttachSocketLast).
+     */
     @Test
-    void macProfileForMainIsUnchanged() {
+    void macBaseProfileKeepsTheHomeFolderReadable() {
         var profile = HarnessSandbox.macosProfile(new File("/h/u/jc/workspace/a"), List.of(".claude"), "/h/u",
                 List.of(Path.of("/h/u/jc/data"), Path.of("/h/u/jc/certs")), false);
         assertEquals("""
@@ -727,35 +728,63 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * The local-service, signal and JVM-attach rules reach a custom agent's run alone: main's key-confined exec and a
-     * coding harness keep their profile. The custom run's TMPDIR is the folder its profile names, made by the wrap.
+     * JF-682: main's exec and a coding harness confined under their keys end their profile with the socket, signal and
+     * attach rules for JClaw's own pid; the custom agent's run keeps its own, which refuse every JVM's attach socket,
+     * and its temp folder, made by the wrap and named as TMPDIR. Only the harness's declared socket is reopened: the
+     * same socket passed to main's confined run opens nothing.
      */
     @Test
     @EnabledOnOs(OS.MAC)
-    void macOnlyACustomAgentsRunCarriesTheLocalServiceSignalAndJvmAttachDenies() throws Exception {
+    void macKeyConfinedRunsEndWithTheSocketSignalAndOwnAttachDeniesAndACustomAgentsKeepsItsOwn() throws Exception {
         var temp = HarnessSandbox.customAgentTempDir(session.toFile());
+        var socket = session.resolve("agent.sock");
         ShellSandboxDefaults.reset();
-        try {
+        try (var server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
+            server.bind(java.net.UnixDomainSocketAddress.of(socket));
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
-            var mainProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(),
+            var mainProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
                     HarnessSandbox.SHELL_SANDBOX_KEY, false).get(2);
-            var harnessProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), new ClaudeAdapter(), false).get(2);
+            var allowances = new ArrayList<>(new ClaudeAdapter().sandboxAllowances());
+            allowances.add(socket.toString());
+            var harnessProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), allowances,
+                    HarnessSandbox.ACP_SANDBOX_KEY, false).get(2);
             var custom = HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile());
-            var customProfile = custom.argv().get(2);
-            // Read after the wrap: once any class in this JVM starts the secrets proxy its trust folder stays, and every
+            // Read after the wraps: once any class in this JVM starts the secrets proxy its trust folder stays, and every
             // profile then ends with that folder's write deny.
             var trust = services.secrets.SecretProxy.trustFolder();
             var trustRule = trust == null ? ""
                     : "(deny file-write* (subpath \"%s\"))\n".formatted(SandboxHiddenRoots.canonical(trust));
-            if (!trustRule.isEmpty() && customProfile.endsWith(trustRule)) {
-                customProfile = customProfile.substring(0, customProfile.length() - trustRule.length());
+            var pid = ProcessHandle.current().pid();
+            var home = System.getProperty("user.home");
+            var real = socket.toRealPath().toString();
+            var folders = new StringBuilder();
+            for (var p = socket.toRealPath(); p.getParent() != null; p = p.getParent()) {
+                folders.append(" (literal \"").append(p).append("\")");
             }
 
-            for (var rule : List.of("(deny signal", ".java_pid", "unix-socket", "lsopen", "file-write-unlink")) {
-                assertFalse(mainProfile.contains(rule), mainProfile);
-                assertFalse(harnessProfile.contains(rule), harnessProfile);
-            }
+            assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
+                    SandboxHiddenRoots.current(), false) + """
+                    (deny network-outbound (remote unix-socket))
+                    (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+                    (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
+                    (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                    (deny signal (require-not (target same-sandbox)))
+                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%d$"))
+                    """.formatted(pid) + trustRule, mainProfile);
+            assertEquals(HarnessSandbox.macosProfile(session.toFile(), allowances, home, SandboxHiddenRoots.current(), false)
+                    + """
+                    (deny network-outbound (remote unix-socket))
+                    (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+                    (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
+                    (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                    (allow network-outbound (remote unix-socket (path-literal "%1$s")))
+                    (deny file-write-unlink (require-any%2$s))
+                    (deny signal (require-not (target same-sandbox)))
+                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%3$d$"))
+                    """.formatted(real, folders, pid) + trustRule, harnessProfile);
+
+            var customProfile = custom.argv().get(2);
             assertEquals(Map.of("TMPDIR", temp.toString()), custom.env());
             assertTrue(Files.isDirectory(temp), "the wrap makes the folder: " + temp);
             assertTrue(customProfile.endsWith("""
@@ -774,13 +803,86 @@ class HarnessSandboxTest extends UnitTest {
                     (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid[^/]*$"))
-                    """.formatted(System.getProperty("user.home"), session.toFile().getAbsolutePath(), temp.toRealPath(),
-                    SandboxHiddenRoots.canonical(session))),
+                    """.formatted(home, session.toFile().getAbsolutePath(), temp.toRealPath(),
+                    SandboxHiddenRoots.canonical(session)) + trustRule),
                     customProfile);
         } finally {
+            Files.deleteIfExists(socket);
             Files.deleteIfExists(temp);
             ShellSandboxDefaults.reset();
         }
+    }
+
+    /**
+     * JF-682: a key-confined run's profile is the base profile, then every Unix socket refused but mDNSResponder's, a
+     * JVM's attach socket and each declared one, no other socket renamed or linked, no declared socket or folder above
+     * it renamed or removed, then a signal only inside the run and JClaw's own attach socket refused, by its pid. Under
+     * network deny the network rule already refuses every socket.
+     */
+    @Test
+    void macKeyConfinedProfileRefusesSocketsSignalsAndJclawsAttachSocketLast() {
+        var root = new File("/h/u/jc/workspace/a");
+        var hidden = List.of(Path.of("/h/u/jc/data"));
+        var allowances = List.of(".claude", "/private/tmp/launchd-1/Listeners");
+        assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, false) + """
+                (deny network-outbound (remote unix-socket))
+                (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+                (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
+                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                (allow network-outbound (remote unix-socket (path-literal "/private/tmp/launchd-1/Listeners")))
+                (deny file-write-unlink (require-any (literal "/private/tmp/launchd-1/Listeners") (literal "/private/tmp/launchd-1") (literal "/private/tmp") (literal "/private")))
+                (allow network-outbound (remote unix-socket (path-literal "/h/u/.ssh/agent.sock")))
+                (deny file-write-unlink (require-any (literal "/h/u/.ssh/agent.sock") (literal "/h/u/.ssh") (literal "/h/u") (literal "/h")))
+                (deny signal (require-not (target same-sandbox)))
+                (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
+                """, HarnessSandbox.keyConfinedMacosProfile(root, allowances, "/h/u", hidden, false,
+                List.of("/private/tmp/launchd-1/Listeners", "/h/u/.ssh/agent.sock"), 4242L));
+        assertEquals(HarnessSandbox.macosProfile(root, List.of(), "/h/u", hidden, false) + """
+                (deny network-outbound (remote unix-socket))
+                (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+                (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
+                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                (deny signal (require-not (target same-sandbox)))
+                (deny network-outbound file-write* file-link (regex #"/\\.java_pid7$"))
+                """, HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false, List.of(), 7L));
+        assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, true) + """
+                (deny signal (require-not (target same-sandbox)))
+                (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
+                """, HarnessSandbox.keyConfinedMacosProfile(root, allowances, "/h/u", hidden, true,
+                List.of("/private/tmp/launchd-1/Listeners"), 4242L));
+        var quoted = HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false, List.of("/h/u/a\"b.sock"), 1L);
+        assertTrue(quoted.contains("(allow network-outbound (remote unix-socket (path-literal \"/h/u/a\\\"b.sock\")))\n"
+                + "(deny file-write-unlink (require-any (literal \"/h/u/a\\\"b.sock\") (literal \"/h/u\") (literal \"/h\")))\n"),
+                quoted);
+    }
+
+    /**
+     * A harness declares a socket by listing it among its allowances: an entry that is a Unix socket as the run starts,
+     * absolute or under $HOME, reached directly or through a link, counts once, at its real path. A folder, a file and
+     * a path nothing is at declare none.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aHarnessDeclaresASocketByListingOne() throws Exception {
+        // Not the real path: on macOS /private/var/folders/... leaves the socket too long a name.
+        var home = session;
+        var socket = home.resolve("agent.sock");
+        Files.createDirectory(home.resolve(".claude"));
+        Files.writeString(home.resolve(".claude.json"), "{}");
+        Files.createSymbolicLink(home.resolve("link.sock"), socket);
+        try (var server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
+            server.bind(java.net.UnixDomainSocketAddress.of(socket));
+
+            assertEquals(List.of(socket.toRealPath().toString()), HarnessSandbox.declaredSockets(
+                    List.of(".claude", ".claude.json", "missing.sock", "agent.sock", socket.toString(), "link.sock"),
+                    home.toString()));
+            assertEquals(List.of(), HarnessSandbox.declaredSockets(new ClaudeAdapter().sandboxAllowances(), home.toString()));
+            assertEquals(List.of(), HarnessSandbox.declaredSockets(List.of(), home.toString()));
+        } finally {
+            Files.deleteIfExists(socket);
+        }
+        assertEquals(List.of(), HarnessSandbox.declaredSockets(List.of("agent.sock"), home.toString()),
+                "a socket that is gone declares nothing");
     }
 
     /** With the override in place of the sandbox, the argv comes back unwrapped and no variable is set. */
@@ -941,7 +1043,7 @@ class HarnessSandboxTest extends UnitTest {
     void linuxBindsTheWriteRootAfterTheHomeTmpfs() {
         var home = System.getProperty("user.home");
         var writeRoot = Path.of(home, "workspace", "agent").toFile();
-        var argv = HarnessSandbox.linuxArgv(List.of("/bin/sh", "-c", "true"), writeRoot, List.of("/opt/state"),
+        var argv = keyConfinedLinuxArgv(List.of("/bin/sh", "-c", "true"), writeRoot, List.of("/opt/state"),
                 HarnessSandbox.ACP_SANDBOX_KEY);
 
         int homeTmpfs = indexOfPair(argv, "--tmpfs", home);
@@ -964,19 +1066,19 @@ class HarnessSandboxTest extends UnitTest {
             var command = List.of("/bin/sh", "-c", "true");
             var root = session.toFile();
             var harnessAllowances = new ClaudeAdapter().sandboxAllowances();
-            var open = HarnessSandbox.linuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY);
-            var harness = HarnessSandbox.linuxArgv(command, root, harnessAllowances, HarnessSandbox.ACP_SANDBOX_KEY);
+            var open = keyConfinedLinuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY);
+            var harness = keyConfinedLinuxArgv(command, root, harnessAllowances, HarnessSandbox.ACP_SANDBOX_KEY);
             assertFalse(open.contains("--unshare-net"), "blank means allow, argv=" + open);
             assertFalse(harness.contains("--unshare-net"), "argv=" + harness);
 
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "allow");
-            assertEquals(open, HarnessSandbox.linuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY));
+            assertEquals(open, keyConfinedLinuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY));
 
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
             var cut = new java.util.ArrayList<>(open);
-            cut.add(1, "--unshare-net");
-            assertEquals(cut, HarnessSandbox.linuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY));
-            assertEquals(harness, HarnessSandbox.linuxArgv(command, root, harnessAllowances, HarnessSandbox.ACP_SANDBOX_KEY),
+            cut.add(cut.indexOf("--unshare-pid"), "--unshare-net");
+            assertEquals(cut, keyConfinedLinuxArgv(command, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY));
+            assertEquals(harness, keyConfinedLinuxArgv(command, root, harnessAllowances, HarnessSandbox.ACP_SANDBOX_KEY),
                     "a coding harness keeps the network under deny");
         } finally {
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "");
@@ -993,6 +1095,11 @@ class HarnessSandboxTest extends UnitTest {
         assertFalse(open.contains("(deny network*)"), open);
         assertEquals(open.replace("(allow default)\n", "(allow default)\n(deny network*)\n"),
                 HarnessSandbox.macosProfile(writeRoot, List.of(), "/Users/operator", stateOf(root), true));
+    }
+
+    /** A key-confined run's argv as a host with a procfs of its own and no runtime folder gives it. */
+    private static List<String> keyConfinedLinuxArgv(List<String> argv, File root, List<String> allowances, String key) {
+        return HarnessSandbox.linuxArgv(argv, root, allowances, key, List.of(), HarnessSandbox.LinuxPids.OWN);
     }
 
     private static int indexOfPair(List<String> argv, String flag, String value) {
@@ -1048,11 +1155,11 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * A custom agent's bwrap is asked for a user namespace even when not root, which a setuid bwrap would
-     * otherwise not make; a root argv already asks and is not asked twice. main's and a harness's argv are as before.
+     * A confined run's bwrap is asked for a user namespace even when not root, which a setuid bwrap would otherwise
+     * not make; a root argv already asks and is not asked twice. The base argv asks for none.
      */
     @Test
-    void linuxCustomAgentArgvAlwaysAsksForItsOwnUserNamespace() {
+    void linuxAConfinedRunsArgvAlwaysAsksForItsOwnUserNamespace() {
         var root = SandboxHiddenRoots.canonical(session).resolve("jclaw").toFile();
         var notRoot = HarnessSandbox.linuxArgv(List.of("true"), root, List.of(), "/home/operator", List.of(), true, false);
         var asRoot = HarnessSandbox.linuxArgv(List.of("true"), root, List.of(), "/root", List.of(), true, true);
@@ -1067,13 +1174,13 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * Only a custom agent's run is in a PID namespace and a session of its own, where a signal finds no process
-     * outside it by pid or through the process group JClaw started it in: --unshare-pid and --new-session go
-     * before the mounts, and --proc /proc is then that namespace's procfs, or is left out where the kernel
-     * refuses one. main's and a harness's argv have none of these changes.
+     * A confined run is in a PID namespace and a session of its own, where a signal finds no process outside it by
+     * pid or through the process group JClaw started it in: --unshare-pid and --new-session go before the mounts, and
+     * --proc /proc is then that namespace's procfs, or is left out where the kernel refuses one. The base argv in
+     * JClaw's own namespace has none of these changes.
      */
     @Test
-    void linuxOnlyACustomAgentsArgvIsInItsOwnPidNamespaceAndSession() {
+    void linuxAConfinedRunsArgvIsInItsOwnPidNamespaceAndSession() {
         var root = SandboxHiddenRoots.canonical(session).resolve("jclaw").toFile();
         var shared = HarnessSandbox.linuxArgv(List.of("true"), root, List.of(), "/home/operator", List.of(), true, true,
                 List.of());
@@ -1098,11 +1205,34 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(shared, HarnessSandbox.linuxArgv(List.of("true"), root, List.of(), "/home/operator", List.of(), true,
                 true, List.of(), HarnessSandbox.LinuxPids.SHARED));
 
+    }
+
+    /**
+     * JF-682: a coding run and main's exec confined under their keys are in a user namespace, a PID namespace and a
+     * session of their own, as a custom agent's run is, so JClaw's pid means nothing to them and /proc/<pid>/root of
+     * a process outside is refused. Their runtime folders come right after /proc, before the $HOME tmpfs, and an
+     * allowance, a socket a harness declares included, is bound back after both.
+     */
+    @Test
+    void linuxAKeyConfinedRunIsInNamespacesOfItsOwnWithItsOwnRuntimeFolders() {
+        var ownRuntime = List.of("--tmpfs", "/run");
+        var home = System.getProperty("user.home");
         for (var key : List.of(HarnessSandbox.SHELL_SANDBOX_KEY, HarnessSandbox.ACP_SANDBOX_KEY)) {
-            var argv = HarnessSandbox.linuxArgv(List.of("true"), session.toFile(), List.of(), key);
-            assertFalse(argv.contains("--unshare-pid"), key + " shares JClaw's PID namespace, argv=" + argv);
-            assertFalse(argv.contains("--new-session"), key + " stays in JClaw's session, argv=" + argv);
-            assertTrue(indexOfPair(argv, "--proc", "/proc") >= 0, key + " keeps --proc /proc, argv=" + argv);
+            var own = HarnessSandbox.linuxArgv(List.of("true"), session.toFile(), List.of("/run/user/1000/agent.sock"), key,
+                    ownRuntime, HarnessSandbox.LinuxPids.OWN);
+            assertEquals(List.of("bwrap", "--unshare-user"), own.subList(0, 2), key + ", argv=" + own);
+            int rootBind = own.indexOf("--ro-bind");
+            assertEquals(List.of("--unshare-pid", "--new-session"), own.subList(rootBind - 2, rootBind), key + ", argv=" + own);
+            int proc = indexOfPair(own, "--proc", "/proc");
+            assertEquals(List.of("--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--proc", "/proc", "--tmpfs", "/run",
+                    "--tmpfs", home), own.subList(rootBind, proc + 6), key + ", argv=" + own);
+            int declared = indexOfPair(own, "--ro-bind-try", "/run/user/1000/agent.sock");
+            assertTrue(declared > proc + 6, key + ": the declared socket is bound after /run's and $HOME's tmpfs, argv=" + own);
+
+            var underOuterProc = HarnessSandbox.linuxArgv(List.of("true"), session.toFile(), List.of(), key, ownRuntime,
+                    HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC);
+            assertEquals(-1, indexOfPair(underOuterProc, "--proc", "/proc"), key + ", argv=" + underOuterProc);
+            assertTrue(underOuterProc.containsAll(List.of("--unshare-pid", "--new-session")), key + ", argv=" + underOuterProc);
         }
     }
 
@@ -1127,11 +1257,11 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * A custom agent's Linux run gets empty runtime folders of its own, where the services outside it keep their
-     * control sockets. The mounts sit between /proc and the $HOME tmpfs, and main's and a harness's argv have none.
+     * A confined Linux run gets empty runtime folders of its own, where the services outside it keep their control
+     * sockets. The mounts sit between /proc and the $HOME tmpfs, and the base argv has none.
      */
     @Test
-    void linuxCustomAgentArgvHidesTheRuntimeFoldersBeforeTheHomeTmpfs() {
+    void linuxAConfinedRunsArgvHidesTheRuntimeFoldersBeforeTheHomeTmpfs() {
         var root = SandboxHiddenRoots.canonical(session).resolve("jclaw").toFile();
         var plain = HarnessSandbox.linuxArgv(List.of("true"), root, List.of(), "/home/operator", List.of(), false, false);
         var ownRuntime = List.of("--tmpfs", "/run", "--ro-bind-try", "/run/systemd/resolve/stub-resolv.conf",
@@ -1147,7 +1277,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(plain, without);
         assertEquals(plain, HarnessSandbox.linuxArgv(List.of("true"), root, List.of(), "/home/operator", List.of(), false,
                 false, List.of()));
-        assertEquals(-1, indexOfPair(plain, "--tmpfs", "/run"), "main's and a harness's argv keep /run, argv=" + plain);
+        assertEquals(-1, indexOfPair(plain, "--tmpfs", "/run"), "the base argv keeps /run, argv=" + plain);
     }
 
     /**
@@ -1279,7 +1409,7 @@ class HarnessSandboxTest extends UnitTest {
     /** The production argv hides this install's own state directories at their canonical paths. */
     @Test
     void linuxProductionArgvHidesThisInstallsState() {
-        var argv = HarnessSandbox.linuxArgv(List.of("true"), session.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY);
+        var argv = keyConfinedLinuxArgv(List.of("true"), session.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY);
         var appRoot = Play.applicationPath.toPath();
         assertTrue(Files.isDirectory(appRoot.resolve("conf")), "a checkout always has conf/");
         for (var dir : List.of("data", "certs", "conf", "logs")) {

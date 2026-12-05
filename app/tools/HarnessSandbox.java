@@ -86,6 +86,10 @@ import java.util.function.Supplier;
  * <p>JF-380: a script's interpreter runs through {@link #wrapScript}, for every agent and whatever any key
  * says: no network, writes only to its scratch folder, and of JClaw's folders and {@code $HOME} it reads only
  * the interpreter's own.
+ *
+ * <p>JF-682: a run either key confines can neither attach to JClaw's own JVM nor signal a process outside it, and
+ * reaches a Unix socket outside it only where a harness declares one: {@link #keyConfinedMacosProfile}, and on Linux
+ * {@link #linuxArgv(List, File, List, String, List, LinuxPids)}. JClaw's memory holds what the hidden folders hide.
  */
 public final class HarnessSandbox {
 
@@ -156,6 +160,23 @@ public final class HarnessSandbox {
     /** The one socket outside a run's own folders that its commands need: macOS resolves names through it. */
     private static final String MAC_MDNS_SOCKET = "/private/var/run/mDNSResponder";
 
+    private static final String MAC_DENY_UNIX_SOCKETS = "(deny network-outbound (remote unix-socket))\n";
+
+    /**
+     * A key-confined run's own JVMs: HotSpot's attach socket is {@code .java_pid<pid>}, bound as
+     * {@code .java_pid<pid>.tmp}, renamed to it and unlinked at exit. Any other socket may be neither renamed nor
+     * hard linked, so none can take such a name: a folder holding one may still move, but the socket keeps its own.
+     * The cost is that a run cannot remove a socket file it made either.
+     */
+    private static final String MAC_JVM_ATTACH_SOCKETS_ONLY = """
+            (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
+            (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+            """;
+
+    /** {@code st_mode}'s file-type bits, and the type a Unix socket has there. */
+    private static final int S_IFMT = 0170000;
+    private static final int S_IFSOCK = 0140000;
+
     /**
      * The temp folders a confined run may write to besides its write root. macOS shares them between every
      * program the user runs, their control sockets included.
@@ -179,8 +200,8 @@ public final class HarnessSandbox {
 
     /**
      * Where Linux services keep their control sockets: a container runtime's, the session and system D-Bus,
-     * the systemd user instance. A custom agent's run gets empty ones of its own, and so does the Main Agent's fence
-     * when JClaw runs as root ({@link #mainFenceServiceMounts}).
+     * the systemd user instance. A confined run gets empty ones of its own: a custom agent's, and one under either key.
+     * So does the Main Agent's fence when JClaw runs as root ({@link #mainFenceServiceMounts}).
      */
     private static final List<String> LINUX_RUNTIME_DIRS = List.of("/run", "/var/run");
 
@@ -260,8 +281,8 @@ public final class HarnessSandbox {
      */
     private static final ScopedValue<MainFenceProbes> MAIN_FENCE_PROBES_FOR_TEST = ScopedValue.newInstance();
 
-    /** Which PID namespace a custom agent's run gets here, once a launch has shown it; a failure is probed again. */
-    private static volatile @Nullable LinuxPids customAgentPids;
+    /** Which PID namespace a confined run gets here, once a launch has shown it; a failure is probed again. */
+    private static volatile @Nullable LinuxPids confinedRunPids;
 
     private static final AtomicReference<CustomAgentOverride> CUSTOM_AGENT_OVERRIDE =
             new AtomicReference<>(CustomAgentOverride.NONE);
@@ -301,7 +322,7 @@ public final class HarnessSandbox {
      * of its own ({@code --new-session}), whose process groups hold only the run.
      */
     public enum LinuxPids {
-        /** JClaw's own namespace: {@code main}'s {@code exec} and a coding harness. */
+        /** JClaw's own namespace: the base argv, before a caller puts the run in one of its own. */
         SHARED,
         /** A namespace of the run's own, with that namespace's procfs on {@code /proc}. */
         OWN,
@@ -428,7 +449,8 @@ public final class HarnessSandbox {
         }
         if (os.contains("linux")) {
             requireBinary(BWRAP, configKey);
-            return linuxArgv(argv, writeRoot, withTrustFolder(allowances), configKey);
+            return linuxArgv(argv, writeRoot, withTrustFolder(allowances), configKey,
+                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
         }
         throw new SandboxUnavailableException(
                 ("%s is enabled but this platform (%s) has no supported sandbox "
@@ -458,12 +480,11 @@ public final class HarnessSandbox {
         var pathEnv = SubprocessEnv.filteredHostEnv().get("PATH");
         var hidden = customAgentHiddenRoots();
         if (ready.mechanism().equals(BWRAP)) {
-            var ownRuntime = linuxOwnRuntimeHere(pathEnv);
             var readOnly = new ArrayList<>(extraReads);
             readOnly.addAll(builtInSkillFolders(writeRoot));
             return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(argv, writeRoot, withTrustFolder(readOnly), home,
                     linuxHiddenRoots(ownSecretFolders(), hidden),
-                    deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT, ownRuntime, customAgentPids()), writeRoot)), Map.of());
+                    deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT, linuxOwnRuntimeHere(pathEnv), confinedRunPids()), writeRoot)), Map.of());
         }
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
         var temp = customAgentTempDir(writeRoot);
@@ -622,7 +643,7 @@ public final class HarnessSandbox {
         if (ready.mechanism().equals(BWRAP)) {
             return scriptLinuxArgv(argv, root, interpreterDir, home,
                     linuxHiddenRoots(ownSecretFolders(), hidden), RUNS_AS_ROOT,
-                    linuxOwnRuntime(linuxRuntimeDirs(), null, null), customAgentPids());
+                    linuxOwnRuntime(linuxRuntimeDirs(), null, null), confinedRunPids());
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", scriptMacosProfile(root, interpreterDir, home, hidden)));
         out.addAll(argv);
@@ -688,7 +709,7 @@ public final class HarnessSandbox {
      * A script's bwrap argv, public so a test can pin it on any host: {@link #linuxArgv} with the network
      * unshared, {@code scratch} the one read-write bind and {@code interpreter} bound read-only, after its hidden
      * folder's tmpfs when it lies beneath one, in a user namespace of its own and the {@code pids} namespace and
-     * session a custom agent's run gets. Its {@code /tmp}, {@code $HOME} and the hidden folders are empty tmpfs
+     * session a confined run gets. Its {@code /tmp}, {@code $HOME} and the hidden folders are empty tmpfs
      * mounts of the run's own, which nothing outside it sees and which go with it.
      */
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
@@ -723,9 +744,7 @@ public final class HarnessSandbox {
         for (var viewer : MAC_SETUID_VIEWERS) {
             sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
         }
-        sb.append("(deny network-outbound file-write* file-link (regex #\"/\\.java_pid").append(fence.jvmPid())
-                .append("$\"))\n");
-        return sb.toString();
+        return sb.append(macDenyOwnJvmAttach(fence.jvmPid())).toString();
     }
 
     /**
@@ -997,28 +1016,28 @@ public final class HarnessSandbox {
     }
 
     /**
-     * The PID namespace a custom agent's run gets on this host: {@link LinuxPids#OWN} where a launch shows the
-     * kernel mounts its procfs, else {@link LinuxPids#OWN_UNDER_OUTER_PROC}. Never {@link LinuxPids#SHARED}:
-     * where neither starts, the run is refused.
+     * The PID namespace a confined run gets on this host, every run but the Main Agent's fence: {@link LinuxPids#OWN}
+     * where a launch shows the kernel mounts its procfs, else {@link LinuxPids#OWN_UNDER_OUTER_PROC}. Never
+     * {@link LinuxPids#SHARED}: where neither starts, the run is refused.
      */
-    private static LinuxPids customAgentPids() {
-        var known = customAgentPids;
+    private static LinuxPids confinedRunPids() {
+        var known = confinedRunPids;
         if (known != null) return known;
         var failure = "";
         for (var pids : List.of(LinuxPids.OWN, LinuxPids.OWN_UNDER_OUTER_PROC)) {
             var probe = ExecutableProbeSupport.probeCapturing(pidNamespaceProbe(pids, RUNS_AS_ROOT), "");
             if (probe.available()) {
                 if (pids == LinuxPids.OWN_UNDER_OUTER_PROC) {
-                    EventLogger.info("tool", "Sandbox: no new /proc can be mounted here (" + failure + "), so a custom"
-                            + " agent's commands run in their own PID namespace under this host's /proc: ps fails in them");
+                    EventLogger.info("tool", "Sandbox: no new /proc can be mounted here (" + failure + "), so confined"
+                            + " commands and coding runs run in their own PID namespace under this host's /proc: ps fails in them");
                 }
-                customAgentPids = pids;
+                confinedRunPids = pids;
                 return pids;
             }
             failure = failureLine(probe);
         }
         throw new SandboxUnavailableException(
-                "'%s' cannot start a custom agent's namespaces: %s".formatted(BWRAP, failure));
+                "'%s' cannot start a confined run's namespaces: %s".formatted(BWRAP, failure));
     }
 
     /**
@@ -1087,7 +1106,7 @@ public final class HarnessSandbox {
     }
 
     /**
-     * {@link #BWRAP_PROBE} as a custom agent's run starts it: in a user namespace, the PID namespace
+     * {@link #BWRAP_PROBE} as a confined run starts it: in a user namespace, the PID namespace
      * {@code pids} names and a session of its own. Public so a test can pin it on any host.
      */
     public static List<String> pidNamespaceProbe(LinuxPids pids, boolean asRoot) {
@@ -1204,8 +1223,11 @@ public final class HarnessSandbox {
     }
 
     private static List<String> macos(List<String> argv, File session, List<String> allowances, String configKey) {
-        var profile = macosProfile(session, allowances, System.getProperty("user.home", ""),
-                SandboxHiddenRoots.current(), deniesNetwork(configKey));
+        var home = System.getProperty("user.home", "");
+        // Only a harness declares sockets: the Main Agent's confined shell gets none (the operator's ruling, JF-682).
+        var sockets = configKey.equals(ACP_SANDBOX_KEY) ? declaredSockets(allowances, home) : List.<String>of();
+        var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.current(),
+                deniesNetwork(configKey), sockets, ProcessHandle.current().pid());
         var out = new ArrayList<String>();
         out.add("sandbox-exec");
         out.add("-p");
@@ -1271,6 +1293,73 @@ public final class HarnessSandbox {
     }
 
     /**
+     * The Seatbelt profile of a run {@link #ACP_SANDBOX_KEY} or {@link #SHELL_SANDBOX_KEY} confines, public so a test
+     * can pin its text on any host: {@link #macosProfile(File, List, String, List, boolean)}, then the local services
+     * outside the sandbox refused, then, last so that no grant outranks them, every signal to a process outside the
+     * run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An attached
+     * client could read from JClaw's memory what the hidden folders hide, and SIGQUIT is the first step of an attach.
+     * The rule names JClaw's pid alone, so a JVM the run starts, a test JVM or a Gradle build, still attaches.
+     *
+     * <p>With the network, a Unix socket takes the run's connection only at mDNSResponder's path, which name
+     * resolution goes through, at a JVM's attach socket ({@link #MAC_JVM_ATTACH_SOCKETS_ONLY}), and at each of
+     * {@code declaredSockets}, the operator's ruling (JF-682): denied but for the sockets a harness declares. Neither
+     * a declared socket nor a folder above it may be renamed or removed: the run may write where it lies, and could
+     * otherwise move its folder away and put another holding a socket of that name in its place (measured). Under
+     * {@code denyNetwork} the one network rule already refuses every socket. Unlike a custom agent's run this one gets
+     * no socket in its write root: its temp folder is the shared one, whose folders it may move into the write root.
+     *
+     * @param declaredSockets {@link #declaredSockets}, at their real paths, which is how Seatbelt matches them
+     * @param jvmPid          JClaw's own process
+     */
+    @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
+    public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
+                                                 boolean denyNetwork, List<String> declaredSockets, long jvmPid) {
+        var sb = new StringBuilder(macosProfile(writeRoot, allowances, home, hidden, denyNetwork));
+        if (!denyNetwork) {
+            sb.append(MAC_DENY_UNIX_SOCKETS).append(socketAllow("path-literal", MAC_MDNS_SOCKET))
+                    .append(MAC_JVM_ATTACH_SOCKETS_ONLY);
+            for (var socket : declaredSockets) {
+                sb.append(socketAllow("path-literal", socket)).append("(deny file-write-unlink (require-any");
+                for (var p = Path.of(socket); p != null && p.getParent() != null; p = p.getParent()) {
+                    sb.append(" (literal \"").append(escapeSeatbelt(p.toString())).append("\")");
+                }
+                sb.append("))\n");
+            }
+        }
+        return sb.append(MAC_DENY_SIGNALS_OUTSIDE).append(macDenyOwnJvmAttach(jvmPid)).toString();
+    }
+
+    /**
+     * The entries of a harness's {@code allowances} that are Unix sockets as the run starts, at their real paths, once
+     * each: the sockets it declares. A folder it declares is its state, not a socket, and an entry nothing listens at yet
+     * declares none.
+     */
+    public static List<String> declaredSockets(List<String> allowances, String home) {
+        var out = new LinkedHashSet<String>();
+        for (var allowance : allowances) {
+            var real = realPath(absHome(home, allowance));
+            if (real != null && isSocket(real)) out.add(real.toString());
+        }
+        return List.copyOf(out);
+    }
+
+    private static boolean isSocket(Path path) {
+        try {
+            return (((Integer) Files.getAttribute(path, "unix:mode")) & S_IFMT) == S_IFSOCK;
+        } catch (IOException | UnsupportedOperationException | IllegalArgumentException _) {
+            return false;
+        }
+    }
+
+    /**
+     * JClaw's own attach socket, {@code .java_pid<jvmPid>}, taking no connection, and no rename, unlink or hard link
+     * that would give it a name the rule misses. Any other JVM's socket is left alone.
+     */
+    private static String macDenyOwnJvmAttach(long jvmPid) {
+        return "(deny network-outbound file-write* file-link (regex #\"/\\.java_pid" + jvmPid + "$\"))\n";
+    }
+
+    /**
      * A custom agent's Seatbelt profile, public so a test can pin its text on any host: {@code $HOME} hidden
      * except the write root and {@code homeReads} (the {@code $HOME} directories on JClaw's own PATH and in
      * {@link #HOME_READS_KEY}, {@link #homeReadReopens}), then the local services outside the sandbox refused, and
@@ -1288,7 +1377,7 @@ public final class HarnessSandbox {
      */
     public static String customAgentMacosProfile(File writeRoot, String home, List<Path> hidden,
                                                  boolean denyNetwork, List<String> homeReads, String ownTemp) {
-        var sockets = denyNetwork ? "" : "(deny network-outbound (remote unix-socket))\n"
+        var sockets = denyNetwork ? "" : MAC_DENY_UNIX_SOCKETS
                 + socketAllow("subpath", writeRoot.getAbsolutePath())
                 + socketAllow("subpath", ownTemp)
                 + socketAllow("path-literal", MAC_MDNS_SOCKET);
@@ -1426,10 +1515,18 @@ public final class HarnessSandbox {
      * order and the network choice on any host. bwrap applies mounts in argument order and a tmpfs
      * over an ancestor hides every earlier bind beneath it, so the {@code $HOME} tmpfs must precede
      * the write-root bind: the workspace lives under {@code $HOME} on every non-container install.
+     *
+     * <p>The run is in a user namespace, a PID namespace ({@code pids}) and a session of its own, and has the
+     * {@code ownRuntime} folders, as a custom agent's is (JF-682): JClaw's pid means nothing in it, the kernel refuses
+     * it {@code /proc/<pid>/root} of a process outside, which leads to the host's {@code /tmp} and JClaw's attach socket,
+     * and the services that keep their sockets under {@code /run} are out of its reach. A socket an allowance declares
+     * is bound back after them, read-only, which still takes a connection.
      */
-    public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey) {
-        return linuxArgv(argv, writeRoot, allowances, System.getProperty("user.home", ""),
-                linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.current()), deniesNetwork(configKey));
+    public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey,
+                                         List<String> ownRuntime, LinuxPids pids) {
+        return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, System.getProperty("user.home", ""),
+                linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.current()), deniesNetwork(configKey), RUNS_AS_ROOT,
+                ownRuntime, pids));
     }
 
     /**
@@ -1478,7 +1575,8 @@ public final class HarnessSandbox {
     }
 
     /**
-     * {@link #linuxArgv(List, File, List, String)} with the home, hidden roots and network choice given. Each
+     * {@link #linuxArgv(List, File, List, String, List, LinuxPids)}'s mounts with the home, hidden roots and network
+     * choice given, in JClaw's own namespaces. Each
      * {@code hidden} root gets a tmpfs after the grants outside it, so an ancestor write root
      * cannot re-expose it, and before the grants beneath it. Every grant is bound at its
      * canonical path, where the tmpfs mounts go, so one reached through a symlink cannot show a
@@ -1500,7 +1598,7 @@ public final class HarnessSandbox {
 
     /**
      * {@link #linuxArgv(List, File, List, String, List, boolean, boolean)} with {@code ownRuntime}, the
-     * {@link #linuxOwnRuntime} mounts of a custom agent's run. They go before the {@code $HOME} tmpfs, so
+     * {@link #linuxOwnRuntime} mounts of a confined run. They go before the {@code $HOME} tmpfs, so
      * every grant still lands on top of them.
      */
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
@@ -1569,7 +1667,7 @@ public final class HarnessSandbox {
     }
 
     /**
-     * The mounts that give a custom agent's run, and the Main Agent's fence as root, runtime folders of their own,
+     * The mounts that give a confined run, and the Main Agent's fence as root, runtime folders of their own,
      * public so a test can pin them on any host: an empty tmpfs over each of {@code runtimeDirs}, where the services
      * outside the sandbox keep their control sockets, then read-only what its commands still need from under them.
      * That is the file {@code /etc/resolv.conf} points at ({@code resolvConf}: systemd-resolved and NetworkManager
