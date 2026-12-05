@@ -51,8 +51,8 @@ const STRIPE: SkillConversion = {
     { path: 'credentials/webhook-signing-secret.txt', outcome: 'removed', names: ['WEBHOOK_SIGNING_SECRET'], why: null },
   ],
   moved: [
+    { from: 'LICENSE', to: 'references/LICENSE.md', files: 1, linkUpdated: false, note: null },
     { from: 'docs/notes.md', to: 'references/notes.md', files: 1, linkUpdated: true, note: null },
-    { from: 'LICENSE', to: 'references/LICENSE', files: 1, linkUpdated: false, note: null },
     { from: 'scripts/sync_invoices.py', to: 'tools/sync_invoices.py', files: 1, linkUpdated: true, note: null },
   ],
   leftOut: [
@@ -179,8 +179,8 @@ describe('an upload\'s result banner', () => {
       'credentials/webhook-signing-secret.txt removed; its values are declared above',
     ])
     expect([...dialog.querySelectorAll('[data-testid="skill-result-moved"] li')].map(row)).toEqual([
+      'LICENSE → to references/LICENSE.md',
       'docs/notes.md → to references/notes.md · SKILL.md\'s link updated',
-      'LICENSE → to references/LICENSE',
       'scripts/sync_invoices.py → to tools/sync_invoices.py · SKILL.md\'s link updated',
     ])
     expect([...dialog.querySelectorAll('[data-testid="skill-result-left-out"] li')].map(row)).toEqual([
@@ -552,6 +552,62 @@ describe('an old-format library skill', () => {
     const rows = ['examples/ → to references/examples/ (1 file)', 'templates/ → to references/templates/ (2 files)']
     expect(card.findAll('li').map(li => row(li.element))).toEqual(rows)
     expect(details.findAll('li').map(li => row(li.element)).filter(r => r.includes(' → '))).toEqual(rows)
+  })
+
+  const TEXT_ONLY = 'converted to Markdown: its text only, without its layout or images'
+  const layoutText = async (conversion: SkillConversion) => {
+    const card = await mountSuspended(SkillOldFormatCard, { props: { conversion, skillMd: null, agentsWithCopies: [] } })
+    const layout = card.find('[data-cause="layout"]')
+    return {
+      paragraphs: layout.exists() ? layout.findAll('p').map(p => text(p.element)) : [],
+      rows: layout.exists() ? layout.findAll('li').map(li => row(li.element)) : [],
+    }
+  }
+
+  it('a card for files in references/ that are not Markdown says so, and names how each one changes', async () => {
+    const { paragraphs, rows } = await layoutText({ ...EMPTY, moved: [
+      { from: 'references/guide.pdf', to: 'references/guide.md', files: 1, linkUpdated: true, note: TEXT_ONLY },
+      { from: 'references/datasets/', to: 'tools/datasets/', files: 2, linkUpdated: false, note: null },
+    ] })
+
+    expect(paragraphs).toEqual(['It keeps files in references/ that are not Markdown. Converting moves them and updates '
+      + 'the paths SKILL.md gives for them:'])
+    expect(rows).toEqual([
+      `references/guide.pdf → to references/guide.md · ${TEXT_ONLY}`,
+      'references/datasets/ → to tools/datasets/ (2 files)',
+    ])
+  })
+
+  it('a card for files both outside the two folders and in references/ names both', async () => {
+    const { paragraphs } = await layoutText({ ...EMPTY, moved: [
+      { from: 'LICENSE', to: 'references/LICENSE.md', files: 1, linkUpdated: false, note: null },
+      { from: 'references/LICENSE.txt', to: 'references/LICENSE-2.md', files: 1, linkUpdated: false, note: null },
+    ] })
+
+    expect(paragraphs).toEqual(['It keeps files outside tools/ and references/, and files in references/ that are not '
+      + 'Markdown. Converting moves them and updates the paths SKILL.md gives for them:'])
+  })
+
+  it('a card names a document converting leaves out, with its reason, even when nothing moves', async () => {
+    const scan = { path: 'scan.pdf', why: 'a document with no text JClaw can read' }
+
+    expect(await layoutText({ ...EMPTY, leftOut: [scan] })).toEqual({
+      paragraphs: ['Converting leaves out scan.pdf: a document with no text JClaw can read, and a skill keeps a document '
+        + 'only as Markdown.'],
+      rows: [],
+    })
+    expect((await layoutText({ ...EMPTY, leftOut: [{ path: '.DS_Store', why: 'macOS folder settings' }, scan], moved: [
+      { from: 'README.md', to: 'references/README.md', files: 1, linkUpdated: false, note: null },
+    ] })).paragraphs).toEqual([
+      'It keeps files outside tools/ and references/. Converting moves them and updates the paths SKILL.md gives for them:',
+      '.DS_Store is left out: not part of the skill.',
+      'Converting leaves out scan.pdf: a document with no text JClaw can read, and a skill keeps a document only as Markdown.',
+    ])
+  })
+
+  it('a card with clutter alone to leave out shows no layout paragraph, as the mark never shows for it', async () => {
+    expect(await layoutText({ ...EMPTY, leftOut: [{ path: '.DS_Store', why: 'macOS folder settings' }] }))
+      .toEqual({ paragraphs: [], rows: [] })
   })
 
   it('a skill in the format opens with no mark, no card and no dry run', async () => {

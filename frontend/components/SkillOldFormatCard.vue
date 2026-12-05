@@ -81,10 +81,26 @@ const valueParagraphs = computed(() => [
   ...(credentialsParagraph() ? [{ key: 'credentials/', cause: 'credentials', segments: credentialsParagraph()! }] : []),
   ...keyFiles.value.map(f => ({ key: f.path, cause: 'key-files', segments: keyFileParagraph(f) })),
 ])
-const leftOutText = computed<Segment[]>(() => {
-  const n = props.conversion.leftOut.length
-  return [...monoList(props.conversion.leftOut.map(l => l.path)), { t: ` ${n > 1 ? 'are' : 'is'} left out: not part of the skill.` }]
+// The converter's clutter reasons all mean "not part of the skill"; a document's says why its text could not be kept.
+const isDocument = (why: string) => why.startsWith('a document')
+const clutter = computed(() => props.conversion.leftOut.filter(l => !isDocument(l.why)))
+const documentsLeftOut = computed(() => props.conversion.leftOut.filter(l => isDocument(l.why)))
+const clutterText = computed<Segment[]>(() => {
+  const n = clutter.value.length
+  return [...monoList(clutter.value.map(l => l.path)), { t: ` ${n > 1 ? 'are' : 'is'} left out: not part of the skill.` }]
 })
+// tools/ files never move, so a move starts outside both folders or in references/, where only Markdown stays.
+const movesFromOutside = computed(() => props.conversion.moved.some(m => !m.from.startsWith('references/')))
+const movesFromReferences = computed(() => props.conversion.moved.some(m => m.from.startsWith('references/')))
+const layoutLead = computed<Segment[]>(() => [
+  { t: `${holdsValues.value ? 'It also keeps' : 'It keeps'} files ` },
+  ...(movesFromOutside.value
+    ? [{ t: 'outside ' }, { t: 'tools/', mono: true }, { t: ' and ' }, { t: 'references/', mono: true }]
+    : []),
+  ...(movesFromOutside.value && movesFromReferences.value ? [{ t: ', and files ' }] : []),
+  ...(movesFromReferences.value ? [{ t: 'in ' }, { t: 'references/', mono: true }, { t: ' that are not Markdown' }] : []),
+  { t: '. Converting moves them and updates the paths SKILL.md gives for them:' },
+])
 const howToConvert = computed(() => 'To convert it, import it from the catalog again, upload its zip again, or promote an '
   + `agent's copy of it. JClaw then tells you what it changed${removesFiles.value ? ', and names any script that still reads a file it removes' : ''}.`)
 const copiesText = computed(() => {
@@ -130,39 +146,55 @@ const copiesText = computed(() => {
         >{{ s.t }}</span>
       </p>
       <div
-        v-if="conversion.moved.length"
+        v-if="conversion.moved.length || documentsLeftOut.length"
         data-cause="layout"
       >
-        <p>
-          {{ holdsValues ? 'It also keeps' : 'It keeps' }} files outside
-          <span class="font-mono">tools/</span> and <span class="font-mono">references/</span>. Converting moves them
-          and updates the paths SKILL.md gives for them:
-        </p>
-        <ul class="mt-1 space-y-0.5 pl-3">
-          <li
-            v-for="m in conversion.moved"
-            :key="m.from"
-            class="flex flex-wrap items-baseline gap-x-2"
-          >
-            <span class="font-mono break-all">{{ m.from }}</span>
-            <span aria-hidden="true">→</span>
-            <span class="sr-only">to</span>
-            <span class="font-mono break-all">{{ m.to }}</span>
+        <template v-if="conversion.moved.length">
+          <p>
             <span
-              v-if="m.from.endsWith('/')"
-              class="text-fg-muted"
-            >({{ plural(m.files, 'file') }})</span>
-          </li>
-        </ul>
+              v-for="(s, i) in layoutLead"
+              :key="i"
+              :class="{ 'font-mono': s.mono }"
+            >{{ s.t }}</span>
+          </p>
+          <ul class="mt-1 space-y-0.5 pl-3">
+            <li
+              v-for="m in conversion.moved"
+              :key="m.from"
+              class="flex flex-wrap items-baseline gap-x-2"
+            >
+              <span class="font-mono break-all">{{ m.from }}</span>
+              <span aria-hidden="true">→</span>
+              <span class="sr-only">to</span>
+              <span class="font-mono break-all">{{ m.to }}</span>
+              <span
+                v-if="m.from.endsWith('/')"
+                class="text-fg-muted"
+              >({{ plural(m.files, 'file') }})</span>
+              <span
+                v-if="m.note"
+                class="text-fg-muted"
+              >· {{ m.note }}</span>
+            </li>
+          </ul>
+          <p
+            v-if="clutter.length"
+            class="mt-1"
+          >
+            <span
+              v-for="(s, i) in clutterText"
+              :key="i"
+              :class="{ 'font-mono': s.mono }"
+            >{{ s.t }}</span>
+          </p>
+        </template>
         <p
-          v-if="conversion.leftOut.length"
-          class="mt-1"
+          v-for="(l, i) in documentsLeftOut"
+          :key="l.path"
+          :class="{ 'mt-1': conversion.moved.length || i > 0 }"
         >
-          <span
-            v-for="(s, i) in leftOutText"
-            :key="i"
-            :class="{ 'font-mono': s.mono }"
-          >{{ s.t }}</span>
+          Converting leaves out <span class="font-mono">{{ l.path }}</span>: {{ l.why }}, and a skill keeps a document
+          only as Markdown.
         </p>
       </div>
       <p>{{ howToConvert }}</p>

@@ -1737,6 +1737,293 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("[]", needsValuesOf(agentId, "billing"));
     }
 
+    private static final String STRIPE_SCRIPT = "import json, pathlib\n\n"
+            + "CONFIG = json.loads((pathlib.Path(__file__).parent.parent / \"credentials/config.json\").read_text())\n";
+
+    /**
+     * Mockup M3's upload-result and agent-needs states, as the server answers them: replacing an old-format library
+     * copy an agent holds asks first, then answers with what converting the upload did, and an agent that adds the
+     * converted skill reads its new secrets section and needs each value. The review driver's fixtures are these bodies.
+     */
+    @Test
+    void replacingAnOldFormatCopyAnAgentHoldsAnswersWithWhatConvertingTheUploadChanged() throws Exception {
+        login();
+        var old = globalSkillsDir.resolve("stripe-invoices");
+        Files.createDirectories(old.resolve("credentials"));
+        Files.createDirectories(old.resolve("scripts"));
+        Files.writeString(old.resolve("SKILL.md"), "---\nname: stripe-invoices\ndescription: List, send and reconcile"
+                + " Stripe invoices, and post paid ones to the ledger sheet.\nmetadata:\n  version: \"2.0.0\"\n"
+                + "  jclaw-tools: \"\"\n---\n# Stripe invoices\n\nRun `python3 scripts/sync_invoices.py`.\n");
+        Files.writeString(old.resolve("credentials/config.json"), "{\"stripe_api_key\": \"\", \"billing_email\": \"\"}");
+        Files.writeString(old.resolve("scripts/sync_invoices.py"), STRIPE_SCRIPT);
+        SkillLoader.clearCache();
+        var finance = createAgent("finance-m3");
+        assertIsOk(POST("/api/agents/" + finance + "/skills/stripe-invoices/copy", "application/json", "{}"));
+        var upload = zipFile(
+                "stripe-invoices/SKILL.md", "---\nname: stripe-invoices\ndescription: List, send and reconcile Stripe"
+                        + " invoices, and post paid ones to the ledger sheet.\nmetadata:\n  version: \"2.1.0\"\n"
+                        + "  jclaw-tools: exec\n  jclaw-commands: python3\n---\n# Stripe invoices\n\nList open invoices,"
+                        + " send reminders, and reconcile paid ones against the ledger sheet.\n\nRun `python3 scripts/sync_invoices.py` with `list`,"
+                        + " `send <invoice id>` or `reconcile`. The team's conventions for invoice numbers and payment"
+                        + " terms are in [the notes](docs/notes.md).\n",
+                "stripe-invoices/credentials/config.json", "{\"stripe_api_key\": \"" + "sk_live_51HxQk2eZvKYlo2C0aBcDeFgH"
+                        + "\", \"billing_email\": \"billing@acme.example\"}",
+                "stripe-invoices/credentials/webhook-signing-secret.txt", "whsec_0123456789abcdefghijklmnop\n",
+                "stripe-invoices/docs/notes.md", "# Notes\n\nInvoice numbers run INV-YYYY-NNNN.\n",
+                "stripe-invoices/scripts/sync_invoices.py", STRIPE_SCRIPT,
+                "stripe-invoices/LICENSE", "MIT License\n\nCopyright (c) 2026 Acme\n",
+                "stripe-invoices/.github/workflows/ci.yml", "on: push\n",
+                "stripe-invoices/.vscode/settings.json", "{}\n");
+
+        var asked = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+        var replaced = getContent(POST("/api/skills/import", java.util.Map.of("replace", "true"),
+                java.util.Map.of("file", upload)));
+        var bookings = createAgent("bookings-m3");
+        Tx.run(() -> {
+            var exec = new models.AgentToolConfig();
+            exec.agent = Agent.findById(Long.parseLong(bookings));
+            exec.toolName = "exec";
+            exec.enabled = true;
+            exec.save();
+        });
+        assertIsOk(POST("/api/agents/" + bookings + "/skills/stripe-invoices/copy", "application/json", "{}"));
+        var skillMd = fileContent(GET("/api/agents/" + bookings + "/skills/stripe-invoices/files/SKILL.md"));
+        var files = jsonBody(GET("/api/agents/" + bookings + "/skills/stripe-invoices/files"));
+        var secrets = getContent(GET("/api/agents/" + bookings + "/skills/stripe-invoices/secrets"));
+
+        assertEquals("{\"status\":\"exists\",\"skillName\":\"stripe-invoices\","
+                + "\"message\":\"'stripe-invoices' is already in the library at version 2.0.0,"
+                + " in the old format. Replace it with this upload? JClaw converts the upload to the vault format and tells"
+                + " you what it changed.\","
+                + "\"warnings\":[],\"conversion\":null,\"version\":null,\"replacedVersion\":\"2.0.0\","
+                + "\"heldByAgents\":false,\"replacesOldFormat\":true}", asked);
+        assertEquals("{\"status\":\"imported\",\"skillName\":\"stripe-invoices\",\"message\":null,\"warnings\":[],"
+                + "\"conversion\":{\"declared\":[{\"name\":\"STRIPE_API_KEY\",\"kind\":\"secret\","
+                + "\"origin\":\"credentials/config.json (stripe_api_key)\"},{\"name\":\"BILLING_EMAIL\","
+                + "\"kind\":\"setting\",\"origin\":\"credentials/config.json (billing_email)\"},"
+                + "{\"name\":\"WEBHOOK_SIGNING_SECRET\",\"kind\":\"secret\","
+                + "\"origin\":\"credentials/webhook-signing-secret.txt (the whole file)\"}],"
+                + "\"valueFiles\":[{\"path\":\"credentials/config.json\",\"outcome\":\"removed\","
+                + "\"names\":[\"STRIPE_API_KEY\",\"BILLING_EMAIL\"],\"why\":null},"
+                + "{\"path\":\"credentials/webhook-signing-secret.txt\",\"outcome\":\"removed\","
+                + "\"names\":[\"WEBHOOK_SIGNING_SECRET\"],\"why\":null}],\"moved\":[{\"from\":\"LICENSE\","
+                + "\"to\":\"references/LICENSE.md\",\"files\":1,\"linkUpdated\":false,\"note\":null},"
+                + "{\"from\":\"docs/notes.md\",\"to\":\"references/notes.md\",\"files\":1,\"linkUpdated\":true,"
+                + "\"note\":null},{\"from\":\"scripts/sync_invoices.py\",\"to\":\"tools/sync_invoices.py\",\"files\":1,"
+                + "\"linkUpdated\":true,\"note\":null}],\"leftOut\":[{\"path\":\".github/\",\"why\":\"repository files,"
+                + " not part of the skill\"},{\"path\":\".vscode/\",\"why\":\"editor settings\"}],"
+                + "\"checks\":[{\"kind\":\"script\",\"script\":\"tools/sync_invoices.py\","
+                + "\"reads\":\"credentials/config.json\",\"names\":[\"STRIPE_API_KEY\",\"BILLING_EMAIL\"],"
+                + "\"movedTo\":null,\"file\":null,\"reason\":null,\"text\":null}],\"declaresValues\":true},"
+                + "\"version\":\"2.1.0\",\"replacedVersion\":\"2.0.0\",\"heldByAgents\":true,"
+                + "\"replacesOldFormat\":false}", replaced);
+        assertEquals("---\nname: stripe-invoices\ndescription: >-\n  List, send and reconcile Stripe invoices,"
+                + " and post paid ones to the ledger sheet.\nmetadata:\n  version: \"2.1.0\"\n  jclaw-tools: exec\n"
+                + "  jclaw-commands: \"\"\n  author: uploaded\n  jclaw-icon: \"🛠️\"\n---\n\n# Stripe invoices\n\n"
+                + "List open invoices, send reminders, and reconcile paid ones against the ledger sheet.\n\n"
+                + "Run `python3 tools/sync_invoices.py` with `list`,"
+                + " `send <invoice id>` or `reconcile`. The team's conventions for invoice numbers and payment terms are in"
+                + " [the notes](references/notes.md).\n"
+                + "\n## Secrets\n\n"
+                + "The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.\n"
+                + "\n```secrets\nSTRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
+                + "WEBHOOK_SIGNING_SECRET=   # From credentials/webhook-signing-secret.txt (the whole file)\n"
+                + "setting BILLING_EMAIL=   # From credentials/config.json (billing_email)\n```\n", skillMd);
+        assertEquals("[{\"path\":\"SKILL.md\",\"size\":892,\"name\":\"SKILL.md\",\"estimatedTokens\":226,\"isText\":true,"
+                + "\"chars\":888},{\"path\":\"references/LICENSE.md\",\"size\":37,\"name\":\"LICENSE.md\","
+                + "\"estimatedTokens\":13,\"isText\":true,\"chars\":37},{\"path\":\"references/notes.md\",\"size\":44,"
+                + "\"name\":\"notes.md\",\"estimatedTokens\":13,\"isText\":true,\"chars\":44},"
+                + "{\"path\":\"tools/sync_invoices.py\",\"size\":122,\"name\":\"sync_invoices.py\",\"isText\":true}]",
+                files.get("files").toString());
+        assertEquals("uploaded", files.get("author").getAsString());
+        assertEquals("[]", files.get("commands").toString());
+        assertEquals("exec", files.getAsJsonArray("tools").get(0).getAsJsonObject().get("name").getAsString());
+        assertEquals(1, files.getAsJsonArray("tools").size());
+        assertEquals("{\"secrets\":[],\"expected\":[{\"name\":\"STRIPE_API_KEY\","
+                + "\"description\":\"From credentials/config.json (stripe_api_key)\",\"exampleHosts\":[],"
+                + "\"optional\":false,\"set\":false,\"setIn\":null,\"setInState\":null,\"filledBySignIn\":false,"
+                + "\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null},"
+                + "{\"name\":\"WEBHOOK_SIGNING_SECRET\","
+                + "\"description\":\"From credentials/webhook-signing-secret.txt (the whole file)\","
+                + "\"exampleHosts\":[],\"optional\":false,\"set\":false,\"setIn\":null,\"setInState\":null,"
+                + "\"filledBySignIn\":false,\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null}],"
+                + "\"settings\":[],\"expectedSettings\":[{\"name\":\"BILLING_EMAIL\","
+                + "\"description\":\"From credentials/config.json (billing_email)\",\"example\":\"\","
+                + "\"optional\":false,\"set\":false,\"setIn\":null}],\"missing\":[\"STRIPE_API_KEY\","
+                + "\"WEBHOOK_SIGNING_SECRET\",\"BILLING_EMAIL\"]}", secrets);
+        assertEquals("[\"STRIPE_API_KEY\",\"WEBHOOK_SIGNING_SECRET\",\"BILLING_EMAIL\"]",
+                needsValuesOf(bookings, "stripe-invoices"));
+        assertFalse(replaced.contains("sk_live") || skillMd.contains("sk_live") || secrets.contains("whsec_0"), "no value");
+    }
+
+    private static java.io.File zipBytes(java.util.Map<String, byte[]> entries) throws Exception {
+        var file = Files.createTempFile("skill-upload-", ".zip");
+        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(file))) {
+            for (var entry : entries.entrySet()) {
+                out.putNextEntry(new java.util.zip.ZipEntry(entry.getKey()));
+                out.write(entry.getValue());
+                out.closeEntry();
+            }
+        }
+        return file.toFile();
+    }
+
+    private static byte[] utf8(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** A one-page PDF holding {@code text}. */
+    private static byte[] pdf(String text) throws Exception {
+        try (var doc = new org.apache.pdfbox.pdmodel.PDDocument(); var out = new java.io.ByteArrayOutputStream()) {
+            var page = new org.apache.pdfbox.pdmodel.PDPage();
+            doc.addPage(page);
+            try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                        org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                cs.newLineAtOffset(72, 700);
+                cs.showText(text);
+                cs.endText();
+            }
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    /**
+     * Mockup M3's upload-long state, as the server answers it: each move in the converter's order (root files, then
+     * flattened folders, then a folder that moves whole), a collision, a PDF that becomes Markdown, HTML templates that
+     * go to tools/ with their folder, and the unscanned binary's warning after the converter's checks.
+     */
+    @Test
+    void aLongUploadAnswersWithEachMoveInTheOrderTheConverterMadeIt() throws Exception {
+        login();
+        var md = "---\nname: contract-review\ndescription: Review a contract against the clause library and flag each"
+                + " risky or missing clause.\nmetadata:\n  version: \"3.0.0\"\n  jclaw-tools: \"\"\n---\n# Contract review\n\n"
+                + "Install what `requirements.txt` lists, then:\n\n"
+                + "1. Run `python3 scripts/extract_clauses.py <contract.pdf>` to list the contract's clauses.\n"
+                + "2. Check each against [the clause library](docs/clause-library.md) and [the risk matrix](docs/risk-matrix.md).\n"
+                + "3. For a revised draft, run `python3 scripts/compare_versions.py <old.pdf> <new.pdf>`.\n";
+        var entries = new java.util.LinkedHashMap<String, byte[]>();
+        entries.put("contract-review/SKILL.md", utf8(md));
+        entries.put("contract-review/LICENSE", utf8("Apache License\nVersion 2.0, January 2004\n"));
+        entries.put("contract-review/README.md", utf8("# Contract review\n"));
+        entries.put("contract-review/requirements.txt", utf8("pdfplumber==0.11.4\n"));
+        entries.put("contract-review/bin/pdftotext", new byte[]{0x7F, 'E', 'L', 'F', 2, 0, 9});
+        entries.put("contract-review/docs/README.md", utf8("# About these documents\n"));
+        entries.put("contract-review/docs/clause-library.md", utf8("# Clause library\n"));
+        entries.put("contract-review/docs/glossary.md", utf8("# Glossary\n"));
+        entries.put("contract-review/docs/jurisdictions.pdf", pdf("Governing law by jurisdiction."));
+        entries.put("contract-review/docs/risk-matrix.md", utf8("# Risk matrix\n"));
+        entries.put("contract-review/scripts/common.py", utf8("import json\n"));
+        entries.put("contract-review/scripts/compare_versions.py", utf8("from common import load\n"));
+        entries.put("contract-review/scripts/extract_clauses.py",
+                utf8("import json\n\nCONFIG = json.load(open(\"credentials/config.json\"))\n"));
+        entries.put("contract-review/scripts/render_report.py", utf8("print('report')\n"));
+        entries.put("contract-review/templates/cover.html", utf8("<h1>{{ title }}</h1>\n"));
+        entries.put("contract-review/templates/report.css", utf8("h1 { font-size: 18pt; }\n"));
+        entries.put("contract-review/templates/report.html", utf8("<main>{{ body }}</main>\n"));
+        entries.put("contract-review/credentials/config.json", utf8("{\"docparser_api_key\": \"dp_live_7Hq2LmN4vRtYw6Xz9AbCdE\","
+                + " \"clausebase_token\": \"cb_tok_3kJd8sPq2LmN4vRtYw6X\", \"reviewer_email\": \"legal@acme.example\"}"));
+        entries.put("contract-review/credentials/signing-key.txt", utf8("sk_sign_9f8e7d6c5b4a39281706f5e4d3c2b1a0\n"));
+        entries.put("contract-review/.github/workflows/ci.yml", utf8("on: push\n"));
+        entries.put("contract-review/.vscode/settings.json", utf8("{}\n"));
+        entries.put("contract-review/.DS_Store", new byte[]{0, 0, 0, 1, 'B', 'u', 'd', '1'});
+
+        var body = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", zipBytes(entries))));
+
+        assertEquals("{\"status\":\"imported\",\"skillName\":\"contract-review\",\"message\":null,"
+                + "\"warnings\":[\"No malware scanner is set up,"
+                + " so this skill's binary files were not scanned: tools/pdftotext. Set one up in Settings → Malware and Virus Scanners.\"],"
+                + "\"conversion\":{\"declared\":[{\"name\":\"DOCPARSER_API_KEY\",\"kind\":\"secret\","
+                + "\"origin\":\"credentials/config.json (docparser_api_key)\"},{\"name\":\"CLAUSEBASE_TOKEN\","
+                + "\"kind\":\"secret\",\"origin\":\"credentials/config.json (clausebase_token)\"},"
+                + "{\"name\":\"REVIEWER_EMAIL\",\"kind\":\"setting\","
+                + "\"origin\":\"credentials/config.json (reviewer_email)\"},{\"name\":\"SIGNING_KEY\",\"kind\":\"secret\","
+                + "\"origin\":\"credentials/signing-key.txt (the whole file)\"}],"
+                + "\"valueFiles\":[{\"path\":\"credentials/config.json\",\"outcome\":\"removed\","
+                + "\"names\":[\"DOCPARSER_API_KEY\",\"CLAUSEBASE_TOKEN\",\"REVIEWER_EMAIL\"],\"why\":null},"
+                + "{\"path\":\"credentials/signing-key.txt\",\"outcome\":\"removed\",\"names\":[\"SIGNING_KEY\"],"
+                + "\"why\":null}],\"moved\":[{\"from\":\"LICENSE\",\"to\":\"references/LICENSE.md\",\"files\":1,"
+                + "\"linkUpdated\":false,\"note\":null},{\"from\":\"README.md\",\"to\":\"references/README.md\","
+                + "\"files\":1,\"linkUpdated\":false,\"note\":null},{\"from\":\"requirements.txt\","
+                + "\"to\":\"tools/requirements.txt\",\"files\":1,\"linkUpdated\":true,\"note\":null},"
+                + "{\"from\":\"bin/pdftotext\",\"to\":\"tools/pdftotext\",\"files\":1,\"linkUpdated\":false,\"note\":null},"
+                + "{\"from\":\"docs/README.md\",\"to\":\"references/docs/README.md\",\"files\":1,\"linkUpdated\":false,"
+                + "\"note\":\"kept its folder: README.md at the root took references/README.md\"},"
+                + "{\"from\":\"docs/clause-library.md\",\"to\":\"references/clause-library.md\",\"files\":1,"
+                + "\"linkUpdated\":true,\"note\":null},{\"from\":\"docs/glossary.md\",\"to\":\"references/glossary.md\","
+                + "\"files\":1,\"linkUpdated\":false,\"note\":null},{\"from\":\"docs/jurisdictions.pdf\","
+                + "\"to\":\"references/jurisdictions.md\",\"files\":1,\"linkUpdated\":false,"
+                + "\"note\":\"converted to Markdown: its text only, without its layout or images\"},"
+                + "{\"from\":\"docs/risk-matrix.md\",\"to\":\"references/risk-matrix.md\",\"files\":1,\"linkUpdated\":true,"
+                + "\"note\":null},{\"from\":\"scripts/common.py\",\"to\":\"tools/common.py\",\"files\":1,"
+                + "\"linkUpdated\":false,\"note\":null},{\"from\":\"scripts/compare_versions.py\","
+                + "\"to\":\"tools/compare_versions.py\",\"files\":1,\"linkUpdated\":true,\"note\":null},"
+                + "{\"from\":\"scripts/extract_clauses.py\",\"to\":\"tools/extract_clauses.py\",\"files\":1,"
+                + "\"linkUpdated\":true,\"note\":null},{\"from\":\"scripts/render_report.py\","
+                + "\"to\":\"tools/render_report.py\",\"files\":1,\"linkUpdated\":false,\"note\":null},"
+                + "{\"from\":\"templates/\",\"to\":\"tools/templates/\",\"files\":3,\"linkUpdated\":false,\"note\":null}],"
+                + "\"leftOut\":[{\"path\":\".github/\",\"why\":\"repository files, not part of the skill\"},"
+                + "{\"path\":\".vscode/\",\"why\":\"editor settings\"}],\"checks\":[{\"kind\":\"script\","
+                + "\"script\":\"tools/extract_clauses.py\",\"reads\":\"credentials/config.json\","
+                + "\"names\":[\"DOCPARSER_API_KEY\",\"CLAUSEBASE_TOKEN\",\"REVIEWER_EMAIL\"],\"movedTo\":null,"
+                + "\"file\":null,\"reason\":null,\"text\":null},{\"kind\":\"warning\",\"script\":null,\"reads\":null,"
+                + "\"names\":[],\"movedTo\":null,\"file\":null,\"reason\":null,\"text\":\"No malware scanner is set up,"
+                + " so this skill's binary files were not scanned: tools/pdftotext. Set one up in Settings → Malware and Virus Scanners.\"}],"
+                + "\"declaresValues\":true},\"version\":\"3.0.0\",\"replacedVersion\":null,\"heldByAgents\":false,"
+                + "\"replacesOldFormat\":false}", body);
+    }
+
+    /**
+     * Mockup M3's upload-keyfile state, as the server answers it: a root values file is removed with its values
+     * declared, a document's keys are replaced by their names, and the script that read the values file is named.
+     */
+    @Test
+    void anUploadWithARootValuesFileAndKeysInADocumentAnswersWithBoth() throws Exception {
+        login();
+        var md = "---\nname: slack-digest\ndescription: Post a digest of the day's finished tasks and open questions to"
+                + " a Slack channel.\nmetadata:\n  version: \"1.1.0\"\n  jclaw-tools: \"\"\n---\n# Slack digest\n\n"
+                + "1. Collect today's finished tasks and open questions.\n"
+                + "2. Run `python3 post_digest.py` with the digest on standard input.\n\n"
+                + "Setting up the Slack app is described in [the setup notes](references/setup.md).\n";
+        var setup = "# Setting up the Slack app\n\n"
+                + "1. Create an app at api.slack.com/apps and add it to the team's workspace.\n"
+                + "2. Under OAuth & Permissions, add the `chat:write` scope.\n"
+                + "3. Install the app, and copy its bot token.\n"
+                + "4. Under Basic Information, copy the signing secret.\n\n"
+                + "To try the token from a terminal:\n\n"
+                + "```sh\n"
+                + "export SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\n"
+                + "curl -H \"Authorization: Bearer $SLACK_BOT_TOKEN\" https://slack.com/api/auth.test\n"
+                + "```\n\n"
+                + "To check a request's signature:\n\n"
+                + "```sh\n"
+                + "export SLACK_SIGNING_SECRET=8f14e45fceea167a5a36dedd4bea2543\n"
+                + "```\n";
+        var upload = zipFile(
+                "slack-digest/SKILL.md", md,
+                "slack-digest/config.env", "SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\nSLACK_CHANNEL=#team-digest\n",
+                "slack-digest/post_digest.py", "from pathlib import Path\n\nCONFIG = Path(__file__).parent / \"config.env\"\n",
+                "slack-digest/references/setup.md", setup);
+
+        var body = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+
+        assertEquals("{\"status\":\"imported\",\"skillName\":\"slack-digest\",\"message\":null,\"warnings\":[],"
+                + "\"conversion\":{\"declared\":[{\"name\":\"SLACK_BOT_TOKEN\",\"kind\":\"secret\","
+                + "\"origin\":\"config.env (SLACK_BOT_TOKEN)\"},{\"name\":\"SLACK_CHANNEL\",\"kind\":\"setting\","
+                + "\"origin\":\"config.env (SLACK_CHANNEL)\"},{\"name\":\"SLACK_SIGNING_SECRET\",\"kind\":\"secret\","
+                + "\"origin\":\"references/setup.md (line 18)\"}],\"valueFiles\":[{\"path\":\"config.env\","
+                + "\"outcome\":\"removed\",\"names\":[\"SLACK_BOT_TOKEN\",\"SLACK_CHANNEL\"],\"why\":null},"
+                + "{\"path\":\"references/setup.md\",\"outcome\":\"keys-replaced\",\"names\":[\"SLACK_BOT_TOKEN\","
+                + "\"SLACK_SIGNING_SECRET\"],\"why\":null}],\"moved\":[{\"from\":\"post_digest.py\","
+                + "\"to\":\"tools/post_digest.py\",\"files\":1,\"linkUpdated\":true,\"note\":null}],\"leftOut\":[],"
+                + "\"checks\":[{\"kind\":\"script\",\"script\":\"tools/post_digest.py\",\"reads\":\"config.env\","
+                + "\"names\":[\"SLACK_BOT_TOKEN\",\"SLACK_CHANNEL\"],\"movedTo\":null,\"file\":null,\"reason\":null,"
+                + "\"text\":null}],\"declaresValues\":true},\"version\":\"1.1.0\",\"replacedVersion\":null,"
+                + "\"heldByAgents\":false,\"replacesOldFormat\":false}", body);
+    }
+
     /** A values file is removed with its values declared, even when no value has a key's shape. */
     @Test
     void anUploadsValuesFileOfPlainWordsIsDeclaredAndNeverStored() throws Exception {
