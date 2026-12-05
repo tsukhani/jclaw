@@ -168,18 +168,101 @@ class SkillVaultConverterTest extends UnitTest {
                 c.valueFiles());
     }
 
+    /** D23 names a key after its file unless the stem is config, credentials or secrets, so settings.yaml prefixes. */
     @Test
     void yamlAndEnvFilesGiveEachLineItsName() throws Exception {
         var dir = skill("SKILL.md", HEAD,
-                "credentials/settings.yaml", "api_token: 9f8e7d6c5b4a39281706\nregion: eu-west-1\n",
+                "credentials/secrets.yaml", "api_token: 9f8e7d6c5b4a39281706\nregion: eu-west-1\n",
+                "credentials/settings.yaml", "api_token: 0a1b2c3d4e5f60718293\n",
                 "credentials/slack.env", "export SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\nCHANNEL=general\n");
 
         var c = SkillVaultConverter.convert(dir).conversion();
 
-        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "credentials/settings.yaml (api_token)"),
-                new Declared("REGION", SETTING, "credentials/settings.yaml (region)"),
+        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "credentials/secrets.yaml (api_token)"),
+                new Declared("REGION", SETTING, "credentials/secrets.yaml (region)"),
+                new Declared("SETTINGS_API_TOKEN", SECRET, "credentials/settings.yaml (api_token)"),
                 new Declared("SLACK_BOT_TOKEN", SECRET, "credentials/slack.env (SLACK_BOT_TOKEN)"),
                 new Declared("CHANNEL", SETTING, "credentials/slack.env (CHANNEL)")), c.declared());
+    }
+
+    /** A colon is a separator only before a space, so an address or a user:password pair is one whole-file value. */
+    @Test
+    void aFileHoldingOneUrlOrPairIsOneWholeFileValueAndANameColonLineIsStillAName() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/api-base-url.txt", "https://api.example.com/v2\n",
+                "credentials/basic-auth.txt", "admin:hunter2-pass\n",
+                "credentials/service.txt", "API_TOKEN: 9f8e7d6c5b4a39281706\n",
+                "credentials/slack-webhook.txt", "https://hooks.slack.com/services/T0001/B0001/abcdefghijklmnopqrstuvwx\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Declared("API_BASE_URL", SETTING, "credentials/api-base-url.txt (the whole file)"),
+                new Declared("BASIC_AUTH", SECRET, "credentials/basic-auth.txt (the whole file)"),
+                new Declared("API_TOKEN", SECRET, "credentials/service.txt (API_TOKEN)"),
+                new Declared("SLACK_WEBHOOK", SECRET, "credentials/slack-webhook.txt (the whole file)")),
+                converted.conversion().declared());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    /** A block scalar is its text, and a nested key is its JSON, each one value whose kind its content decides. */
+    @Test
+    void aYamlBlockScalarIsItsTextAndANestedKeyIsOneValue() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/gcp.yaml", """
+                        project_id: my-project
+                        service_account: |
+                          {"type": "service_account", "client_email": "bot@my-project.iam.gserviceaccount.com"}
+                        options:
+                          retries: 3
+                          scopes: [read, write]
+                        """);
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("GCP_PROJECT_ID", SETTING, "credentials/gcp.yaml (project_id)"),
+                new Declared("GCP_SERVICE_ACCOUNT", SECRET, "credentials/gcp.yaml (service_account)"),
+                new Declared("GCP_OPTIONS", SECRET, "credentials/gcp.yaml (options)")), c.declared());
+    }
+
+    @Test
+    void aYamlFileOfOnlyNestedKeysIsOneWholeFileValue() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "credentials/oauth.yaml", "installed:\n  client_id: x.apps.example.com\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("OAUTH", SECRET, "credentials/oauth.yaml (the whole file)")), c.declared());
+    }
+
+    @Test
+    void aDocumentInCredentialsMovesToReferencesAndDeclaresNothing() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nSee `credentials/README.md`.\n",
+                "credentials/README.md", "Put your key in config.json.\n",
+                "credentials/config.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "credentials/config.json (api_key)")), c.declared());
+        assertEquals(List.of(new Moved("credentials/README.md", "references/README.md", 1, true, null)), c.moved());
+        assertEquals(Map.of("SKILL.md", HEAD + "\nSee `references/README.md`.\n" + SECTION
+                        + "API_KEY=   # From credentials/config.json (api_key)\n```\n",
+                "references/README.md", "Put your key in config.json.\n"), written(converted));
+    }
+
+    @Test
+    void aCredentialsFileOverTheReadLimitIsDroppedAsTooLargeAndOneAtTheLimitIsRead() throws Exception {
+        var limit = 2 * 1024 * 1024;
+        var dir = skill("SKILL.md", HEAD, "credentials/at-limit.txt", "a".repeat(limit),
+                "credentials/over-limit.txt", "a".repeat(limit + 1));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("AT_LIMIT", SECRET, "credentials/at-limit.txt (the whole file)")), c.declared());
+        assertEquals(new ValueFile("credentials/over-limit.txt", "removed-undeclared", List.of(), "too large to read"),
+                c.valueFiles().get(1));
+        assertEquals(List.of(Check.dropped("credentials/over-limit.txt", "JClaw does not read a file this large")), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
     }
 
     @Test
@@ -257,6 +340,24 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(Check.keysReplaced("tools/send.py", List.of("API_KEY"))), c.checks());
         assertEquals("import requests\nAPI_KEY = \"$API_KEY\"\nrequests.post(URL, auth=API_KEY)\n",
                 written(converted).get("tools/send.py"));
+    }
+
+    /** A script of assignments is code other scripts import, so it stays and its keys are replaced, never removed. */
+    @Test
+    void aModuleOfConstantsStaysWithItsKeyReplacedAndIsFlagged() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "tools/settings.py", "API_KEY = \"" + STRIPE_KEY + "\"\nBASE_URL = \"https://api.example.com\"\n",
+                "tools/run.py", "from settings import API_KEY, BASE_URL\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/settings.py (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/settings.py", "keys-replaced", List.of("API_KEY"), null)), c.valueFiles());
+        assertEquals(List.of(Check.keysReplaced("tools/settings.py", List.of("API_KEY"))), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "API_KEY=   # From tools/settings.py (line 1)\n```\n",
+                "tools/settings.py", "API_KEY = \"$API_KEY\"\nBASE_URL = \"https://api.example.com\"\n",
+                "tools/run.py", "from settings import API_KEY, BASE_URL\n"), written(converted));
     }
 
     @Test
@@ -347,6 +448,43 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     @Test
+    void aKeptFolderWhoseNameAFlattenedFileTookIsNumbered() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "docs/examples", "A file named examples.\n", "examples/a.md", "A.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("docs/examples", "references/examples", 1, false, null),
+                new Moved("examples/", "references/examples-2/", 1, false, null)), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "references/examples", "A file named examples.\n",
+                "references/examples-2/a.md", "A.\n"), written(converted));
+    }
+
+    @Test
+    void aFlattenedFileUnderAPathARootFileTookKeepsItsFolder() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "examples", "A file named examples.\n", "docs/examples/a.md", "A.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("examples", "references/examples", 1, false, null),
+                new Moved("docs/examples/a.md", "references/docs/examples/a.md", 1, false,
+                        "kept its folder: examples took references/examples")), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "references/examples", "A file named examples.\n",
+                "references/docs/examples/a.md", "A.\n"), written(converted));
+    }
+
+    /** D27 rule 1: the executable bit alone makes a file a tool, text or not. */
+    @Test
+    void anExecutableFileIsATool() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "run", "echo hi\n", "notes", "echo hi\n");
+        Files.setPosixFilePermissions(dir.resolve("run"), java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        var moved = SkillVaultConverter.convert(dir).conversion().moved();
+
+        assertEquals(List.of(new Moved("notes", "references/notes", 1, false, null),
+                new Moved("run", "tools/run", 1, false, null)), moved);
+    }
+
+    @Test
     void clutterIsLeftOutWithItsReason() throws Exception {
         var dir = skill("SKILL.md", HEAD, ".github/workflows/ci.yml", "on: push\n", ".DS_Store", "x",
                 "tools/__pycache__/run.cpython-312.pyc", "x", "tools/run.py", "print(1)\n");
@@ -403,6 +541,20 @@ class SkillVaultConverterTest extends UnitTest {
         Files.writeString(dir.resolve("notes.md"), "Notes.\n");
 
         assertTrue(SkillVaultConverter.isOldFormat(dir));
+    }
+
+    /** The library list asks of every folder, so one it cannot walk, such as one being swapped, is unmarked, not a 500. */
+    @Test
+    void aFolderThatCannotBeWalkedIsNotMarked() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "locked/notes.md", "Notes.\n");
+        var locked = dir.resolve("locked");
+        Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+        try {
+            assertFalse(SkillVaultConverter.isOldFormat(dir));
+        } finally {
+            Files.setPosixFilePermissions(locked, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        assertTrue(SkillVaultConverter.isOldFormat(dir), "once it can be walked, its notes.md marks it");
     }
 
     /** Everything a dry run reads is the folder itself: converting never writes to it. */

@@ -15,7 +15,7 @@ export interface ConversionResult {
   promotedFrom?: string
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 export const nameList = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
 export const varList = (xs: string[]) => nameList(xs.map(x => `$${x}`))
 

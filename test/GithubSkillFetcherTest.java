@@ -165,25 +165,82 @@ class GithubSkillFetcherTest extends UnitTest {
     // ==================== root-level skill filtering ====================
 
     @Test
-    void aRootSkillTakesEveryFileOfItsRepositoryForTheConverterToSort() throws Exception {
+    void aRootSkillTakesEveryFileOfItsRepositoryButTheClutterTheConverterLeavesOut() throws Exception {
         server.enqueue(json(200, "{}"));
         server.enqueue(json(200, treeOf(
-                "SKILL.md", "references/guide.md", "LICENSE", ".github/workflows/ci.yml", "credentials/key.txt")));
+                "SKILL.md", "references/guide.md", "LICENSE", ".github/workflows/ci.yml", "credentials/key.txt", ".DS_Store")));
         server.enqueue(raw(200, "root doc"));
         server.enqueue(raw(200, "guide"));
         server.enqueue(raw(200, "MIT License"));
-        server.enqueue(raw(200, "on: push"));
         server.enqueue(raw(200, "key"));
 
         var result = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
 
         assertTrue(result.ok(), result.message());
-        assertEquals(5, result.fileCount());
+        assertEquals(4, result.fileCount());
         assertEquals("root doc", Files.readString(stagedDir.resolve("SKILL.md")));
         assertEquals("guide", Files.readString(stagedDir.resolve("references/guide.md")));
         assertEquals("MIT License", Files.readString(stagedDir.resolve("LICENSE")));
-        assertEquals("on: push", Files.readString(stagedDir.resolve(".github/workflows/ci.yml")));
         assertEquals("key", Files.readString(stagedDir.resolve("credentials/key.txt")));
+        assertFalse(Files.exists(stagedDir.resolve(".github")));
+        assertEquals(6, server.getRequestCount(), ".github/ and .DS_Store are never requested");
+    }
+
+    // ==================== limits ====================
+
+    private static String[] blobs(int count) {
+        var paths = new String[count];
+        paths[0] = "SKILL.md";
+        for (int i = 1; i < count; i++) paths[i] = "references/f" + i + ".md";
+        return paths;
+    }
+
+    @Test
+    void aSkillOfFiveHundredFilesIsFetched() throws Exception {
+        server.enqueue(json(200, "{}"));
+        server.enqueue(json(200, treeOf(blobs(500))));
+        for (int i = 0; i < 500; i++) server.enqueue(raw(200, "x"));
+
+        var result = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
+
+        assertTrue(result.ok(), result.message());
+        assertEquals(500, result.fileCount());
+    }
+
+    @Test
+    void aSkillOfMoreFilesThanAnImportTakesFailsBeforeAnyDownload() throws Exception {
+        server.enqueue(json(200, "{}"));
+        server.enqueue(json(200, treeOf(blobs(501))));
+
+        var result = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
+
+        assertFalse(result.ok());
+        assertEquals("skill 'whatever' in o/r holds 501 files, more than the 500 an import takes", result.message());
+        assertEquals(2, server.getRequestCount());
+    }
+
+    @Test
+    void aSkillTheTreeListsAtFiftyMegabytesIsFetchedAndOneByteMoreFailsBeforeAnyDownload() throws Exception {
+        long limit = 50L * 1024 * 1024;
+        server.enqueue(json(200, "{}"));
+        server.enqueue(json(200, sizedTree("SKILL.md", 1, "references/data.bin", limit - 1)));
+        server.enqueue(raw(200, "doc"));
+        server.enqueue(raw(200, "data"));
+        assertTrue(GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir).ok());
+
+        server.enqueue(json(200, "{}"));
+        server.enqueue(json(200, sizedTree("SKILL.md", 1, "references/data.bin", limit)));
+
+        var result = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
+
+        assertFalse(result.ok());
+        assertEquals("skill 'whatever' in o/r is larger than the 50 MB an import takes", result.message());
+        assertEquals(6, server.getRequestCount(), "the second fetch stops at the tree");
+    }
+
+    private static String sizedTree(String path1, long size1, String path2, long size2) {
+        return "{\"tree\":[{\"path\":\"%s\",\"type\":\"blob\",\"size\":%d},{\"path\":\"%s\",\"type\":\"blob\",\"size\":%d}],\"truncated\":false}"
+                .formatted(path1, size1, path2, size2);
     }
 
     // ==================== containment ====================

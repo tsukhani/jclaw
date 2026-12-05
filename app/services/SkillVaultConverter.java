@@ -5,6 +5,7 @@ import utils.BuiltInSkills;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -171,6 +172,31 @@ public final class SkillVaultConverter {
             "Jenkinsfile", "repository files, not part of the skill",
             ".pre-commit-config.yaml", "repository files, not part of the skill");
 
+    /**
+     * What {@code path}, relative to a skill's root, is when it is repository clutter the skill is converted without
+     * (D27 rule 6): the left-out path, a folder ending in {@code /}, and why. Null for a file that is part of the skill.
+     */
+    static @Nullable LeftOut leftOutAs(String path) {
+        var parts = path.split("/");
+        for (int i = 0; i < parts.length; i++) {
+            var part = parts[i];
+            var prefix = String.join("/", Arrays.copyOfRange(parts, 0, i + 1));
+            if (i < parts.length - 1) {
+                var why = CLUTTER_DIRS_ANYWHERE.get(part);
+                if (why == null && i == 0) why = CLUTTER_DIRS_AT_ROOT.get(part);
+                if (why != null) return new LeftOut(prefix + "/", why);
+            } else {
+                var why = CLUTTER_FILES_ANYWHERE.get(part);
+                if (why == null && i == 0) why = CLUTTER_FILES_AT_ROOT.get(part);
+                if (why == null && (part.endsWith(".pyc") || part.endsWith(".swp") || part.endsWith("~"))) {
+                    why = part.endsWith(".pyc") ? "cache files, not part of the skill" : "editor settings";
+                }
+                if (why != null) return new LeftOut(prefix, why);
+            }
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------ classes (D27 rules 1 to 3)
 
     private static final Set<String> SCRIPT_EXTENSIONS = Set.of(".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs",
@@ -179,9 +205,12 @@ public final class SkillVaultConverter {
             "Pipfile.lock", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "Gemfile",
             "Gemfile.lock", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Makefile", "justfile");
     private static final Set<String> TOOL_FOLDERS = Set.of("scripts", "script", "bin");
-    private static final Set<String> REFERENCE_FOLDERS = Set.of("docs", "doc", "reference", "refs");
+    /** Flattened into references/; credentials/ reaches here only with its documents, the rest of it being values. */
+    private static final Set<String> REFERENCE_FOLDERS = Set.of("docs", "doc", "reference", "refs", "credentials");
+    private static final Set<String> DOCUMENT_EXTENSIONS = Set.of(".md", ".markdown", ".mdx", ".rst", ".adoc", ".html",
+            ".htm", ".pdf");
 
-    /** Built-ins never take the mark (D21): no import can replace one, so nothing could clear it. */
+    /** Each library folder's last answer, kept while its files keep their sizes and times. */
     private static final Map<Path, Fingerprinted> OLD_FORMAT_CACHE = new ConcurrentHashMap<>();
 
     private record Fingerprinted(String fingerprint, boolean oldFormat) {}
@@ -192,15 +221,19 @@ public final class SkillVaultConverter {
      */
     public static boolean isOldFormat(Path skillDir) {
         var folder = skillDir.getFileName();
+        // Built-ins never take the mark (D21): no import can replace one, so nothing could clear it.
         if (folder == null || BuiltInSkills.isBuiltIn(folder.toString())) return false;
         try {
             var fingerprint = fingerprint(skillDir);
             var cached = OLD_FORMAT_CACHE.get(skillDir);
             if (cached != null && cached.fingerprint().equals(fingerprint)) return cached.oldFormat();
             var old = convert(skillDir).conversion().oldFormat();
+            // A deleted, renamed or staging folder's answer would otherwise stay for the life of the process.
+            OLD_FORMAT_CACHE.keySet().removeIf(p -> !Files.isDirectory(p));
             OLD_FORMAT_CACHE.put(skillDir, new Fingerprinted(fingerprint, old));
             return old;
-        } catch (IOException _) {
+        } catch (IOException | UncheckedIOException _) {
+            // Files.walk throws unchecked when a folder goes while it is walked, as an import's staging folder does.
             return false;
         }
     }
@@ -262,7 +295,7 @@ public final class SkillVaultConverter {
         Converted run() throws IOException {
             var kept = new ArrayList<String>();
             for (var path : listFiles(dir)) {
-                var clutter = clutter(path);
+                var clutter = leftOutAs(path);
                 if (clutter == null) {
                     kept.add(path);
                 } else if (leftOutPaths.add(clutter.path())) {
@@ -271,17 +304,19 @@ public final class SkillVaultConverter {
             }
 
             for (var path : kept) {
-                if (path.startsWith(CREDENTIALS)) readValuesFile(path, true);
+                if (isCredentialsValues(path)) readValuesFile(path);
             }
             var inPlace = new LinkedHashMap<String, List<SkillKeyFinder.Found>>();
             for (var path : kept) {
-                if (path.startsWith(CREDENTIALS)) continue;
+                if (isCredentialsValues(path)) continue;
                 var text = path.equals(SKILL_MD) ? skillMdWithoutDeclaredValues() : text(path);
                 if (text == null) continue;
                 var found = SkillKeyFinder.find(text, path.equals(SKILL_MD) ? declarationBlock(text) : null);
                 if (found.isEmpty()) continue;
-                if (!path.equals(SKILL_MD) && (SkillValueFiles.onlyValues(path, text) || coversAll(text, found))) {
-                    readValuesFile(path, false);
+                // Code is kept whatever it holds: a module of constants is imported by the scripts beside it (D26).
+                boolean code = path.equals(SKILL_MD) || isScript(path) || isTool(path);
+                if (!code && (SkillValueFiles.onlyValues(path, text) || coversAll(text, found))) {
+                    readValuesFile(path);
                 } else {
                     inPlace.put(path, found);
                 }
@@ -327,13 +362,14 @@ public final class SkillVaultConverter {
         // -------------------------------------------------------------- values
 
         /** Declare every value the file holds and remove it; one that cannot be read is removed with a check line. */
-        private void readValuesFile(String path, boolean credentials) throws IOException {
+        private void readValuesFile(String path) throws IOException {
             var text = text(path);
             if (text == null) {
-                var why = credentials ? "a binary file, which JClaw cannot read names from" : "too large to read";
-                valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(), why));
-                checks.add(Check.dropped(path, credentials ? "JClaw cannot read names from a binary file"
-                        : "JClaw does not read a file this large"));
+                boolean large = Files.size(dir.resolve(path)) > MAX_SCANNED_BYTES;
+                valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(),
+                        large ? "too large to read" : "a binary file, which JClaw cannot read names from"));
+                checks.add(Check.dropped(path, large ? "JClaw does not read a file this large"
+                        : "JClaw cannot read names from a binary file"));
                 removed.put(path, List.of());
                 return;
             }
@@ -355,6 +391,13 @@ public final class SkillVaultConverter {
                     ? new ValueFile(path, "removed-already-declared", List.copyOf(names), null)
                     : new ValueFile(path, "removed", List.copyOf(names), null));
             removed.put(path, List.copyOf(names));
+        }
+
+        /** A {@code credentials/} file read as values: any but a document, such as the folder's README. */
+        private static boolean isCredentialsValues(String path) {
+            if (!path.startsWith(CREDENTIALS)) return false;
+            var name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+            return !name.startsWith("readme") && DOCUMENT_EXTENSIONS.stream().noneMatch(name::endsWith);
         }
 
         /** Whether the keys found are all the file holds, apart from space, as in a key file such as a PEM. */
@@ -458,11 +501,13 @@ public final class SkillVaultConverter {
             for (var path : toMove) {
                 var top = top(path);
                 if (top == null || !(TOOL_FOLDERS.contains(top) || REFERENCE_FOLDERS.contains(top))) continue;
-                var flat = (isTool(path) ? TOOLS : REFERENCES) + path.substring(top.length() + 1);
-                var to = takenBy.containsKey(flat) ? unique((isTool(path) ? TOOLS : REFERENCES) + path, takenBy) : flat;
-                if (!to.equals(flat)) {
-                    var by = takenBy.get(flat);
-                    collisions.put(path, flat.equals(by) ? flat + " was already there" : by + " took " + flat);
+                var role = isTool(path) ? TOOLS : REFERENCES;
+                var flat = role + path.substring(top.length() + 1);
+                var blocker = clash(takenBy, flat);
+                var to = blocker == null ? flat : unique(role + path, takenBy);
+                if (blocker != null) {
+                    var by = takenBy.get(blocker);
+                    collisions.put(path, blocker.equals(by) ? blocker + " was already there" : by + " took " + blocker);
                 }
                 takenBy.put(to, path);
                 placed.put(path, to);
@@ -479,7 +524,7 @@ public final class SkillVaultConverter {
                 for (var path : entry.getValue()) tools |= isTool(path);
                 var base = (tools ? TOOLS : REFERENCES) + entry.getKey();
                 var target = base;
-                for (int n = 2; anyUnder(takenBy, target + "/"); n++) target = base + "-" + n;
+                for (int n = 2; clash(takenBy, target) != null; n++) target = base + "-" + n;
                 for (var path : entry.getValue()) {
                     var to = target + path.substring(entry.getKey().length());
                     takenBy.put(to, path);
@@ -493,23 +538,33 @@ public final class SkillVaultConverter {
         private final Map<String, String> collisions = new HashMap<>();
         private final Map<String, String> keptFolders = new LinkedHashMap<>();
 
-        private static boolean anyUnder(Map<String, String> taken, String prefix) {
-            for (var path : taken.keySet()) {
-                if (path.startsWith(prefix)) return true;
+        /**
+         * The taken path {@code to} cannot coexist with: {@code to} itself, a file where one of its folders would be,
+         * or a file under it as a folder. Null when {@code to} is free.
+         */
+        private static @Nullable String clash(Map<String, String> taken, String to) {
+            if (taken.containsKey(to)) return to;
+            for (int slash = to.indexOf('/'); slash > 0; slash = to.indexOf('/', slash + 1)) {
+                var folder = to.substring(0, slash);
+                if (taken.containsKey(folder)) return folder;
             }
-            return false;
+            var under = to + "/";
+            for (var path : taken.keySet()) {
+                if (path.startsWith(under)) return path;
+            }
+            return null;
         }
 
-        /** {@code path}, or the first of {@code name-2.ext}, {@code name-3.ext} … that no file takes. */
+        /** {@code path}, or the first of {@code name-2.ext}, {@code name-3.ext} … that clashes with no taken path. */
         private static String unique(String path, Map<String, String> taken) {
-            if (!taken.containsKey(path)) return path;
+            if (clash(taken, path) == null) return path;
             int slash = path.lastIndexOf('/');
             int dot = path.lastIndexOf('.');
             var stem = dot > slash + 1 ? path.substring(0, dot) : path;
             var ext = dot > slash + 1 ? path.substring(dot) : "";
             for (int n = 2; ; n++) {
                 var candidate = stem + "-" + n + ext;
-                if (!taken.containsKey(candidate)) return candidate;
+                if (clash(taken, candidate) == null) return candidate;
             }
         }
 
@@ -518,7 +573,7 @@ public final class SkillVaultConverter {
             return slash < 0 ? null : path.substring(0, slash);
         }
 
-        /** A tool: a script, a manifest its scripts install from, an executable or an executable binary (D27). */
+        /** A tool: a script, a manifest its scripts install from, a file with the executable bit or a binary (D27). */
         private boolean isTool(String path) throws IOException {
             var name = path.substring(path.lastIndexOf('/') + 1);
             if (MANIFESTS.contains(name)) return true;
@@ -527,8 +582,7 @@ public final class SkillVaultConverter {
                 if (lower.endsWith(ext)) return true;
             }
             var file = dir.resolve(path);
-            if (Files.isExecutable(file) && !looksLikeText(file)) return true;
-            return executableMagic(file) || (Files.isExecutable(file) && startsWithShebang(file));
+            return Files.isExecutable(file) || executableMagic(file);
         }
 
         private static boolean isScript(String path) {
@@ -691,41 +745,6 @@ public final class SkillVaultConverter {
             int word = ((h[0] & 0xFF) << 24) | ((h[1] & 0xFF) << 16) | ((h[2] & 0xFF) << 8) | (h[3] & 0xFF);
             return word == 0x7F454C46 || word == 0xFEEDFACE || word == 0xFEEDFACF || word == 0xCEFAEDFE
                     || word == 0xCFFAEDFE || word == 0xCAFEBABE;
-        }
-
-        private static boolean startsWithShebang(Path file) throws IOException {
-            var h = head(file, 2);
-            return h.length == 2 && h[0] == '#' && h[1] == '!';
-        }
-
-        private static boolean looksLikeText(Path file) throws IOException {
-            for (var b : head(file, 512)) {
-                if (b == 0) return false;
-            }
-            return true;
-        }
-
-        // -------------------------------------------------------------- clutter
-
-        private static @Nullable LeftOut clutter(String path) {
-            var parts = path.split("/");
-            for (int i = 0; i < parts.length; i++) {
-                var part = parts[i];
-                var prefix = String.join("/", java.util.Arrays.copyOfRange(parts, 0, i + 1));
-                if (i < parts.length - 1) {
-                    var why = CLUTTER_DIRS_ANYWHERE.get(part);
-                    if (why == null && i == 0) why = CLUTTER_DIRS_AT_ROOT.get(part);
-                    if (why != null) return new LeftOut(prefix + "/", why);
-                } else {
-                    var why = CLUTTER_FILES_ANYWHERE.get(part);
-                    if (why == null && i == 0) why = CLUTTER_FILES_AT_ROOT.get(part);
-                    if (why == null && (part.endsWith(".pyc") || part.endsWith(".swp") || part.endsWith("~"))) {
-                        why = part.endsWith(".pyc") ? "cache files, not part of the skill" : "editor settings";
-                    }
-                    if (why != null) return new LeftOut(prefix, why);
-                }
-            }
-            return null;
         }
 
         // -------------------------------------------------------------- declarations

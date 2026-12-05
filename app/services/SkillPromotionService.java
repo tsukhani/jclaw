@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static java.util.stream.Collectors.joining;
 
@@ -45,6 +46,8 @@ public class SkillPromotionService {
     private static final String SKILLS_DIR = "skills";
 
     private static final String EVENT_CATEGORY_SKILLS = "skills";
+    /** LICENSE, NOTICE or COPYING, any case, with or without a suffix such as {@code .txt} or {@code -MIT}. */
+    private static final Pattern LICENSE_FILE = Pattern.compile("(?i)(?:licen[cs]e|notice|copying)(?:[-_.][^/]*+)?+");
 
     // Notification keys used when publishing promotion failures.
     private static final String NOTIFICATION_PROMOTE_FAILED = "skill.promote_failed";
@@ -291,9 +294,10 @@ public class SkillPromotionService {
     /**
      * Shared publish core behind both agent promotion and registry import: malware scan → convert to the vault format
      * ({@link SkillVaultConverter}, JF-410) → LLM-sanitize → atomic write to the global registry. Conversion runs
-     * before the sanitizer, so no value a credentials or key file held reaches a model, the registry or a log. The
-     * caller owns any source-specific gating beforehand — promotion's capability + hash-noop checks, or the registry
-     * importer's conformance pass. {@code skillDir} is only read. Returns what converting did on a completed write, or
+     * before the sanitizer, so no value a credentials or key file held reaches the sanitizer's model, the registry or
+     * a log; an import's conformance pass runs before this and reads SKILL.md as it came. The caller owns any
+     * source-specific gating beforehand — promotion's capability + hash-noop checks, or the registry importer's
+     * conformance pass. {@code skillDir} is only read. Returns what converting did on a completed write, or
      * null when a gate (malware scan, unreadable files, a failed write) refused; the refusal is already logged and
      * notified. {@code promotedFrom}: the agent whose copy a promotion publishes, for the {@code skill.promoted} event.
      */
@@ -312,18 +316,20 @@ public class SkillPromotionService {
             return null;
         }
         var textFiles = new LinkedHashMap<String, String>();
-        var binaryFiles = new LinkedHashMap<String, SkillVaultConverter.Output>();
+        var copiedFiles = new LinkedHashMap<String, SkillVaultConverter.Output>();
         for (var entry : converted.files().entrySet()) {
             var out = entry.getValue();
-            if (!SkillLoader.isTextFile(entry.getKey())) {
-                binaryFiles.put(entry.getKey(), out);
+            // A license may require its notice to travel unchanged, and its copyright line holds the name and email
+            // the sanitizer is told to redact, so it never reaches the sanitizer.
+            if (!SkillLoader.isTextFile(entry.getKey()) || isLicense(entry.getKey())) {
+                copiedFiles.put(entry.getKey(), out);
                 continue;
             }
             try {
                 textFiles.put(entry.getKey(), out.text() != null ? out.text() : Files.readString(out.source()));
             } catch (IOException e) {
                 // A file named as text that is not UTF-8 is carried as it is, not dropped.
-                binaryFiles.put(entry.getKey(), out);
+                copiedFiles.put(entry.getKey(), out);
             }
         }
 
@@ -336,7 +342,11 @@ public class SkillPromotionService {
         reinjectFrontmatter(originalSplit, sanitized);
 
         var conversion = converted.conversion();
-        return writeToGlobalRegistry(skillName, sanitized, binaryFiles, conversion, promotedFrom) ? conversion : null;
+        return writeToGlobalRegistry(skillName, sanitized, copiedFiles, conversion, promotedFrom) ? conversion : null;
+    }
+
+    private static boolean isLicense(String path) {
+        return LICENSE_FILE.matcher(path.substring(path.lastIndexOf('/') + 1)).matches();
     }
 
     /**
@@ -527,7 +537,7 @@ public class SkillPromotionService {
     }
 
     private static boolean writeToGlobalRegistry(@Nullable String skillName, LinkedHashMap<String, String> sanitized,
-                                                 Map<String, SkillVaultConverter.Output> binaryFiles,
+                                                 Map<String, SkillVaultConverter.Output> copiedFiles,
                                                  SkillVaultConverter.Conversion conversion, @Nullable String promotedFrom) {
         var globalDir = SkillLoader.globalSkillsPath();
         var targetDir = globalDir.resolve(skillName);
@@ -542,7 +552,7 @@ public class SkillPromotionService {
         try {
             AtomicDirSwap.stageAndSwap(targetDir, stagingDir, backupDir, replacingExisting, staging -> {
                 writeSanitizedTextFiles(staging, sanitized);
-                stageBinaryFiles(staging, binaryFiles);
+                stageCopiedFiles(staging, copiedFiles);
             });
             SkillLoader.clearCache();
 
@@ -608,9 +618,10 @@ public class SkillPromotionService {
         }
     }
 
-    private static void stageBinaryFiles(Path stagingDir, Map<String, SkillVaultConverter.Output> binaryFiles)
+    /** Write each file the sanitizer did not read: a binary, a license, or text that is not UTF-8. */
+    private static void stageCopiedFiles(Path stagingDir, Map<String, SkillVaultConverter.Output> copiedFiles)
             throws IOException {
-        for (var entry : binaryFiles.entrySet()) {
+        for (var entry : copiedFiles.entrySet()) {
             var staged = stagingDir.resolve(entry.getKey());
             Files.createDirectories(staged.getParent());
             var out = entry.getValue();

@@ -459,6 +459,10 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         var workspaceWidget = AgentService.workspacePath(agent.name)
                 .resolve("skills").resolve("widget");
         writeSkillMd(workspaceWidget, "widget", "1.0.0");
+        Files.writeString(workspaceWidget.resolve("SKILL.md"), "\nRead [the notes](docs/notes.md).\n",
+                java.nio.file.StandardOpenOption.APPEND);
+        Files.createDirectories(workspaceWidget.resolve("docs"));
+        Files.writeString(workspaceWidget.resolve("docs/notes.md"), "Notes.\n");
         var credsDir = workspaceWidget.resolve("credentials");
         Files.createDirectories(credsDir);
         Files.writeString(credsDir.resolve("config.json"),
@@ -478,9 +482,16 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertTrue(event.get("heldByAgents").getAsBoolean(), "the promoting agent holds it");
         assertEquals(agent.name, event.get("promotedFrom").getAsString());
         assertFalse(payload.contains("sk-leak-me"), "no value reaches the notification");
+        assertEquals("[{\"from\":\"docs/notes.md\",\"to\":\"references/notes.md\",\"files\":1,\"linkUpdated\":true,"
+                + "\"note\":null}]", conversion.get("moved").toString());
         var global = globalSkillsDir.resolve("widget");
-        assertEquals(java.util.List.of("SKILL.md"), relativeFiles(global));
-        assertFalse(Files.readString(global.resolve("SKILL.md")).contains("sk-leak-me"));
+        assertEquals(java.util.List.of("SKILL.md", "references/notes.md"), relativeFiles(global));
+        assertEquals("Notes.\n", Files.readString(global.resolve("references/notes.md")));
+        assertEquals("# widget\n\nRead [the notes](references/notes.md).\n\n## Secrets\n\nThe operator adds these in this"
+                        + " skill's Secrets panel on the agent that uses it. An agent cannot.\n\n```secrets\n"
+                        + "API_KEY=   # From credentials/config.json (apiKey)\n"
+                        + "setting BASE_URL=   # From credentials/config.json (baseUrl)\n```\n",
+                SkillLoader.splitFrontmatter(Files.readString(global.resolve("SKILL.md"))).body());
         assertEquals(java.util.List.of("API_KEY"),
                 SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
         assertEquals(java.util.List.of("BASE_URL"),

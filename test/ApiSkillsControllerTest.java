@@ -1674,12 +1674,67 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("[]", conversion(body, "checks"));
         assertTrue(body.getAsJsonObject("conversion").get("declaresValues").getAsBoolean());
         assertEquals(java.util.List.of("SKILL.md", "references/README.md"), libraryFiles("notes"));
-        var skillMd = Files.readString(globalSkillsDir.resolve("notes/SKILL.md"));
-        assertTrue(skillMd.contains("See [the readme](references/README.md).\n"), skillMd);
-        assertFalse(skillMd.contains("sk-live"), "no value reaches the library");
+        assertEquals("\n# Notes\n\nSee [the readme](references/README.md).\n" + SECRETS_SECTION
+                + "API_TOKEN=   # From credentials/api.json (token)\nAPI_KEY=   # From config.json (apiKey)\n```\n",
+                libraryBody("notes"));
         assertFalse(body.toString().contains("sk-live"), "no value reaches the result");
         assertEquals(java.util.List.of("API_TOKEN [] # From credentials/api.json (token)", "API_KEY [] # From config.json (apiKey)"),
                 declaredLines("notes"));
+    }
+
+    private static final String SECRETS_SECTION = "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on"
+            + " the agent that uses it. An agent cannot.\n\n```secrets\n";
+
+    /**
+     * The library copy's SKILL.md after its front matter, which conformance and the version stamp rewrite; conformance
+     * writes a blank line after the front matter.
+     */
+    private String libraryBody(String skill) throws Exception {
+        return SkillLoader.splitFrontmatter(Files.readString(globalSkillsDir.resolve(skill).resolve("SKILL.md"))).body();
+    }
+
+    private String needsValuesOf(String agentId, String skill) {
+        for (var e : com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId + "/skills"))).getAsJsonArray()) {
+            var o = e.getAsJsonObject();
+            if (o.get("name").getAsString().equals(skill)) return o.get("needsValues").toString();
+        }
+        return "not listed";
+    }
+
+    /** The ticket's acceptance skill, uploaded, then added to an agent, which needs each declared value until it is set. */
+    @Test
+    void anUploadedSkillArrivesInTheVaultFormatAndAnAgentNeedsEachDeclaredValueUntilItIsSet() throws Exception {
+        login();
+        var license = "Copyright (c) 2026 Jane Doe <jane@example.com>\n\nPermission is hereby granted.\n";
+        var upload = zipFile(
+                "billing/SKILL.md", "---\nname: billing\ndescription: Bills customers.\nmetadata:\n  jclaw-tools: \"\"\n---\n"
+                        + "# Billing\n\nRead [the notes](docs/notes.md).\n",
+                "billing/credentials/config.json", "{\"stripe_api_key\": \"sk_live_51HxQk2eZvKYlo2C0aBcDeFgH\","
+                        + " \"webhook_secret\": \"whsec_0123456789abcdefghijklmnop\"}",
+                "billing/docs/notes.md", "Notes.\n",
+                "billing/LICENSE", license,
+                "billing/.github/workflows/ci.yml", "on: push\n");
+
+        var body = jsonBody(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload)));
+
+        assertEquals("imported", body.get("status").getAsString(), body.toString());
+        assertEquals("[{\"path\":\".github/\",\"why\":\"repository files, not part of the skill\"}]",
+                conversion(body, "leftOut"));
+        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE", "references/notes.md"), libraryFiles("billing"));
+        assertEquals(license, Files.readString(globalSkillsDir.resolve("billing/references/LICENSE")));
+        assertEquals("\n# Billing\n\nRead [the notes](references/notes.md).\n" + SECRETS_SECTION
+                + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
+                + "WEBHOOK_SECRET=   # From credentials/config.json (webhook_secret)\n```\n", libraryBody("billing"));
+
+        var agentId = createAgent("billing-agent");
+        assertIsOk(POST("/api/agents/" + agentId + "/skills/billing/copy", "application/json", "{}"));
+        assertEquals("[\"STRIPE_API_KEY\",\"WEBHOOK_SECRET\"]", needsValuesOf(agentId, "billing"));
+
+        var secrets = "/api/agents/" + agentId + "/skills/billing/secrets/";
+        assertIsOk(PUT(secrets + "STRIPE_API_KEY", "application/json", "{\"value\":\"sk_test_1\",\"hosts\":[\"api.stripe.com\"]}"));
+        assertEquals("[\"WEBHOOK_SECRET\"]", needsValuesOf(agentId, "billing"));
+        assertIsOk(PUT(secrets + "WEBHOOK_SECRET", "application/json", "{\"value\":\"whsec_1\",\"hosts\":[\"api.stripe.com\"]}"));
+        assertEquals("[]", needsValuesOf(agentId, "billing"));
     }
 
     /** JF-353: a SKILL.md's secrets block names secrets by design, so naming one is not "holding a key". */
@@ -1761,7 +1816,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var body = jsonBody(response);
         assertEquals("imported", body.get("status").getAsString(), body.toString());
         assertEquals("[]", conversion(body, "declared"));
-        assertTrue(Files.readString(globalSkillsDir.resolve("weather/SKILL.md")).contains("X-API-Key: $OTHER_KEY"));
+        assertEquals("\n" + skillMd.substring(skillMd.indexOf("# Weather")), libraryBody("weather"));
     }
 
     @Test
@@ -1783,8 +1838,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "\"reason\":null,\"text\":\"SKILL.md's secrets section held a value for"
                 + " LEAKY_API_KEY, which JClaw removed: add it in the skill's Secrets panel on the agent that uses it.\"}]",
                 conversion(body, "checks"));
-        var stored = Files.readString(globalSkillsDir.resolve("leaky/SKILL.md"));
-        assertTrue(stored.contains("```secrets\nLEAKY_API_KEY=   # pasted by mistake\n```\n"), stored);
+        assertEquals("\n# Leaky\n\n```secrets\nLEAKY_API_KEY=   # pasted by mistake\n```\n", libraryBody("leaky"));
         assertEquals(java.util.List.of("LEAKY_API_KEY [] # pasted by mistake"), declaredLines("leaky"));
     }
 

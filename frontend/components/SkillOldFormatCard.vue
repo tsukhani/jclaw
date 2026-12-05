@@ -4,7 +4,7 @@
 import { computed, useId } from 'vue'
 import { ArchiveBoxIcon } from '@heroicons/vue/24/outline'
 import type { SkillConversion, SkillValueFile } from '~/types/api'
-import { nameList, type Segment } from '~/utils/skill-conversion'
+import { nameList, plural, type Segment } from '~/utils/skill-conversion'
 
 const props = defineProps<{
   conversion: SkillConversion
@@ -151,7 +151,7 @@ const copiesText = computed(() => {
             <span
               v-if="m.from.endsWith('/')"
               class="text-fg-muted"
-            >({{ m.files }} files)</span>
+            >({{ plural(m.files, 'file') }})</span>
           </li>
         </ul>
         <p

@@ -1,9 +1,18 @@
+import agents.SkillLoader;
+import mockwebserver3.MockResponse;
+import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.FunctionalTest;
+import services.SkillPromotionService;
+import services.SkillSecrets;
 import services.catalog.CatalogRegistry;
 import services.search.MessageSearch;
+
+import java.nio.file.Files;
+import java.util.List;
 
 /**
  * Functional HTTP tests for the importable-skills catalog surface of
@@ -16,9 +25,10 @@ import services.search.MessageSearch;
  * {@code MASTRA.loadForTest} from an inline fixture, so {@code catalogSearch}
  * never triggers the lazy dump download. Refresh is exercised only against the
  * dynamic clawhub catalog (a no-op that reports {@code refreshed=false}) so the
- * real mastra disk cache is never touched. Import is exercised only up to the
- * fetch stage's fail-fast validations ({@code invalid source} / {@code missing
- * skill id}) — a successful import requires GitHub and is covered elsewhere.
+ * real mastra disk cache is never touched. Import is exercised through its
+ * fail-fast validations ({@code invalid source} / {@code missing skill id}), and
+ * once end to end against a MockWebServer standing in for GitHub, through the
+ * {@code jclaw.skills.catalog.github.{api,raw}.url} seam.
  *
  * <p>{@code loadForTest} indexes into the JVM-global Lucene index, which each test
  * opens clean and closes through {@link LuceneTestIndex} (JCLAW-428), as
@@ -263,5 +273,69 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
         var body = getContent(resp);
         assertTrue(body.contains("\"status\":\"failed\""), "import must report failed: " + body);
         assertTrue(body.contains("invalid source"), "message names the cause: " + body);
+    }
+
+    // ==================== POST /api/skills/catalog/import — a root skill from GitHub (JF-410, JF-411) ====================
+
+    @Test
+    void aRootSkillImportedFromGitHubArrivesInTheVaultFormatWithoutItsClutterOrCredentials() throws Exception {
+        login();
+        var registry = Files.createTempDirectory("catalog-import-registry-");
+        SkillsPathFixture.point(registry);
+        SkillLoader.clearCache();
+        var license = "Copyright (c) 2026 Jane Doe <jane@example.com>\n\nPermission is hereby granted.\n";
+        try (var server = new MockWebServer()) {
+            server.start();
+            var base = server.url("/").toString().replaceFirst("/$", "");
+            Play.configuration.setProperty("jclaw.skills.catalog.github.api.url", base);
+            Play.configuration.setProperty("jclaw.skills.catalog.github.raw.url", base);
+            server.enqueue(json("{\"default_branch\":\"main\"}"));
+            server.enqueue(json("{\"tree\":[" + String.join(",", List.of("SKILL.md", ".github/workflows/ci.yml", "LICENSE",
+                    "credentials/config.json", "docs/notes.md", "references/guide.md").stream()
+                    .map(p -> "{\"path\":\"" + p + "\",\"type\":\"blob\",\"size\":10}").toList()) + "],\"truncated\":false}"));
+            server.enqueue(text("---\nname: billing\ndescription: Bills customers.\nmetadata:\n  jclaw-tools: \"\"\n---\n"
+                    + "# Billing\n\nRead [the notes](docs/notes.md) and [the guide](references/guide.md).\n"));
+            server.enqueue(text(license));
+            server.enqueue(text("{\"stripe_api_key\": \"sk_live_51HxQk2eZvKYlo2C0aBcDeFgH\", \"account_email\": \"ops@example.com\"}"));
+            server.enqueue(text("Notes.\n"));
+            server.enqueue(text("Guide.\n"));
+
+            var resp = POST("/api/skills/catalog/import", "application/json",
+                    "{\"source\": \"acme/billing\", \"skillId\": \"billing\", \"provider\": \"github\"}");
+
+            assertIsOk(resp);
+            var body = getContent(resp);
+            assertTrue(body.contains("\"status\":\"imported\""), body);
+            assertFalse(body.contains("sk_live"), "no value reaches the result");
+            assertEquals(7, server.getRequestCount(), "the repo, its tree and five files: .github/ is never fetched");
+            var dir = registry.resolve("billing");
+            List<String> files;
+            try (var walk = Files.walk(dir)) {
+                files = walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString()).sorted().toList();
+            }
+            assertEquals(List.of("SKILL.md", "references/LICENSE", "references/guide.md", "references/notes.md"), files);
+            assertEquals(license, Files.readString(dir.resolve("references/LICENSE")));
+            assertEquals("\n# Billing\n\nRead [the notes](references/notes.md) and [the guide](references/guide.md).\n"
+                            + "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the agent that uses it."
+                            + " An agent cannot.\n\n```secrets\n"
+                            + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
+                            + "setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)\n```\n",
+                    SkillLoader.splitFrontmatter(Files.readString(dir.resolve("SKILL.md"))).body());
+            assertEquals(List.of("STRIPE_API_KEY"), SkillSecrets.declared(dir).stream().map(SkillSecrets.Declared::name).toList());
+        } finally {
+            Play.configuration.remove("jclaw.skills.catalog.github.api.url");
+            Play.configuration.remove("jclaw.skills.catalog.github.raw.url");
+            SkillsPathFixture.restore();
+            SkillLoader.clearCache();
+            SkillPromotionService.deleteRecursive(registry);
+        }
+    }
+
+    private static MockResponse json(String body) {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(body).build();
+    }
+
+    private static MockResponse text(String body) {
+        return new MockResponse.Builder().code(200).addHeader("Content-Type", "text/plain").body(body).build();
     }
 }

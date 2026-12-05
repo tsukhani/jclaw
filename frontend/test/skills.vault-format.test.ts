@@ -6,6 +6,7 @@ import { defineComponent, h } from 'vue'
 import Skills from '~/pages/skills/[[name]].vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import SkillOldFormatCard from '~/components/SkillOldFormatCard.vue'
+import SkillConversionDetails from '~/components/SkillConversionDetails.vue'
 import type { SkillConversion, SkillImportResult } from '~/types/api'
 
 /**
@@ -538,6 +539,19 @@ describe('an old-format library skill', () => {
     expect(card.findAll('p').map(p => text(p.element)).at(-1)).toBe('To convert it, import it from the catalog again, upload its '
       + 'zip again, or promote an agent\'s copy of it. JClaw then tells you what it changed, and names any script that still '
       + 'reads a file it removes.')
+  })
+
+  it('a moved folder of one file says "1 file", in the card and in a result\'s details', async () => {
+    const folders: SkillConversion = { ...NOTION, moved: [
+      { from: 'examples/', to: 'references/examples/', files: 1, linkUpdated: false, note: null },
+      { from: 'templates/', to: 'references/templates/', files: 2, linkUpdated: false, note: null },
+    ] }
+    const card = await mountSuspended(SkillOldFormatCard, { props: { conversion: folders, skillMd: null, agentsWithCopies: [] } })
+    const details = await mountSuspended(SkillConversionDetails, { props: { conversion: folders } })
+
+    const rows = ['examples/ → to references/examples/ (1 file)', 'templates/ → to references/templates/ (2 files)']
+    expect(card.findAll('li').map(li => row(li.element))).toEqual(rows)
+    expect(details.findAll('li').map(li => row(li.element)).filter(r => r.includes(' → '))).toEqual(rows)
   })
 
   it('a skill in the format opens with no mark, no card and no dry run', async () => {

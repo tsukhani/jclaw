@@ -45,6 +45,12 @@ public final class GithubSkillFetcher {
     private static final String SKILL_MD = "SKILL.md";
     private static final String KEY_DEFAULT_BRANCH = "default_branch";
     private static final int TIMEOUT_SECONDS = 60;
+    /**
+     * The most files, and bytes, one import fetches. Each file is one request, and a skill at a repository's root takes
+     * the whole repository, so a large one would otherwise mean thousands of sequential downloads and reviewer batches.
+     */
+    static final int MAX_FILES = 500;
+    static final long MAX_BYTES = 50L * 1024 * 1024;
 
     private GithubSkillFetcher() {}
 
@@ -63,23 +69,40 @@ public final class GithubSkillFetcher {
             return new FetchResult(false, 0, "could not resolve repo " + owner + "/" + repo + ": " + e.getMessage());
         }
 
-        List<String> tree;
+        List<Blob> tree;
         try {
-            tree = repoBlobPaths(owner, repo, branch);
+            tree = repoBlobs(owner, repo, branch);
         } catch (IOException e) {
             return new FetchResult(false, 0, "could not read repo tree: " + e.getMessage());
         }
 
-        var prefixOpt = locateSkillDir(tree, skillId);
+        var prefixOpt = locateSkillDir(tree.stream().map(Blob::path).toList(), skillId);
         if (prefixOpt.isEmpty()) {
             return new FetchResult(false, 0,
                     "could not find skill '%s' in %s/%s".formatted(skillId, owner, repo));
         }
         var prefix = prefixOpt.get();
 
+        // Clutter the converter would leave out is never fetched, and the limits are checked before the first request.
+        var wanted = new ArrayList<Blob>();
+        long listedBytes = 0;
+        for (var blob : tree) {
+            if (!underPrefix(blob.path(), prefix) || SkillVaultConverter.leftOutAs(relativize(blob.path(), prefix)) != null) {
+                continue;
+            }
+            wanted.add(blob);
+            listedBytes += blob.size();
+        }
+        if (wanted.size() > MAX_FILES) {
+            return new FetchResult(false, 0, "skill '%s' in %s/%s holds %d files, more than the %d an import takes"
+                    .formatted(skillId, owner, repo, wanted.size(), MAX_FILES));
+        }
+        if (listedBytes > MAX_BYTES) return tooLarge(skillId, owner, repo);
+
         int n = 0;
-        for (var path : tree) {
-            if (!underPrefix(path, prefix)) continue;
+        long fetchedBytes = 0;
+        for (var blob : wanted) {
+            var path = blob.path();
             var rel = relativize(path, prefix);
             try {
                 var dest = WorkspacePathGuard.resolveContained(stagedDir, rel);
@@ -87,8 +110,12 @@ public final class GithubSkillFetcher {
                     EventLogger.warn(CATEGORY, "Import: skipping path escaping staged dir: " + path);
                     continue;
                 }
+                var bytes = downloadRaw(owner, repo, branch, path);
+                // The tree's sizes are GitHub's word; what arrives is counted too.
+                fetchedBytes += bytes.length;
+                if (fetchedBytes > MAX_BYTES) return tooLarge(skillId, owner, repo);
                 Files.createDirectories(dest.getParent());
-                Files.write(dest, downloadRaw(owner, repo, branch, path));
+                Files.write(dest, bytes);
                 n++;
             } catch (IOException e) {
                 EventLogger.warn(CATEGORY, "Import: failed to download %s: %s".formatted(path, e.getMessage()));
@@ -96,6 +123,11 @@ public final class GithubSkillFetcher {
         }
         if (n == 0) return new FetchResult(false, 0, "no files downloaded for skill '" + skillId + "'");
         return new FetchResult(true, n, "fetched %d files".formatted(n));
+    }
+
+    private static FetchResult tooLarge(String skillId, String owner, String repo) {
+        return new FetchResult(false, 0, "skill '%s' in %s/%s is larger than the %d MB an import takes"
+                .formatted(skillId, owner, repo, MAX_BYTES / (1024 * 1024)));
     }
 
     // --- GitHub API ---
@@ -109,17 +141,21 @@ public final class GithubSkillFetcher {
         return "main";
     }
 
-    /** Recursive tree of blob (file) paths for the branch. */
-    private static List<String> repoBlobPaths(String owner, String repo, String branch) throws IOException {
+    /** A file in the repository tree, with the size the tree gives it (0 when it gives none). */
+    private record Blob(String path, long size) {}
+
+    /** Recursive tree of blobs (files) for the branch. */
+    private static List<Blob> repoBlobs(String owner, String repo, String branch) throws IOException {
         var body = getString(apiBase() + "/repos/" + owner + "/" + repo + "/git/trees/" + branch + "?recursive=1");
         var json = JsonParser.parseString(body).getAsJsonObject();
-        var out = new ArrayList<String>();
+        var out = new ArrayList<Blob>();
         if (json.has("tree") && json.get("tree").isJsonArray()) {
             for (var el : json.getAsJsonArray("tree")) {
                 var node = el.getAsJsonObject();
                 if (node.has("type") && "blob".equals(node.get("type").getAsString())
                         && node.has("path")) {
-                    out.add(node.get("path").getAsString());
+                    var size = node.has("size") && node.get("size").isJsonPrimitive() ? node.get("size").getAsLong() : 0L;
+                    out.add(new Blob(node.get("path").getAsString(), Math.max(0, size)));
                 }
             }
         }
@@ -155,8 +191,7 @@ public final class GithubSkillFetcher {
 
     /**
      * A skill at the repository's root is the whole repository (JF-410): its references, license and other folders
-     * are part of it, and {@link SkillVaultConverter} sorts them into tools/ and references/ and leaves out what is
-     * repository clutter, such as .github/.
+     * are part of it, and {@link SkillVaultConverter} sorts them into tools/ and references/.
      */
     private static boolean underPrefix(String path, String prefix) {
         if (prefix.isEmpty()) return true;

@@ -1737,6 +1737,54 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertEquals(List.of(), keptPaths());
     }
 
+    /** The secrets block lines the vault converter writes for a skill holding {@code path} with {@code content}. */
+    private static String convertedDeclarations(String path, String content) throws Exception {
+        var root = Files.createTempDirectory("jf410-convert-");
+        try {
+            var dir = root.resolve("demo");
+            Files.createDirectories(dir.resolve(path).getParent());
+            Files.writeString(dir.resolve("SKILL.md"), "# Demo\n");
+            Files.writeString(dir.resolve(path), content);
+            var skillMd = java.util.Objects.requireNonNull(
+                    services.SkillVaultConverter.convert(dir).files().get("SKILL.md").text());
+            return skillMd.substring(skillMd.indexOf("```secrets\n") + "```secrets\n".length(), skillMd.lastIndexOf("```"));
+        } finally {
+            services.SkillPromotionService.deleteRecursive(root);
+        }
+    }
+
+    @Test
+    void aKeptFileHoldingOneUrlFillsTheConvertedDeclarationWithTheWholeUrl() throws Exception {
+        var url = "https://hooks.slack.com/services/T0001/B0001/abcdefghijklmnopqrstuvwx";
+        var lines = convertedDeclarations("credentials/slack-webhook.txt", url + "\n");
+        assertEquals("SLACK_WEBHOOK=   # From credentials/slack-webhook.txt (the whole file)\n", lines);
+        declare("demo", lines);
+        var id = keep("credentials/slack-webhook.txt", url + "\n");
+
+        assertIsOk(put("SLACK_WEBHOOK", "{" + keptJson(id) + ",\"hosts\":[\"hooks.slack.com\"]}"));
+
+        assertEquals(url, plaintext(stored("SLACK_WEBHOOK")));
+        assertEquals(List.of(), keptPaths());
+        assertEquals("[]", missingOf("demo"));
+    }
+
+    @Test
+    void aKeptYamlFileFillsEachConvertedDeclarationANestedKeyWithItsJson() throws Exception {
+        var yaml = "api_token: " + VALUE + "\noauth:\n  client_id: abc\n  scopes: [read, write]\n";
+        var lines = convertedDeclarations("credentials/secrets.yaml", yaml);
+        assertEquals("API_TOKEN=   # From credentials/secrets.yaml (api_token)\n"
+                + "OAUTH=   # From credentials/secrets.yaml (oauth)\n", lines);
+        declare("demo", lines);
+        var id = keep("credentials/secrets.yaml", yaml);
+
+        assertIsOk(put("API_TOKEN", "{" + keptJson(id) + ",\"hosts\":[\"api.example.com\"]}"));
+        assertIsOk(put("OAUTH", "{" + keptJson(id) + ",\"hosts\":[\"oauth.example.com\"]}"));
+
+        assertEquals(VALUE, plaintext(stored("API_TOKEN")));
+        assertEquals("{\"client_id\":\"abc\",\"scopes\":[\"read\",\"write\"]}", plaintext(stored("OAUTH")));
+        assertEquals(List.of(), keptPaths());
+    }
+
     /** A declaration naming another file, or a key the kept file no longer holds, reads the file as before. */
     @Test
     void aDeclarationNamingAKeyTheKeptFileLacksReadsTheFileAsBefore() throws Exception {

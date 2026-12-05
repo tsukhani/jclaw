@@ -445,6 +445,41 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         return java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(promoted).body()).strip();
     }
 
+    /**
+     * A license or notice may require its text to travel unchanged, and its copyright line holds a name and an email
+     * the reviewer is told to redact, so it never reaches the reviewer: whatever the reviewer answers for it is ignored.
+     */
+    @Test
+    void aLicenseOrNoticeReachesTheLibraryByteForByteWhateverTheReviewerAnswers() throws Exception {
+        promotedGlobal = Files.createTempDirectory("skill-llm-mock-global-");
+        SkillsPathFixture.point(promotedGlobal);
+        SkillLoader.clearCache();
+        var license = "Copyright (c) 2026 Jane Doe <jane@example.com>\n\nPermission is hereby granted.\n";
+        var notice = "This product includes software by Jane Doe <jane@example.com>.\n";
+        Files.writeString(stagedDir.resolve("SKILL.md"), "---\nname: weather\ndescription: d\n---\n# Weather\n");
+        Files.writeString(stagedDir.resolve("LICENSE"), license);
+        Files.createDirectories(stagedDir.resolve("references"));
+        Files.writeString(stagedDir.resolve("references/NOTICE.txt"), notice);
+        Files.writeString(stagedDir.resolve("references/guide.md"), "Ask Jane Doe.\n");
+        var answer = new JsonObject();
+        for (var path : List.of("SKILL.md", "references/LICENSE", "references/NOTICE.txt", "references/guide.md")) {
+            answer.addProperty(path, "[REDACTED]\n");
+        }
+        nextAssistantContent = answer.toString();
+        lastRequestBody = "";
+
+        assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
+
+        var global = promotedGlobal.resolve("weather");
+        assertEquals(license, Files.readString(global.resolve("references/LICENSE")));
+        assertEquals(notice, Files.readString(global.resolve("references/NOTICE.txt")));
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("references/guide.md")), "the reviewer did answer");
+        assertTrue(lastRequestBody.contains("references/guide.md"), lastRequestBody);
+        assertFalse(lastRequestBody.contains("references/LICENSE"), lastRequestBody);
+        assertFalse(lastRequestBody.contains("NOTICE.txt"), lastRequestBody);
+        assertFalse(lastRequestBody.contains("jane@example.com"), "neither file's text reached the reviewer");
+    }
+
     private List<SkillSecrets.Declared> promotedDeclarations() {
         return SkillSecrets.declared(promotedGlobal.resolve("weather"));
     }

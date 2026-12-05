@@ -4,7 +4,7 @@
 // the details dialog's h2 title.
 import { useId } from 'vue'
 import type { SkillConversion } from '~/types/api'
-import { nameList, varList } from '~/utils/skill-conversion'
+import { nameList, plural, varList } from '~/utils/skill-conversion'
 
 const props = defineProps<{
   conversion: SkillConversion
@@ -120,7 +120,7 @@ const heading = `h${props.level ?? 2}`
             class="font-mono break-all"
             :class="nameClass"
           >{{ m.to }}</span>
-          <span v-if="m.from.endsWith('/')">({{ m.files }} files)</span>
+          <span v-if="m.from.endsWith('/')">({{ plural(m.files, 'file') }})</span>
           <span v-if="m.linkUpdated">· SKILL.md's link updated</span>
           <span v-if="m.note">· {{ m.note }}</span>
         </li>

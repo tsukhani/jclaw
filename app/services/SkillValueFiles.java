@@ -1,24 +1,34 @@
 package services;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
+import org.yaml.snakeyaml.representer.Representer;
+import org.yaml.snakeyaml.resolver.Resolver;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * How the vault converter (JF-410) reads a file of values: a skill's {@code credentials/} file, or a values file a key
- * was found in outside that folder. It names each value as the operator decided (M3's D23): a {@code NAME=value} line
- * by its name, a top-level JSON or YAML key by the key, prefixed with the file's stem unless the stem is a generic one,
- * and a file with no top-level value of its own as one whole value named after the file. The values are read only to
- * tell a secret from a setting and one file's value from another's; none is returned to a caller that writes or logs.
+ * was found in outside that folder. It names each value as the operator decided (M3's D23): a {@code NAME=value} or
+ * {@code NAME: value} line by its name, a top-level JSON or YAML key by the key, prefixed with the file's stem unless
+ * the stem is {@code config}, {@code credentials} or {@code secrets}, and a file with no top-level value of its own as
+ * one whole value named after the file. A nested key's value is its JSON. The values are read only to tell a secret
+ * from a setting and one file's value from another's; none is returned to a caller that writes or logs.
  */
 final class SkillValueFiles {
 
@@ -30,11 +40,11 @@ final class SkillValueFiles {
      */
     record Value(String name, @Nullable String key, String value) {}
 
-    private static final Set<String> GENERIC_STEMS = Set.of("CONFIG", "CREDENTIALS", "CREDENTIAL", "SECRETS", "SECRET",
-            "SETTINGS", "ENV", "KEYS");
+    private static final Set<String> GENERIC_STEMS = Set.of("CONFIG", "CREDENTIALS", "SECRETS");
+    /** A colon separates only before a space or the line's end, so a URL or a user:password pair is no assignment. */
     private static final Pattern ASSIGNMENT = Pattern.compile(
-            "\\s*+(?:export\\s++)?([A-Za-z_][\\w.-]{0,127}+)\\s*+[=:]\\s*+(.*?)\\s*+");
-    private static final Pattern YAML_KEY = Pattern.compile("([A-Za-z_][\\w.-]{0,127}+)\\s*+:(?:\\s++(.*?))?\\s*+");
+            "\\s*+(?:export\\s++)?([A-Za-z_][\\w.-]{0,127}+)\\s*+(?:=|:(?=\\s|$))\\s*+(.*?)\\s*+");
+    private static final Gson GSON = new Gson();
     private static final Pattern CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
     private static final Pattern NOT_NAME = Pattern.compile("[^A-Z0-9]++");
     private static final int MAX_NAME = 64;
@@ -58,16 +68,20 @@ final class SkillValueFiles {
      */
     static List<Value> read(String path, String text) {
         var stem = stem(path);
-        var lower = path.toLowerCase(Locale.ROOT);
         var stripped = text.strip();
         if (stripped.isEmpty()) return List.of();
-        if (lower.endsWith(".json") || stripped.startsWith("{")) {
-            var json = jsonValues(path, stem, stripped);
-            if (json != null) return json;
+        if (isJson(path, stripped)) {
+            try {
+                var parsed = JsonParser.parseString(stripped);
+                return parsed.isJsonObject() ? objectValues(path, stem, parsed.getAsJsonObject(), stripped)
+                        : List.of(new Value(wholeFileName(path), null, stripped));
+            } catch (JsonParseException _) {
+                // read some other way
+            }
         }
-        if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
-            var yaml = yamlValues(path, stem, text);
-            if (yaml != null) return yaml;
+        if (isYaml(path)) {
+            var mapping = yamlMapping(text);
+            if (mapping != null) return objectValues(path, stem, mapping, stripped);
         }
         var assignments = assignments(text);
         if (assignments != null) return assignments;
@@ -76,33 +90,48 @@ final class SkillValueFiles {
 
     /** Whether {@code text} holds values and nothing else, so removing it loses nothing but the values (D26). */
     static boolean onlyValues(String path, String text) {
-        var lower = path.toLowerCase(Locale.ROOT);
         var stripped = text.strip();
         if (stripped.isEmpty()) return false;
-        if (lower.endsWith(".json") || stripped.startsWith("{")) return flatJson(stripped);
-        if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return flatYaml(text);
+        if (isJson(path, stripped)) {
+            try {
+                var parsed = JsonParser.parseString(stripped);
+                return parsed.isJsonObject() && flat(parsed.getAsJsonObject());
+            } catch (JsonParseException _) {
+                return false;
+            }
+        }
+        if (isYaml(path)) {
+            var mapping = yamlMapping(text);
+            return mapping != null && flat(mapping);
+        }
         return assignments(text) != null || stripped.lines().count() == 1 && !stripped.contains(" ");
     }
 
-    /** The JSON object's values by top-level key, or null when {@code text} is not a JSON object. */
-    private static @Nullable List<Value> jsonValues(String path, String stem, String text) {
-        JsonElement parsed;
-        try {
-            parsed = JsonParser.parseString(text);
-        } catch (JsonParseException _) {
-            return null;
-        }
-        if (!parsed.isJsonObject()) return List.of(new Value(wholeFileName(path), null, text));
-        var object = parsed.getAsJsonObject();
+    private static boolean isJson(String path, String stripped) {
+        return path.toLowerCase(Locale.ROOT).endsWith(".json") || stripped.startsWith("{");
+    }
+
+    private static boolean isYaml(String path) {
+        var lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".yaml") || lower.endsWith(".yml");
+    }
+
+    /**
+     * An object's values by top-level key, a nested one as its JSON, or the whole file ({@code text}) when no key
+     * holds a plain value.
+     */
+    private static List<Value> objectValues(String path, String stem, JsonObject object, String text) {
         if (object.isEmpty()) return List.of();
         if (!holdsAPlainValue(object)) return List.of(new Value(wholeFileName(path), null, text));
         var out = new ArrayList<Value>();
         for (var entry : object.entrySet()) {
-            var v = entry.getValue();
-            var value = v.isJsonPrimitive() ? v.getAsString() : v.isJsonNull() ? "" : v.toString();
-            out.add(new Value(keyName(stem, entry.getKey()), entry.getKey(), value));
+            out.add(new Value(keyName(stem, entry.getKey()), entry.getKey(), valueOf(entry.getValue())));
         }
         return out;
+    }
+
+    private static String valueOf(JsonElement v) {
+        return v.isJsonPrimitive() ? v.getAsString() : v.isJsonNull() ? "" : v.toString();
     }
 
     private static boolean holdsAPlainValue(JsonObject object) {
@@ -112,60 +141,39 @@ final class SkillValueFiles {
         return false;
     }
 
-    private static boolean flatJson(String text) {
-        try {
-            var parsed = JsonParser.parseString(text);
-            if (!parsed.isJsonObject() || parsed.getAsJsonObject().isEmpty()) return false;
-            for (var entry : parsed.getAsJsonObject().entrySet()) {
-                if (!entry.getValue().isJsonPrimitive() && !entry.getValue().isJsonNull()) return false;
-            }
-            return true;
-        } catch (JsonParseException _) {
-            return false;
+    private static boolean flat(JsonObject object) {
+        if (object.isEmpty()) return false;
+        for (var entry : object.entrySet()) {
+            if (!entry.getValue().isJsonPrimitive() && !entry.getValue().isJsonNull()) return false;
         }
+        return true;
     }
 
     /**
-     * A YAML mapping's top-level keys, read line by line: a key at the left margin with a value after it is plain,
-     * one with nothing after it (its value indented below) or a flow collection is nested. Null when a line at the
-     * margin is no key, so the file is read some other way.
+     * A YAML document's top-level mapping as JSON, so a block scalar is its text and a nested key its JSON, or null
+     * when the text is no single mapping. Every scalar loads as a string, as {@code SkillFrontmatter} loads one: YAML
+     * 1.1 would read {@code no} as false and {@code 1.10} as 1.1. An alias to a collection is refused, since one can
+     * make the document contain itself.
      */
-    private static @Nullable List<Value> yamlValues(String path, String stem, String text) {
-        var keys = new ArrayList<String[]>();
-        boolean plain = false;
-        for (var line : text.split("\\R")) {
-            if (line.isBlank() || line.stripLeading().startsWith("#") || line.equals("---")) continue;
-            if (Character.isWhitespace(line.charAt(0)) || line.startsWith("- ")) {
-                if (keys.isEmpty()) return null;
-                continue;
+    private static @Nullable JsonObject yamlMapping(String text) {
+        var loading = new LoaderOptions();
+        loading.setMaxAliasesForCollections(0);
+        var dumping = new DumperOptions();
+        var yaml = new Yaml(new SafeConstructor(loading), new Representer(dumping), dumping, loading, new Resolver() {
+            @Override
+            protected void addImplicitResolvers() {
+                // none: see the method's Javadoc
             }
-            var m = YAML_KEY.matcher(line);
-            if (!m.matches()) return null;
-            var value = m.group(2) == null ? "" : m.group(2).strip();
-            boolean nested = value.isEmpty() || value.startsWith("{") || value.startsWith("[");
-            plain |= !nested;
-            keys.add(new String[]{m.group(1), nested ? "" : unquote(value)});
+        });
+        Object root;
+        try {
+            root = yaml.load(text);
+        } catch (YAMLException _) {
+            return null;
         }
-        if (keys.isEmpty()) return null;
-        if (!plain) return List.of(new Value(wholeFileName(path), null, text.strip()));
-        var out = new ArrayList<Value>();
-        for (var key : keys) out.add(new Value(keyName(stem, key[0]), key[0], key[1]));
-        return out;
-    }
-
-    private static boolean flatYaml(String text) {
-        boolean any = false;
-        for (var line : text.split("\\R")) {
-            if (line.isBlank() || line.stripLeading().startsWith("#") || line.equals("---")) continue;
-            if (Character.isWhitespace(line.charAt(0))) return false;
-            var m = YAML_KEY.matcher(line);
-            if (!m.matches() || m.group(2) == null || m.group(2).isBlank()
-                    || m.group(2).startsWith("{") || m.group(2).startsWith("[")) {
-                return false;
-            }
-            any = true;
-        }
-        return any;
+        if (!(root instanceof Map<?, ?> mapping)) return null;
+        var tree = GSON.toJsonTree(mapping);
+        return tree.isJsonObject() ? tree.getAsJsonObject() : null;
     }
 
     /** Each {@code NAME=value} line by its name, or null when a line that is not blank or a comment is no such line. */
@@ -243,10 +251,12 @@ final class SkillValueFiles {
      */
     static boolean isSetting(String name, String value) {
         if (SkillSecrets.looksLikeCredential(name)) return false;
+        var v = value.strip();
+        // A structured value, JSON or a YAML block holding it, can carry a key anywhere inside it.
+        if (v.startsWith("{") || v.startsWith("[")) return false;
         var parts = List.of(name.split("_"));
         // A webhook's address carries its token in the path.
         if (parts.contains("WEBHOOK") || parts.contains("HOOK")) return false;
-        var v = value.strip();
         if (!v.isEmpty() && (!SecretRedactor.redactShapes(v).equals(v) || looksRandom(v))) return false;
         if (SETTING_PARTS.contains(parts.getLast())) return true;
         return EMAIL.matcher(v).matches();
