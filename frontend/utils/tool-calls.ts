@@ -233,3 +233,46 @@ export function hydrateToolCalls(msgs: RawRow[]): void {
     attachLeftoverPending(msgs, pending.calls, pending.attachments)
   }
 }
+
+// The arguments that best say what a call did, most telling first; a call with none of them previews its first argument.
+const PREVIEW_ARGUMENTS = ['label', 'query', 'command', 'path', 'url', 'task']
+
+/** One argument of a call, cut to 80 characters: the most telling one, else the first, named; null with none. */
+export function toolCallArgument(tc: Pick<ToolCall, 'arguments'>): string | null {
+  if (!tc.arguments) return null
+  try {
+    const parsed = JSON.parse(tc.arguments) as Record<string, unknown>
+    const telling = PREVIEW_ARGUMENTS.find((key) => {
+      const value = parsed[key]
+      return typeof value === 'string' && value.trim() !== ''
+    })
+    if (telling) return String(parsed[telling]).slice(0, 80)
+    const first = Object.keys(parsed)[0]
+    if (first === undefined) return null
+    const v = parsed[first]
+    const preview = typeof v === 'string' ? v : JSON.stringify(v)
+    return `${first}: ${String(preview).slice(0, 80)}`
+  }
+  catch {
+    return tc.arguments.slice(0, 80)
+  }
+}
+
+/**
+ * JCLAW-170: compact one-line label for a tool call. web_search reads as
+ * "Searched <q>" to match the reference UX; every other call names its tool,
+ * then previews one argument, truncated.
+ */
+export function toolCallPreview(tc: Pick<ToolCall, 'name' | 'arguments'>): string {
+  if (tc.name === 'web_search' && tc.arguments) {
+    try {
+      const parsed = JSON.parse(tc.arguments) as Record<string, unknown>
+      if (typeof parsed.query === 'string') return `Searched "${parsed.query}"`
+    }
+    catch {
+      // Not JSON: previewed below like any other call's arguments.
+    }
+  }
+  const argument = toolCallArgument(tc)
+  return argument === null ? tc.name : `${tc.name} · ${argument}`
+}

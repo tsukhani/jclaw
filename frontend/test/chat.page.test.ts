@@ -718,134 +718,96 @@ describe('Chat page — subagent transcript read-only mode (JCLAW-274)', () => {
   })
 })
 
-describe('Chat page — subagent chip stack', () => {
-  function subagentRun(id: number, childConversationId: number, status: string, label: string | null = null) {
-    return { id, label, parentAgentId: 1, parentAgentName: 'streaming-agent', childAgentId: 90 + id,
-      childAgentName: `main-sub-${id}`, parentConversationId: 601, childConversationId,
-      mode: 'session', status, startedAt: '2026-09-13T09:44:41Z', endedAt: null, outcome: null }
-  }
+describe('Chat page — the Background section (JF-207)', () => {
+  const RESEARCH = { kind: 'SUBAGENT', id: 41, name: 'research', agentName: 'streaming-agent-sub', status: 'RUNNING',
+    recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:12Z', endedAt: null, elapsedMs: 48_000, outcome: null,
+    stopping: false, childConversationId: 603, childAgentId: 91, taskId: null }
+  const CRAWL = { ...RESEARCH, kind: 'SCRAPE', id: 7, name: 'https://held.test/', agentName: 'streaming-agent',
+    elapsedMs: 2_000, childConversationId: null, childAgentId: null }
+  let listing: { running: object[], ended: object[] }
 
-  function setupParentConversation() {
+  function serveWork() {
     setupBaseChatApi()
-    registerEndpoint('/api/conversations/601/messages', () => [
-      { id: 900, role: 'user', content: 'watch the downloads', createdAt: '2026-09-13T09:44:00Z' },
-    ])
-    registerEndpoint('/api/conversations/700/messages', () => [])
-    registerEndpoint('/api/conversations/602/messages', () => [
-      { id: 910, role: 'assistant', content: 'still scanning the downloads', createdAt: '2026-09-13T09:44:50Z' },
-    ])
-    registerEndpoint('/api/conversations/603/messages', () => [
-      { id: 920, role: 'assistant', content: 'downloads summarised', createdAt: '2026-09-13T09:45:10Z' },
-    ])
-    // 7 is an inline run: it writes into the parent conversation itself, so it gets no chip. Newest first, as requested.
-    registerEndpoint('/api/subagent-runs', (event) => {
-      const url = new URL(String(event.node?.req?.url ?? event.path ?? ''), 'http://localhost')
-      return url.searchParams.get('parentConversationId') === '601'
-        ? [subagentRun(8, 603, 'COMPLETED', 'Summarise the downloads'), subagentRun(7, 601, 'RUNNING'), subagentRun(6, 602, 'RUNNING')]
-        : []
-    })
+    listing = { running: [RESEARCH, CRAWL], ended: [] }
+    serveConversation(601, [{ id: 900, role: 'user', content: 'research the outage', createdAt: '2026-12-05T07:39:00Z' }])
+    serveConversation(700, [{ id: 901, role: 'user', content: 'nothing running here', createdAt: '2026-12-05T07:39:00Z' }])
+    registerEndpoint('/api/conversations/601/background-work', () => ({ asOf: '2026-12-05T07:40:00Z', ...listing }))
+    registerEndpoint('/api/conversations/700/background-work', () => ({ asOf: '2026-12-05T07:40:00Z', running: [], ended: [] }))
   }
 
-  async function mountParentConversation() {
-    const component = await mountSuspended(Chat)
+  async function openAt(width: number, convo = 601) {
+    const component = await mountSuspended(Chat, { attachTo: document.body })
     await flushPromises()
+    // jsdom lays nothing out: the frame is given the size a window of this width measures.
+    const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+    shell.width.value = width
+    shell.hostHeight.value = 600
     const vm = component.vm as unknown as { loadConversation: (id: number) => Promise<void> }
-    await vm.loadConversation(601)
+    await vm.loadConversation(convo)
     await flushPromises()
     return { component, vm }
   }
 
-  it('stacks a minimized chip for every session run the conversation spawned, whatever its status', async () => {
-    setupParentConversation()
-    const { component } = await mountParentConversation()
+  const section = (component: VueWrapper) => component.find('[data-testid="chat-rail-section-background"]')
+  const rowKeys = (component: VueWrapper, list: 'running' | 'ended') => component
+    .findAll(`[data-testid="chat-background-${list}"] > li`)
+    .map(li => li.attributes('data-testid')!.replace('chat-background-row-', ''))
 
-    const chips = component.findAll('[data-testid="subagent-chip"]')
-    expect(chips).toHaveLength(2)
-    // The inline run gets no chip but is still one of the runs the header counts.
-    expect(component.find('[data-testid="subagent-stack-count"]').text()).toBe('3 subagents · 1 running')
-    // The list hangs straight from the chat header, ahead of every conversation notice.
-    expect(component.find('[data-testid="subagent-stack"]').element.previousElementSibling)
-      .toBe(component.find('[data-testid="chat-header"]').element)
-    expect(chips[0]!.find('[data-testid="subagent-chip-label"]').text()).toBe('main-sub-6')
-    expect(chips[0]!.find('[data-testid="subagent-chip-status"]').text()).toBe('Running')
-    expect(chips[0]!.find('.animate-spin').exists()).toBe(true)
-    expect(chips[1]!.find('[data-testid="subagent-chip-label"]').text()).toBe('Summarise the downloads')
-    expect(chips[1]!.find('[data-testid="subagent-chip-label"]').attributes('title')).toBe('Summarise the downloads · main-sub-8')
-    expect(chips[1]!.find('[data-testid="subagent-chip-status"]').text()).toBe('Completed')
-    expect(chips[1]!.find('.animate-spin').exists()).toBe(false)
-    expect(component.find('[data-testid="subagent-chip-expanded"]').exists()).toBe(false)
+  it('docks the rail by itself on a conversation with background work, its Background section listing the work', async () => {
+    serveWork()
+    const { component } = await openAt(1200)
+
+    await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(rowKeys(component, 'running')).toEqual(['SUBAGENT#41', 'SCRAPE#7'])
   })
 
-  it('expands a chip in place, and closes its transcript when the conversation is loaded again', async () => {
-    setupParentConversation()
-    const { component, vm } = await mountParentConversation()
-    const chips = () => component.findAll('[data-testid="subagent-chip"]')
+  it('stops only the chosen work from the rail, lists how it ended, and says so in the page\'s live region', async () => {
+    serveWork()
+    const posts: string[] = []
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: () => {
+      posts.push('scrape 7')
+      listing = { running: [RESEARCH], ended: [{ ...CRAWL, status: 'STOPPED', recordedStatus: 'CANCELLED',
+        endedAt: '2026-12-05T07:40:49Z', elapsedMs: 97_000, outcome: 'stopped on request' }] }
+      return { id: 7, status: 'CANCELLED' }
+    } })
+    const { component } = await openAt(1200)
+    await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })
 
-    await chips()[1]!.find('[data-testid="subagent-chip-toggle"]').trigger('click')
-    expect(chips()[1]!.find('[data-testid="subagent-transcript-full"]').attributes('href'))
-      .toBe('/chat?conversation=603')
+    await component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-stop"]').trigger('click')
+
+    await vi.waitFor(() => expect(rowKeys(component, 'ended')).toEqual(['SCRAPE#7']))
+    expect(posts).toEqual(['scrape 7'])
+    expect(rowKeys(component, 'running')).toEqual(['SUBAGENT#41'])
+    expect(component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-outcome"]').text())
+      .toBe('stopped on request')
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-progress-announcer"]').text())
+      .toBe('Background: https://held.test/ stopped'))
+  })
+
+  it('badges the closed rail\'s toggle with the work running when the window has no room to dock it', async () => {
+    serveWork()
+    const { component } = await openAt(700)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-rail-badge"]').exists()).toBe(true), { timeout: 3000 })
+    expect(component.find('[data-testid="chat-rail-badge"]').text()).toBe('2')
+    expect(component.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity, 2 items: 2 running')
+    expect(section(component).exists()).toBe(false)
+  })
+
+  it('offers no rail on a conversation with no background work, and takes it away when one opens', async () => {
+    serveWork()
+    const { component, vm } = await openAt(1200)
+    await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })
 
     await vm.loadConversation(700)
     await flushPromises()
-    expect(component.find('[data-testid="subagent-stack"]').exists()).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await flushPromises()
 
-    await vm.loadConversation(601)
-    await vi.waitFor(() => expect(chips()).toHaveLength(2))
-    expect(component.find('[data-testid="subagent-chip-expanded"]').exists()).toBe(false)
-  })
-
-  it('mounts the transcript panel for the expanded run only, and unmounts it on collapse', async () => {
-    setupParentConversation()
-    const { component } = await mountParentConversation()
-    const chips = () => component.findAll('[data-testid="subagent-chip"]')
-    const panels = () => component.findAll('[data-testid="subagent-transcript-panel"]')
-    expect(panels()).toHaveLength(0)
-
-    await chips()[1]!.find('[data-testid="subagent-chip-toggle"]').trigger('click')
-    expect(panels()).toHaveLength(1)
-    expect(chips()[0]!.find('[data-testid="subagent-transcript-panel"]').exists()).toBe(false)
-    expect(chips()[1]!.find('[data-testid="subagent-transcript-full"]').attributes('href'))
-      .toBe('/chat?conversation=603')
-    await vi.waitFor(() => expect(chips()[1]!.text()).toContain('downloads summarised'))
-    expect(chips()[1]!.text()).not.toContain('still scanning the downloads')
-
-    await chips()[1]!.find('[data-testid="subagent-chip-toggle"]').trigger('click')
-    expect(panels()).toHaveLength(0)
-    expect(component.text()).not.toContain('downloads summarised')
-  })
-
-  it('keeps one transcript open at a time', async () => {
-    setupParentConversation()
-    const { component } = await mountParentConversation()
-    const chips = () => component.findAll('[data-testid="subagent-chip"]')
-
-    await chips()[0]!.find('[data-testid="subagent-chip-toggle"]').trigger('click')
-    await chips()[1]!.find('[data-testid="subagent-chip-toggle"]').trigger('click')
-
-    expect(component.findAll('[data-testid="subagent-transcript-panel"]')).toHaveLength(1)
-    expect(chips()[1]!.find('[data-testid="subagent-transcript-panel"]').exists()).toBe(true)
-    expect(chips()[0]!.find('[data-testid="subagent-chip-toggle"]').attributes('aria-expanded')).toBe('false')
-  })
-
-  it('heads the list with the run count from the Subagents page rather than the announcements', async () => {
-    setupParentConversation()
-    // One announce row, but the conversation spawned 150 runs: the header counts runs.
-    registerEndpoint('/api/conversations/601/messages', () => [
-      { id: 900, role: 'user', content: 'watch the downloads', createdAt: '2026-09-13T09:44:00Z' },
-      { id: 901, role: 'system', content: 'Subagent completed', messageKind: 'subagent_announce',
-        metadata: { runId: 6, status: 'COMPLETED', reply: 'ok', childConversationId: 602 }, createdAt: '2026-09-13T09:45:00Z' },
-    ])
-    registerEndpoint('/api/subagent-runs', (event) => {
-      const url = new URL(String(event.node?.req?.url ?? event.path ?? ''), 'http://localhost')
-      event.node.res.setHeader('x-total-count', '150')
-      return url.searchParams.get('parentConversationId') === '601' ? [subagentRun(6, 602, 'COMPLETED')] : []
-    })
-    const { component } = await mountParentConversation()
-    const count = () => component.find('[data-testid="subagent-stack-count"]')
-
-    expect(count().text()).toBe('150 subagents')
-    expect(component.find('[data-testid="subagent-stack-view-list"]').attributes('href'))
-      .toBe('/subagents?parentConversationId=601')
+    expect(section(component).exists()).toBe(false)
+    expect(component.find('#chat-rail-panel').exists()).toBe(false)
+    expect(component.find('#chat-rail-toggle').exists()).toBe(false)
   })
 })
 
@@ -1677,7 +1639,7 @@ describe('Chat page — subagent_announce status pill + child-conversation link'
 })
 
 describe('Chat page — subagent announce cards', () => {
-  it('leaves a background spawn\'s announce to the subagent list, and keeps the card of a run the agent waited on', async () => {
+  it('keeps the card of a background spawn as the transcript\'s record, beside the card of a run the agent waited on', async () => {
     setupBaseChatApi()
     registerEndpoint('/api/conversations', () => [
       { id: 605, agentId: 1, agentName: 'streaming-agent', channelType: 'web',
@@ -1702,10 +1664,11 @@ describe('Chat page — subagent announce cards', () => {
     await vm.loadConversation(605)
     await flushPromises()
 
+    // The rail's Background section lists a run only while it runs and for a short while after (D48).
     const cards = component.findAll('[data-testid="subagent-announce-card"]')
-    expect(cards).toHaveLength(1)
-    expect(cards[0]!.text()).toContain('waited-run')
-    expect(component.text()).not.toContain('background-run')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]!.text()).toContain('background-run')
+    expect(cards[1]!.text()).toContain('waited-run')
   })
 })
 

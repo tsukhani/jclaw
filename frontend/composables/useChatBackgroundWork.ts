@@ -1,0 +1,305 @@
+import { computed, getCurrentScope, onScopeDispose, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { z } from 'zod'
+import { useEventBus } from '~/composables/useEventBus'
+import { useLatestRequest } from '~/composables/useLatestRequest'
+import type { ApiErrorDetails } from '~/types/api'
+
+export const BACKGROUND_KINDS = ['SUBAGENT', 'CODING', 'SCRAPE', 'TASK'] as const
+export type BackgroundKind = typeof BACKGROUND_KINDS[number]
+export const BACKGROUND_STATUSES = ['WAITING', 'RUNNING', 'PAUSED', 'COMPLETED', 'FAILED', 'STOPPED', 'TIMED_OUT'] as const
+export type BackgroundStatus = typeof BACKGROUND_STATUSES[number]
+
+/** `services.BackgroundWork.Item` as `GET /api/conversations/{id}/background-work` writes it, nulls included. */
+const BackgroundItemSchema = z.object({
+  kind: z.enum(BACKGROUND_KINDS),
+  id: z.number(),
+  name: z.string(),
+  agentName: z.string().nullable(),
+  status: z.enum(BACKGROUND_STATUSES),
+  recordedStatus: z.string(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable(),
+  elapsedMs: z.number(),
+  outcome: z.string().nullable(),
+  stopping: z.boolean(),
+  childConversationId: z.number().nullable(),
+  childAgentId: z.number().nullable(),
+  taskId: z.number().nullable(),
+}).loose()
+const BackgroundListingSchema = z.object({
+  asOf: z.string(),
+  running: z.array(BackgroundItemSchema),
+  ended: z.array(BackgroundItemSchema),
+}).loose()
+
+export type BackgroundItem = z.infer<typeof BackgroundItemSchema>
+
+export interface BackgroundRow extends BackgroundItem {
+  /** `<kind>#<id>`: ids are per kind. */
+  key: string
+}
+
+/** How long an ended row shows once it is in view, the pointer and focus elsewhere (M1 D48, F5). */
+export const ENDED_ROW_SHOWN_MS = 10_000
+
+export const KIND_WORD: Record<BackgroundKind, string> = {
+  SUBAGENT: 'Subagent',
+  CODING: 'Coding run',
+  SCRAPE: 'Scrape',
+  TASK: 'Task',
+}
+
+const ENDED_WORD: Partial<Record<BackgroundStatus, string>> = {
+  COMPLETED: 'completed',
+  FAILED: 'failed',
+  STOPPED: 'stopped',
+  TIMED_OUT: 'timed out',
+}
+
+const STOP_REASON = 'Stopped from the chat'
+
+export interface ChatBackgroundWork {
+  /** Work not yet ended, oldest start first, as the server lists it. */
+  running: ComputedRef<BackgroundRow[]>
+  /** Ended work the operator has not yet had in view for {@link ENDED_ROW_SHOWN_MS}, latest end first. */
+  ended: ComputedRef<BackgroundRow[]>
+  /** The conversation the lists were last read for, failed reads included; null until the first read answers. */
+  loadedFor: Readonly<Ref<number | null>>
+  /** Bumped whenever work starts or ends while the conversation is open: the section's unseen dot. */
+  arrivals: Readonly<Ref<number>>
+  /** One line for the page's live region, per ending or failed Stop. */
+  announcement: Readonly<Ref<string>>
+  /** The client's clock, ticking each second while any row is listed. */
+  now: Readonly<Ref<number>>
+  /** Time spent so far, ticking while the item runs. */
+  elapsedMs: (row: BackgroundRow) => number
+  /** A Stop was asked and the work has not ended: its own report, or this page's request on its way. */
+  isStopping: (row: BackgroundRow) => boolean
+  /** Why the last Stop failed, until the next one. */
+  stopError: (row: BackgroundRow) => string | null
+  stop: (row: BackgroundRow) => Promise<void>
+  /** Counts time an ended row spent in view; at {@link ENDED_ROW_SHOWN_MS} it leaves. */
+  seen: (row: BackgroundRow, ms: number) => void
+  refresh: () => Promise<void>
+}
+
+// Module-level, like the transcript cache: an ended row the operator has seen stays gone when the conversation opens
+// again, while the server still lists it for ten minutes.
+const shownMs = new Map<string, number>()
+const dropped = new Set<string>()
+const scoped = (conversationId: number, key: string) => `${conversationId}:${key}`
+
+/** For tests: what the operator has already seen is forgotten. */
+export function resetBackgroundWorkMemory(): void {
+  shownMs.clear()
+  dropped.clear()
+}
+
+function stopFailure(details: ApiErrorDetails | null): string {
+  const status = details?.status
+  if (status == null) return 'JClaw didn\'t answer'
+  if (status >= 500) return 'JClaw hit an error'
+  return details?.message ? details.message.replace(/\.$/, '') : `JClaw refused it (${status})`
+}
+
+function endedLine(row: BackgroundRow): string {
+  const word = ENDED_WORD[row.status] ?? row.status.toLowerCase()
+  return row.status === 'FAILED' && row.outcome ? `${row.name} ${word}: ${row.outcome}` : `${row.name} ${word}`
+}
+
+/**
+ * The open conversation's background work (JF-207): its subagent and coding runs, the scrape jobs it asked for and the
+ * task runs that report to it. Every change arrives as a `conversation.background_work` event, which re-reads the
+ * list, so every tab shows the same work; the elapsed time ticks here from the server's figure.
+ */
+export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatBackgroundWork {
+  const runningRows = ref<BackgroundRow[]>([])
+  const endedRows = ref<BackgroundRow[]>([])
+  const loadedFor = ref<number | null>(null)
+  const receivedAt = ref(Date.now())
+  const now = ref(Date.now())
+  const arrivals = ref(0)
+  const announcement = ref('')
+  // Bumped when an ended row leaves, since `dropped` is not reactive.
+  const droppedRevision = ref(0)
+  const asked = reactive(new Set<string>())
+  const errors = reactive(new Map<string, string>())
+  const latest = useLatestRequest()
+
+  const ended = computed(() => {
+    void droppedRevision.value
+    const convo = loadedFor.value
+    return convo == null ? [] : endedRows.value.filter(r => !dropped.has(scoped(convo, r.key)))
+  })
+  const running = computed(() => runningRows.value)
+
+  function announce(text: string) {
+    // The same words twice in a row are a second event: clearing first makes the region speak again.
+    announcement.value = ''
+    queueMicrotask(() => {
+      announcement.value = text
+    })
+  }
+
+  function clear() {
+    runningRows.value = []
+    endedRows.value = []
+    loadedFor.value = null
+    asked.clear()
+    errors.clear()
+  }
+
+  async function refresh(): Promise<void> {
+    const convo = conversationId.value
+    const token = latest.begin()
+    if (convo == null) {
+      clear()
+      return
+    }
+    let listing: z.infer<typeof BackgroundListingSchema> | null = null
+    try {
+      listing = await fetchParsed(`/api/conversations/${convo}/background-work`, BackgroundListingSchema)
+    }
+    catch (e) {
+      console.error('Failed to load background work:', e)
+    }
+    if (!latest.isCurrent(token) || conversationId.value !== convo) return
+    if (!listing) {
+      // A failed first read still answers for the conversation, so the frame's load window can settle.
+      loadedFor.value = convo
+      return
+    }
+    const withKey = (item: BackgroundItem): BackgroundRow => ({ ...item, key: `${item.kind}#${item.id}` })
+    const nextRunning = listing.running.map(withKey)
+    const nextEnded = listing.ended.map(withKey)
+
+    if (loadedFor.value === convo) {
+      const before = new Set(runningRows.value.map(r => r.key))
+      const known = new Set([...before, ...endedRows.value.map(r => r.key)])
+      const started = nextRunning.some(r => !before.has(r.key))
+      const justEnded = nextEnded.filter(r => !known.has(r.key) || before.has(r.key))
+      if (started || justEnded.length) arrivals.value++
+      const shown = justEnded.filter(r => !dropped.has(scoped(convo, r.key)))
+      if (shown.length) announce(`Background: ${shown.map(endedLine).join('. ')}`)
+    }
+    // The server's ended window passes, so the memory of those rows goes with it.
+    const listed = new Set(nextEnded.map(r => scoped(convo, r.key)))
+    for (const key of [...dropped]) {
+      if (key.startsWith(`${convo}:`) && !listed.has(key)) {
+        dropped.delete(key)
+        shownMs.delete(key)
+      }
+    }
+    const stillRunning = new Set(nextRunning.map(r => r.key))
+    for (const key of [...asked]) if (!stillRunning.has(key)) asked.delete(key)
+    for (const key of [...errors.keys()]) if (!stillRunning.has(key)) errors.delete(key)
+
+    runningRows.value = nextRunning
+    endedRows.value = nextEnded
+    receivedAt.value = Date.now()
+    now.value = receivedAt.value
+    loadedFor.value = convo
+  }
+
+  watch(conversationId, () => {
+    clear()
+    void refresh()
+  }, { immediate: true })
+
+  const { onEvent, onOpen } = useEventBus()
+  onEvent('conversation.background_work', (data) => {
+    const id = (data as { conversationId?: unknown } | null)?.conversationId
+    if (id != null && id === conversationId.value) void refresh()
+  })
+  // The bus replays nothing, so a change published while it was down is read here.
+  onOpen(() => void refresh())
+
+  let clock: ReturnType<typeof setInterval> | undefined
+  watch(() => runningRows.value.length + ended.value.length > 0, (listed) => {
+    clearInterval(clock)
+    clock = undefined
+    if (!listed) return
+    now.value = Date.now()
+    clock = setInterval(() => {
+      now.value = Date.now()
+    }, 1000)
+  }, { immediate: true })
+  if (getCurrentScope()) onScopeDispose(() => clearInterval(clock))
+
+  function elapsedMs(row: BackgroundRow): number {
+    return row.status === 'RUNNING' ? row.elapsedMs + Math.max(0, now.value - receivedAt.value) : row.elapsedMs
+  }
+
+  const { confirm } = useConfirm()
+
+  async function stop(row: BackgroundRow): Promise<void> {
+    const convo = loadedFor.value
+    if (asked.has(row.key) || row.stopping) return
+    if (row.kind === 'CODING') {
+      // A coding run force-terminates an external harness, so it asks first, as its monitor always has.
+      const ok = await confirm({
+        title: 'Kill coding run',
+        message: `Stop coding run "${row.name}"? The external harness will be force-terminated.`,
+        confirmText: 'Kill run',
+        variant: 'danger',
+      })
+      if (!ok) return
+    }
+    const [url, body] = row.kind === 'SCRAPE'
+      ? [`/api/scrape-jobs/${row.id}/cancel`, {}]
+      : row.kind === 'TASK'
+        ? [`/api/task-runs/${row.id}/cancel`, {}]
+        : [`/api/subagent-runs/${row.id}/kill`, { reason: STOP_REASON }]
+    errors.delete(row.key)
+    asked.add(row.key)
+    const { mutate, errorDetails } = useApiMutation()
+    const done = await mutate(url, { method: 'POST', body })
+    if (loadedFor.value !== convo) return
+    if (done === null) {
+      asked.delete(row.key)
+      // It ended on its own before the Stop arrived: the next read shows how.
+      if (errorDetails.value?.status !== 409) {
+        const reason = stopFailure(errorDetails.value)
+        errors.set(row.key, `Couldn't stop it: ${reason}.`)
+        announce(`Couldn't stop ${row.name}: ${reason}.`)
+      }
+    }
+    await refresh()
+  }
+
+  function seen(row: BackgroundRow, ms: number) {
+    const convo = loadedFor.value
+    if (convo == null) return
+    const key = scoped(convo, row.key)
+    const total = (shownMs.get(key) ?? 0) + ms
+    shownMs.set(key, total)
+    if (total >= ENDED_ROW_SHOWN_MS && !dropped.has(key)) {
+      dropped.add(key)
+      droppedRevision.value++
+    }
+  }
+
+  return {
+    running,
+    ended,
+    loadedFor,
+    arrivals,
+    announcement,
+    now,
+    elapsedMs,
+    isStopping: row => row.stopping || asked.has(row.key),
+    stopError: row => errors.get(row.key) ?? null,
+    stop,
+    seen,
+    refresh,
+  }
+}
+
+/** "4:12", or "1:02:03" past the hour. */
+export function formatElapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor(s / 60) % 60
+  const ss = String(s % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}

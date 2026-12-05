@@ -1,43 +1,25 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { Message } from '~/types/api'
 import { useChatSubagents, type UseChatSubagents } from '~/composables/useChatSubagents'
 
-// Capture the codingrun.step handler the composable registers so the test can
-// fire it directly, standing in for the live SSE bus. vi.hoisted keeps the
-// holder available inside the (hoisted) vi.mock factory.
-const bus = vi.hoisted(() => ({
-  stepHandler: null as null | ((data: unknown, type: string) => void),
-}))
-
-vi.mock('~/composables/useEventBus', () => ({
-  useEventBus: () => ({
-    on: vi.fn(),
-    off: vi.fn(),
-    onEvent: (type: string, handler: (data: unknown, type: string) => void) => {
-      if (type === 'codingrun.step') bus.stepHandler = handler
-    },
-  }),
-}))
-
 function msg(over: Partial<Message>): Message {
   return { role: 'assistant', content: '', ...over } as Message
 }
 
-function mountSubagents(msgs: Message[] = [], convoId: number | null = null) {
+function mountSubagents(msgs: Message[] = []) {
   const displayMessages = ref<Message[]>(msgs)
-  const selectedConvoId = ref<number | null>(convoId)
   let api!: UseChatSubagents
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useChatSubagents(displayMessages, selectedConvoId)
+        api = useChatSubagents(displayMessages)
         return () => h('div')
       },
     }),
   )
-  return { wrapper, displayMessages, selectedConvoId, api }
+  return { wrapper, displayMessages, api }
 }
 
 describe('useChatSubagents', () => {
@@ -134,34 +116,6 @@ describe('useChatSubagents', () => {
       const msgs = [msg({ subagentRunId: 5, content: 'Spawning subagent: X' })]
       const { api } = mountSubagents(msgs)
       expect(api.subagentBlockStatus(5, msgs)).toBe('Running')
-    })
-  })
-
-  describe('activeCodingRunId', () => {
-    it('is null until a codingrun.step for the open conversation arrives', () => {
-      const { api, selectedConvoId } = mountSubagents([], 1)
-      expect(api.activeCodingRunId.value).toBeNull()
-      bus.stepHandler?.({ runId: 9, conversationId: 1 }, 'codingrun.step')
-      expect(api.activeCodingRunId.value).toBe(9)
-      // Switching to a conversation with no run shows none.
-      selectedConvoId.value = 2
-      expect(api.activeCodingRunId.value).toBeNull()
-    })
-
-    it('keys runs per conversation and ignores steps without a runId', () => {
-      const { api, selectedConvoId } = mountSubagents([], 1)
-      bus.stepHandler?.({ conversationId: 1 }, 'codingrun.step') // no runId → ignored
-      expect(api.activeCodingRunId.value).toBeNull()
-      bus.stepHandler?.({ runId: 3, conversationId: 2 }, 'codingrun.step')
-      expect(api.activeCodingRunId.value).toBeNull() // convo 1 is open, run was for 2
-      selectedConvoId.value = 2
-      expect(api.activeCodingRunId.value).toBe(3)
-    })
-
-    it('ignores a step that names no conversation rather than adopting the open one', () => {
-      const { api } = mountSubagents([], 1)
-      bus.stepHandler?.({ runId: 5 }, 'codingrun.step')
-      expect(api.activeCodingRunId.value).toBeNull()
     })
   })
 })

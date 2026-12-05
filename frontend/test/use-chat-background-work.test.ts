@@ -1,0 +1,439 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { defineComponent, h, ref, watch, type Ref } from 'vue'
+import { setResponseStatus } from 'h3'
+import ConfirmDialog from '~/components/ConfirmDialog.vue'
+import {
+  ENDED_ROW_SHOWN_MS,
+  formatElapsed,
+  resetBackgroundWorkMemory,
+  useChatBackgroundWork,
+  type BackgroundItem,
+  type ChatBackgroundWork,
+} from '~/composables/useChatBackgroundWork'
+import { bgEnded, crawl, digest, hook, research } from './background-work-fixtures'
+
+/**
+ * useChatBackgroundWork (JF-207): the open conversation's background work as GET
+ * /api/conversations/{id}/background-work lists it, re-read on each conversation.background_work event, with each
+ * kind's Stop, the client's elapsed tick, the arrivals that light the unseen dot, the live region's line per ending and
+ * the ten seconds an ended row shows.
+ */
+
+const bus = vi.hoisted(() => ({ handlers: [] as Array<{ type: string, handler: (data: unknown) => void }> }))
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => ({
+    on: () => {},
+    off: () => {},
+    onEvent: (type: string, handler: (data: unknown) => void) => bus.handlers.push({ type, handler }),
+    onOpen: () => {},
+  }),
+}))
+function emit(type: string, data: unknown) {
+  for (const h of bus.handlers) if (h.type === type) h.handler(data)
+}
+
+enableAutoUnmount(afterEach)
+
+const listings = new Map<number, { running: BackgroundItem[], ended: BackgroundItem[] }>()
+const reads = new Map<number, number>()
+function serve(convo: number, running: BackgroundItem[], ended: BackgroundItem[] = []) {
+  listings.set(convo, { running, ended })
+}
+function serveEndpoint(convo: number) {
+  registerEndpoint(`/api/conversations/${convo}/background-work`, () => {
+    reads.set(convo, (reads.get(convo) ?? 0) + 1)
+    return { asOf: '2026-12-05T07:40:00Z', ...(listings.get(convo) ?? { running: [], ended: [] }) }
+  })
+}
+
+async function mountWork(convo: Ref<number | null>) {
+  let api!: ChatBackgroundWork
+  const Host = defineComponent({
+    setup() {
+      api = useChatBackgroundWork(convo)
+      return () => h('div', [h(ConfirmDialog)])
+    },
+  })
+  const wrapper = await mountSuspended(Host)
+  await flushPromises()
+  return { wrapper, api }
+}
+
+const keys = (rows: { key: string }[]) => rows.map(r => r.key)
+
+beforeEach(() => {
+  bus.handlers.length = 0
+  listings.clear()
+  reads.clear()
+  resetBackgroundWorkMemory()
+  for (const convo of [601, 602]) serveEndpoint(convo)
+})
+
+afterEach(() => {
+  const { _state, _resolve } = useConfirm()
+  if (_state.open) _resolve(false)
+  document.body.querySelectorAll('[role="dialog"]').forEach(el => el.remove())
+  vi.useRealTimers()
+})
+
+describe('useChatBackgroundWork — the list', () => {
+  it('lists the open conversation\'s running and ended work as the server answers it', async () => {
+    serve(601, [research, crawl], [bgEnded(digest, 'COMPLETED', 'COMPLETED', 'Digest sent to 3 channels')])
+    const { api } = await mountWork(ref(601))
+
+    expect(keys(api.running.value)).toEqual(['SUBAGENT#41', 'SCRAPE#7'])
+    expect(keys(api.ended.value)).toEqual(['TASK#12'])
+    expect(api.ended.value[0]!.outcome).toBe('Digest sent to 3 channels')
+    expect(api.loadedFor.value).toBe(601)
+  })
+
+  it('lists nothing and reads nothing while no conversation is open', async () => {
+    const { api } = await mountWork(ref(null))
+
+    expect(api.running.value).toEqual([])
+    expect(api.loadedFor.value).toBeNull()
+    expect([...reads.values()]).toEqual([])
+  })
+
+  it('answers for the conversation even when its read fails, so the frame can settle', async () => {
+    registerEndpoint('/api/conversations/601/background-work', (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal', message: 'boom' }
+    })
+    const { api } = await mountWork(ref(601))
+
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(601))
+    expect(api.running.value).toEqual([])
+  })
+
+  it('reads the list again on its own conversation\'s event and not on another\'s', async () => {
+    serve(601, [research])
+    const { api } = await mountWork(ref(601))
+    expect(reads.get(601)).toBe(1)
+
+    serve(601, [research, crawl])
+    emit('conversation.background_work', { conversationId: 602, kind: 'SCRAPE', id: 7, status: 'RUNNING' })
+    await flushPromises()
+    expect(reads.get(601)).toBe(1)
+
+    emit('conversation.background_work', { conversationId: 601, kind: 'SCRAPE', id: 7, status: 'RUNNING' })
+    await vi.waitFor(() => expect(keys(api.running.value)).toEqual(['SUBAGENT#41', 'SCRAPE#7']))
+    expect(reads.get(601)).toBe(2)
+  })
+
+  it('shows the conversation that opened, not a read of the last one that answers late', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let lateAnswered = false
+    registerEndpoint('/api/conversations/601/background-work', async () => {
+      await held
+      lateAnswered = true
+      return { asOf: '2026-12-05T07:40:00Z', running: [research], ended: [] }
+    })
+    serve(602, [crawl])
+    const convo = ref<number | null>(601)
+    const { api } = await mountWork(convo)
+
+    convo.value = 602
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(602))
+    release()
+    await vi.waitFor(() => expect(lateAnswered).toBe(true))
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    expect(api.loadedFor.value).toBe(602)
+    expect(keys(api.running.value)).toEqual(['SCRAPE#7'])
+  })
+})
+
+describe('useChatBackgroundWork — elapsed time', () => {
+  it('ticks a running item\'s time on from the server\'s figure and holds a paused or ended one', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const paused = { ...crawl, status: 'PAUSED' as const, recordedStatus: 'PAUSED', outcome: 'paused by the operator' }
+    serve(601, [research, paused], [bgEnded(digest, 'FAILED', 'FAILED', 'No answer from the PMS API in 5 min')])
+    const { api } = await mountWork(ref(601))
+
+    vi.advanceTimersByTime(3_000)
+
+    expect(api.elapsedMs(api.running.value[0]!)).toBe(51_000)
+    expect(formatElapsed(api.elapsedMs(api.running.value[0]!))).toBe('0:51')
+    expect(api.elapsedMs(api.running.value[1]!)).toBe(2_000)
+    expect(api.elapsedMs(api.ended.value[0]!)).toBe(97_000)
+  })
+
+  it('writes minutes and seconds, and hours past the hour', () => {
+    expect(formatElapsed(0)).toBe('0:00')
+    expect(formatElapsed(59_999)).toBe('0:59')
+    expect(formatElapsed(60_000)).toBe('1:00')
+    expect(formatElapsed(3_599_000)).toBe('59:59')
+    expect(formatElapsed(3_600_000)).toBe('1:00:00')
+    expect(formatElapsed(3_723_000)).toBe('1:02:03')
+  })
+})
+
+describe('useChatBackgroundWork — arrivals and announcements', () => {
+  it('counts no arrival and announces nothing for the conversation\'s first read', async () => {
+    serve(601, [research], [bgEnded(digest, 'FAILED', 'FAILED', 'boom')])
+    const { api } = await mountWork(ref(601))
+
+    expect(api.arrivals.value).toBe(0)
+    expect(api.announcement.value).toBe('')
+  })
+
+  it('counts work that starts as an arrival, and announces nothing for it', async () => {
+    serve(601, [research])
+    const { api } = await mountWork(ref(601))
+
+    serve(601, [research, crawl])
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.arrivals.value).toBe(1)
+    expect(api.announcement.value).toBe('')
+  })
+
+  it('announces each ending in one line, a failure with its reason', async () => {
+    serve(601, [research, crawl, digest])
+    const { api } = await mountWork(ref(601))
+
+    serve(601, [digest], [
+      bgEnded(crawl, 'FAILED', 'FAILED', 'Blocked by a captcha after 3 pages'),
+      bgEnded(research, 'COMPLETED', 'COMPLETED', '23 messages in 9 hours'),
+    ])
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.arrivals.value).toBe(1)
+    expect(api.announcement.value)
+      .toBe('Background: https://held.test/ failed: Blocked by a captcha after 3 pages. research completed')
+  })
+
+  it('announces work that started and ended between two reads, and names a stop and a time limit', async () => {
+    serve(601, [research])
+    const { api } = await mountWork(ref(601))
+
+    serve(601, [], [bgEnded(digest, 'TIMED_OUT', 'CANCELLED', 'Stopped at its time limit'), bgEnded(research, 'STOPPED', 'KILLED', 'Stopped from the chat')])
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.announcement.value).toBe('Background: nightly-digest timed out. research stopped')
+  })
+
+  it('says nothing for an ended row it already listed', async () => {
+    serve(601, [research], [bgEnded(digest, 'COMPLETED', 'COMPLETED', null)])
+    const { api } = await mountWork(ref(601))
+
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.arrivals.value).toBe(0)
+    expect(api.announcement.value).toBe('')
+  })
+})
+
+describe('useChatBackgroundWork — Stop', () => {
+  function serveStops() {
+    const posts: Array<{ url: string, body: unknown }> = []
+    for (const url of ['/api/subagent-runs/41/kill', '/api/subagent-runs/418/kill', '/api/scrape-jobs/7/cancel', '/api/task-runs/12/cancel']) {
+      registerEndpoint(url, {
+        method: 'POST',
+        handler: async (event) => {
+          const { readBody } = await import('h3')
+          posts.push({ url, body: await readBody(event) })
+          return {}
+        },
+      })
+    }
+    return posts
+  }
+
+  it('stops a subagent run through its kill, saying where, and a scrape and a task run through their cancels', async () => {
+    const posts = serveStops()
+    serve(601, [research, crawl, digest])
+    const { api } = await mountWork(ref(601))
+    const [r, c, d] = api.running.value
+
+    await api.stop(r!)
+    await api.stop(c!)
+    await api.stop(d!)
+
+    expect(posts).toEqual([
+      { url: '/api/subagent-runs/41/kill', body: { reason: 'Stopped from the chat' } },
+      { url: '/api/scrape-jobs/7/cancel', body: {} },
+      { url: '/api/task-runs/12/cancel', body: {} },
+    ])
+  })
+
+  it('asks before it kills a coding run, and kills it once confirmed', async () => {
+    const posts = serveStops()
+    serve(601, [hook])
+    const { api } = await mountWork(ref(601))
+
+    const stopping = api.stop(api.running.value[0]!)
+    await flushPromises()
+    expect(document.body.textContent).toContain('Stop coding run "Fix the cert-renewal hook"? The external harness will be force-terminated.')
+    expect(posts).toEqual([])
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === 'Kill run')!.click()
+    await stopping
+
+    expect(posts).toEqual([{ url: '/api/subagent-runs/418/kill', body: { reason: 'Stopped from the chat' } }])
+  })
+
+  it('sends nothing when the coding run\'s confirmation is canceled', async () => {
+    const posts = serveStops()
+    serve(601, [hook])
+    const { api } = await mountWork(ref(601))
+
+    const stopping = api.stop(api.running.value[0]!)
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === 'Cancel')!.click()
+    await stopping
+
+    expect(posts).toEqual([])
+    expect(api.isStopping(api.running.value[0]!)).toBe(false)
+  })
+
+  it('shows the row stopping from the press until its work leaves the running list', async () => {
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    registerEndpoint('/api/subagent-runs/41/kill', { method: 'POST', handler: async () => {
+      await answered
+      return { killed: true, status: 'KILLED', message: 'killed' }
+    } })
+    serve(601, [research])
+    const { api } = await mountWork(ref(601))
+
+    const stopping = api.stop(api.running.value[0]!)
+    await flushPromises()
+    expect(api.isStopping(api.running.value[0]!)).toBe(true)
+
+    // Until a read lists it ended, the row keeps saying so.
+    answer()
+    await stopping
+    expect(api.isStopping(api.running.value[0]!)).toBe(true)
+
+    serve(601, [], [bgEnded(research, 'STOPPED', 'KILLED', 'Stopped from the chat')])
+    await api.refresh()
+    expect(api.running.value).toEqual([])
+    expect(api.ended.value[0]!.outcome).toBe('Stopped from the chat')
+  })
+
+  it('shows a scrape stopping on the server\'s word alone, as another tab sees it', async () => {
+    serve(601, [{ ...crawl, stopping: true }])
+    const { api } = await mountWork(ref(601))
+
+    expect(api.isStopping(api.running.value[0]!)).toBe(true)
+  })
+
+  it('says why a Stop failed, announces it, and offers Stop again', async () => {
+    registerEndpoint('/api/subagent-runs/41/kill', { method: 'POST', handler: (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal', message: 'boom' }
+    } })
+    serve(601, [research])
+    const { api } = await mountWork(ref(601))
+
+    await api.stop(api.running.value[0]!)
+    await flushPromises()
+
+    expect(api.isStopping(api.running.value[0]!)).toBe(false)
+    expect(api.stopError(api.running.value[0]!)).toBe('Couldn\'t stop it: JClaw hit an error.')
+    expect(api.announcement.value).toBe('Couldn\'t stop research: JClaw hit an error.')
+  })
+
+  it('gives the server\'s reason for a refused Stop', async () => {
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: (event) => {
+      setResponseStatus(event, 403)
+      return { type: 'error', code: 'agent_scope', message: 'Scrape job 7 belongs to another agent.' }
+    } })
+    serve(601, [crawl])
+    const { api } = await mountWork(ref(601))
+
+    await api.stop(api.running.value[0]!)
+    await flushPromises()
+
+    expect(api.stopError(api.running.value[0]!)).toBe('Couldn\'t stop it: Scrape job 7 belongs to another agent.')
+  })
+
+  it('treats a Stop that found the work already ended as no failure, and shows how it ended', async () => {
+    registerEndpoint('/api/task-runs/12/cancel', { method: 'POST', handler: (event) => {
+      serve(601, [], [bgEnded(digest, 'COMPLETED', 'COMPLETED', 'Digest sent')])
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'conflict', message: 'Task run 12 is not running.' }
+    } })
+    serve(601, [digest])
+    const { api } = await mountWork(ref(601))
+    const said: string[] = []
+    watch(api.announcement, (text) => {
+      if (text) said.push(text)
+    }, { flush: 'sync' })
+
+    await api.stop(api.running.value[0]!)
+    await flushPromises()
+
+    expect(api.running.value).toEqual([])
+    expect(keys(api.ended.value)).toEqual(['TASK#12'])
+    expect(api.stopError(api.ended.value[0]!)).toBeNull()
+    expect(said).toEqual(['Background: nightly-digest completed'])
+  })
+})
+
+describe('useChatBackgroundWork — how an ended row leaves', () => {
+  it('keeps an ended row until it has been seen for ten seconds', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    const { api } = await mountWork(ref(601))
+    const row = api.ended.value[0]!
+
+    api.seen(row, ENDED_ROW_SHOWN_MS - 1)
+    expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+
+    api.seen(row, 1)
+    expect(api.ended.value).toEqual([])
+  })
+
+  it('keeps a row it dropped gone when its conversation opens again', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    serve(602, [crawl])
+    const convo = ref<number | null>(601)
+    const { api } = await mountWork(convo)
+    api.seen(api.ended.value[0]!, ENDED_ROW_SHOWN_MS)
+
+    convo.value = 602
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(602))
+    convo.value = 601
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(601))
+
+    expect(api.ended.value).toEqual([])
+  })
+
+  it('counts each conversation\'s rows apart', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    serve(602, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    const convo = ref<number | null>(601)
+    const { api } = await mountWork(convo)
+    api.seen(api.ended.value[0]!, ENDED_ROW_SHOWN_MS)
+
+    convo.value = 602
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(602))
+
+    expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+  })
+
+  it('forgets a dropped row once the server no longer lists it', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    const { api } = await mountWork(ref(601))
+    api.seen(api.ended.value[0]!, ENDED_ROW_SHOWN_MS)
+
+    serve(601, [])
+    await api.refresh()
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    await api.refresh()
+
+    expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+  })
+})

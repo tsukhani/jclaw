@@ -3,7 +3,7 @@ import { registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import type { Message } from '~/types/api'
-import type { SubagentRunStatus } from '~/composables/useChatSubagentChips'
+import type { SubagentRunStatus } from '~/utils/subagent-status'
 import { useSubagentTranscript, type UseSubagentTranscript } from '~/composables/useSubagentTranscript'
 
 afterEach(() => {

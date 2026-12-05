@@ -1,14 +1,12 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
-import { useEventBus } from '~/composables/useEventBus'
 import type { Message } from '~/types/api'
 
 /**
  * Inline-subagent display state (JCLAW-690 stage 4b; behaviour extracted
  * verbatim from pages/chat.vue).
  *
- * Owns the collapsible-block state for inline subagent runs (JCLAW-267), the
- * per-conversation active coding-run tracking (JCLAW-663), and the derived
- * header/status labels the ChatMessage renderer consumes. This is pure display
+ * Owns the collapsible-block state for inline subagent runs (JCLAW-267) and the
+ * derived header/status labels the ChatMessage renderer consumes. This is pure display
  * derivation over the already-filtered `displayMessages` list plus a collapsed
  * Set — it does not touch the network or the message store, so it stays a
  * separate cohesive unit from the async-announce poller (which is conversation
@@ -28,7 +26,6 @@ export interface SubagentRunSlice {
 
 export interface UseChatSubagents {
   subagentRunSlices: ComputedRef<Array<SubagentRunSlice | null>>
-  activeCodingRunId: ComputedRef<number | null>
   initSubagentCollapsedState: (msgs: Message[]) => void
   toggleSubagentRun: (runId: number) => void
   subagentBlockLabel: (runId: number, msgs: Message[]) => string
@@ -37,7 +34,6 @@ export interface UseChatSubagents {
 
 export function useChatSubagents(
   displayMessages: Ref<Message[]>,
-  selectedConvoId: Ref<number | null>,
 ): UseChatSubagents {
   /**
    * JCLAW-267: state for the inline-subagent collapsible blocks. Each unique
@@ -75,29 +71,6 @@ export function useChatSubagents(
       })
     }
     return out
-  })
-
-  /**
-   * JCLAW-663: track the active external coding-harness ("acp" runtime) run per
-   * conversation. A `codingrun.step` event carries the parent {@code
-   * conversationId} and the {@code runId}; the first step for a conversation
-   * mounts the {@link CodingRunMonitor} docked above the composer. Keyed by
-   * conversation so switching chats shows the right run (or none), and so a run
-   * left visible on one conversation doesn't leak into another.
-   */
-  const codingRunByConversation = ref<Record<number, number>>({})
-  const activeCodingRunId = computed<number | null>(() => {
-    const cid = selectedConvoId.value
-    return cid == null ? null : (codingRunByConversation.value[cid] ?? null)
-  })
-  useEventBus().onEvent('codingrun.step', (data) => {
-    const d = data as { runId?: number, conversationId?: number }
-    // conversationId is the chat the run was started from. Every open tab hears every
-    // run's steps, so one that names no chat is dropped, never given to the open one.
-    if (!d.runId || d.conversationId == null) return
-    const cid = d.conversationId
-    if (codingRunByConversation.value[cid] === d.runId) return
-    codingRunByConversation.value = { ...codingRunByConversation.value, [cid]: d.runId }
   })
 
   /**
@@ -174,7 +147,6 @@ export function useChatSubagents(
 
   return {
     subagentRunSlices,
-    activeCodingRunId,
     initSubagentCollapsedState,
     toggleSubagentRun,
     subagentBlockLabel,

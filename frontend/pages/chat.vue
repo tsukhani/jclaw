@@ -27,7 +27,7 @@ import { formatSize } from '~/utils/format'
 // The predicate lives in ~/utils/display-message-filter for unit-testability; see
 // JCLAW-75 for the specific reasoning-stream regression the reasoning-aware
 // suppression rule closes.
-import { isBackgroundSubagentAnnounce, shouldDisplayMessage } from '~/utils/display-message-filter'
+import { shouldDisplayMessage } from '~/utils/display-message-filter'
 import { messageRenderToken } from '~/utils/message-reconcile'
 
 import type { Agent, AgentSkill, AgentTool, ChatQuote, ChecklistItem, Conversation, Message, ConfigResponse, Prompt, SlashCommand } from '~/types/api'
@@ -43,7 +43,7 @@ import { useChatBackgroundTurn } from '~/composables/useChatBackgroundTurn'
 import { SCRAPE_JOB_REPLY_GRACE_MS, scrapeJobEndedKey } from '~/composables/useScrapeJobChat'
 import { mcpAppHostKey } from '~/composables/useMcpAppBridge'
 import { useChatSubagents } from '~/composables/useChatSubagents'
-import { useChatSubagentChips } from '~/composables/useChatSubagentChips'
+import { useChatBackgroundWork } from '~/composables/useChatBackgroundWork'
 import { useMediaGenPolling } from '~/composables/useMediaGenPolling'
 import { useChatStream } from '~/composables/useChatStream'
 import { useConversationSummaries } from '~/composables/useConversationSummaries'
@@ -57,8 +57,6 @@ import ChatSummaryDivider from '~/components/chat/ChatSummaryDivider.vue'
 import ChatTrimNotice from '~/components/chat/ChatTrimNotice.vue'
 import ChatBrowserSetupBar from '~/components/chat/ChatBrowserSetupBar.vue'
 import ChatAgentSelector from '~/components/chat/ChatAgentSelector.vue'
-import ChatSubagentStack from '~/components/chat/ChatSubagentStack.vue'
-import ChatSubagentTranscriptPanel from '~/components/chat/ChatSubagentTranscriptPanel.vue'
 import ChatChecklistSection from '~/components/chat/panels/ChatChecklistSection.vue'
 import type { WithheldSkill } from '~/components/chat/ChatWithheldSkillsNotice.vue'
 import McpElicitationForm from '~/components/chat/McpElicitationForm.vue'
@@ -71,6 +69,7 @@ import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
 import { useChatOutline } from '~/composables/useChatOutline'
 import ChatBtwSection from '~/components/chat/panels/ChatBtwSection.vue'
 import { useChatBtw } from '~/composables/useChatBtw'
+import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
@@ -289,23 +288,19 @@ onUnmounted(() => {
   document.removeEventListener('error', onMarkdownImageError, true)
 })
 
-// A background spawn's announce card repeats a run the subagent list already shows.
-const displayMessages = computed(() =>
-  messages.value.filter(m => shouldDisplayMessage(m, streaming.value) && !isBackgroundSubagentAnnounce(m)),
-)
+const displayMessages = computed(() => messages.value.filter(m => shouldDisplayMessage(m, streaming.value)))
 
-// Inline-subagent display state (collapsible blocks, active coding-run per
-// conversation, run header labels) lives in useChatSubagents. Pure derivation
-// over displayMessages + selectedConvoId; the async-announce poller below is a
-// separate concern (conversation refresh) and stays here for now.
+// Inline-subagent display state (collapsible blocks and run header labels)
+// lives in useChatSubagents. Pure derivation over displayMessages; the
+// async-announce poller below is a separate concern (conversation refresh)
+// and stays here for now.
 const {
   subagentRunSlices,
-  activeCodingRunId,
   initSubagentCollapsedState,
   toggleSubagentRun,
   subagentBlockLabel,
   subagentBlockStatus,
-} = useChatSubagents(displayMessages, selectedConvoId)
+} = useChatSubagents(displayMessages)
 
 // Wire useChatConversation's loadConversation side effects now that the leaf
 // composables exist (they read the conversation's messages, so it was created
@@ -421,12 +416,17 @@ const {
 // Made after the reset above, so its report for the conversation that opened lands after the frame forgot the last one.
 const btw = useChatBtw({ selectedConvoId, selectedAgentId, shell: chatShell })
 
-const {
-  chips: subagentChips,
-  runsTotal: subagentRunsTotal,
-  expandedId: expandedSubagentChipId,
-  toggleExpanded: toggleSubagentChip,
-} = useChatSubagentChips(selectedConvoId, streaming)
+// The rail's Background section (JF-207). Its reports to the frame are made here, since the rail slot renders only
+// while the rail shows, and once a read has answered for the open conversation, so the frame never docks on a report
+// that only meant "not read yet". An ended row keeps the rail until the operator has seen it.
+const backgroundWork = useChatBackgroundWork(selectedConvoId)
+const backgroundShown = computed(() => backgroundWork.running.value.length + backgroundWork.ended.value.length > 0)
+watch([backgroundWork.loadedFor, backgroundShown, () => backgroundWork.running.value.length], () => {
+  if (backgroundWork.loadedFor.value == null || backgroundWork.loadedFor.value !== selectedConvoId.value) return
+  const n = backgroundWork.running.value.length
+  chatShell.setAvailable('rail', backgroundShown.value, 'background')
+  chatShell.setBadge('background', n, `${n} running`)
+})
 
 // An MCP server's form waiting on the operator in this conversation, one at a time.
 const { current: mcpElicitation, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
@@ -859,12 +859,23 @@ watch(streamProgressLabel, (label) => {
 watch(backgroundBusy, (busy) => {
   if (busy && !streaming.value) checklistAnnouncement.value = null
 })
+
+// The region's one line per Background ending or failed Stop (M1 D53), until the stream's next phase replaces it.
+const backgroundAnnouncement = ref('')
+watch(backgroundWork.announcement, (text) => {
+  backgroundAnnouncement.value = text
+})
+watch([streamProgressLabel, selectedConvoId], () => {
+  backgroundAnnouncement.value = ''
+})
+
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.
 const progressAnnouncement = computed(() => {
   if (btw.announcement.value != null) return btw.announcement.value
   if (queuedAnnouncement.value) return queuedAnnouncement.value
   if (checklistAnnouncement.value) return checklistAnnouncement.value.text
+  if (backgroundAnnouncement.value) return backgroundAnnouncement.value
   if (streaming.value) return streamProgressLabel.value
   return backgroundBusy.value ? 'Working…' : ''
 })
@@ -1115,23 +1126,6 @@ function exportConversation() {
         </div>
       </template>
       <template #notices>
-        <!-- Hangs straight from the header, above the conversation notices and outside the scroll container, so the list stays pinned while the transcript scrolls. -->
-        <ChatSubagentStack
-          v-if="selectedConvoId && subagentRunsTotal"
-          :runs="subagentChips"
-          :expanded-id="expandedSubagentChipId"
-          :conversation-id="selectedConvoId"
-          :runs-total="subagentRunsTotal"
-          @toggle="toggleSubagentChip"
-        >
-          <template #expanded="{ run }">
-            <ChatSubagentTranscriptPanel
-              :child-conversation-id="run.childConversationId"
-              :status="run.status"
-              :agent-id="run.childAgentId"
-            />
-          </template>
-        </ChatSubagentStack>
         <!--
           A pair of spacers (top + bottom) in the frame's column that
           reflow between 0 and 1fr. When the chat is empty the spacers
@@ -1470,18 +1464,6 @@ function exportConversation() {
         </div>
       </template>
       <template #dock>
-        <!--
-          JCLAW-663: live external coding-harness monitor. Docked above the
-          composer (not inside the message scroller) so its step stream and
-          Kill control stay in view while the harness runs. Only mounts when a
-          coding run is active for the open conversation.
-        -->
-        <CodingRunMonitor
-          v-if="activeCodingRunId"
-          :key="activeCodingRunId"
-          :run-id="activeCodingRunId"
-        />
-
         <McpElicitationForm
           v-if="mcpElicitation"
           :key="mcpElicitation.id"
@@ -2075,6 +2057,13 @@ function exportConversation() {
               @dismiss="btw.dismiss()"
               @retry="btw.retry"
               @revealed="btw.revealed()"
+            />
+          </template>
+          <template #background>
+            <ChatBackgroundSection
+              v-if="selectedConvoId != null && backgroundWork.loadedFor.value === selectedConvoId && backgroundShown"
+              :work="backgroundWork"
+              :conversation-id="selectedConvoId"
             />
           </template>
         </ChatRail>

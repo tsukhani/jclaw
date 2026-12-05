@@ -2,6 +2,7 @@
 import { ChevronDownIcon, GlobeAltIcon, WrenchScrewdriverIcon } from '@heroicons/vue/24/outline'
 import McpAppFrame from '~/components/chat/McpAppFrame.vue'
 import type { McpAppCall, ToolCall, ToolCallResultChip } from '~/types/api'
+import { toolCallPreview } from '~/utils/tool-calls'
 
 // JCLAW-170: the tool-calls accordion for an assistant turn. Card-level collapse
 // is parent-owned (set on reload / stream-completion), so `collapsed` is a value
@@ -16,37 +17,6 @@ const emit = defineEmits<{
   (e: 'toggle-collapse'): void
   (e: 'toggle-call', tc: ToolCall): void
 }>()
-
-// The arguments that best say what a call did, most telling first; a call with none of them previews its first argument.
-const PREVIEW_ARGUMENTS = ['label', 'query', 'command', 'path', 'url', 'task']
-
-/**
- * JCLAW-170: compact one-line label for a tool call. web_search reads as
- * "Searched <q>" to match the reference UX; every other call names its tool,
- * then previews one argument, truncated.
- */
-function toolCallPreview(tc: ToolCall): string {
-  if (!tc.arguments) return tc.name
-  try {
-    const parsed = JSON.parse(tc.arguments) as Record<string, unknown>
-    if (tc.name === 'web_search' && typeof parsed.query === 'string') {
-      return `Searched "${parsed.query}"`
-    }
-    const telling = PREVIEW_ARGUMENTS.find((key) => {
-      const value = parsed[key]
-      return typeof value === 'string' && value.trim() !== ''
-    })
-    if (telling) return `${tc.name} · ${String(parsed[telling]).slice(0, 80)}`
-    const first = Object.keys(parsed)[0]
-    if (first === undefined) return tc.name
-    const v = parsed[first]
-    const preview = typeof v === 'string' ? v : JSON.stringify(v)
-    return `${tc.name} · ${first}: ${String(preview).slice(0, 80)}`
-  }
-  catch {
-    return `${tc.name} · ${tc.arguments.slice(0, 80)}`
-  }
-}
 
 const MAX_VISIBLE_RESULT_CHIPS = 6
 const MAX_RESULT_TEXT_PREVIEW = 600

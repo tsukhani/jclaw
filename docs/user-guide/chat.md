@@ -189,21 +189,19 @@ Metrics are summed across every round of a turn. So a turn that made several too
 
 The composer has an **Export as Markdown** button. It downloads the text of your messages and the agent's replies as a markdown file you can share or archive. Tool calls, reasoning, and older messages the page has not loaded are left out. To include those messages, click **Load earlier messages** first.
 
-## Running subagents
+## Background work
 
-Every subagent run the conversation spawns into its own child conversation gets a row in a list that hangs from the chat header. Inline runs write into this conversation itself, so they get no row, though the list's **N subagents · N running** header counts them. A row appears as soon as its run is spawned and stays after the run ends. The list shows about four rows before it scrolls. Click its header to collapse or reopen it.
+Work that the conversation started and that keeps running behind it shows in the **Background** section of the activity panel on the right: subagent runs, coding runs, page scrapes, and task runs that report to this conversation. The panel opens by itself when the conversation has background work and the window has room for it. On a narrower window, open it with its toggle (**Show activity**), whose badge counts the work still running. Every conversation with background work shows it, a Telegram, Slack or WhatsApp one included.
 
-Each row shows the run's label (or the subagent's name when the run has no label), its status, and a time: how long a running run has been going, or how long ago a finished one ended. **Running** shows a spinner and **Completed** a plain word. Only **Failed**, **Killed**, and **Timed out** get a colored pill, whose tooltip gives the reason. The status updates in place when the run ends. A background run posts no announce card in the transcript; its outcome is here instead. A run the agent ended its turn to wait for with `subagent_yield` still leaves its announce card.
+The section's header counts the work, for example "4 running · 3 just ended". Each row shows the work's name (a subagent's label, a coding run's name, the page being scraped, or the task's name), its kind, its status and how long it has been going. **Running** shows a spinner, and the time counts up in place. A scrape that has not started yet shows **Waiting**, and a paused scrape shows **Paused** with its reason.
 
-Click a row to expand it and read that run's transcript in place, read-only. A failed, killed, or timed-out run shows its reason above the transcript. While the run is still going, new messages appear as the subagent writes them. Collapse the row and expand it again, and the transcript you had loaded shows straight away, then catches up with anything written since. If a transcript fails to load, **Retry** in the panel fetches it again. **Open full transcript** at the bottom of the panel opens the child conversation as a full page.
+**Stop** on a row ends that work and nothing else. A coding run asks first, because stopping it force-ends the external harness: click **Kill run** to go ahead. The row says **Stopping…** until the work has ended. If the stop fails, the row says why, for example "Couldn't stop it: JClaw hit an error.", and **Stop** stays so you can try again.
 
-The list holds a conversation's newest 100 runs. **View all →** in its header opens the full list on the [Subagents](/subagents) page, filtered to that conversation.
+When work ends, it moves under **Just ended** with its outcome (**Completed**, **Failed**, **Timed out** or **Stopped**), how long it ran, and the reason. It leaves the list once it has been in view for 10 seconds. The 10 seconds pause while the pointer or the keyboard focus is in the section, so a row never leaves while you read it. Work that ended more than 10 minutes ago is not listed. A screen reader announces each ending once, for example "Background: research completed". The conversation keeps its own record: a subagent's announce card, a scrape's notice and a task's result stay in the transcript.
 
-## Coding runs
+Click the arrow on a subagent run that has its own conversation to see the latest lines of its transcript, or on a coding run to see its latest steps. New lines appear as the work goes on. **Open full run** opens the run's own conversation, which holds every message or step. An inline subagent run writes into this conversation itself, so its row has no arrow.
 
-When the agent hands work to an [external coding harness](/guide#subagents-acp-harness), a **Coding run** panel docks above the composer. It shows the run's log as the harness works: the folder, each tool call with the file it touched, and the harness's replies. **Kill** stops the run. The panel shows the final status when the run ends, with the reason if the run did not complete.
-
-Only the conversation that started the run shows the panel. A coding run that a [task](/guide#tasks) started has no conversation, so no chat shows it. See [Watching a coding run](/guide#subagents-coding-run-log) for what each line means, and for the other places the log opens.
+**View all** at the bottom of the section links to the [Subagents](/subagents) page, filtered to this conversation, and to the [Scrapes](/scrapes) and [Tasks](/tasks) pages.
 
 ## The checklist
 

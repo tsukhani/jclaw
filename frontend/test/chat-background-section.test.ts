@@ -1,0 +1,366 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { setResponseStatus } from 'h3'
+import ConfirmDialog from '~/components/ConfirmDialog.vue'
+import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
+import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
+import { resetBackgroundWorkMemory, useChatBackgroundWork, type BackgroundItem } from '~/composables/useChatBackgroundWork'
+import { bgEnded, bgItem, crawl, digest, hook, research } from './background-work-fixtures'
+import { serveConversation } from './conversation-endpoint'
+
+/**
+ * The Activity rail's Background section (JF-207, M1-53..M1-58, M1-73), mounted on the real composable with GET
+ * /api/conversations/601/background-work and each kind's Stop endpoint registered, as the chat page drives it.
+ */
+
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => ({ on: () => {}, off: () => {}, onEvent: () => {}, onOpen: () => {} }),
+}))
+
+// The section counts an ended row's ten seconds only while the row is in view, which jsdom never reports by itself.
+const observers: Array<{ callback: IntersectionObserverCallback, targets: Set<Element> }> = []
+class IntersectionObserverStub {
+  private readonly entry: { callback: IntersectionObserverCallback, targets: Set<Element> }
+  constructor(callback: IntersectionObserverCallback) {
+    this.entry = { callback, targets: new Set() }
+    observers.push(this.entry)
+  }
+
+  observe(target: Element) {
+    this.entry.targets.add(target)
+  }
+
+  unobserve(target: Element) {
+    this.entry.targets.delete(target)
+  }
+
+  disconnect() {
+    this.entry.targets.clear()
+  }
+
+  takeRecords() {
+    return []
+  }
+}
+async function setInView(el: Element, isIntersecting: boolean) {
+  for (const { callback, targets } of observers) {
+    if (targets.has(el)) callback([{ target: el, isIntersecting } as unknown as IntersectionObserverEntry], {} as IntersectionObserver)
+  }
+  await nextTick()
+}
+
+enableAutoUnmount(afterEach)
+
+let listing: { running: BackgroundItem[], ended: BackgroundItem[] } = { running: [], ended: [] }
+function serve(running: BackgroundItem[], ended: BackgroundItem[] = []) {
+  listing = { running, ended }
+}
+
+async function mountSection() {
+  const Host = defineComponent({
+    setup() {
+      const work = useChatBackgroundWork(ref(601))
+      return () => h('div', [
+        work.loadedFor.value === 601 ? h(ChatBackgroundSection, { work, conversationId: 601 }) : null,
+        h(ConfirmDialog),
+      ])
+    },
+  })
+  const wrapper = await mountSuspended(Host, { attachTo: document.body })
+  await vi.waitFor(() => expect(wrapper.find('[data-testid="chat-rail-section-background"]').exists()).toBe(true))
+  return wrapper
+}
+
+const row = (w: VueWrapper, key: string) => w.find(`[data-testid="chat-background-row-${key}"]`)
+const rowKeys = (w: VueWrapper, list: 'running' | 'ended') =>
+  w.findAll(`[data-testid="chat-background-${list}"] > li`).map(li => li.attributes('data-testid')!.replace('chat-background-row-', ''))
+// Each part of a row's line as the eye reads it; .text() would run the spans together.
+const parts = (el: Element) => Array.from(el.children).map(c => (c.textContent ?? '').trim()).filter(Boolean).join(' ')
+const metaLine = (w: VueWrapper, key: string) => parts(row(w, key).find('.pl-6').element)
+const count = (w: VueWrapper) => w.findComponent(ChatRailSection).props('count')
+
+beforeEach(() => {
+  // A frozen clock keeps each row's time at the server's figure; the tests that need it to run advance it.
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.stubGlobal('IntersectionObserver', IntersectionObserverStub)
+  observers.length = 0
+  localStorage.clear()
+  resetBackgroundWorkMemory()
+  serve([])
+  registerEndpoint('/api/conversations/601/background-work', () => ({ asOf: '2026-12-05T07:40:00Z', ...listing }))
+})
+
+afterEach(() => {
+  const { _state, _resolve } = useConfirm()
+  if (_state.open) _resolve(false)
+  document.body.querySelectorAll('[role="dialog"]').forEach(el => el.remove())
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('ChatBackgroundSection — the list', () => {
+  it('lists a subagent run and a scrape job, each with its kind, status, time and Stop (the AC)', async () => {
+    serve([research, crawl])
+    const w = await mountSection()
+
+    expect(w.find('h3').text()).toContain('Background')
+    expect(count(w)).toBe('2 running')
+    expect(w.find('[data-testid="chat-rail-section-background-count"]').text()).toBe('2 running')
+    expect(w.find('[data-testid="chat-background-running"]').attributes('aria-label')).toBe('Running background work')
+    expect(rowKeys(w, 'running')).toEqual(['SUBAGENT#41', 'SCRAPE#7'])
+    expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').text()).toBe('research')
+    expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').attributes('title')).toBe('research · bwapi-helper')
+    expect(metaLine(w, 'SUBAGENT#41')).toBe('Subagent · Running 0:48 Stop')
+    expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Running 0:02 Stop')
+    expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').attributes('aria-label')).toBe('Stop https://held.test/')
+    expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+  })
+
+  it('stops only the chosen work, and lists it under Just ended with how it ended once the server says so (the AC)', async () => {
+    const posts: string[] = []
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: () => {
+      posts.push('/api/scrape-jobs/7/cancel')
+      serve([research], [bgEnded(crawl, 'STOPPED', 'CANCELLED', 'stopped on request')])
+      return { id: 7, status: 'CANCELLED' }
+    } })
+    registerEndpoint('/api/subagent-runs/41/kill', { method: 'POST', handler: () => {
+      posts.push('/api/subagent-runs/41/kill')
+      return {}
+    } })
+    serve([research, crawl])
+    const w = await mountSection()
+
+    await row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').trigger('click')
+    await vi.waitFor(() => expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7']))
+
+    expect(posts).toEqual(['/api/scrape-jobs/7/cancel'])
+    expect(rowKeys(w, 'running')).toEqual(['SUBAGENT#41'])
+    expect(w.find('h4').text()).toBe('Just ended')
+    expect(w.find('[data-testid="chat-background-ended"]').attributes('aria-label')).toBe('Background work that just ended')
+    const ended = row(w, 'SCRAPE#7')
+    expect(ended.find('[data-testid="chat-background-name"]').text()).toBe('Scrape: https://held.test/')
+    expect(ended.find('[data-testid="chat-background-outcome-word"]').text()).toBe('Stopped')
+    expect(parts(ended.find('p').element)).toBe('Stopped · 1:37')
+    expect(ended.find('[data-testid="chat-background-outcome"]').text()).toBe('stopped on request')
+    expect(ended.find('[data-testid="chat-background-stop"]').exists()).toBe(false)
+    expect(count(w)).toBe('1 running · 1 just ended')
+  })
+
+  it('names each outcome in its own word', async () => {
+    serve([], [
+      bgEnded(research, 'COMPLETED', 'COMPLETED', '23 messages in 9 hours'),
+      bgEnded(digest, 'TIMED_OUT', 'CANCELLED', 'Stopped at its time limit'),
+      bgEnded(crawl, 'FAILED', 'FAILED', 'Blocked by a captcha after 3 pages'),
+      bgEnded(hook, 'STOPPED', 'KILLED', 'Stopped from the chat'),
+    ])
+    const w = await mountSection()
+
+    expect(w.findAll('[data-testid="chat-background-outcome-word"]').map(s => s.text()))
+      .toEqual(['Completed', 'Timed out', 'Failed', 'Stopped'])
+    expect(count(w)).toBe('4 just ended')
+    expect(w.find('[data-testid="chat-background-running"]').exists()).toBe(false)
+  })
+
+  it('counts running and ended work in the header, with a shorter form for the narrow rail', async () => {
+    serve([research, crawl, digest, hook], [
+      bgEnded(bgItem({ kind: 'SUBAGENT', id: 42, name: 'a' }), 'COMPLETED', 'COMPLETED', null),
+      bgEnded(bgItem({ kind: 'SUBAGENT', id: 43, name: 'b' }), 'COMPLETED', 'COMPLETED', null),
+      bgEnded(bgItem({ kind: 'SUBAGENT', id: 44, name: 'c' }), 'FAILED', 'FAILED', 'boom'),
+    ])
+    const w = await mountSection()
+    const section = w.findComponent(ChatRailSection)
+
+    expect(section.props('count')).toBe('4 running · 3 just ended')
+    expect(section.props('countShort')).toBe('4 running · 3 ended')
+  })
+
+  it('shows work that waits or is paused as such, and a scrape winding down as stopping, with no Stop', async () => {
+    serve([
+      bgItem({ kind: 'SUBAGENT', id: 45, name: 'queued', status: 'WAITING', recordedStatus: 'RUNNING' }),
+      bgItem({ kind: 'SCRAPE', id: 8, name: 'https://paused.test/', status: 'PAUSED', recordedStatus: 'PAUSED', outcome: 'Paused by the operator', elapsedMs: 61_000 }),
+      { ...crawl, stopping: true },
+    ])
+    const w = await mountSection()
+
+    expect(metaLine(w, 'SUBAGENT#45')).toBe('Subagent · Waiting Stop')
+    expect(row(w, 'SUBAGENT#45').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
+    expect(metaLine(w, 'SCRAPE#8')).toBe('Scrape · Paused 1:01 Stop')
+    expect(row(w, 'SCRAPE#8').text()).toContain('Paused by the operator')
+    expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Stopping… 0:02')
+    expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').exists()).toBe(false)
+  })
+
+  it('links each kind\'s own page, the subagent runs filtered to this conversation', async () => {
+    serve([research])
+    const w = await mountSection()
+
+    const links = w.findAll('[data-testid="chat-background-view-all"] a')
+    expect(w.find('[data-testid="chat-background-view-all"]').text().replace(/\s+/g, ' ').replace(/ ,/g, ',')).toBe('View all: Subagents, Scrapes, Tasks')
+    expect(links.map(a => a.attributes('href'))).toEqual(['/subagents?parentConversationId=601', '/scrapes', '/tasks'])
+  })
+})
+
+describe('ChatBackgroundSection — Stop', () => {
+  it('shows why a Stop failed under its row and offers Stop again', async () => {
+    registerEndpoint('/api/task-runs/12/cancel', { method: 'POST', handler: (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal', message: 'boom' }
+    } })
+    serve([digest])
+    const w = await mountSection()
+
+    await row(w, 'TASK#12').find('[data-testid="chat-background-stop"]').trigger('click')
+    await vi.waitFor(() => expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop-error"]').exists()).toBe(true))
+
+    expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop-error"]').text()).toBe('Couldn\'t stop it: JClaw hit an error.')
+    expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop"]').exists()).toBe(true)
+  })
+
+  it('kills a coding run only once the operator confirms, and a canceled confirmation leaves it running', async () => {
+    const posts: unknown[] = []
+    registerEndpoint('/api/subagent-runs/418/kill', { method: 'POST', handler: async (event) => {
+      const { readBody } = await import('h3')
+      posts.push(await readBody(event))
+      return {}
+    } })
+    serve([hook])
+    const w = await mountSection()
+    const answer = (text: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => b.textContent?.trim() === text)!.click()
+
+    await row(w, 'CODING#418').find('[data-testid="chat-background-stop"]').trigger('click')
+    await flushPromises()
+    answer('Cancel')
+    await flushPromises()
+    expect(posts).toEqual([])
+    expect(metaLine(w, 'CODING#418')).toBe('Coding run · Running 4:12 Stop')
+
+    await row(w, 'CODING#418').find('[data-testid="chat-background-stop"]').trigger('click')
+    await flushPromises()
+    answer('Kill run')
+    await vi.waitFor(() => expect(posts).toEqual([{ reason: 'Stopped from the chat' }]))
+  })
+
+  it('moves focus to the section\'s heading when the pressed Stop goes, rather than dropping it on the page', async () => {
+    registerEndpoint('/api/subagent-runs/41/kill', { method: 'POST', handler: () => new Promise(() => {}) })
+    serve([research])
+    const w = await mountSection()
+    const stop = row(w, 'SUBAGENT#41').find('[data-testid="chat-background-stop"]')
+    ;(stop.element as HTMLButtonElement).focus()
+
+    await stop.trigger('click')
+    await vi.waitFor(() => expect(metaLine(w, 'SUBAGENT#41')).toBe('Subagent · Stopping… 0:48'))
+    await flushPromises()
+
+    expect(document.activeElement).toBe(w.find('[data-testid="chat-rail-section-background-toggle"]').element)
+  })
+})
+
+describe('ChatBackgroundSection — how an ended row leaves', () => {
+  async function mountWithEnded() {
+    serve([], [bgEnded(crawl, 'FAILED', 'FAILED', 'Blocked by a captcha after 3 pages')])
+    const w = await mountSection()
+    return { w, li: row(w, 'SCRAPE#7').element }
+  }
+  async function tick(seconds: number) {
+    for (let i = 0; i < seconds; i++) {
+      vi.advanceTimersByTime(1000)
+      await nextTick()
+    }
+    await flushPromises()
+  }
+
+  it('leaves once it has been in view for ten seconds, and not a second before', async () => {
+    const { w, li } = await mountWithEnded()
+    await setInView(li, true)
+
+    await tick(9)
+    expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+    await tick(1)
+    expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+  })
+
+  it('counts no time while the row is scrolled out of view', async () => {
+    const { w, li } = await mountWithEnded()
+
+    await tick(12)
+    expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+
+    await setInView(li, true)
+    await tick(10)
+    expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+  })
+
+  it('holds the clock while the pointer is in the section, and runs it on once the pointer leaves', async () => {
+    const { w, li } = await mountWithEnded()
+    await setInView(li, true)
+    const section = w.find('[data-testid="chat-rail-section-background"]')
+
+    await tick(5)
+    await section.trigger('pointerenter')
+    await tick(20)
+    expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+
+    await section.trigger('pointerleave')
+    await tick(4)
+    expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+    await tick(1)
+    expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+  })
+
+  it('holds the clock while focus is in the section', async () => {
+    const { w, li } = await mountWithEnded()
+    await setInView(li, true)
+    const toggle = w.find('[data-testid="chat-rail-section-background-toggle"]')
+
+    ;(toggle.element as HTMLButtonElement).focus()
+    await toggle.trigger('focusin')
+    await tick(15)
+    expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+
+    ;(toggle.element as HTMLButtonElement).blur()
+    await toggle.trigger('focusout', { relatedTarget: null })
+    await tick(10)
+    expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+  })
+})
+
+describe('ChatBackgroundSection — a row\'s latest lines', () => {
+  it('expands a subagent run that has its own conversation to its transcript, and folds it again', async () => {
+    serveConversation(603, [{ id: 1, role: 'user', content: 'Find the outage window', createdAt: '2026-12-05T07:39:12Z' }])
+    serve([research])
+    const w = await mountSection()
+    const chevron = () => row(w, 'SUBAGENT#41').find('[data-testid="chat-background-expand"]')
+
+    expect(chevron().attributes('aria-label')).toBe('Show transcript of research')
+    expect(chevron().attributes('aria-expanded')).toBe('false')
+    expect(chevron().attributes('aria-controls')).toBeUndefined()
+
+    await chevron().trigger('click')
+    expect(chevron().attributes('aria-label')).toBe('Hide transcript of research')
+    expect(chevron().attributes('aria-expanded')).toBe('true')
+    expect(chevron().attributes('aria-controls')).toBe('chat-background-detail-SUBAGENT-41')
+    expect(row(w, 'SUBAGENT#41').find('#chat-background-detail-SUBAGENT-41').exists()).toBe(true)
+
+    await chevron().trigger('click')
+    expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-detail"]').exists()).toBe(false)
+  })
+
+  it('expands a coding run to its steps', async () => {
+    registerEndpoint('/api/subagent-runs/418/steps', () => [])
+    serve([hook])
+    const w = await mountSection()
+
+    expect(row(w, 'CODING#418').find('[data-testid="chat-background-expand"]').attributes('aria-label'))
+      .toBe('Show steps of Fix the cert-renewal hook')
+  })
+
+  it('offers no expansion for a scrape, a task run, or a subagent run that writes into this conversation', async () => {
+    serve([crawl, digest, bgItem({ kind: 'SUBAGENT', id: 46, name: 'inline', childConversationId: 601 })])
+    const w = await mountSection()
+
+    expect(w.findAll('[data-testid="chat-background-expand"]')).toHaveLength(0)
+  })
+})

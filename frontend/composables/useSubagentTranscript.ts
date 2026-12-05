@@ -13,10 +13,10 @@ import {
 import { fetchConversationMessages } from '~/utils/conversation-messages'
 import { reconcileWindow } from '~/utils/message-reconcile'
 import type { Message } from '~/types/api'
-import type { SubagentRunStatus } from '~/composables/useChatSubagentChips'
+import type { SubagentRunStatus } from '~/utils/subagent-status'
 
 /**
- * A subagent run's child transcript for the panel an expanded chip shows (JCLAW-1205): loaded in
+ * A subagent run's child transcript for the Background row that shows its latest lines (JCLAW-1205, JF-207): loaded in
  * full on every mount, refetched from a recent offset every 5 s while the run is RUNNING and the
  * tab is visible, fetched in full once more when the run ends so its last messages land, and
  * merged by server id.
@@ -37,7 +37,7 @@ interface CachedTranscript {
 }
 
 const POLL_INTERVAL_MS = 5000
-// Module-level because collapsing a chip unmounts its panel, and a re-expand must show what was loaded.
+// Module-level because collapsing a row unmounts its lines, and a re-expand must show what was loaded.
 const cache = new Map<number, CachedTranscript>()
 
 function cachedTranscript(id: number): CachedTranscript {

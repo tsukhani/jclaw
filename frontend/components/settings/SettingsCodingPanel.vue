@@ -106,7 +106,7 @@ const detectedHarnesses = computed(() => harnessData.value?.harnesses ?? [])
 
 // ACP-support badge per chip: shows whether the harness speaks ACP natively,
 // via a detected adapter, via an adapter that still needs installing, or not at
-// all (stdin/stdout fallback). Mirrors CodingRunMonitor's KIND_META pattern.
+// all (stdin/stdout fallback). Mirrors codingStepKind's map in useCodingRunSteps.
 const STDIO_BADGE = { label: 'stdin/stdout', cls: 'text-fg-muted border-border' }
 const ACP_BADGE: Record<string, { label: string, cls: string }> = {
   'native': { label: 'ACP native', cls: 'text-emerald-800 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10' },

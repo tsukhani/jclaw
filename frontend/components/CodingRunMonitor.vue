@@ -15,7 +15,7 @@
 import { z } from 'zod'
 import { CommandLineIcon, DocumentIcon, PhotoIcon, StopIcon, WrenchIcon } from '@heroicons/vue/24/outline'
 import type { ApiErrorDetails, MessageAttachment } from '~/types/api'
-import { MessageAttachmentSchema } from '~/types/schemas'
+import { codingStepKind as kindMeta, useCodingRunSteps, type CodingStep, type CodingStepKind } from '~/composables/useCodingRunSteps'
 import { formatSize } from '~/utils/format'
 
 const props = defineProps<{
@@ -27,40 +27,7 @@ const props = defineProps<{
   recordedStatus?: string
 }>()
 
-/**
- * One step of the harness transcript. `seq` is a per-run monotonic order key
- * (the dedup + sort axis). `kind` drives the badge + rendering; `text` is the
- * human-readable body; `tool` names the tool for tool_call/tool_result steps;
- * `diff` carries a unified diff for file edits. `attachments` carries any
- * harness-generated artifacts (patch/diff files, generated files) as persisted
- * {@link MessageAttachmentSchema} rows (JCLAW-666). `.loose()` lets the wire
- * carry extras (runId, conversationId, timestamp) without failing validation.
- *
- * NOTE (JCLAW-666, redesigned): coding artifacts are NOT attached to steps —
- * they live in the harness's workspace/<agent>/coding/<slug>/ session directory
- * (the agent's own filesystem tools read them). The per-step `attachments`
- * array is a dormant, optional contract kept for forward compatibility so
- * this monitor renders them the moment the harness→transcript path emits
- * MessageAttachment rows. Until then `attachments` is absent and the artifact
- * row below renders nothing.
- */
-const CodingStepSchema = z.object({
-  seq: z.number(),
-  kind: z.string(),
-  text: z.string().nullish(),
-  tool: z.string().nullish(),
-  diff: z.string().nullish(),
-  attachments: z.array(MessageAttachmentSchema).nullish(),
-}).loose()
-type CodingStep = z.infer<typeof CodingStepSchema>
-const CodingStepsSchema = z.array(CodingStepSchema)
 const RecordedRunSchema = z.object({ outcome: z.string().nullish() }).loose()
-
-interface CodingRunDoneEvent {
-  runId?: number
-  status?: string
-  outcome?: string | null
-}
 
 // Kinds that mark the run terminal — recognised both from a replayed final
 // step (so a reload after completion shows the right status) and the live
@@ -73,12 +40,9 @@ const TERMINAL_KINDS: Record<string, string> = {
   killed: 'killed',
 }
 
-const steps = ref<CodingStep[]>([])
-const seenSeqs = new Set<number>()
 const status = ref<string>('running')
 const outcome = ref<string | null>(null)
 const outcomeError = ref<ApiErrorDetails | null>(null)
-const loadError = ref<string | null>(null)
 const scrollEl = ref<HTMLElement | null>(null)
 
 const isRunning = computed(() => status.value === 'running')
@@ -108,49 +72,19 @@ watch(() => props.recordedStatus, (recorded) => {
   if (next !== 'running' && next !== 'completed') void loadRecordedOutcome()
 }, { immediate: true })
 
-/** Insert a step in seq order, deduping by seq, and reflect terminal kinds. */
-function ingest(step: CodingStep): void {
-  if (seenSeqs.has(step.seq)) return
-  seenSeqs.add(step.seq)
-  const arr = steps.value
-  let i = arr.length
-  while (i > 0 && arr[i - 1]!.seq > step.seq) i--
-  arr.splice(i, 0, step)
-  steps.value = [...arr]
-
+function markTerminal(step: CodingStep): void {
   const terminal = TERMINAL_KINDS[step.kind.toLowerCase()]
-  if (terminal) {
-    status.value = terminal
-    if (step.text) outcome.value = step.text
-  }
+  if (!terminal) return
+  status.value = terminal
+  if (step.text) outcome.value = step.text
 }
 
-const { onEvent } = useEventBus()
-// Subscribe BEFORE the mount-time catch-up so no live step is dropped in the
-// gap; the seq dedup reconciles anything that overlaps the replay. A single
-// wildcard subscription takes both codingrun.step and codingrun.done — the
-// concrete type arrives as the handler's 2nd arg.
-onEvent('codingrun.*', (data, type) => {
-  const envelope = data as { runId?: number }
-  if (envelope.runId !== props.runId) return
-  if (type === 'codingrun.done') {
-    const done = data as CodingRunDoneEvent
+const { steps, loadError } = useCodingRunSteps(props.runId, {
+  step: markTerminal,
+  done: (done) => {
     status.value = normalizeStatus(done.status) ?? 'completed'
     if (done.outcome != null) outcome.value = done.outcome
-    return
-  }
-  const parsed = CodingStepSchema.safeParse(data)
-  if (parsed.success) ingest(parsed.data)
-})
-
-onMounted(async () => {
-  try {
-    const replay = await fetchParsed(`/api/subagent-runs/${props.runId}/steps`, CodingStepsSchema)
-    for (const step of replay) ingest(step)
-  }
-  catch (e: unknown) {
-    loadError.value = e instanceof Error ? e.message : 'Failed to load coding-run history.'
-  }
+  },
 })
 
 // Keep the newest step in view, mirroring the chat message scroller.
@@ -181,31 +115,7 @@ async function killRun(): Promise<void> {
 
 // ----- presentation helpers -----
 
-interface KindMeta { label: string, badge: string }
-
-const KIND_META: Record<string, KindMeta> = {
-  text: { label: 'Message', badge: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300' },
-  message: { label: 'Message', badge: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300' },
-  assistant: { label: 'Message', badge: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300' },
-  // A harness reply block (SubagentAcpRunner coalesces the streamed tokens into one).
-  token: { label: 'Message', badge: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300' },
-  step: { label: 'Step', badge: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300' },
-  result: { label: 'Result', badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' },
-  thought: { label: 'Thinking', badge: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' },
-  thinking: { label: 'Thinking', badge: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' },
-  reasoning: { label: 'Thinking', badge: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' },
-  tool_call: { label: 'Tool', badge: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' },
-  tool_result: { label: 'Result', badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' },
-  diff: { label: 'Diff', badge: 'bg-violet-50 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300' },
-  error: { label: 'Error', badge: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300' },
-}
-
-function kindMeta(kind: string): KindMeta {
-  return KIND_META[kind.toLowerCase()]
-    ?? { label: kind, badge: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300' }
-}
-
-const statusMeta = computed<KindMeta>(() => {
+const statusMeta = computed<CodingStepKind>(() => {
   switch (status.value) {
     case 'running': return { label: 'Running', badge: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' }
     case 'completed': return { label: 'Completed', badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' }

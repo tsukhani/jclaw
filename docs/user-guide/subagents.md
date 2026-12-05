@@ -16,7 +16,7 @@ You do not have to think about any of the parameters. Just ask:
 
 > "Spawn a subagent to research nose trimmers on Lazada and Shopee, then summarize."
 
-The parent agent picks sensible defaults: a new conversation of its own, no inherited context, blocking until done, with a 5-minute idle budget (or whatever `subagent.defaultRunTimeoutSeconds` is set to in Settings → **Subagents**). You will see the child appear on the [Chat](/chat) page as a row in the subagent list under the chat header. When it finishes, the parent reads its reply and continues.
+The parent agent picks sensible defaults: a new conversation of its own, no inherited context, blocking until done, with a 5-minute idle budget (or whatever `subagent.defaultRunTimeoutSeconds` is set to in Settings → **Subagents**). You will see the child appear on the [Chat](/chat) page as a row in the conversation's **Background** section (see [Background work](/guide#chat-background-work)). When it finishes, the parent reads its reply and continues.
 
 The rest of this section is what you reach for when the defaults are not quite right.
 
@@ -26,7 +26,7 @@ Pick a mode based on **how you want the child's work surfaced**.
 
 ### `mode=session` (default)
 
-The child runs in its own brand-new conversation. It shows up as a row in the subagent list on the [Chat](/chat) page. The row expands to the child's own message history. The parent waits for it to finish and reads its final reply as the tool result.
+The child runs in its own brand-new conversation. It shows up as a row in the **Background** section on the [Chat](/chat) page. The row expands to the latest lines of the child's own conversation. The parent waits for it to finish and reads its final reply as the tool result.
 
 **Use when:** you want the child's conversation to be a first-class, navigable artifact you can come back to later. Examples: long research, code generation, multi-step tool work.
 
@@ -40,7 +40,7 @@ Inline needs a conversation to fold the child into. A [task fire](/guide#subagen
 
 ### `mode=async`
 
-The child runs in the background. The parent gets control back immediately and can keep responding to you. When the child finishes (success, failure, or timeout), its row in the chat's **subagent list** (the shade under the chat header) shows the outcome: status, how long ago it ended, and for a failed, timed-out, or killed run, the reason. No announce card lands in your conversation unless the parent ends its turn to wait for the run with `subagent_yield` (see [Async plus yield](/guide#subagents-async-yield)), or **wakeOnCompletion** is on in Settings → **Subagents**.
+The child runs in the background. The parent gets control back immediately and can keep responding to you. When the child finishes (success, failure, or timeout), its row in the chat's **Background** section moves under **Just ended** with its outcome and, for a failed, timed-out, or stopped run, the reason. An announce card also lands in your conversation as the record. The parent acts on that result only if it ended its turn to wait for the run with `subagent_yield` (see [Async plus yield](/guide#subagents-async-yield)), or **wakeOnCompletion** is on in Settings → **Subagents**.
 
 **Use when:** the child's work will take a while and you want to keep talking to the parent, or you want to fan out multiple children at once.
 
@@ -89,10 +89,10 @@ For long-running async work where the parent eventually needs the child's reply,
 1. Parent calls `subagent_spawn` with `async=true, mode=session, task="..."`. It receives a `runId` immediately.
 2. Parent does whatever else is useful. For example, it can talk to you, call other tools, or summarize the spawn intent.
 3. When the parent needs the child's result, it calls `subagent_yield` with that `runId`. The parent's turn ends without emitting a final assistant reply. A turn can wait only on a run started from its own conversation. A `runId` from another conversation is refused, and the turn carries on. If you stop the turn while it makes this call, or the sender types `/stop`, the run is killed, with the reason "Killed because the parent turn was stopped", so it never wakes the conversation.
-4. When the child terminates, JClaw delivers the child's reply back as the parent's next user-role message and resumes the parent's loop. The parent picks up the conversation seamlessly with the child's output as fresh user input. If you kill the run while the parent waits, with `/subagent kill`, **Kill** on the [Subagents](/subagents) page, or **Stop generating** in the subagent's own conversation, the parent picks up at once. Its next input is the announce card of the killed run, with the reason, so it can tell you or carry on without the run.
+4. When the child terminates, JClaw delivers the child's reply back as the parent's next user-role message and resumes the parent's loop. The parent picks up the conversation seamlessly with the child's output as fresh user input. If you kill the run while the parent waits, with `/subagent kill`, **Kill** on the [Subagents](/subagents) page, **Stop** on its row in the chat's **Background** section, or **Stop generating** in the subagent's own conversation, the parent picks up at once. Its next input is the announce card of the killed run, with the reason, so it can tell you or carry on without the run.
 
 :::note
-Without `subagent_yield`, web chat shows the result in the subagent list. On Telegram, Slack or WhatsApp it also arrives as a message in the chat. The parent reads it as something it already said, so it can talk about the result later, but it does not act on it by itself. With yield, the announce card is the parent's next input. Use yield when you want the parent to keep working with the result.
+Without `subagent_yield`, web chat shows the result in the **Background** section and as an announce card in the transcript. On Telegram, Slack or WhatsApp it also arrives as a message in the chat. The parent reads it as something it already said, so it can talk about the result later, but it does not act on it by itself. With yield, the announce card is the parent's next input. Use yield when you want the parent to keep working with the result.
 
 To have every background run wake the parent when it ends, turn on **wakeOnCompletion** in Settings → **Subagents**. Then a run the parent did not wait for lands as an announce card that is the parent's next input, as with yield, and the parent's reply is what reaches Telegram, Slack or WhatsApp. A run you kill still wakes nobody. Whenever a result wakes the parent, the parent first finishes what it is doing and answers any message you sent before the result arrived. It then reads each result in a turn of its own, in the order they arrived. The chat shows each card where the result arrived, even when the parent reads it after the reply it was writing then. If the parent reads a result with `subagent_yield` before it is woken for it, it is not woken again, so it answers each result once. If the wake is dropped, because the parent's queue of waiting messages is full or you stop a voice turn, the result reaches Telegram, Slack or WhatsApp as it would with the switch off, and the parent reads it in its next turn.
 :::
@@ -113,7 +113,7 @@ A [task](/guide#tasks) can tell its agent to spawn subagents. When the task fire
 
 ### The run belongs to the task run
 
-A run that a chat starts is filed under that chat. A run that a fire starts is filed under that fire's **task run**. It has no parent conversation, so no chat shows it: it gets no row in a subagent list, no **Coding run** panel, and no announce card.
+A run that a chat starts is filed under that chat. A run that a fire starts is filed under that fire's **task run**. It has no parent conversation, so no chat shows it: it gets no row in a chat's **Background** section and no announce card.
 
 You find it in these places:
 
@@ -144,7 +144,7 @@ This keeps task history bounded. A task that starts a subagent on every fire doe
 | `context=inherit` | Summarizes the parent's recent turns and grants the union of tools. | Grants the union of tools only. There are no conversation turns to summarize. |
 | Default model | The model the parent conversation is on. | The model the task is pinned to, or the agent's model when the task has no pin. |
 | Tools | The child agent's own tools. | The same, cut down to the task's tool list when the task has one. The list follows a child of that child too. |
-| `async=true` | The outcome shows in the chat's subagent list, or returns through `subagent_yield`. | `subagent_yield` waits and returns the result inline. See [Async plus yield](/guide#subagents-async-yield). |
+| `async=true` | The outcome shows in the chat's **Background** section and as an announce card, or returns through `subagent_yield`. | `subagent_yield` waits and returns the result inline. See [Async plus yield](/guide#subagents-async-yield). |
 
 ### Trust follows the task
 
@@ -182,17 +182,18 @@ By default, a child runs on JClaw's own native agent loop. You can instead deleg
    subagent_spawn { "runtime": "acp", "async": true, "task": "..." }
    ```
 
-   `async:true` returns a `runId` immediately, and the run's outcome shows in the chat's subagent list when the harness finishes. Drop it for a blocking run.
+   `async:true` returns a `runId` immediately, and the run's outcome shows in the chat's **Background** section when the harness finishes. Drop it for a blocking run.
 
    To work in a folder you choose, or to continue in one from an earlier run, name the folder. See [Where coding output lands](/guide#subagents-where-coding-output-lands).
 
 ### Watching a coding run {#coding-run-log}
 
-A coding run keeps a **log**: one line for each step, in order. You can open it in three places, and it reads the same in each.
+A coding run keeps a **log**: one line for each step, in order. You can open it in two places, and it reads the same in both.
 
-- **In [Chat](/chat).** A **Coding run** panel docks above the composer of the conversation that started the run. It appears when the run records its first step. Only that conversation shows it. Another chat that is open at the same time does not.
 - **On the [Tasks](/tasks) page.** For a run that a task started, open the task run's trace panel. The log is at the top under **Coding runs**.
 - **On the [Dashboard](/).** In the **Recent Activity** panel, switch to the **Coding runs** view and click a run's name. The **Coding run log** panel opens.
+
+In [Chat](/chat), a coding run that a conversation started has a row in that conversation's **Background** section. Expand the row to see its latest steps, one line each, and click **Open full run** to open the run's own conversation, which holds every step.
 
 The header shows `Coding run #ID` and the status: **Running**, **Completed**, **Failed**, **Timed out**, or **Killed**. Each line below it has a label:
 
@@ -263,7 +264,7 @@ Five surfaces exist, each with its own audience. A coding run has one more, its 
 
 ### 1. The announce card (in [Chat](/chat))
 
-This lands in your conversation when an `async` subagent the parent ended its turn to wait for with `subagent_yield` terminates, or any `async` subagent while **wakeOnCompletion** is on. Otherwise a run nobody waited on reports in the chat's subagent list instead (surface 5). The card shows the label, the terminal status (`COMPLETED`, `FAILED`, or `TIMEOUT`), and the child's reply rendered as markdown. It includes a "View full →" link. That link opens the child's full transcript in the standard chat viewer, read-only, because the child is no longer accepting input.
+This lands in your conversation when an `async` subagent terminates. For a run the parent ended its turn to wait for with `subagent_yield`, or any `async` run while **wakeOnCompletion** is on, the card is the parent's next input. A run nobody waited on also shows its outcome in the chat's **Background** section (surface 5). The card shows the label, the terminal status (`COMPLETED`, `FAILED`, or `TIMEOUT`), and the child's reply rendered as markdown. It includes a "View full →" link. That link opens the child's full transcript in the standard chat viewer, read-only, because the child is no longer accepting input.
 
 If the child's reply was cut off by the model's output budget, the announce card shows a small amber *"Reply was truncated by the model"* marker. That marker tells you the summary is not complete.
 
@@ -303,9 +304,9 @@ The replies to `/subagent info` and `/subagent history` hold words the child age
 
 The parent agent itself uses this to recall what a previous child did. Given the run id, this returns the full message list (role, content, tool calls and results, timestamps) for a child conversation. It is useful when the parent wants to summarize across multiple historical runs, debug its own delegation pattern, or splice intermediate results into a follow-up turn. The calling agent must be the run's parent.
 
-### 5. The subagent list (in [Chat](/chat))
+### 5. The Background section (in [Chat](/chat))
 
-A shade under the chat header, headed *N subagents · N running*, lists the runs the current conversation spawned. Each row shows the run's label, its status, and how long it has been running or how long ago it ended. A failed, timed-out, or killed run gets a colored status pill with the reason as its tooltip. Expand a row to read its transcript (a failure reason also shows above it). Click the header to collapse the list, or click **View all →** to open this conversation's runs on the [Subagents](/subagents) page.
+The **Background** section of the chat's activity panel lists the runs the current conversation spawned, beside its coding runs, scrapes and task runs. Each row shows the run's label, its status and how long it has been running, with **Stop** to kill it. A run that ends moves under **Just ended** with its outcome and reason, and leaves once it has been in view for 10 seconds. Expand a row to read the latest lines of its transcript, and click **Open full run** for the whole conversation. **View all** opens this conversation's runs on the [Subagents](/subagents) page. See [Background work](/guide#chat-background-work).
 
 ## Quick reference
 
