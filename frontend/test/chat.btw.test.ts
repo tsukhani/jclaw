@@ -198,7 +198,7 @@ describe('By the way (JF-213)', () => {
     expect(entries(component).map(e => text(e as unknown as VueWrapper, '[data-testid="chat-btw-answer"]'))).toEqual(['Fourteen.', 'Nine.'])
     expect(text(component, '[data-testid="chat-rail-section-btw-count"]')).toBe('2')
     expect(text(component, '[data-testid="chat-btw-cap"]'))
-      .toBe('Keeps the last 5, for a day after the last question. Type /btw and a question to ask another.')
+      .toBe('Keeps the last 5, for a day after they were last opened or asked. Type /btw and a question to ask another.')
   })
 
   it('keeps the rail away while the conversation has no thread', async () => {
@@ -232,6 +232,79 @@ describe('By the way (JF-213)', () => {
 
     await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
     expect(bodies.map(b => b.message)).toEqual([`/btw ${ASKED}`, `/btw ${ASKED}`])
+  })
+
+  it('pulses the mascot while answering, never the words, which keep their contrast', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    const pending = component.find('[data-testid="chat-btw-pending"]')
+    expect(pending.find('img').classes()).toContain('motion-safe:animate-pulse')
+    expect(pending.classes()).not.toContain('motion-safe:animate-pulse')
+    expect(pending.find('span').classes()).not.toContain('motion-safe:animate-pulse')
+  })
+
+  it('keeps focus in the entry while Retry asks again, and hands it back to Retry when that fails too', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    held[0]!({ status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED })
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-btw-retry"]').exists()).toBe(true))
+    const entry = component.find('[data-testid="chat-btw-entry"]').element
+
+    const retry = component.find<HTMLButtonElement>('[data-testid="chat-btw-retry"]')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['pending'])
+    expect(document.activeElement).toBe(entry)
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1]!({ status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED })
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['error']))
+    expect(document.activeElement).toBe(component.find('[data-testid="chat-btw-retry"]').element)
+  })
+
+  it('hands focus to the answer\'s entry when Retry gets one', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    held[0]!({ status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED })
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-btw-retry"]').exists()).toBe(true))
+
+    const retry = component.find<HTMLButtonElement>('[data-testid="chat-btw-retry"]')
+    retry.element.focus()
+    await retry.trigger('click')
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(42, ASKED, ANSWER) })
+
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
+    expect(document.activeElement).toBe(component.find('[data-entry-key="x42"]').element)
+  })
+
+  it('leaves focus where the operator moved it while Retry was asking', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    held[0]!({ status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED })
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-btw-retry"]').exists()).toBe(true))
+
+    const retry = component.find<HTMLButtonElement>('[data-testid="chat-btw-retry"]')
+    retry.element.focus()
+    await retry.trigger('click')
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    const box = component.find<HTMLTextAreaElement>('#chat-message-input').element
+    box.focus()
+    held[1]!({ status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED })
+
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['error']))
+    expect(document.activeElement).toBe(box)
   })
 
   it('shows a reason of the server\'s own, with no template, as the failure\'s one line', async () => {
@@ -344,6 +417,22 @@ describe('By the way (JF-213)', () => {
 
     expect(writeText).toHaveBeenCalledWith(ANSWER)
     expect(component.find('[data-testid="chat-btw-copy"]').attributes('aria-label')).toBe('Copied')
+  })
+
+  it('describes Copy as Copied once it copied, as its tip shows', async () => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const copy = component.find<HTMLButtonElement>('[data-testid="chat-btw-copy"]')
+    copy.element.focus()
+    await flushPromises()
+    const description = () => document.getElementById(copy.attributes('aria-describedby') ?? '')?.textContent
+
+    expect(description()).toBe('Copy answer as Markdown')
+    await copy.trigger('click')
+    await flushPromises()
+
+    expect(description()).toBe('Copied')
   })
 
   it('sends a bare /btw to the server as a command, whose reply shows in the transcript as before', async () => {

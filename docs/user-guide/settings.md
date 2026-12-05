@@ -800,6 +800,8 @@ The model that writes the summaries is not set here: each agent has its own **Co
 
 The **Visuals** box holds **Draw visuals in chat** (`visual.enabled`, on). On, the charts, stepped diagrams and slider figures the model writes as a `visual` block are drawn in the chat, and the model is told it can write them. Off, the block shows as JSON and the model is not told.
 
+The **Side questions** box holds **Side answers kept per chat** (`chat.btw.threadLimit`, 20). [`/btw`](/guide#chat-slash-commands) keeps this many of a conversation's latest side questions and answers, and each new side question sees them. When one more is asked, the oldest is dropped. Settings takes a whole number from 1 to 50 and refuses anything else. A lower number applies at once to the side answers already kept.
+
 An **Advanced — context window & compaction** collapsible reveals nine lower-level knobs: `compactionReserveTokens`, the four `compaction.*` rows for what a summary keeps, `compaction.verbatimUserTokens`, `compaction.checkSummary`, `userMessagePreviewPercent` and the jtokkit multiplier. The three `pruneToolResults*` keys and `compression.firstViewMaxTokens` below (stored as `chat.pruneToolResults`, `chat.pruneToolResultsMinChars`, `chat.pruneToolResultsProtectRecent`, `chat.compression.firstViewMaxTokens`) have no row in the panel; set them with `POST /api/config`.
 
 | Key                          | Default | Meaning                                                                                                 |

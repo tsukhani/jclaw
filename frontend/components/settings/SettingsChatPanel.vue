@@ -262,6 +262,25 @@ async function saveChatField(configKey: string, value: string) {
       </div>
     </div>
 
+    <!-- Fallback is SideThreads.DEFAULT_LIMIT; ConfigService refuses anything outside 1 to SideThreads.MAX_LIMIT. -->
+    <div class="bg-surface-elevated border border-border">
+      <div class="px-4 py-2.5 text-xs text-fg-muted border-b border-border">
+        <span class="font-medium">Side questions</span>
+      </div>
+      <div class="divide-y divide-border">
+        <SettingsConfigField
+          config-key="chat.btw.threadLimit"
+          label="Side answers kept per chat"
+          kind="number"
+          fallback="20"
+          :min="1"
+          :max="50"
+          label-width="w-80"
+          tip="/btw keeps this many of a chat's latest side questions and answers, and each new side question sees them. The oldest is dropped first. 1 to 50. Default: 20."
+        />
+      </div>
+    </div>
+
     <!-- Advanced — context window & compaction. Collapsed by default; these
          knobs trade off conversational continuity against context-budget
          safety, and the defaults are deliberately conservative. Surface them

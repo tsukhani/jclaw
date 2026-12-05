@@ -488,3 +488,65 @@ describe('Settings page — Chat advanced compaction', () => {
     expect(posted).toEqual([])
   })
 })
+
+/** The Side questions box: /btw's thread limit, SideThreads.DEFAULT_LIMIT unset, 1 to SideThreads.MAX_LIMIT (JF-213). */
+describe('Settings page — Chat side questions', () => {
+  beforeEach(() => {
+    clearNuxtData()
+  })
+
+  const LIMIT = 'chat.btw.threadLimit'
+
+  function row(component: Awaited<ReturnType<typeof mountChat>>) {
+    return component.find(`[data-testid="config-field-${LIMIT}"]`)
+  }
+
+  async function saveTyped(component: Awaited<ReturnType<typeof mountChat>>, typed: string) {
+    const field = row(component)
+    await field.find('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    const input = field.find('input')
+    const start = { value: (input.element as HTMLInputElement).value, min: input.attributes('min'), max: input.attributes('max') }
+    await input.setValue(typed)
+    await field.find('button[title="Save"]').trigger('click')
+    await flushPromises()
+    return start
+  }
+
+  it('shows the limit at the backend default of 20 when its key is unset', async () => {
+    baseEndpoints()
+    const component = await mountChat()
+
+    expect(row(component).find('span').text()).toBe('Side answers kept per chat')
+    expect(row(component).find('span.truncate').text()).toBe('20')
+  })
+
+  it('shows the stored limit when its key is set', async () => {
+    baseEndpoints([{ key: LIMIT, value: '50' }])
+    const component = await mountChat()
+
+    expect(row(component).find('span.truncate').text()).toBe('50')
+  })
+
+  it('saves the limit typed into its editor, which starts from 20 and stays within 1 to 50', async () => {
+    baseEndpoints()
+    const component = await mountChat()
+
+    expect(await saveTyped(component, '1')).toEqual({ value: '20', min: '1', max: '50' })
+    expect(posted).toEqual([{ key: LIMIT, value: '1' }])
+  })
+
+  it('shows why a limit of 0 or 51 is refused and stores nothing', async () => {
+    baseEndpoints()
+    const component = await mountChat()
+    refusal = 'chat.btw.threadLimit must be a whole number of exchanges from 1 to 50.'
+
+    await saveTyped(component, '0')
+    expect(row(component).find('[role="alert"]').text()).toContain(refusal)
+    await row(component).find('input').setValue('51')
+    await row(component).find('button[title="Save"]').trigger('click')
+    await flushPromises()
+    expect(row(component).find('[role="alert"]').text()).toContain(refusal)
+    expect(posted).toEqual([])
+  })
+})

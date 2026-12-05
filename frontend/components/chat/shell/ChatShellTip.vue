@@ -60,6 +60,8 @@ function onTap(e: MouseEvent) {
       <slot />
     </TooltipTrigger>
     <TooltipPortal>
+      <!-- reka reads the hidden copy a screen reader hears from the tip's text once, so a text that changes (Copy, then
+           Copied) is handed to it as the label. -->
       <TooltipContent
         :side="side"
         :align="align"
@@ -67,6 +69,7 @@ function onTap(e: MouseEvent) {
         :collision-padding="8"
         :collision-boundary="boundary"
         :sticky="within === 'host' ? 'always' : 'partial'"
+        :aria-label="$slots.content ? undefined : text || undefined"
         class="z-50 rounded-md px-2.5 py-1.5 bg-muted border border-input text-xs leading-5 text-fg-primary shadow-xl"
         :class="contentClass"
       >

@@ -53,6 +53,33 @@ async function copy(entry: BtwEntry) {
   }, 1200)
 }
 
+const entryEl = (key: string) => list.value?.querySelector<HTMLElement>(`[data-entry-key="${key}"]`) ?? null
+
+// Retry leaves with the error it sits in, so its entry holds focus while the question is asked again, then hands it to
+// Retry if it fails again, or to the answer's entry (WCAG 2.4.3).
+let retried: { key: string, question: string } | null = null
+function retry(entry: BtwEntry) {
+  retried = { key: entry.key, question: entry.question }
+  entryEl(entry.key)?.focus()
+  emit('retry', entry.key)
+}
+watch(() => props.entries, (entries) => {
+  if (!retried) return
+  const { key, question } = retried
+  const entry = entries.find(e => e.key === key)
+  if (entry?.state === 'pending') return
+  retried = null
+  const held = entryEl(key)
+  if (entry?.state === 'error') {
+    if (held && document.activeElement === held) held.querySelector<HTMLElement>('[data-testid="chat-btw-retry"]')?.focus()
+    return
+  }
+  // Focus left with the entry, unless the operator had moved it on meanwhile.
+  if (document.activeElement && document.activeElement !== document.body) return
+  const answered = entries.findLast(e => e.state === 'answered' && e.question === question)
+  if (answered) entryEl(answered.key)?.focus()
+}, { flush: 'post' })
+
 const now = () => Date.now()
 </script>
 
@@ -93,7 +120,8 @@ const now = () => Date.now()
         :data-entry-key="entry.key"
         data-testid="chat-btw-entry"
         :data-state="entry.state"
-        class="space-y-1.5"
+        tabindex="-1"
+        class="space-y-1.5 rounded-md focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       >
         <div class="flex justify-end">
           <p
@@ -148,7 +176,7 @@ const now = () => Date.now()
               data-testid="chat-btw-retry"
               class="shrink-0 h-6 px-1.5 rounded-md text-xs font-medium text-fg-primary border border-border hover:bg-muted hover:text-fg-strong
                      focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
-              @click="emit('retry', entry.key)"
+              @click="retry(entry)"
             >
               Retry
             </button>
@@ -194,8 +222,8 @@ const now = () => Date.now()
       data-testid="chat-btw-cap"
       class="mx-3 mt-3 pt-2 border-t border-neutral-200 dark:border-neutral-700/70 text-xs text-fg-muted"
     >
-      Keeps the last {{ limit }}, for a day after the last question. Type <kbd class="font-mono text-fg-primary">/btw</kbd>
-      and a question to ask another.
+      Keeps the last {{ limit }}, for a day after they were last opened or asked. Type
+      <kbd class="font-mono text-fg-primary">/btw</kbd> and a question to ask another.
     </p>
   </ChatRailSection>
 </template>
