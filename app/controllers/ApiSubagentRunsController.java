@@ -569,10 +569,13 @@ public class ApiSubagentRunsController extends Controller {
         // A miss here falls through to the registry, which owns the 404 wording.
         var target = SubagentRegistry.findRunById(id);
         if (target != null) requireOwnRun(target);
-        String reason = "Killed by operator via admin page";
         var supplied = JsonArgs.optNonBlankString(JsonBodyReader.readJsonBody(), KEY_REASON);
-        if (supplied != null) reason = supplied;
-        var result = SubagentRegistry.kill(id, reason);
+        var caller = RequestPrincipal.callingAgent();
+        // An agent's reason is text it chose, and main may kill any agent's run: the parent yielded on it hears only
+        // the line the server builds, while the row and the event keep the reason (JF-681).
+        var byWhom = caller == null ? "Killed by operator via admin page" : "Killed by agent " + caller.name;
+        var reason = supplied != null ? supplied : byWhom;
+        var result = SubagentRegistry.kill(id, reason, caller == null ? reason : byWhom);
         if (!result.killed() && result.finalStatus() == null) {
             // Row not found — surface as 404 so the admin page can present
             // it as a stale-cache hint rather than a generic failure.

@@ -13,6 +13,7 @@ import services.SubagentRegistry;
 import services.Tx;
 
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * JCLAW-271 functional coverage for {@code GET /api/subagent-runs} +
@@ -676,13 +677,21 @@ class ApiSubagentRunsControllerTest extends FunctionalTest {
             var cc = ConversationService.create(c, "subagent", null);
             return persistRun(p, c, pc, cc, SubagentRun.Status.RUNNING);
         });
-        var resp = POST("/api/subagent-runs/" + runId + "/kill",
-                "application/json",
-                "{\"reason\":\"operator-supplied reason\"}");
-        assertIsOk(resp);
-        // The server persists the reason on the SubagentRun row's outcome field.
-        var fresh = (SubagentRun) Tx.run(() -> SubagentRun.findById(runId));
-        assertEquals(SubagentRun.Status.KILLED, fresh.status);
+        // Registered as a spawned run is, so what its waiter is told can be read back (JF-681).
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        try {
+            var resp = POST("/api/subagent-runs/" + runId + "/kill",
+                    "application/json",
+                    "{\"reason\":\"operator-supplied reason\"}");
+            assertIsOk(resp);
+            var fresh = (SubagentRun) Tx.run(() -> SubagentRun.findById(runId));
+            assertEquals(SubagentRun.Status.KILLED, fresh.status);
+            assertEquals("operator-supplied reason", fresh.outcome);
+            assertEquals("operator-supplied reason", SubagentRegistry.killReason(runId),
+                    "the operator's own text reaches a parent yielded on the run");
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
     }
 
     @Test

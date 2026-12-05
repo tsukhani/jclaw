@@ -394,9 +394,9 @@ public final class SubagentRegistry {
     }
 
     /**
-     * The outcome {@link #kill} stamps on {@code runId}, for the side awaiting the run: the kill cancels the run's
-     * future before its write commits, which can be as late as the end of the killer's request. Null when the run
-     * is not registered or no kill reached it while it ran.
+     * What {@link #kill(Long, String, String)} tells the side awaiting {@code runId}, set before the kill cancels the
+     * run's future, whose row write can commit as late as the end of the killer's request. Null when the run is not
+     * registered or no kill reached it while it ran.
      */
     public static @Nullable String killReason(Long runId) {
         var entry = ACTIVE.get(runId);
@@ -438,6 +438,19 @@ public final class SubagentRegistry {
      * @return outcome of the kill attempt
      */
     public static KillResult kill(Long runId, String reason) {
+        return kill(runId, reason, reason);
+    }
+
+    /**
+     * {@link #kill(Long, String)}, telling the side awaiting the run {@code told} rather than {@code reason}. A
+     * parent yielded on the run hears it as a user message, so a reason an agent chose must not be what it hears.
+     *
+     * @param runId  the SubagentRun primary key
+     * @param reason recorded as the run's outcome and in the SUBAGENT_KILL event payload
+     * @param told   what a caller awaiting the run reads from {@link #killReason}
+     * @return outcome of the kill attempt
+     */
+    public static KillResult kill(Long runId, String reason, String told) {
         if (runId == null) {
             return new KillResult(false, null, "runId is required.");
         }
@@ -465,7 +478,7 @@ public final class SubagentRegistry {
         // cleanup path; removing here would let the runner's checkpoint
         // miss the flag (it would see no entry → isCancelled returns false
         // → the round continues to LLM call).
-        flipCancelFlag(runId, reason);
+        flipCancelFlag(runId, told);
 
         // JCLAW-664: after the cooperative flag, force-terminate the external
         // harness process (and descendants) if this run is an acp run — the
@@ -509,11 +522,11 @@ public final class SubagentRegistry {
                 "Run " + runId + " is already " + status.name().toLowerCase() + ".");
     }
 
-    private static void flipCancelFlag(Long runId, @Nullable String reason) {
+    private static void flipCancelFlag(Long runId, @Nullable String told) {
         var entry = ACTIVE.get(runId);
         if (entry != null) {
             // A later kill finds the row already KILLED and changes nothing, so it keeps the first one's reason too.
-            entry.killReason().compareAndSet(null, killOutcome(reason));
+            entry.killReason().compareAndSet(null, killOutcome(told));
             TurnCancellation.cancel(entry.cancelRequested());
             entry.future().cancel(false);
         }
