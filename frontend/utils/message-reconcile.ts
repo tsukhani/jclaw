@@ -278,7 +278,9 @@ export interface MergedRows {
  * row pairs with nothing until its send is answered, since the send may be queued rather than saved; for each, newest
  * first, the newest fetched user row no shown row has and with its typed words (a quoted reply's words after its
  * quote) is held back as its saved copy, so the message never shows twice, and the merge after the answer pairs them.
- * The other id-less rows that `pairable` allows then take the ids of their saved copies among the rest
+ * A copy is held back only while there are more of them than shown rows with those words waiting on their save, which
+ * were sent first and so take the older ones. The other id-less rows that `pairable` allows then take the ids of their
+ * saved copies among the rest
  * ({@link backfillServerIds}). The rows with a server id go in id order, the order the messages endpoint's cursor
  * reads return, so a row that commits below a shown one lands where a reload puts it, each the shown copy where one
  * exists. A `_local` row, which nothing pairs with, stays after the saved row it followed; the other rows still
@@ -288,11 +290,13 @@ export interface MergedRows {
 export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: Message) => boolean = () => true): MergedRows {
   const unpaired = shown.filter(m => typeof m.id !== 'number')
   const taken = new Set(shown.map(m => m.id).filter((id): id is number => typeof id === 'number'))
+  const waiting = unpaired.filter(m => m.role === 'user' && !m._local && !m._sending && pairable(m))
   const held = new Set<number>()
   for (const s of shown.filter(m => m._sending && !m._local).reverse()) {
-    const copy = fresh.findLast(r => typeof r.id === 'number' && r.role === 'user' && !taken.has(r.id) && !held.has(r.id)
+    const copies = fresh.filter(r => typeof r.id === 'number' && r.role === 'user' && !taken.has(r.id) && !held.has(r.id)
       && (s._quote ? splitQuotedReply(r.content)?.reply : r.content) === s.content)
-    if (copy) held.add(copy.id!)
+    const claimed = waiting.filter(w => w.content === s.content && !w._quote === !s._quote).length
+    if (copies.length > claimed) held.add(copies.at(-1)!.id!)
   }
   // A held copy is no other row's to pair with.
   const kept = held.size ? fresh.filter(r => !held.has(r.id!)) : fresh

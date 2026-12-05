@@ -529,14 +529,21 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
       'assistant: Error: The turn could not start.'])
   })
 
-  it('shows why a New Chat /new conversation failed to load, then its saved reply once, from its stream and rows', async () => {
-    // The load's reads fail, retry included; a merge's read, after a cursor, finds the saved reply.
-    registerEndpoint('/api/conversations/5/messages', async (event) => {
+  /**
+   * Fails every read of conversation `convoId`'s rows while `failing()` holds, retry included; once it does not, a
+   * merge's read, after a cursor, finds the /new greeting saved there.
+   */
+  function failLoadsOf(convoId: number, failing: () => boolean = () => false) {
+    registerEndpoint(`/api/conversations/${convoId}/messages`, async (event) => {
       const { getQuery, setResponseStatus } = await import('h3')
-      if (getQuery(event).after != null) return [row(1, 'assistant', 'What would you like to discuss?')]
+      if (getQuery(event).after != null && !failing()) return [row(1, 'assistant', 'What would you like to discuss?')]
       setResponseStatus(event, 500)
       return { code: 'internal_error', message: 'The conversation could not load.' }
     })
+  }
+
+  it('shows a New Chat /new\'s saved reply once, from its stream and rows, then why its conversation failed to load', async () => {
+    failLoadsOf(5)
     serveQueue(5)
     serveTurnStart(() => ({ status: 'command', conversationId: 5, content: 'What would you like to discuss?', saved: true }))
     const component = await mountSuspended(Chat)
@@ -544,10 +551,49 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     await type(component, '/new')
 
-    await vi.waitFor(() => expect(shown(component)).toEqual(['user: /new', 'assistant: Error: The conversation could not load.',
-      'assistant: What would you like to discuss?']))
+    await vi.waitFor(() => expect(shown(component)).toEqual(['user: /new', 'assistant: What would you like to discuss?',
+      'assistant: Error: The conversation could not load.']))
+    expect(vmOf(component).messages[1]!.id).toBe(1)
     expect(times(component, 'What would you like to discuss?')).toBe(1)
     expect(openStreamsOn(5)).toHaveLength(1)
+  })
+
+  it('drops the rows of the conversation a /new was typed in when the conversation it made fails to load', async () => {
+    serveConversation(5, [row(1, 'user', 'earlier'), row(2, 'assistant', 'An earlier reply.')])
+    serveQueue(5)
+    failLoadsOf(77)
+    serveQueue(77)
+    serveTurnStart(() => ({ status: 'command', conversationId: 77, content: 'What would you like to discuss?', saved: true }))
+    const { component } = await openConversation(5)
+
+    await type(component, '/new')
+
+    await vi.waitFor(() => expect(useRouter().currentRoute.value.query.conversation).toBe('77'))
+    await vi.waitFor(() => expect(shown(component)).toEqual(['user: /new', 'assistant: What would you like to discuss?',
+      'assistant: Error: The conversation could not load.']))
+    expect(vmOf(component).messages[1]!.id).toBe(1)
+    expect(openStreamsOn(5)).toEqual([])
+  })
+
+  it('shows a /new\'s saved reply though its conversation\'s rows cannot be read, and pairs it with them once they can', async () => {
+    let failing = true
+    failLoadsOf(5, () => failing)
+    serveQueue(5)
+    serveTurnStart(() => ({ status: 'command', conversationId: 5, content: 'What would you like to discuss?', saved: true }))
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+
+    await type(component, '/new')
+
+    await vi.waitFor(() => expect(shown(component)).toEqual(['user: /new', 'assistant: What would you like to discuss?',
+      'assistant: Error: The conversation could not load.']))
+    expect(vmOf(component).messages[1]!.id).toBeUndefined()
+    failing = false
+    streamOn(5).open()
+    await vi.waitFor(() => expect(vmOf(component).messages[1]!.id).toBe(1))
+    expect(shown(component)).toEqual(['user: /new', 'assistant: What would you like to discuss?',
+      'assistant: Error: The conversation could not load.'])
+    expect(times(component, 'What would you like to discuss?')).toBe(1)
   })
 
   const PICKABLE = '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false},'
@@ -722,6 +768,43 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     await vi.waitFor(() => expect(sentTo(bodies)).toEqual([['/help', 1, null], ['first', 1, null], ['later', 1, null]]))
     expect(shown(component)).toEqual(['user: later'])
+  })
+
+  it('sends every message waiting behind a New conversation command to the one conversation the first makes, though the operator left that chat', async () => {
+    serveConversation(5, [row(1, 'user', 'earlier')])
+    serveQueue(5)
+    serveConversation(43, [])
+    serveQueue(43)
+    let answerHelp!: () => void
+    const helpHeld = new Promise<void>((resolve) => {
+      answerHelp = resolve
+    })
+    let answerFirst!: () => void
+    const firstHeld = new Promise<void>((resolve) => {
+      answerFirst = resolve
+    })
+    const bodies = serveTurnStart(async (body) => {
+      if (body.message === '/help') {
+        await helpHeld
+        return { status: 'command', conversationId: null, content: 'Commands.', saved: false }
+      }
+      if (body.message === 'first') await firstHeld
+      return { status: 'started', conversationId: 43 }
+    })
+    const component = await typeInNewConversation('/help', 'first', 'second')
+
+    await vmOf(component).loadConversation(5)
+    await vi.waitFor(() => expect(useRouter().currentRoute.value.query.conversation).toBe('5'))
+    answerHelp()
+    await vi.waitFor(() => expect(sentTo(bodies)).toEqual([['/help', 1, null], ['first', 1, null]]))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(sentTo(bodies)).toEqual([['/help', 1, null], ['first', 1, null]])
+    answerFirst()
+
+    await vi.waitFor(() => expect(sentTo(bodies)).toEqual([['/help', 1, null], ['first', 1, null], ['second', 1, 43]]))
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(useRouter().currentRoute.value.query.conversation).toBe('5')
+    expect(shown(component)).toEqual(['user: earlier'])
   })
 
   it('clears a New conversation\'s thinking pick on /think reset, so the first message carries none', async () => {

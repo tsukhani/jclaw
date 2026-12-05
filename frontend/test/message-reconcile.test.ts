@@ -418,6 +418,43 @@ describe('mergeNewRows', () => {
     expect(merged.held).toBe(true)
   })
 
+  it('pairs a row waiting on its save with its saved copy though a send waiting on its answer has the same words', () => {
+    const waiting = m({ _key: 'waiting', role: 'user', content: 'again' })
+    const sent = m({ _key: 'sent', role: 'user', content: 'again', _sending: true })
+
+    const merged = mergeNewRows([m({ id: 1, role: 'assistant', content: 'Earlier.' }), waiting, sent],
+      [m({ id: 2, role: 'user', content: 'again' }), m({ id: 3, role: 'assistant', content: 'Its reply.' })])
+
+    expect(ids(merged.rows)).toEqual([1, 2, 3, 'sent'])
+    expect(merged.rows[1]).toBe(waiting)
+    expect(merged.held).toBe(false)
+  })
+
+  it('holds back for a send waiting on its answer only a saved copy beyond those the rows waiting on their save take', () => {
+    const waiting = m({ _key: 'waiting', role: 'user', content: 'again' })
+    const sent = m({ _key: 'sent', role: 'user', content: 'again', _sending: true })
+
+    const merged = mergeNewRows([m({ id: 1, role: 'assistant', content: 'Earlier.' }), waiting, sent],
+      [m({ id: 2, role: 'user', content: 'again' }), m({ id: 3, role: 'assistant', content: 'Its reply.' }),
+        m({ id: 4, role: 'user', content: 'again' })])
+
+    expect(ids(merged.rows)).toEqual([1, 2, 3, 'sent'])
+    expect(merged.rows[1]).toBe(waiting)
+    expect(merged.held).toBe(true)
+  })
+
+  it('lets a waiting quoted row claim no unquoted copy a send with the same words would hold back', () => {
+    const waiting = m({ _key: 'waiting', role: 'user', content: 'yes', _quote: { kind: 'assistant', text: 'Earlier.' } })
+    const sent = m({ _key: 'sent', role: 'user', content: 'yes', _sending: true })
+
+    const merged = mergeNewRows([m({ id: 1, role: 'assistant', content: 'Earlier.' }), waiting, sent],
+      [m({ id: 2, role: 'user', content: 'yes' })])
+
+    expect(ids(merged.rows)).toEqual([1, 'waiting', 'sent'])
+    expect(waiting.id).toBeUndefined()
+    expect(merged.held).toBe(true)
+  })
+
   it('pairs a row waiting on its save before a send waiting on its answer can take that row\'s id', () => {
     const waiting = m({ _key: 'waiting', role: 'user', content: 'first' })
     const sent = m({ _key: 'sent', role: 'user', content: 'second', _sending: true })

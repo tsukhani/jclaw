@@ -103,6 +103,12 @@ function roundBreak(shown: string, next: string): string {
   return shown.endsWith('\n') ? '\n' : '\n\n'
 }
 
+/** A New Chat's sends: the newest still waiting on its answer, and whether the view on the chat has closed. */
+interface NewChat {
+  latest: Promise<number | null> | null
+  left: boolean
+}
+
 /** A `/compact` this tab sent, until its answer: `ended` once the bus has said how it ended. */
 interface CompactSend {
   conversationId: number | null
@@ -319,10 +325,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   let viewGen = 0
   // Sends whose answer has not come: a turn's rows wait for them, so the optimistic row is paired, never doubled.
   const sends = new Set<Promise<unknown>>()
-  // A New Chat's send, settled with the conversation it created once its answer is applied, a load it started included;
-  // a second send from that chat goes there. `left` once the operator leaves that chat, after which nothing from it is
-  // placed.
-  let newChatSend: { conversation: Promise<number | null>, left: boolean } | null = null
+  // The New Chat shown; closing the view replaces it. A send settles with the conversation it created once its answer
+  // is applied, a load it started included, and the chat's next send goes there, or, after a command, which creates
+  // none, creates it. Once the chat is left nothing from it is placed, but its sends still chain to one conversation.
+  let newChat: NewChat = { latest: null, left: false }
   // This tab's /compact until its answer comes, which the bus may end first.
   let compactSend: CompactSend | null = null
 
@@ -358,8 +364,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     viewGen++
     shownTurnId = null
     // Whatever closed the view, a send from it places nothing and holds up no later one.
-    if (newChatSend) newChatSend.left = true
-    newChatSend = null
+    newChat.left = true
+    newChat = { latest: null, left: false }
     if (turn) {
       dropTurn()
       clearStreamBuffers()
@@ -918,19 +924,21 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     if (elsewhere && openConversation) {
       // /new made a conversation (JCLAW-26): shown as a load shows it, with a reply that was not saved after its rows.
       const id = answer.conversationId!
+      const shownBefore = new Set(messages.value)
       try {
         await openConversation(id)
       }
       catch (e) {
         console.error('Failed to open the conversation a command ran in:', e)
         if (selectedConvoId.value !== id) return
-        // The command ran; only showing its conversation failed. Why goes after the message, with a reply no row
-        // saved, and the conversation's stream and saved rows come as after a load.
+        // The command ran; only showing its conversation failed. The rows shown before the load are not that
+        // conversation's, so they go: the message shows with its reply, then why, then the rows the operator added since,
+        // and the conversation's stream and saved rows come as after a load. A saved reply pairs with its row, so it
+        // shows though no read of them succeeds, and never twice.
         const failed: Message = { _key: crypto.randomUUID(), role: 'assistant', content: 'Error: ' + apiErrorDetails(e).message,
           createdAt: new Date().toISOString(), _local: true }
-        const rows = messages.value.includes(sent) ? messages.value : [...messages.value, sent]
-        const after = rows.indexOf(sent) + 1
-        messages.value = [...rows.slice(0, after), ...(answer.saved ? [] : [reply]), failed, ...rows.slice(after)]
+        if (answer.saved) delete reply._local
+        messages.value = [sent, reply, failed, ...messages.value.filter(m => m !== sent && !shownBefore.has(m))]
         triggerRef(messages)
         follow(id)
         if (answer.saved) await mergeRows()
@@ -1005,15 +1013,15 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     let overrides = deps.pendingOverrides?.value ?? {}
     // A New Chat creates its conversation with its first message; one sent before that has settled goes there too.
     let sentConversationId = selectedConvoId.value
+    const chat = sentConversationId === null ? newChat : null
     let gen = viewGen
-    const waited = sentConversationId === null && newChatSend != null
-    for (let ahead = sentConversationId === null ? newChatSend : null; ahead;) {
-      sentConversationId = await ahead.conversation
-      // An answer following its conversation moved the view; leaving the chat did not.
-      if (ahead.left) break
-      gen = viewGen
+    const waited = chat?.latest != null
+    for (let ahead = chat?.latest ?? null; chat && ahead;) {
+      sentConversationId = await ahead
+      // An answer following its conversation moved the view there; leaving the chat did not.
+      if (!chat.left || (sentConversationId !== null && selectedConvoId.value === sentConversationId)) gen = viewGen
       // A command makes no conversation: the send that went out after it may.
-      ahead = sentConversationId === null && newChatSend !== ahead ? newChatSend : null
+      ahead = sentConversationId === null && chat.latest !== ahead ? chat.latest : null
     }
     if (waited && gen === viewGen) {
       // No send ahead made a conversation, so this one does, with the picks held now: a /model or /think ahead may
@@ -1051,16 +1059,12 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       : null
     if (pendingCompact) compactSend = pendingCompact
     let settle: (conversationId: number | null) => void = () => {}
-    const created = sentConversationId === null
-      ? {
-          conversation: new Promise<number | null>((resolve) => {
-            settle = resolve
-          }),
-          left: false,
-        }
+    const created = chat && sentConversationId === null
+      ? new Promise<number | null>((resolve) => {
+          settle = resolve
+        })
       : null
-    // A message from a chat the operator left must not hold up the next chat's sends.
-    if (created && gen === viewGen) newChatSend = created
+    if (chat && created) chat.latest = created
     let answer: TurnAnswer | null = null
     try {
       try {
@@ -1080,8 +1084,6 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       if (deps.holdingRows?.()) void mergeRows()
       // The operator left the view the message was sent from; the turn runs on and shows wherever its conversation opens.
       if (gen !== viewGen || selectedConvoId.value !== sentConversationId) return
-      // Its own answer may follow its conversation, which closes the view: that is not leaving it.
-      if (created && newChatSend === created) newChatSend = null
       if (!answer) {
         // The bus already showed how the command ended, and its reply arrives as a saved row: the lost request is no error.
         if (pendingCompact?.ended) return
@@ -1094,8 +1096,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       await applyAnswer(answer, sent, sentConversationId, uploaded)
     }
     finally {
-      if (created) {
-        if (newChatSend === created) newChatSend = null
+      if (chat && created) {
+        if (chat.latest === created) chat.latest = null
         settle(answer?.conversationId ?? null)
       }
     }

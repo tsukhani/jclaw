@@ -815,14 +815,16 @@ describe('useChatStream', () => {
     return deps
   }
 
-  it('leaves a saved /new reply to the merge when its conversation fails to load, and says why', async () => {
+  it('shows a saved /new reply for the merge to pair with its row when its conversation fails to load, and says why', async () => {
     serveTurnStart(() => ({ status: 'command', conversationId: 5, content: 'What would you like to discuss?', saved: true }))
     const deps = failingLoad()
     const { api } = await mountStream(deps)
 
     await expect(send(api, deps, '/new')).resolves.toBeUndefined()
 
-    expect(contents(deps)).toEqual([['user', '/new'], ['assistant', 'Error: load failed']])
+    expect(contents(deps)).toEqual([['user', '/new'], ['assistant', 'What would you like to discuss?'],
+      ['assistant', 'Error: load failed']])
+    expect(deps.messages.value.map(m => !!m._local)).toEqual([true, false, true])
     expect(deps.mergeSavedRows).toHaveBeenCalledTimes(1)
     expect(console.error).toHaveBeenCalledWith('Failed to open the conversation a command ran in:', expect.any(Error))
   })
@@ -836,6 +838,22 @@ describe('useChatStream', () => {
 
     expect(deps.followedConvoId.value).toBe(5)
     expect(openStreamsOn(5)).toHaveLength(1)
+  })
+
+  it('drops the rows shown before a /new whose conversation failed to load, keeping those added during the load', async () => {
+    serveTurnStart(body => body.message === '/new'
+      ? { status: 'command', conversationId: 5, content: 'Started.', saved: false }
+      : { status: 'queued', conversationId: 5, position: 1 })
+    const deps = failingLoad((d) => {
+      d.messages.value = [...d.messages.value, { _key: 'later', role: 'user', content: 'later', createdAt: '', _local: true }]
+    })
+    deps.messages.value = [{ id: 1, role: 'user', content: 'from the conversation before', createdAt: '' }]
+    const { api } = await mountStream(deps)
+
+    await send(api, deps, '/new')
+
+    expect(contents(deps)).toEqual([['user', '/new'], ['assistant', 'Started.'], ['assistant', 'Error: load failed'],
+      ['user', 'later']])
   })
 
   it('places an unsaved reply and why its conversation failed right after its own message', async () => {
