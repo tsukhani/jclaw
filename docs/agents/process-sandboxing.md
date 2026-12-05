@@ -294,20 +294,27 @@ folders instead, after every grant (`MAC_DENY_SAME_USER_SERVICES`): no read, wri
 `/private/tmp/tmux-<uid>`, tmux's default folder, anchored since root owns `/private/tmp` and the rule keeps the
 folder itself from moving, nor in any folder named `.screen`, where macOS's screen 4.00.03 keeps its sessions' named
 pipes (`$TMPDIR/.screen`), matched by name since the command can rename the user's temp folder. Then `(deny lsopen)`,
-the operator's ruling (comment 17434): `open` of an app, a file or a URL fails with error -54 and starts nothing, the
-cost accepted; the `browser` and Chrome tools do not run through the fence. A fenced client of a screen session started
+the operator's ruling (comment 17434): `open` of an app, of a file of the app's own type and of a URL of its own scheme
+each fails with error -54 and starts nothing, where with no sandbox each started the app (measured on 27.2.1), the cost
+accepted; the `browser` and Chrome tools do not run through the fence. A fenced client of a screen session started
 outside gets `Cannot access $TMPDIR/.screen: Operation not permitted`. A listener standing in for tmux's server in its
 real folder took no connection at its path, through `/tmp`, a case variant, `/System/Volumes/Data/private/tmp`, a hard
 link (refused at `ln`) or a symbolic link, and the socket could not be renamed nor its folder moved (measured on
 27.2.1). The command's own tmux gets `TMUX_TMPDIR`, set through `/usr/bin/env` after `sandbox-exec`, naming
-`jclaw-fence-<JClaw's pid>` in JClaw's temp folder: private, made at each wrap and replaced where anything but a folder
-stands at its name, so tmux follows no link a command left there. A server it starts runs behind the fence and serves
-the later commands too, until JClaw restarts and names a new folder. A screen session cannot start inside any Seatbelt
+`jclaw-fence-<JClaw's pid>` in JClaw's temp folder (`fenceTmuxFolder`): private, made at a wrap that finds no folder
+there and replaced where anything but a folder stands at its name, so tmux follows no link a command left there. Where
+it cannot be made the command still runs and only its tmux fails, and where `java.io.tmpdir` is not an absolute path
+the command gets `env -u TMUX_TMPDIR`, so its tmux meets the refused default folder: the fence's rules hold either way,
+so neither refuses the command. A server it starts runs behind the fence and serves the later commands too, until
+JClaw restarts and names a new folder. Making the folder removes each `jclaw-fence-<pid>` of a process no longer
+running, unless something in it is a socket or a pipe: a tmux server that fence started may still listen there, behind
+that fence's rules, so that folder stays. A screen session cannot start inside any Seatbelt
 profile here, even a bare `(allow default)` (`screen -dmS` returns 0 and no session appears), so the command had none
 of its own to keep. `SandboxSameUserServiceTest.onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand` and
 `SandboxLocalServiceTest`'s `onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder`,
 `onMacTheMainAgentsFencedCommandsOwnTmuxListensInAFolderOfItsOwn` and
-`onMacTheMainAgentsFencedCommandCannotHaveLaunchServicesStartAnApp` probe each with an unfenced control, and
+`onMacTheMainAgentsFencedCommandCannotHaveLaunchServicesStartAnApp` probe each with an unfenced control,
+`ShellExecSandboxTest` covers the folder's cases, and
 `SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. No tmux was
 installed where this was measured, so the tmux tests of `SandboxSameUserServiceTest` skip there and are written from
 tmux's source, and that the command's own tmux runs in its folder is inferred (both JF-708). Left open (JF-708),
@@ -576,7 +583,8 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | The operator's ssh-agent (macOS) | answered `ssh-add -l` | Refused by the socket rule (`Error connecting to agent: Operation not permitted`). It signs with the operator's keys for any caller, and `~/.ssh` was already denied. |
 | A socket in a shared temp folder, moved under the workspace or the run's temp folder (macOS) | answered at its new path, for a throwaway server in `/private/tmp` and one in the user's temp folder | Refused: the socket and its folder stay where they are, at the cost described above. A Podman machine's API socket is in the user's temp folder (its documentation's path). The ssh-agent's is under `/var/run` here, where the run writes nothing; earlier macOS versions kept it in a folder under `/private/tmp` (an inference, not seen here). |
 | A socket file elsewhere on the root (Linux) | answered | Kept: bwrap decides what is mounted, not what is connected to, and hiding more of the root one folder at a time would be a list of known services. A throwaway server under `/var/lib`, `/srv` and `/opt` answered, with `--unshare-net` too, while the one at `/run/docker.sock` did not (measured in one container image, as root). LXD and Incus keep their control sockets under `/var/lib` or `/var/snap` (their documentation's paths, not installed here), and only a member of their group may connect. |
-| LaunchServices, `open` (macOS) | started a throwaway app outside the sandbox, which wrote where the sandbox cannot | Closed with `(deny lsopen)`: `open` fails with error -54 and starts nothing (`onMacACustomAgentCannotHaveLaunchServicesStartAnApp`). A run either key confines carries the same rule (JF-695, below). |
+| LaunchServices, `open` (macOS) | started a throwaway app outside the sandbox, which wrote where the sandbox cannot, whether asked for by name, by a file of its type or by a URL of its scheme | Closed with `(deny lsopen)`: `open` of each fails with error -54 and starts nothing (`onMacACustomAgentCannotHaveLaunchServicesStartAnApp`). A run either key confines carries the same rule (JF-695, below), and so does the Main Agent's fence (JF-697). |
+| A screen session started outside (macOS) | ran the command a client sent it, outside the sandbox: it wrote in the home folder, which the run cannot (measured on 27.2.1 against the custom agent's profile and against `keyConfinedMacosProfile`) | Open (JF-712): screen keeps its sessions' named pipes in `$TMPDIR/.screen`, a shared temp folder the run may write, and they are FIFOs, which the socket rules do not cover. The Main Agent's fence refuses that folder (JF-697). |
 | launchd job submission, `launchctl submit`, `bootstrap`, `load` (macOS) | refused | Kept as it is, no rule: launchd refuses a sandboxed caller, under `(allow default)` alone too. Outside, all three ran a throwaway job; inside, none did (`Bootstrap failed: 5: Input/output error`), and `launchctl setenv` is `Not privileged`. |
 | Apple Events, `osascript` (macOS) | refused | Kept as it is, no rule: a `quit` sent to a throwaway applet outside came back `-10004` and the applet kept running, under `(allow default)` alone too; outside the sandbox it quit. Only that event was measured: another may ask the operator for consent on screen. |
 | The session D-Bus at `/run/user/<uid>/bus` (Linux) | a throwaway server at that path answered, and saw the operator's uid as its peer | Absent, with the rest of `/run`: the system bus and the systemd user instance go the same way. Measured with a stand-in, because neither image has a D-Bus daemon; that a real bus admits a peer by that uid is an inference. |

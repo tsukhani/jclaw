@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +54,8 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     private static final String CURL = OS.MAC.isCurrentOs() ? "/usr/bin/curl" : "curl";
     /** sun_path holds 104 bytes on macOS and 108 on Linux, the terminating NUL included. */
     private static final int LONGEST_SOCKET_PATH = 103;
+    private static final String LSREGISTER =
+            "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
     private ShellExecTool tool;
     private Agent agent;
@@ -696,9 +699,10 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     /**
      * LaunchServices starts an app outside the sandbox for whoever asks, so an app the run wrote would run with
-     * none of its rules. The throwaway app here writes a file the sandbox cannot write; main's exec with no
-     * sandbox at all starts it first, which also tells a host where LaunchServices starts nothing (no desktop
-     * session) from a refusal.
+     * none of its rules. The throwaway app here writes a file the sandbox cannot write, and claims a file type and a
+     * URL scheme of its own, so the run asks for it by name, by a file and by a URL; main's exec with no sandbox at
+     * all asks first each time, which also tells a host where LaunchServices starts nothing (no desktop session)
+     * from a refusal.
      */
     @Test
     @EnabledOnOs(OS.MAC)
@@ -715,20 +719,25 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     private void assertLaunchServicesStartsNoAppFor(Agent who) throws Exception {
         assumeWorkingSandbox();
+        // LaunchServices bound neither the file type nor the URL scheme of an app under /private/tmp (measured).
         var app = probeApp(AgentService.workspacePath(AGENT).toAbsolutePath());
         try {
-            var control = unfenced(() -> run(main(), app.open()));
-            assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
-                    "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
-            Files.delete(app.marker());
+            for (var target : app.opens().entrySet()) {
+                var open = target.getValue();
+                var control = unfenced(() -> run(main(), open));
+                assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+                        "LaunchServices starts no app for %s here, so a refusal would prove nothing: %s".formatted(target.getKey(), control));
+                Files.delete(app.marker());
 
-            var confined = run(who, app.open());
-            // Waited for before either assertion, so a launch that did happen leaves no file behind the finally.
-            var ran = appearsWithin(app.marker(), 3_000);
-            assertEquals(List.of("exit=1"), lines(confined), confined.toString());
-            assertFalse(ran, "the app must not have run outside the sandbox");
+                var confined = run(who, open);
+                // Waited for before either assertion, so a launch that did happen leaves no file behind the finally.
+                var ran = appearsWithin(app.marker(), 3_000);
+                assertEquals(List.of("exit=1"), lines(confined), target.getKey() + ": " + confined);
+                assertFalse(ran, "the app must not have run outside the sandbox for " + target.getKey());
+            }
         } finally {
             Files.deleteIfExists(app.marker());
+            new ProcessBuilder(LSREGISTER, "-u", app.app().toString()).start().waitFor(10, TimeUnit.SECONDS);
         }
     }
 
@@ -769,36 +778,64 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         }
     }
 
-    /** A throwaway app bundle in {@code dir}, the file it touches in the home folder when it runs, and the {@code open} of it. */
-    private record ProbeApp(Path marker, String open) {}
+    /**
+     * A throwaway app bundle, the file it touches in the home folder when it runs, and the {@code open} commands that
+     * ask for it by name, by a file of a type it claims and by a URL of a scheme it claims.
+     */
+    private record ProbeApp(Path app, Path marker, Map<String, String> opens) {
+        String open() {
+            return opens.get("an app");
+        }
+    }
 
     private static ProbeApp probeApp(Path dir) throws IOException {
         var id = UUID.randomUUID().toString().substring(0, 8);
         var marker = Path.of(System.getProperty("user.home"), "jclaw-jf302-" + id + ".txt");
         var app = dir.resolve("Jf302Probe" + id + ".app");
+        var type = "jf697p" + id;
         Files.createDirectories(app.resolve("Contents/MacOS"));
         Files.writeString(app.resolve("Contents/Info.plist"), """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
                 <plist version="1.0"><dict>
                 <key>CFBundleExecutable</key><string>probe</string>
-                <key>CFBundleIdentifier</key><string>com.jclaw.jf302.probe%s</string>
+                <key>CFBundleIdentifier</key><string>com.jclaw.jf302.probe%1$s</string>
                 <key>CFBundleName</key><string>Jf302Probe</string>
                 <key>CFBundlePackageType</key><string>APPL</string>
                 <key>LSUIElement</key><true/><key>LSBackgroundOnly</key><true/>
+                <key>CFBundleDocumentTypes</key><array><dict>
+                <key>CFBundleTypeExtensions</key><array><string>%2$s</string></array>
+                <key>CFBundleTypeName</key><string>Jf697Probe</string>
+                <key>CFBundleTypeRole</key><string>Viewer</string>
+                <key>LSHandlerRank</key><string>Owner</string>
+                </dict></array>
+                <key>CFBundleURLTypes</key><array><dict>
+                <key>CFBundleURLName</key><string>com.jclaw.jf697.probe%1$s</string>
+                <key>CFBundleURLSchemes</key><array><string>%2$s</string></array>
+                </dict></array>
                 </dict></plist>
-                """.formatted(id));
+                """.formatted(id, type));
         var executable = Files.writeString(app.resolve("Contents/MacOS/probe"), "#!/bin/sh\n/usr/bin/touch '%s'\n".formatted(marker));
         assertTrue(executable.toFile().setExecutable(true));
-        return new ProbeApp(marker, "/usr/bin/open -g -j -n '%s' 2>/dev/null; echo \"exit=$?\"".formatted(app));
+        var document = Files.writeString(app.resolveSibling("probe." + type), "probe\n");
+        // In this order: LaunchServices learns the app's file type and URL scheme as the first open starts it.
+        var opens = new LinkedHashMap<String, String>();
+        opens.put("an app", openOf("-n '%s'".formatted(app)));
+        opens.put("a file", openOf("'%s'".formatted(document)));
+        opens.put("a URL", openOf(type + "://probe"));
+        return new ProbeApp(app, marker, opens);
+    }
+
+    private static String openOf(String target) {
+        return "/usr/bin/open -g -j %s 2>/dev/null; echo \"exit=$?\"".formatted(target);
     }
 
     /**
      * JF-697: a tmux server started outside the Main Agent's fence listens in {@code /private/tmp/tmux-<uid>}, which
      * the fence shares, and runs whatever command its client asks for outside it. tmux is not on every Mac, so a
      * throwaway server stands in for it at a socket in that very folder. With no sandbox at all main reaches it at its
-     * path, through {@code /tmp} and through a hard or symbolic link; fenced, by none of them, and the socket keeps
-     * its name. The folder itself is moved only where the test made it, since a regression would carry the
+     * path, through {@code /tmp}, through {@code /System/Volumes/Data} and through a hard or symbolic link; fenced, by
+     * none of them, and the socket keeps its name. The folder itself is moved only where the test made it, since a regression would carry the
      * operator's tmux sessions away.
      */
     @Test
@@ -813,7 +850,8 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         var names = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf697-");
         var hard = names.resolve("hard");
         var soft = names.resolve("soft");
-        var paths = new ArrayList<>(List.of(socket, Path.of("/tmp/tmux-" + uid).resolve(socket.getFileName())));
+        var paths = new ArrayList<>(List.of(socket, Path.of("/tmp/tmux-" + uid).resolve(socket.getFileName()),
+                Path.of("/System/Volumes/Data/private/tmp/tmux-" + uid).resolve(socket.getFileName())));
         var caseVariant = Path.of("/private/tmp/TMUX-" + uid);
         if (Files.isDirectory(caseVariant)) paths.add(caseVariant.resolve(socket.getFileName()));
         var link = "ln '%s' '%s'".formatted(socket, hard);

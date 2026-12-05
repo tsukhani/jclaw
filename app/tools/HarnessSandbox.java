@@ -23,11 +23,13 @@ import utils.UnixFileType;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -249,6 +251,8 @@ public final class HarnessSandbox {
             + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") (regex #\"/\\.screen(/|$)\"))\n";
 
     private static final String MAC_ENV = "/usr/bin/env";
+
+    private static final String FENCE_TMUX_PREFIX = "jclaw-fence-";
 
     /**
      * Where Linux services keep their control sockets: a container runtime's, the session and system D-Bus,
@@ -682,35 +686,74 @@ public final class HarnessSandbox {
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence),
-                MAC_ENV, "TMUX_TMPDIR=" + fenceTmuxFolder(fence.jvmPid())));
+        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid());
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence), MAC_ENV));
+        out.addAll(tmux == null ? List.of("-u", "TMUX_TMPDIR") : List.of("TMUX_TMPDIR=" + tmux));
         out.addAll(argv);
         // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
         return new FencedStart(List.copyOf(out), Map.copyOf(environment));
     }
 
     /**
-     * Where the fenced command's own tmux listens on macOS, its {@code TMUX_TMPDIR}: the fence refuses tmux's default
-     * folder ({@link #MAC_DENY_SAME_USER_SERVICES}), and a server the command starts here runs behind the fence too.
-     * Named for JClaw's pid, so a server a fence of an earlier JClaw started is not found by default. Anything at the
-     * name that is not a folder is replaced, so tmux follows no link a command left there; where that fails tmux
-     * reports it, and the fence's rules hold either way.
+     * Where the fenced command's own tmux listens on macOS, its {@code TMUX_TMPDIR}, public so a test can give it a
+     * temp folder of its own: the fence refuses tmux's default folder ({@link #MAC_DENY_SAME_USER_SERVICES}), and a
+     * server the command starts here runs behind the fence too. Named for JClaw's pid, so a server a fence of an
+     * earlier JClaw started is not found by default. Anything at the name that is not a folder is replaced, so tmux
+     * follows no link a command left there; where that fails tmux reports it, and the fence's rules hold either way,
+     * so the command still runs. Making the folder also removes those of JClaw processes no longer running
+     * ({@link #removeStaleFenceTmuxFolders}).
+     *
+     * @return null where {@code tempDir} is not an absolute path: the command then gets no {@code TMUX_TMPDIR}, and its
+     *         tmux meets the refused default folder
      */
-    private static Path fenceTmuxFolder(long jvmPid) {
-        var temp = SandboxHiddenRoots.lexical(System.getProperty("java.io.tmpdir", ""));
-        if (temp == null || !temp.isAbsolute()) {
-            throw new SandboxUnavailableException("the temp folder (java.io.tmpdir) is not an absolute path");
-        }
-        var folder = temp.resolve("jclaw-fence-" + jvmPid);
+    public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid) {
+        var temp = SandboxHiddenRoots.lexical(tempDir);
+        if (temp == null || !temp.isAbsolute()) return null;
+        var folder = temp.resolve(FENCE_TMUX_PREFIX + jvmPid);
         try {
             if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
                 Files.deleteIfExists(folder);
                 Files.createDirectory(folder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+                removeStaleFenceTmuxFolders(temp, jvmPid);
             }
         } catch (IOException _) {
             // Left to tmux to report: the folder only spares the command's own tmux the refused default one.
         }
         return folder;
+    }
+
+    /**
+     * Removes the {@link #fenceTmuxFolder} of each JClaw no longer running, unless something in it is a socket or a
+     * pipe: a tmux server that JClaw's fence started may still listen there, behind that fence's rules, and stays
+     * reachable at its path. A link at such a name is left, and so is whatever it leads to.
+     */
+    private static void removeStaleFenceTmuxFolders(Path temp, long jvmPid) {
+        try (var siblings = Files.newDirectoryStream(temp, FENCE_TMUX_PREFIX + "*")) {
+            for (var folder : siblings) {
+                var suffix = folder.getFileName().toString().substring(FENCE_TMUX_PREFIX.length());
+                if (!suffix.matches("[0-9]{1,18}")) continue;
+                var pid = Long.parseLong(suffix);
+                if (pid == jvmPid || ProcessHandle.of(pid).isPresent()) continue;
+                if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) removeUnlessAnEndpoint(folder);
+            }
+        } catch (IOException | DirectoryIteratorException _) {
+            // A folder left behind costs only its name, and the next JClaw tries again.
+        }
+    }
+
+    private static void removeUnlessAnEndpoint(Path folder) {
+        try {
+            List<Path> tree;
+            try (var walk = Files.walk(folder)) {
+                tree = walk.toList();
+            }
+            for (var p : tree) {
+                if (Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther()) return;
+            }
+            for (var p : tree.reversed()) Files.delete(p);
+        } catch (IOException | UncheckedIOException _) {
+            // What could not be removed stays, and the next JClaw tries again.
+        }
     }
 
     /**
