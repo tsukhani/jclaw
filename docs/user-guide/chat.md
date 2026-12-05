@@ -192,11 +192,17 @@ Only the conversation that started the run shows the panel. A coding run that a 
 
 ## The checklist
 
-When the agent works through a task in steps, it can keep a checklist with its `checklist` tool. While a step is still open, a **Checklist** panel docks above the composer. Its header counts the steps done, for example **1 of 3 done**. Done steps are crossed out. While the agent works, the step in progress has a spinner and reads as what the agent is doing, for example "Fixing the parser". Click the header to fold the panel; folded, it still names the step in progress. The panel updates while the agent works.
+When the agent works through a task in steps, it can keep a checklist with its `checklist` tool. While a step is still open, the checklist is the first section of the **Activity** panel on the right of the chat, titled **Checklist**. Its header counts the steps done, for example **1 of 3 done**. Done steps are crossed out. While the agent works, the step in progress has a spinner and reads as what the agent is doing, for example "Fixing the parser". The list updates while the agent works.
 
-The agent does not always tick off its last step before it replies. If the reply ends with a step still open, the spinner stops and the step shows its plain name, for example "Fix the parser". Folded, the panel then shows only the count. The agent ticks the step off the next time it updates the checklist.
+Click the section's header to fold it; the chat remembers this for every conversation. Folded, the header still names the step in progress, and a green dot appears after the count when a step changes while you are not looking. When the list is too long for the panel, its done steps fold into one row, for example **12 done**, so the step in progress stays in view. Click that row to show them.
 
-The agent keeps seeing its checklist after older turns are summarized or drop out of its context, on every channel, not only in the web chat. A checklist goes away when every step is done, after `/reset`, or once you send more than three messages without the agent updating it.
+When the agent starts a checklist and the window has room beside the conversation, the Activity panel opens by itself. It does not open by itself on a narrow window, beside an outline that took the room first, or after you closed it. Then the Activity button at the top right of the chat shows the progress instead, for example **3 of 7**. Click it to open the panel.
+
+The agent does not always tick off its last step before it replies. If the reply ends with a step still open, the spinner stops and the step shows its plain name, for example "Fix the parser". Folded, the section then shows only the count. The agent ticks the step off the next time it updates the checklist.
+
+When every step is done, the header reads **All 7 done** and a last line says **Completed** with the time. The section stays until it has been in view for 10 seconds, and longer while your pointer or keyboard focus is in it. Then it goes away.
+
+The agent keeps seeing its checklist after older turns are summarized or drop out of its context, on every channel, not only in the web chat. A checklist goes away once every step is done and you have seen it, after `/reset`, or once you send more than three messages without the agent updating it.
 
 ## Subagent transcripts are read-only
 

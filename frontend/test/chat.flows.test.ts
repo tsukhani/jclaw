@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import type { ChatShellFrame } from '~/composables/useChatShell'
 import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
 
 /**
@@ -375,75 +377,88 @@ describe('Chat page — replying to a message (JCLAW-1299)', () => {
   })
 })
 
-describe('Chat page — checklist panel (JCLAW-1569)', () => {
-  it('shows the open conversation\'s unfinished checklist above the composer', async () => {
+describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)', () => {
+  const steps = (...statuses: Array<'pending' | 'in_progress' | 'completed'>) => [
+    { content: 'Run tests', status: statuses[0]!, activeForm: 'Running tests' },
+    { content: 'Fix the parser', status: statuses[1]!, activeForm: 'Fixing the parser' },
+  ]
+
+  function serve99(checklist: object[] | undefined) {
     setupChatApi()
     registerEndpoint('/api/conversations', () => [
       { id: 99, agentId: 1, agentName: 'vision-agent', channelType: 'web', peerId: null, preview: 'plan',
         messageCount: 2, createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:01Z',
-        checklist: [
-          { content: 'Run tests', status: 'completed', activeForm: 'Running tests' },
-          { content: 'Fix the parser', status: 'in_progress', activeForm: 'Fixing the parser' },
-        ] },
+        ...(checklist ? { checklist } : {}) },
     ])
     registerEndpoint('/api/conversations/99/messages', () => [
       { id: 7000, role: 'user', content: 'plan it', createdAt: '2026-10-18T10:00:00Z' },
     ])
+    return serveTurnStart(() => ({ status: 'started', conversationId: 99 }))
+  }
 
+  /**
+   * Mounts the page with conversation 99 open. jsdom lays nothing out, so the frame is given the size a 1440 px window
+   * measures, where the rail docks beside the conversation, or a phone's, where it never docks.
+   */
+  async function open99(width = 1200) {
     const component = await mountSuspended(Chat)
     await flushPromises()
-    expect(component.find('[data-testid="chat-checklist"]').exists()).toBe(false)
-
+    const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+    shell.width.value = width
+    shell.hostHeight.value = 600
     await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(99)
     await flushPromises()
+    return component
+  }
 
-    const panel = component.get('[data-testid="chat-checklist"]')
-    expect(panel.get('[data-testid="chat-checklist-count"]').text()).toBe('1 of 2 done')
-    const rows = panel.findAll('[data-testid="chat-checklist-item"]')
-    expect(rows.map(r => r.text())).toEqual(['Run tests(done)', 'Fix the parser(not finished)'])
-    expect(panel.find('.animate-spin').exists()).toBe(false)
-  })
-
-  it('spins only a step the running turn put in progress, and stops when the turn ends', async () => {
-    setupChatApi()
-    registerEndpoint('/api/conversations', () => [
-      { id: 99, agentId: 1, agentName: 'vision-agent', channelType: 'web', peerId: null, preview: 'plan',
-        messageCount: 2, createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:01Z',
-        checklist: [
-          { content: 'Run tests', status: 'completed', activeForm: 'Running tests' },
-          { content: 'Fix the parser', status: 'in_progress', activeForm: 'Fixing the parser' },
-        ] },
-    ])
-    registerEndpoint('/api/conversations/99/messages', () => [
-      { id: 7000, role: 'user', content: 'plan it', createdAt: '2026-10-18T10:00:00Z' },
-    ])
-    serveTurnStart(() => ({ status: 'started', conversationId: 99 }))
-    const push = async (frame: object) => {
-      streamOn(99).send(frame)
-      await flushPromises()
-    }
-    const component = await mountSuspended(Chat)
-    await flushPromises()
-    await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(99)
-    await flushPromises()
-    const rowTexts = () => component.findAll('[data-testid="chat-checklist-item"]').map(r => r.text())
-    const spinning = () => component.find('[data-testid="chat-checklist"] .animate-spin').exists()
-
+  async function startTurn(component: VueWrapper) {
     await component.find<HTMLTextAreaElement>('textarea').setValue('carry on')
     await component.find('form').trigger('submit.prevent')
     await push({ type: 'init', conversationId: 99 })
+  }
+
+  async function push(frame: object) {
+    streamOn(99).send(frame)
+    await flushPromises()
+  }
+
+  const checklistCall = (items: object[]) => ({
+    type: 'tool_call', id: `tc${items.length}`, name: 'checklist',
+    arguments: JSON.stringify({ items }),
+    resultText: `Checklist updated successfully (${items.length} items).`,
+  })
+  const announced = (component: VueWrapper) => component.get('[data-testid="chat-progress-announcer"]').text()
+
+  it('shows the open conversation\'s unfinished checklist as the rail\'s first section, never above the composer, and says nothing as it loads', async () => {
+    serve99(steps('completed', 'in_progress'))
+
+    const component = await open99()
+
+    expect(component.find('[data-testid="chat-dock"] [data-testid="chat-checklist"]').exists()).toBe(false)
+    const panel = component.get('aside#chat-rail-panel [data-testid="chat-checklist"]')
+    expect(panel.get('h3').text()).toBe('Checklist1 of 2 done')
+    const rows = panel.findAll('[data-testid="chat-checklist-item"]')
+    expect(rows.map(r => r.text())).toEqual(['Run tests(done)', 'Fix the parser(not finished)'])
+    expect(panel.find('.animate-spin').exists()).toBe(false)
+    expect(component.get('#chat-rail-toggle').attributes('aria-label')).toBe('Hide activity')
+    expect(announced(component)).toBe('')
+  })
+
+  it('spins only a step the running turn put in progress, and stops when the turn ends', async () => {
+    serve99(steps('completed', 'in_progress'))
+    const component = await open99()
+    const rowTexts = () => component.findAll('[data-testid="chat-checklist-item"]').map(r => r.text())
+    const spinning = () => component.find('[data-testid="chat-checklist"] .animate-spin').exists()
+
+    await startTurn(component)
 
     expect(rowTexts()).toEqual(['Run tests(done)', 'Fix the parser(not finished)'])
     expect(spinning()).toBe(false)
 
-    await push({
-      type: 'tool_call', id: 'tc1', name: 'checklist',
-      arguments: JSON.stringify({ items: [
-        { content: 'Fix the parser', status: 'completed', activeForm: 'Fixing the parser' },
-        { content: 'Commit', status: 'in_progress', activeForm: 'Committing' },
-      ] }),
-      resultText: 'Checklist updated successfully (2 items).',
-    })
+    await push(checklistCall([
+      { content: 'Fix the parser', status: 'completed', activeForm: 'Fixing the parser' },
+      { content: 'Commit', status: 'in_progress', activeForm: 'Committing' },
+    ]))
 
     expect(rowTexts()).toEqual(['Fix the parser(done)', 'Committing(in progress)'])
     expect(spinning()).toBe(true)
@@ -452,5 +467,68 @@ describe('Chat page — checklist panel (JCLAW-1569)', () => {
 
     expect(rowTexts()).toEqual(['Fix the parser(done)', 'Commit(not finished)'])
     expect(spinning()).toBe(false)
+  })
+
+  it('opens the rail by itself for a checklist the running turn starts, and says it started', async () => {
+    serve99(undefined)
+    const component = await open99()
+    expect(component.find('#chat-rail-toggle').exists()).toBe(false)
+
+    await startTurn(component)
+    await push(checklistCall(steps('in_progress', 'pending')))
+
+    expect(component.get('aside#chat-rail-panel [data-testid="chat-checklist"] h3').text()).toBe('Checklist0 of 2 done')
+    expect(announced(component)).toBe('Checklist started: 2 steps')
+    expect(document.activeElement?.id).not.toBe('chat-rail-title')
+  })
+
+  it('leaves the rail closed on a phone, its toggle carrying the progress', async () => {
+    serve99(undefined)
+    const component = await open99(390)
+
+    await startTurn(component)
+    await push(checklistCall(steps('in_progress', 'pending')))
+
+    expect(component.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    const toggle = component.get('#chat-rail-toggle')
+    expect(toggle.text()).toBe('0 of 2')
+    expect(toggle.attributes('aria-label')).toBe('Show activity: checklist 0 of 2 done')
+    expect(announced(component)).toBe('Checklist started: 2 steps')
+  })
+
+  it('keeps a list the turn finished as All done, with when it finished, and says it is done', async () => {
+    serve99(steps('completed', 'in_progress'))
+    const component = await open99()
+    await startTurn(component)
+
+    await push(checklistCall(steps('completed', 'completed')))
+
+    const panel = component.get('aside#chat-rail-panel [data-testid="chat-checklist"]')
+    expect(panel.get('h3').text()).toBe('ChecklistAll 2 done')
+    expect(panel.get('[data-testid="chat-checklist-finished"]').text()).toMatch(/^Completed· \d{1,2}:\d{2} [ap]m$/)
+    expect(announced(component)).toBe('Checklist done: all 2 steps')
+  })
+
+  it('keeps saying the list is done when the turn ends on the frame after it', async () => {
+    serve99(steps('completed', 'in_progress'))
+    const component = await open99()
+    await startTurn(component)
+
+    await push(checklistCall(steps('completed', 'completed')))
+    await push({ type: 'complete', content: 'Parser fixed.' })
+
+    expect(announced(component)).toBe('Checklist done: all 2 steps')
+  })
+
+  it('gives the live region back to the next turn once it starts', async () => {
+    serve99(steps('completed', 'in_progress'))
+    const component = await open99()
+    await startTurn(component)
+    await push(checklistCall(steps('completed', 'completed')))
+    await push({ type: 'complete', content: 'Parser fixed.' })
+
+    await push({ type: 'init', conversationId: 99 })
+
+    expect(announced(component)).toBe('Generating…')
   })
 })

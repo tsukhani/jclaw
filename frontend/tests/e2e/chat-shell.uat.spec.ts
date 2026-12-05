@@ -377,7 +377,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await page.keyboard.press('Enter')
     await expect(docked(page, 'rail')).toHaveCount(0)
     await expect(toggle(page, 'rail')).toBeFocused()
-    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity, 5 items: 2 waiting, 3 running')
+    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity: 5 items (2 waiting, 3 running)')
 
     await page.keyboard.press('Enter')
     await expect(docked(page, 'rail')).toBeVisible()
@@ -560,7 +560,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
 
   test('at 390 each slot opens as a drawer over the transcript only, one at a time, and closes back to its opener (§10.4, §10.5)', async ({ page }) => {
     await openChat(page, { width: 390, height: 844 }, 'rail', 'outline')
-    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity, 5 items: 2 waiting, 3 running')
+    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity: 5 items (2 waiting, 3 running)')
     await expect(docked(page, 'rail')).toHaveCount(0)
     await expect(docked(page, 'outline')).toHaveCount(0)
 

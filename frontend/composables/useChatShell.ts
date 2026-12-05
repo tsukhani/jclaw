@@ -15,6 +15,7 @@ export interface ChatShellSlotView {
   shown: boolean
   /** The rail's count while it is out of view; always 0 for the outline. */
   badge: number
+  /** The badge as the toggle's name says it: one kind alone ("2 waiting"), or the sum first ("5 items (2 waiting, 3 running)"). */
   badgeLabel: string
   /** The outline's newcomer mark: it arrived after the conversation loaded, has no place, and was not opened since. */
   dot: boolean
@@ -178,9 +179,10 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const reported = reactive(new Set<ChatShellSlot>())
 
   const userClosed = reactive<Record<ChatShellSlot, boolean>>({ outline: readClosed('outline'), rail: readClosed('rail') })
-  // The operator opened the empty rail from its toggle: it keeps a place until they close it, while a rail opened for
-  // its content keeps one only while it has some, so an emptied queue never docks it later.
-  const railOpenedEmpty = ref(false)
+  // The operator opened the rail from its toggle: it keeps a place until they close it, on the Queue's empty state once
+  // its content goes (D10, M1C's C5), while a rail that opened by itself for its content keeps one only while it has
+  // some, so an emptied queue never docks it later.
+  const railOpenedByOperator = ref(false)
   /** Joined the order after the load settled, and not shown since. */
   const fresh = reactive<Record<ChatShellSlot, boolean>>({ outline: false, rail: false })
   const arrival = ref<ChatShellSlot[]>([])
@@ -194,7 +196,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const available = (slot: ChatShellSlot) => anyFor(availableBy, slot)
   const reachable = (slot: ChatShellSlot) => available(slot) || anyFor(reachableBy, slot)
   const wants = (slot: ChatShellSlot) => !userClosed[slot]
-    && (available(slot) || (slot === 'rail' && railOpenedEmpty.value && reachable(slot)))
+    && (available(slot) || (slot === 'rail' && railOpenedByOperator.value && reachable(slot)))
 
   // While the load settles, slots not yet in view follow SLOTS whichever report came first, behind any already in
   // view; afterwards a newcomer goes last. Either way no report evicts a slot the operator may be reading.
@@ -253,9 +255,13 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     const i = (RAIL_SECTIONS as readonly string[]).indexOf(source)
     return i < 0 ? RAIL_SECTIONS.length : i
   }
+  const items = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`
+  // With two kinds the visible number is their sum, so the sum leads the name (WCAG 2.5.3).
   const railBadge = computed(() => {
     const shown = [...badges].filter(([, b]) => b.count > 0).sort(([a], [b]) => sectionRank(a) - sectionRank(b))
-    return { count: shown.reduce((n, [, b]) => n + b.count, 0), label: shown.map(([, b]) => b.label).join(', ') }
+    const count = shown.reduce((n, [, b]) => n + b.count, 0)
+    const parts = shown.map(([, b]) => b.label || items(b.count))
+    return { count, label: parts.length > 1 ? `${items(count)} (${parts.join(', ')})` : parts[0] ?? '' }
   })
 
   function view(slot: ChatShellSlot): ChatShellSlotView {
@@ -282,9 +288,9 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     if (r) fresh.rail = false
   }, { flush: 'sync' })
 
-  /** `docked`: it closed because its slot docked, and an empty rail opened from its toggle keeps that place. */
+  /** `docked`: it closed because its slot docked, and a rail opened from its toggle keeps that place. */
   function shutOverlay(docked = false) {
-    if (overlayOpen.value === 'rail' && !docked) railOpenedEmpty.value = false
+    if (overlayOpen.value === 'rail' && !docked) railOpenedByOperator.value = false
     overlayOpen.value = null
     opener = null
   }
@@ -326,7 +332,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
 
   function setClosed(slot: ChatShellSlot, closed: boolean) {
     userClosed[slot] = closed
-    if (closed && slot === 'rail') railOpenedEmpty.value = false
+    if (closed && slot === 'rail') railOpenedByOperator.value = false
     writeClosed(slot, closed)
   }
 
@@ -362,7 +368,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
       return
     }
     setClosed(slot, false)
-    if (slot === 'rail' && !available(slot)) railOpenedEmpty.value = true
+    if (slot === 'rail') railOpenedByOperator.value = true
     // Last in the order, so a press never evicts a slot that kept or took a dock meanwhile; the operator has acted,
     // so the load is over.
     arrival.value = [...arrival.value.filter(s => s !== slot), slot]
@@ -384,7 +390,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     badges.clear()
     reported.clear()
     held.clear()
-    railOpenedEmpty.value = false
+    railOpenedByOperator.value = false
     fresh.outline = false
     fresh.rail = false
     clearTimeout(settleTimer)

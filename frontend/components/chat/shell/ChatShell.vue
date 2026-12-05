@@ -19,7 +19,7 @@ defineSlots<{
   header?: () => unknown
   notices?: () => unknown
   transcript?: () => unknown
-  /** Cards docked above the composer (checklist, coding run, elicitation form): a sheet may cover them, nothing else. */
+  /** Cards docked above the composer (coding run, elicitation form): a sheet may cover them, nothing else. */
   dock?: () => unknown
   composer?: () => unknown
   outline?: (props: { mode: 'docked' | 'overlay' }) => unknown

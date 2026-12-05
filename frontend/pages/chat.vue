@@ -59,7 +59,7 @@ import ChatBrowserSetupBar from '~/components/chat/ChatBrowserSetupBar.vue'
 import ChatAgentSelector from '~/components/chat/ChatAgentSelector.vue'
 import ChatSubagentStack from '~/components/chat/ChatSubagentStack.vue'
 import ChatSubagentTranscriptPanel from '~/components/chat/ChatSubagentTranscriptPanel.vue'
-import ChatChecklist from '~/components/chat/ChatChecklist.vue'
+import ChatChecklistSection from '~/components/chat/panels/ChatChecklistSection.vue'
 import type { WithheldSkill } from '~/components/chat/ChatWithheldSkillsNotice.vue'
 import McpElicitationForm from '~/components/chat/McpElicitationForm.vue'
 import ScrollJumpButton, { SCROLL_JUMP_CLEARANCE } from '~/components/ScrollJumpButton.vue'
@@ -67,8 +67,8 @@ import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
 import ChatRail from '~/components/chat/shell/ChatRail.vue'
 import { provideChatShell } from '~/composables/useChatShell'
+import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
-import { hasOpenItem } from '~/utils/checklist'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 
 // Before the first await, so the page's own composables can report to the side-panel frame its template mounts.
@@ -205,10 +205,6 @@ const pendingQuote = ref<ChatQuote | null>(null)
 const liveChecklist = ref<ChecklistItem[] | null>(null)
 watch(selectedConvoId, () => {
   liveChecklist.value = null
-})
-const openChecklist = computed(() => {
-  const items = liveChecklist.value ?? currentConversation.value?.checklist
-  return hasOpenItem(items) ? items : null
 })
 // `streaming` and `streamReasoning` (below) are page-level shared refs, not
 // owned by useChatStream: useChatScroll pins the reasoning body off them,
@@ -364,10 +360,16 @@ const queuedRows = computed(() => queuedMessages.value.map(q => ({ ...q, quoted:
 const queuedAnnouncement = ref('')
 function showQueuedAndAnnounce(message: Parameters<typeof showQueued>[0]) {
   showQueued(message)
+  checklistAnnouncement.value = null
   queuedAnnouncement.value = `Queued, position ${message.position}`
 }
+// The checklist's start and finish (M1C's C8). Each holds the region until the progress label moves during the turn,
+// kept with the label it was said beside since a list and a phase change from one frame land in one tick, or until
+// the next turn starts: the turn's end, often the frame after the last step's, must not take the finish back unread.
+const checklistAnnouncement = ref<{ text: string, label: string } | null>(null)
 watch(selectedConvoId, () => {
   queuedAnnouncement.value = ''
+  checklistAnnouncement.value = null
 })
 // The page stays mounted across conversations, so the side panels' order and the rail the operator opened belong to
 // the one they were opened in.
@@ -781,15 +783,39 @@ const noToolsNotice = computed(() => {
   }
 })
 const { label: streamProgressLabel, elapsed: streamProgressElapsed } = useStreamProgress(streaming, streamProducing, streamIsLocal, streamStartedAt)
+const {
+  items: checklistItems,
+  running: checklistRunning,
+  finishedAt: checklistFinishedAt,
+  changes: checklistChanges,
+  changedWhileHidden: checklistChangedWhileHidden,
+  progress: checklistProgress,
+  leave: checklistLeave,
+} = useChatChecklist({
+  conversationId: selectedConvoId,
+  live: liveChecklist,
+  stored: computed(() => currentConversation.value?.checklist),
+  streaming,
+  shell: chatShell,
+  announce: (text) => {
+    queuedAnnouncement.value = ''
+    checklistAnnouncement.value = { text, label: streamProgressLabel.value }
+  },
+})
+watch(streamProgressLabel, (label) => {
+  if (streaming.value && checklistAnnouncement.value && checklistAnnouncement.value.label !== label) checklistAnnouncement.value = null
+})
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.
 const progressAnnouncement = computed(() => {
   if (queuedAnnouncement.value) return queuedAnnouncement.value
+  if (checklistAnnouncement.value) return checklistAnnouncement.value.text
   if (streaming.value) return streamProgressLabel.value
   return backgroundBusy.value ? 'Working…' : ''
 })
-watch(streamingMessageKey, () => {
+watch(streamingMessageKey, (key) => {
   queuedAnnouncement.value = ''
+  if (key) checklistAnnouncement.value = null
 })
 
 // Composer-local interaction glue (/model autocomplete, textarea keyboard +
@@ -1015,7 +1041,10 @@ function exportConversation() {
                 :cost-tooltip="conversationCostSummary?.tooltip ?? null"
                 :turn-count="conversationCostSummary?.turnCount ?? null"
               />
-              <ChatShellToggle panel="rail" />
+              <ChatShellToggle
+                panel="rail"
+                :checklist="checklistProgress"
+              />
             </span>
           </div>
         </div>
@@ -1374,12 +1403,6 @@ function exportConversation() {
           v-if="activeCodingRunId"
           :key="activeCodingRunId"
           :run-id="activeCodingRunId"
-        />
-
-        <ChatChecklist
-          v-if="openChecklist"
-          :items="openChecklist"
-          :running="streaming && liveChecklist !== null"
         />
 
         <McpElicitationForm
@@ -1918,7 +1941,24 @@ function exportConversation() {
         />
       </template>
       <template #rail="{ mode }">
-        <ChatRail :mode="mode" />
+        <ChatRail :mode="mode">
+          <template #checklist>
+            <Transition
+              leave-active-class="motion-safe:transition-opacity motion-safe:duration-150"
+              leave-to-class="opacity-0"
+            >
+              <ChatChecklistSection
+                v-if="checklistItems"
+                :items="checklistItems"
+                :running="checklistRunning"
+                :finished-at="checklistFinishedAt"
+                :changes="checklistChanges"
+                :arrived-while-hidden="checklistChangedWhileHidden"
+                @leave="checklistLeave"
+              />
+            </Transition>
+          </template>
+        </ChatRail>
       </template>
     </ChatShell>
     <ChatVoiceOverlay

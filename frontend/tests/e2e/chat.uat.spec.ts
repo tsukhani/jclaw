@@ -209,7 +209,8 @@ test.describe('UAT-15 chat', () => {
     ])
     const blocked = await blockApiWrites(page)
     const stream = await fakeChatTurns(page, 990301)
-    const panel = page.getByTestId('chat-checklist')
+    // The Activity rail's first section: at Desktop Chrome's 1280 px window the rail docks as the conversation loads.
+    const panel = page.locator('#chat-rail-panel').getByTestId('chat-checklist')
     const rows = panel.getByTestId('chat-checklist-item')
     const spinner = panel.locator('.animate-spin')
     const running = page.getByTestId('stream-progress')

@@ -2,7 +2,7 @@
 // One rail section. Its header row sticks to the top of the rail's scroll column, is the section's disclosure, and
 // keeps its actions outside the disclosure button. A collapsed section never expands by itself, so the operator's
 // place holds: something arriving unseen shows the dot instead, and the folded summary says what it holds.
-import { onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { onBeforeUnmount, onMounted, readonly, ref, watch, type Component } from 'vue'
 import { ChevronDownIcon } from '@heroicons/vue/24/outline'
 import { RAIL_SECTIONS_STORAGE_KEY } from '~/components/chat/shell/rail-sections'
 
@@ -19,7 +19,12 @@ const props = withDefaults(defineProps<{
   countShort?: string
   /** Bumped by the section's owner each time something arrives in it. */
   arrivals?: number
-}>(), { count: '', countShort: undefined, arrivals: 0 })
+  /**
+   * Something arrived while the rail was out of view, so the section was not mounted to count it: read once as it
+   * mounts, and a collapsed section shows the dot.
+   */
+  arrivedWhileHidden?: boolean
+}>(), { count: '', countShort: undefined, arrivals: 0, arrivedWhileHidden: false })
 
 function readCollapse(): Record<string, string> {
   try {
@@ -41,7 +46,7 @@ function writeCollapse(open: boolean) {
 }
 
 const isOpen = ref(readCollapse()[props.name] !== 'closed')
-const unseen = ref(false)
+const unseen = ref(!isOpen.value && props.arrivedWhileHidden)
 const body = ref<HTMLElement | null>(null)
 const bodyInView = ref(true)
 
@@ -67,8 +72,11 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer?.disconnect())
 
-/** A /btw answer is the one arrival that expands its section: the operator asked for it and waits on it. */
-defineExpose({ expand: () => setOpen(true) })
+defineExpose({
+  /** A /btw answer is the one arrival that expands its section: the operator asked for it and waits on it. */
+  expand: () => setOpen(true),
+  isOpen: readonly(isOpen),
+})
 </script>
 
 <template>

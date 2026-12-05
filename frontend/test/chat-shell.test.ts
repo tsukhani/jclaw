@@ -1,11 +1,12 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
 import ChatRail from '~/components/chat/shell/ChatRail.vue'
 import { ARRIVAL_SETTLE_MS, createChatShell, placeSlots, provideChatShell, type ChatShellFrame, type ChatShellSlot } from '~/composables/useChatShell'
+import type { ChecklistProgress } from '~/composables/useChatChecklist'
 
 // jsdom lays nothing out, so the frame's ResizeObserver is fed the sizes a browser would measure.
 const observers: Array<{ callback: ResizeObserverCallback, targets: Element[] }> = []
@@ -59,17 +60,21 @@ afterEach(() => {
  * Mounts the frame as chat.vue does: the page provides the shell, the toggles sit in the header. Its load window
  * closes after 0 ms, so reports of one tick are one load and {@link settled} ends it.
  */
-async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean } = {}) {
+async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null> } = {}) {
   let shell!: ChatShellFrame
   const empty = ref(options.empty ?? false)
+  const checklist = options.checklist ?? ref(null)
   const Page = defineComponent({
     setup() {
       shell = provideChatShell(createChatShell({ settleMs: 0 }))
       return () => h(ChatShell, { empty: empty.value }, {
-        header: () => h('div', { 'data-testid': 'header' }, [h(ChatShellToggle, { panel: 'outline' }), h(ChatShellToggle, { panel: 'rail' })]),
+        header: () => h('div', { 'data-testid': 'header' }, [
+          h(ChatShellToggle, { panel: 'outline' }),
+          h(ChatShellToggle, { panel: 'rail', checklist: checklist.value }),
+        ]),
         notices: () => h('p', { 'data-testid': 'notice' }, 'notice'),
         transcript: () => h('div', { 'data-testid': 'transcript', 'tabindex': -1 }, 'messages'),
-        dock: () => h('button', { 'data-testid': 'card', 'type': 'button' }, 'checklist'),
+        dock: () => h('button', { 'data-testid': 'card', 'type': 'button' }, 'Submit answer'),
         composer: () => h('textarea', { 'data-testid': 'composer', 'aria-label': 'Message input' }),
         outline: ({ mode }: { mode: string }) => [
           h('p', { 'data-testid': 'outline-content' }, `outline ${mode}`),
@@ -403,7 +408,7 @@ describe('ChatShell', () => {
     expect(wrapper.find('[data-testid="chat-shell-scrim"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="header"]').element.children).toHaveLength(0)
     expect(wrapper.find('[data-testid="transcript"]').text()).toBe('messages')
-    expect(wrapper.find('[data-testid="chat-dock"]').text()).toBe('checklist')
+    expect(wrapper.find('[data-testid="chat-dock"]').text()).toBe('Submit answer')
     expect(wrapper.find('[data-testid="composer"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-overlay-host"]').classes()).toContain('flex-1')
   })
@@ -474,19 +479,29 @@ describe('ChatShell', () => {
     expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
     const toggle = wrapper.find('#chat-rail-toggle')
     expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(toggle.attributes('aria-label')).toBe('Show activity, 5 items: 2 waiting, 3 running')
+    expect(toggle.attributes('aria-label')).toBe('Show activity: 5 items (2 waiting, 3 running)')
     expect(toggle.attributes('aria-controls')).toBeUndefined()
     expect(wrapper.find('[data-testid="chat-rail-badge"]').text()).toBe('5')
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('names a lone badged item in the singular', async () => {
+  it('names a badge counting one kind by that kind alone', async () => {
     const { wrapper, shell } = await mountFrame({ size: { width: 390 } })
     shell.setReachable('rail', true, 'queue')
     shell.setBadge('queue', 1, '1 waiting')
     await flushPromises()
 
-    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity, 1 item: 1 waiting')
+    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: 1 waiting')
+    expect(wrapper.find('[data-testid="chat-rail-badge"]').text()).toBe('1')
+  })
+
+  it('names a badge whose section gave no words by its count, in the singular for one', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 } })
+    shell.setReachable('rail', true, 'queue')
+    shell.setBadge('queue', 1, '')
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: 1 item')
   })
 
   it('lists the badge\'s parts in the rail\'s section order, whichever section reported first', async () => {
@@ -496,7 +511,7 @@ describe('ChatShell', () => {
     shell.setBadge('queue', 2, '2 waiting')
     await flushPromises()
 
-    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity, 5 items: 2 waiting, 3 running')
+    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: 5 items (2 waiting, 3 running)')
   })
 
   it('opens a slot that cannot dock as an overlay at its heading, and Escape returns focus to the toggle', async () => {
@@ -1090,5 +1105,143 @@ describe('ChatShell', () => {
     expect(shell.boundaryFor(wrapper.find('[data-testid="rail-content"]').element)).toBe(wrapper.find('#chat-rail-panel').element)
     expect(shell.boundaryFor(wrapper.find('[data-testid="header"]').element)).toBe(wrapper.find('[data-testid="chat-overlay-host"]').element)
     expect(shell.boundary.value).toBeNull()
+  })
+})
+
+describe('ChatShell with the agent\'s checklist (M1C)', () => {
+  const closedRail = () => localStorage.setItem('jclaw-chat-rail', 'closed')
+  const checklistIn = (shell: ChatShellFrame) => shell.setAvailable('rail', true, 'checklist')
+  const railToggle = (w: Awaited<ReturnType<typeof mountFrame>>['wrapper']) => w.get('#chat-rail-toggle')
+
+  it('widens the toggle to the checklist\'s progress while the rail is out of view, its name holding every visible piece', async () => {
+    closedRail()
+    const { wrapper } = await mountFrame({ checklist: ref({ done: 3, total: 7 }), report: (s) => {
+      checklistIn(s)
+      s.setAvailable('rail', true, 'queue')
+      s.setBadge('queue', 2, '2 waiting')
+    } })
+
+    const toggle = railToggle(wrapper)
+    expect(toggle.text()).toBe('3 of 7')
+    expect(toggle.attributes('aria-label')).toBe('Show activity: checklist 3 of 7 done, 2 waiting')
+    expect(toggle.classes()).not.toContain('w-8')
+    // Beside the button, so the button's own text is the progress alone (WCAG 2.5.3, C2).
+    expect(toggle.find('[data-testid="chat-rail-badge"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chat-rail-badge"]').text()).toBe('2')
+    expect(wrapper.get('[data-testid="chat-rail-badge"]').classes()).toContain('pointer-events-none')
+  })
+
+  it('names both kinds of badged work after the progress, the visible sum first', async () => {
+    closedRail()
+    const { wrapper } = await mountFrame({ checklist: ref({ done: 3, total: 7 }), report: (s) => {
+      checklistIn(s)
+      s.setBadge('queue', 2, '2 waiting')
+      s.setBadge('background', 3, '3 running')
+    } })
+
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Show activity: checklist 3 of 7 done, 5 items (2 waiting, 3 running)')
+    expect(wrapper.get('[data-testid="chat-rail-badge"]').text()).toBe('5')
+  })
+
+  it('names the progress alone when nothing waits or runs, with no badge', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, checklist: ref({ done: 1, total: 5 }), report: checklistIn })
+
+    expect(railToggle(wrapper).text()).toBe('1 of 5')
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Show activity: checklist 1 of 5 done')
+    expect(wrapper.find('[data-testid="chat-rail-badge"]').exists()).toBe(false)
+  })
+
+  it('shows a finished list as All done, named the same way', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, checklist: ref({ done: 7, total: 7 }), report: checklistIn })
+
+    expect(railToggle(wrapper).text()).toBe('All 7 done')
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Show activity: checklist all 7 done')
+  })
+
+  it('keeps the 32 px toggle, named Hide activity, while the rail is in view', async () => {
+    const { wrapper } = await mountFrame({ checklist: ref({ done: 3, total: 7 }), report: checklistIn })
+
+    expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(railToggle(wrapper).text()).toBe('')
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Hide activity')
+    expect(railToggle(wrapper).classes()).toContain('w-8')
+  })
+
+  it('opens the rail by itself for a checklist that starts after the load, docked beside a docked outline (D10)', async () => {
+    const { wrapper, shell } = await mountFrame({ report: s => s.setAvailable('outline', true) })
+    await settled()
+
+    checklistIn(shell)
+    await flushPromises()
+
+    expect(wrapper.find('nav#chat-outline-panel').classes()).toContain('w-64')
+    expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('never narrows or pushes out a docked outline for a checklist: the rail waits behind its toggle (F1)', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 784 }, checklist: ref({ done: 0, total: 5 }), report: s => s.setAvailable('outline', true) })
+    await settled()
+
+    checklistIn(shell)
+    await flushPromises()
+
+    expect(wrapper.find('nav#chat-outline-panel').classes()).toContain('w-64')
+    expect(wrapper.find('#chat-rail-panel').exists()).toBe(false)
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Show activity: checklist 0 of 5 done')
+  })
+
+  it('opens nothing by itself under a 736 px page', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 } })
+    await settled()
+
+    checklistIn(shell)
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    expect(railToggle(wrapper).attributes('aria-expanded')).toBe('false')
+  })
+
+  it('keeps a rail the operator closed closed when a checklist starts', async () => {
+    closedRail()
+    const { wrapper, shell } = await mountFrame()
+    await settled()
+
+    checklistIn(shell)
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-panel').exists()).toBe(false)
+  })
+
+  it('closes a rail that opened by itself for the checklist once the checklist leaves and nothing else holds it (C5)', async () => {
+    const { wrapper, shell } = await mountFrame({ report: s => s.setReachable('rail', true, 'queue') })
+    await settled()
+    checklistIn(shell)
+    await flushPromises()
+    expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
+
+    shell.setAvailable('rail', false, 'checklist')
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-panel').exists()).toBe(false)
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Show activity')
+  })
+
+  it('keeps a rail the operator opened from its toggle open on the empty Queue once the checklist leaves (C5)', async () => {
+    closedRail()
+    const { wrapper, shell } = await mountFrame({ report: (s) => {
+      s.setReachable('rail', true, 'queue')
+      checklistIn(s)
+    } })
+    await railToggle(wrapper).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
+
+    shell.setAvailable('rail', false, 'checklist')
+    await flushPromises()
+
+    expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(railToggle(wrapper).attributes('aria-label')).toBe('Hide activity')
   })
 })
