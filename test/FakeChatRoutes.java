@@ -1,3 +1,4 @@
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
@@ -17,8 +18,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
@@ -26,8 +29,15 @@ import java.util.regex.Pattern;
 /**
  * The chat routes a load-test client calls, stood in for at the HTTP boundary: {@code GET /api/conversations/{id}/stream}
  * holds a stream open that each {@code POST /api/chat/turn} then writes its turn's frames to, as the script says;
+ * {@code GET /api/conversations/{id}/queue} answers whether a turn holds the conversation;
  * {@code POST /api/conversations/{id}/stop} answers stopped; {@code POST /api/chat/stream} answers its turn's frames in
- * its own body. {@link #log} holds every request in order, a turn's start naming its conversation.
+ * its own body. {@link #log} holds every request in order, a turn's start naming its conversation and a stop the turn
+ * it names.
+ *
+ * <p>A started turn with frames holds its conversation until just before its last frame, so a client that reads that
+ * frame finds the conversation idle, unless {@link Turn#heldAfterEnd} keeps it busy after the frame, as the server's
+ * chat-turn path does. A start that comes while a turn holds the conversation is answered {@code queued}, and its
+ * frames go out once that turn lets go.
  */
 final class FakeChatRoutes implements Interceptor {
 
@@ -36,43 +46,56 @@ final class FakeChatRoutes implements Interceptor {
      * carries, after {@code framesAfterMs}, and whether the stream closes after them.
      */
     record Turn(int code, String answer, List<String> frames, long framesAfterMs, boolean closeStream,
-                boolean noAnswer) {
+                boolean noAnswer, long heldAfterEndMs) {
 
         static Turn started(String... frames) {
-            return new Turn(200, "{\"status\":\"started\"}", List.of(frames), 0, false, false);
+            return new Turn(200, STARTED, List.of(frames), 0, false, false, 0);
         }
 
         static Turn queued(long drainsAfterMs, String... frames) {
-            return new Turn(200, "{\"status\":\"queued\",\"position\":1}", List.of(frames), drainsAfterMs, false, false);
+            return new Turn(200, QUEUED, List.of(frames), drainsAfterMs, false, false, 0);
         }
 
         static Turn answered(int code, String answer) {
-            return new Turn(code, answer, List.of(), 0, false, false);
+            return new Turn(code, answer, List.of(), 0, false, false, 0);
+        }
+
+        /** Refused with {@code code} after the turn began on the stream, whose frames go out after the answer. */
+        static Turn refusedAfterBeginning(int code, long framesAfterMs, String... frames) {
+            return new Turn(code, "{\"error\":\"internal_error\"}", List.of(frames), framesAfterMs, false, false, 0);
         }
 
         static Turn unanswered() {
-            return new Turn(0, "", List.of(), 0, false, true);
+            return new Turn(0, "", List.of(), 0, false, true, 0);
         }
 
         Turn after(long ms) {
-            return new Turn(code, answer, frames, ms, closeStream, noAnswer);
+            return new Turn(code, answer, frames, ms, closeStream, noAnswer, heldAfterEndMs);
         }
 
         Turn thenClose() {
-            return new Turn(code, answer, frames, framesAfterMs, true, noAnswer);
+            return new Turn(code, answer, frames, framesAfterMs, true, noAnswer, heldAfterEndMs);
+        }
+
+        Turn heldAfterEnd(long ms) {
+            return new Turn(code, answer, frames, framesAfterMs, closeStream, noAnswer, ms);
         }
     }
 
     static final String INIT = "{\"type\":\"init\",\"conversationId\":0}";
+    static final String INIT_TURN_41 = "{\"type\":\"init\",\"conversationId\":0,\"turn\":41}";
     static final String FIRST_TOKEN = "{\"timestamp\":\"2026-12-05T00:00:00Z\",\"type\":\"token\",\"content\":\"hi\"}";
     static final String TOKEN = "{\"type\":\"token\",\"content\":\" there\"}";
     static final String COMPLETE = "{\"type\":\"complete\",\"content\":\"hi there\"}";
     static final String ERROR = "{\"type\":\"error\",\"content\":\"The provider refused the request.\"}";
     static final String STOPPED = "{\"type\":\"stopped\"}";
 
+    private static final String STARTED = "{\"status\":\"started\"}";
+    private static final String QUEUED = "{\"status\":\"queued\",\"position\":1}";
     private static final MediaType EVENT_STREAM = MediaType.get("text/event-stream");
     private static final MediaType JSON = MediaType.get("application/json");
     private static final Pattern STREAM = Pattern.compile("/api/conversations/(\\d+)/stream");
+    private static final Pattern QUEUE = Pattern.compile("/api/conversations/(\\d+)/queue");
     private static final Pattern STOP = Pattern.compile("/api/conversations/(\\d+)/stop");
 
     final List<String> log = Collections.synchronizedList(new ArrayList<>());
@@ -80,7 +103,12 @@ final class FakeChatRoutes implements Interceptor {
     private final int streamStatus;
     private final Map<Long, Pipe> streams = new ConcurrentHashMap<>();
     private final Map<Long, Integer> turnsStarted = new ConcurrentHashMap<>();
+    /** The conversations a turn holds now. */
+    private final Set<Long> busy = ConcurrentHashMap.newKeySet();
     private final AtomicLong ids = new AtomicLong();
+    /** Queue polls answered busy, and starts answered queued because a turn held the conversation. */
+    final AtomicInteger busyAnswers = new AtomicInteger();
+    final AtomicInteger startsWhileBusy = new AtomicInteger();
 
     /** {@code script} gets the conversation and how many turns it started before this one. */
     FakeChatRoutes(BiFunction<Long, Integer, Turn> script) {
@@ -144,46 +172,82 @@ final class FakeChatRoutes implements Interceptor {
             };
             return respond(chain, 200, ResponseBody.create(Okio.buffer(source), EVENT_STREAM, -1));
         }
+        var queue = QUEUE.matcher(path);
+        if (queue.matches()) {
+            log.add("GET " + path);
+            boolean held = busy.contains(Long.parseLong(queue.group(1)));
+            if (held) busyAnswers.incrementAndGet();
+            return respond(chain, 200, ResponseBody.create("{\"busy\":" + held + ",\"queueSize\":0}", JSON));
+        }
         var stop = STOP.matcher(path);
         if (stop.matches()) {
-            log.add("POST " + path);
+            var named = bodyOf(request);
+            log.add("POST " + path + (named.has("turn") ? " turn " + named.get("turn").getAsLong() : ""));
             return respond(chain, 200, ResponseBody.create("{\"stopped\":true}", JSON));
         }
-        long conversation = conversationOf(request);
+        long conversation = bodyOf(request).get("conversationId").getAsLong();
         int n = turnsStarted.merge(conversation, 1, Integer::sum) - 1;
         var turn = script.apply(conversation, n);
         log.add("POST " + path + " " + conversation);
         if ("/api/chat/stream".equals(path)) {
             var sse = new StringBuilder();
             for (var frame : turn.frames()) sse.append("data: ").append(frame).append("\n\n");
-            return respond(chain, turn.code(), ResponseBody.create(sse.toString(), EVENT_STREAM));
+            if (turn.heldAfterEndMs() == 0) {
+                return respond(chain, turn.code(), ResponseBody.create(sse.toString(), EVENT_STREAM));
+            }
+            // The response stays open that long after its last frame.
+            var body = new Pipe(1024 * 1024);
+            Thread.ofVirtual().start(() -> {
+                try (var sink = Okio.buffer(body.sink())) {
+                    sink.writeUtf8(sse.toString());
+                    sink.flush();
+                    Thread.sleep(turn.heldAfterEndMs());
+                } catch (IOException | InterruptedException _) {
+                    // The client stopped reading first.
+                }
+            });
+            return respond(chain, turn.code(), ResponseBody.create(Okio.buffer(body.source()), EVENT_STREAM, -1));
         }
         if (turn.noAnswer()) throw new IOException("no answer");
         var pipe = streams.get(conversation);
+        var answer = turn.answer();
         if (pipe != null && !turn.frames().isEmpty()) {
-            Thread.ofVirtual().start(() -> publish(pipe, turn));
+            boolean waits = !busy.add(conversation);
+            if (waits && STARTED.equals(answer)) {
+                startsWhileBusy.incrementAndGet();
+                answer = QUEUED;
+            }
+            Thread.ofVirtual().start(() -> publish(pipe, conversation, turn, waits));
         }
-        return respond(chain, turn.code(), ResponseBody.create(turn.answer(), JSON));
+        return respond(chain, turn.code(), ResponseBody.create(answer, JSON));
     }
 
-    private void publish(Pipe pipe, Turn turn) {
+    private void publish(Pipe pipe, long conversation, Turn turn, boolean waits) {
         try {
+            if (waits) {
+                while (!busy.add(conversation)) Thread.sleep(1);
+            }
             if (turn.framesAfterMs() > 0) Thread.sleep(turn.framesAfterMs());
             BufferedSink sink = Okio.buffer(pipe.sink());
-            for (var frame : turn.frames()) {
-                sink.writeUtf8("id: " + ids.incrementAndGet() + "\ndata: " + frame + "\n\n");
+            var frames = turn.frames();
+            for (int i = 0; i < frames.size(); i++) {
+                if (i == frames.size() - 1 && turn.heldAfterEndMs() == 0) busy.remove(conversation);
+                sink.writeUtf8("id: " + ids.incrementAndGet() + "\ndata: " + frames.get(i) + "\n\n");
                 sink.flush();
             }
+            if (turn.heldAfterEndMs() > 0) Thread.sleep(turn.heldAfterEndMs());
             if (turn.closeStream()) sink.close();
         } catch (IOException | InterruptedException _) {
             // The client closed the stream first.
+        } finally {
+            busy.remove(conversation);
         }
     }
 
-    private static long conversationOf(okhttp3.Request request) throws IOException {
+    private static JsonObject bodyOf(okhttp3.Request request) throws IOException {
         var buffer = new Buffer();
         if (request.body() != null) request.body().writeTo(buffer);
-        return JsonParser.parseString(buffer.readUtf8()).getAsJsonObject().get("conversationId").getAsLong();
+        return JsonParser.parseString(buffer.readUtf8()).getAsJsonObject();
     }
 
     private static Response respond(Chain chain, int code, ResponseBody body) {

@@ -14,8 +14,8 @@ class LoadTestSubscriberCostTest extends UnitTest {
 
     private static LoadTestRunner.Result result(long clientTtftMs, long clientDurationMs,
                                                 List<SegmentBreakdown> segments) {
-        return new LoadTestRunner.Result(10, 10, 0, 1_000, 0, 0, 0, 0, clientTtftMs, clientDurationMs,
-                0, 0, 0, 0, 0, 0, null, segments);
+        return new LoadTestRunner.Result(LoadTestRunner.Path.TURN, 10, 10, 0, 0, 1_000, 0, 0, 0, 0, clientTtftMs,
+                clientDurationMs, 0, 0, 0, 0, 0, 0, null, segments);
     }
 
     @Test

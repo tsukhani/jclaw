@@ -1,3 +1,4 @@
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmResilience;
@@ -166,16 +167,18 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
             }
         });
 
+        assertEquals(LoadTestRunner.Path.TURN, result.path());
         assertEquals(50, result.totalRequests(), result::toString);
         assertEquals(50, result.successCount(), result::toString);
         assertEquals(0, result.errorCount(), result::toString);
+        // Each turn starts once its conversation is idle, so none queues behind the turn before it.
+        assertEquals(0, result.queuedCount(), result::toString);
         var buckets = result.turnBuckets();
         assertNotNull(buckets, result::toString);
         assertEquals(List.of(1, 2, 3, 4, 5), buckets.stream().map(LoadTestRunner.TurnBucket::turn).toList());
         for (var bucket : buckets) {
             assertEquals(10, bucket.count(), bucket::toString);
-            // A turn sent before the last one released its conversation queues, and a drained turn streams no tokens.
-            assertTrue(bucket.ttftCount() >= 1 && bucket.ttftCount() <= 10, bucket::toString);
+            assertEquals(10, bucket.ttftCount(), bucket::toString);
             assertTrue(bucket.ttftMeanMs() <= bucket.durationMeanMs(), bucket::toString);
         }
 
@@ -185,16 +188,22 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         for (var line : lines) {
             var id = NUMBER.matcher(line);
             assertTrue(id.find(), line);
-            byConversation.computeIfAbsent(Long.parseLong(id.group()), _ -> new ArrayList<>()).add(line);
+            var requests = byConversation.computeIfAbsent(Long.parseLong(id.group()), _ -> new ArrayList<>());
+            // A conversation still busy is asked again, as often as timing makes it.
+            if (line.endsWith("/queue") && !requests.isEmpty() && requests.getLast().equals(line)) continue;
+            requests.add(line);
         }
-        // Ten workers' conversations, then the warmup's: each subscribed once, then its turns, all through chat/turn.
+        // Ten workers' conversations, then the warmup's: each turn after an idle check, the first after subscribing.
         assertEquals(11, byConversation.size(), byConversation::toString);
         var ids = List.copyOf(byConversation.keySet());
         for (int i = 0; i < ids.size(); i++) {
             long id = ids.get(i);
             var expected = new ArrayList<String>();
-            expected.add("GET /api/conversations/" + id + "/stream");
-            for (int t = 0; t < (i < 10 ? 5 : 1); t++) expected.add("POST /api/chat/turn " + id);
+            for (int t = 0; t < (i < 10 ? 5 : 1); t++) {
+                expected.add("GET /api/conversations/" + id + "/queue");
+                if (t == 0) expected.add("GET /api/conversations/" + id + "/stream");
+                expected.add("POST /api/chat/turn " + id);
+            }
             assertEquals(expected, byConversation.get(id));
         }
     }
@@ -211,16 +220,28 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         assertEquals("stream", json.get("path").getAsString(), json.toString());
         assertEquals(4, json.get("totalRequests").getAsInt(), json.toString());
         assertEquals(4, json.get("successCount").getAsInt(), json.toString());
+        assertEquals(0, json.get("queuedCount").getAsInt(), json.toString());
         assertFalse(json.has("baseline"), json.toString());
         assertFalse(json.has("subscriberCost"), json.toString());
+        assertFalse(json.has("compareOrder"), json.toString());
     }
 
     /**
      * AC2 of JF-211: one run on each path at the same settings, the stream run as the baseline without a subscriber,
-     * and the cost of a subscriber reported measure by measure from the two runs' own figures.
+     * and the cost of a subscriber reported measure by measure from the two runs' own figures. Two compares in a row
+     * run their paths in opposite orders, so neither path always inherits the other's warm JVM.
      */
     @Test
     void aCompareRunReportsTheSubscriberCostAgainstTheRunWithNoSubscriber() {
+        var first = compare();
+        var second = compare();
+
+        var orders = List.of(paths(first.getAsJsonArray("compareOrder")), paths(second.getAsJsonArray("compareOrder")));
+        assertTrue(orders.equals(List.of(List.of("stream", "turn"), List.of("turn", "stream")))
+                || orders.equals(List.of(List.of("turn", "stream"), List.of("stream", "turn"))), orders::toString);
+    }
+
+    private JsonObject compare() {
         var body = """
                 {"concurrency":2,"turns":2,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5,"path":"compare"}
                 """;
@@ -229,10 +250,13 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         var json = JsonParser.parseString(getContent(response)).getAsJsonObject();
         var baseline = json.getAsJsonObject("baseline");
 
+        // Each run reports the path it ran on, so these name what each run did.
         assertEquals("turn", json.get("path").getAsString(), json.toString());
         assertEquals("stream", baseline.get("path").getAsString(), json.toString());
         assertEquals(4, json.get("successCount").getAsInt(), json.toString());
         assertEquals(4, baseline.get("successCount").getAsInt(), json.toString());
+        assertEquals(0, json.get("queuedCount").getAsInt(), json.toString());
+        assertEquals(0, baseline.get("queuedCount").getAsInt(), json.toString());
 
         var costs = json.getAsJsonArray("subscriberCost");
         var ttft = costs.get(0).getAsJsonObject();
@@ -256,6 +280,11 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
             assertEquals(segmentMean(baseline, segment), cost.get("withoutSubscriberMs").getAsLong(), cost.toString());
             assertEquals(segmentMean(json, segment), cost.get("withSubscriberMs").getAsLong(), cost.toString());
         }
+        return json;
+    }
+
+    private static List<String> paths(JsonArray order) {
+        return order.asList().stream().map(e -> e.getAsString()).toList();
     }
 
     private static long segmentMean(JsonObject run, String segment) {

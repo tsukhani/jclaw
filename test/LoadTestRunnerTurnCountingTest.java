@@ -48,7 +48,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
     private TreeMap<Long, List<String>> requestsByConversation() {
         var by = new TreeMap<Long, List<String>>();
         for (var line : routes.logged()) {
-            // Each request the fake logs names one number: its conversation.
+            // Each request the fake logs names one number first: its conversation.
             var conversation = NUMBER.matcher(line);
             assertTrue(conversation.find(), line);
             by.computeIfAbsent(Long.parseLong(conversation.group()), _ -> new ArrayList<>()).add(line);
@@ -56,10 +56,26 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         return by;
     }
 
+    private static String idle(long conversation) {
+        return "GET /api/conversations/" + conversation + "/queue";
+    }
+
     private static List<String> turnsOnTheTurnPath(long conversation, int turns) {
         var expected = new ArrayList<String>();
-        expected.add("GET /api/conversations/" + conversation + "/stream");
-        for (int t = 0; t < turns; t++) expected.add("POST /api/chat/turn " + conversation);
+        for (int t = 0; t < turns; t++) {
+            expected.add(idle(conversation));
+            if (t == 0) expected.add("GET /api/conversations/" + conversation + "/stream");
+            expected.add("POST /api/chat/turn " + conversation);
+        }
+        return expected;
+    }
+
+    private static List<String> turnsOnTheStreamPath(long conversation, int turns) {
+        var expected = new ArrayList<String>();
+        for (int t = 0; t < turns; t++) {
+            expected.add(idle(conversation));
+            expected.add("POST /api/chat/stream " + conversation);
+        }
         return expected;
     }
 
@@ -81,16 +97,29 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         var r = run(LoadTestRunner.Path.STREAM, (_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT,
                 FakeChatRoutes.TOKEN, FakeChatRoutes.COMPLETE));
 
+        assertEquals(LoadTestRunner.Path.STREAM, r.path());
         assertEquals(6, r.successCount(), r::toString);
         assertEquals(0, r.errorCount(), r::toString);
+        assertEquals(0, r.queuedCount(), r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 2),
                 () -> r.turnBuckets().toString());
         var byConversation = requestsByConversation();
-        assertEquals(List.of(3, 3, 1), byConversation.values().stream().map(List::size).toList(),
-                byConversation::toString);
-        assertTrue(routes.logged().stream().allMatch(l -> l.startsWith("POST /api/chat/stream ")),
-                () -> routes.logged().toString());
+        assertEquals(3, byConversation.size(), byConversation::toString);
+        // The workers' conversations are made first, then the warmup's, which takes one turn.
+        var ids = List.copyOf(byConversation.keySet());
+        assertEquals(turnsOnTheStreamPath(ids.get(0), 3), byConversation.get(ids.get(0)));
+        assertEquals(turnsOnTheStreamPath(ids.get(1), 3), byConversation.get(ids.get(1)));
+        assertEquals(turnsOnTheStreamPath(ids.get(2), 1), byConversation.get(ids.get(2)));
+    }
+
+    @Test
+    void onTheStreamPathATurnIsTimedToItsCompleteFrameNotToTheCloseAfterIt() {
+        var r = run(LoadTestRunner.Path.STREAM, (_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT,
+                FakeChatRoutes.TOKEN, FakeChatRoutes.COMPLETE).heldAfterEnd(300));
+
+        assertEquals(6, r.successCount(), r::toString);
+        assertTrue(r.maxPerRequestMs() < 300, () -> "a turn ends at its complete frame on either path: " + r);
     }
 
     @Test
@@ -98,9 +127,11 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         var r = run(LoadTestRunner.Path.TURN, (_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT,
                 FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.TOKEN, FakeChatRoutes.COMPLETE));
 
+        assertEquals(LoadTestRunner.Path.TURN, r.path());
         assertEquals(6, r.totalRequests(), r::toString);
         assertEquals(6, r.successCount(), r::toString);
         assertEquals(0, r.errorCount(), r::toString);
+        assertEquals(0, r.queuedCount(), r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 2),
                 () -> r.turnBuckets().toString());
@@ -120,10 +151,25 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
 
         assertEquals(6, r.successCount(), r::toString);
         assertEquals(0, r.errorCount(), r::toString);
+        assertEquals(6, r.queuedCount(), r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 0),
                 () -> "a drained turn shows no token frame: " + r.turnBuckets());
         assertEquals(0, r.clientTtftMeanMs(), r::toString);
+    }
+
+    @Test
+    void onTheTurnPathATurnWaitsForTheConversationTheTurnBeforeStillHoldsInsteadOfQueuing() {
+        var r = run(LoadTestRunner.Path.TURN, (_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT,
+                FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE).heldAfterEnd(300));
+
+        assertEquals(6, r.successCount(), r::toString);
+        assertEquals(0, r.queuedCount(), r::toString);
+        assertEquals(0, routes.startsWhileBusy.get());
+        assertNotNull(r.turnBuckets());
+        assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 2),
+                () -> r.turnBuckets().toString());
+        assertTrue(r.maxPerRequestMs() < 300, () -> "the wait is outside the turn: " + r);
     }
 
     @Test

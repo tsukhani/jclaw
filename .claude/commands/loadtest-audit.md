@@ -144,7 +144,7 @@ Then **stop and ask which findings to pursue.** Make no edits until the user cho
 
 ## Reference: past runs on this codebase (mock c = 100 × 50, 2026-06 to 2026-09)
 
-These ran on `/api/chat/stream`, the harness's only path before JF-211; `--path stream` repeats them, and `--path compare` measures the chat page's path against it.
+These ran on `/api/chat/stream`, the harness's only path before JF-211. `--path stream` repeats them with two differences, both outside the measured window: each conversation is created before the run, so turn 1's `prologue_conv` is a lookup where these measured an insert, and each turn first waits until its conversation is idle. `--path compare` measures the chat page's path against it, alternating which path runs first from one compare to the next.
 
 - Mock: 5000/0 in 44.7–44.9 s; per-turn duration flat at 873–892 ms against the 880 ms stub; `prologue` 0.3–0.8 ms per request.
 - This command's first run (v0.19.3, 2026-09-25): mean request +2 to +3 ms above the stub; wall clock 1.016–1.018× ideal; last-5-turns / turn-2 duration 0.99–1.01×; `queue_wait` and `dispatcher_wait` ≤ 0.3 ms.

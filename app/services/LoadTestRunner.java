@@ -207,7 +207,12 @@ public final class LoadTestRunner {
      *                           the first visible token.
      * @param clientTtftMeanMs   Mean client-measured TTFT, in ms, over the successful turns that
      *                           showed a {@code token} frame.
-     * @param clientDurationMeanMs Mean client-measured duration of the successful turns, in ms.
+     * @param clientDurationMeanMs Mean client-measured duration of the successful turns, in ms, from
+     *                           each start's send to its {@code complete} frame on either path.
+     * @param path               How the run's turns were started and read.
+     * @param queuedCount        Turns whose start was answered {@code queued}: each ran on the sync
+     *                           path when it drained, which streams no tokens, so a run with any is
+     *                           not measuring the chat page's streamed turn alone.
      * @param avgResponseTokens  Mean visible response tokens (provider-reported
      *                           {@code completion} minus {@code reasoning}) per
      *                           assistant message persisted by the loadtest
@@ -240,9 +245,11 @@ public final class LoadTestRunner {
      *                           server-side segment.
      */
     public record Result(
+            Path path,
             int totalRequests,
             int successCount,
             int errorCount,
+            int queuedCount,
             long wallClockMs,
             long avgPerRequestMs,
             long minPerRequestMs,
@@ -329,6 +336,16 @@ public final class LoadTestRunner {
         return new SubscriberCost(measure, withoutSubscriberMs, withSubscriberMs, withSubscriberMs - withoutSubscriberMs);
     }
 
+    private static final AtomicInteger COMPARES = new AtomicInteger();
+
+    /**
+     * The order a compare runs its two paths in, the other one each time: the second run inherits the first one's JIT,
+     * caches and connection pool, so a pair of compares puts each path in both places and that advantage cancels out.
+     */
+    public static List<Path> nextCompareOrder() {
+        return COMPARES.getAndIncrement() % 2 == 0 ? List.of(Path.STREAM, Path.TURN) : List.of(Path.TURN, Path.STREAM);
+    }
+
     /**
      * Server-side trace segments captured for the loadtest result. Subset
      * chosen for cold-start diagnosis: queue_wait reveals JClaw-internal
@@ -410,9 +427,11 @@ public final class LoadTestRunner {
 
             int total = req.concurrency() * req.turns();
             return new Result(
+                    req.path(),
                     total,
                     metrics.success.get(),
                     metrics.error.get(),
+                    metrics.queued.get(),
                     wall,
                     total > 0 ? metrics.totalDuration.get() / total : 0,
                     metrics.minDur.get() == Long.MAX_VALUE ? 0 : metrics.minDur.get(),
@@ -439,14 +458,21 @@ public final class LoadTestRunner {
      * run on each path does the same work but for how the frames travel.
      */
     private static long[] createConversations(long agentId, int count) {
-        return Tx.run(() -> {
-            var agent = AgentService.findById(agentId);
-            var ids = new long[count];
-            for (int i = 0; i < count; i++) {
-                ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id;
-            }
-            return ids;
-        });
+        // Committed before the turns, which look them up on request threads; Tx.run would join a transaction the
+        // caller's thread held and leave them uncommitted.
+        try {
+            return JPA.withTransaction(DEFAULT_DB, false, (F.Function0<long[]>) () -> {
+                var agent = AgentService.findById(agentId);
+                var ids = new long[count];
+                for (int i = 0; i < count; i++) {
+                    ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id;
+                }
+                return ids;
+            });
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new IllegalStateException("Loadtest conversations could not be created", t);
+        }
     }
 
     /** Mean of the entries a successful turn recorded ({@code >= 0}), or 0 when none did. */
@@ -653,6 +679,7 @@ public final class LoadTestRunner {
     private static final class RunMetrics {
         final AtomicInteger success = new AtomicInteger();
         final AtomicInteger error = new AtomicInteger();
+        final AtomicInteger queued = new AtomicInteger();
         final AtomicLong totalDuration = new AtomicLong();
         final AtomicLong minDur = new AtomicLong(Long.MAX_VALUE);
         final AtomicLong maxDur = new AtomicLong(Long.MIN_VALUE);
@@ -714,8 +741,14 @@ public final class LoadTestRunner {
 
     private static TurnDriver openDriver(WorkerCtx ctx, long conversationId, Duration timeout) {
         if (ctx.req().path() == Path.STREAM) {
-            return body -> streamTurn(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), body, ctx.req().compress(),
-                    timeout);
+            return body -> {
+                // Never busy here, since this path releases before its terminal frame; asked anyway, so a run on each
+                // path sends the server the same requests.
+                LoadTestTurnClient.awaitIdle(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
+                        ctx.deadlines(), timeout);
+                return streamTurn(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), body, ctx.req().compress(),
+                        timeout);
+            };
         }
         var turnClient = new LoadTestTurnClient(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
                 ctx.req().compress(), ctx.deadlines(), timeout);
@@ -748,12 +781,13 @@ public final class LoadTestRunner {
         try {
             outcome = driver.run(body);
         } catch (RuntimeException _) {
-            outcome = new LoadTestTurnClient.Outcome(false, -1, (System.nanoTime() - t0) / 1_000_000L);
+            outcome = LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - t0) / 1_000_000L);
         }
         var metrics = ctx.metrics();
         long d = outcome.durationMs();
         metrics.totalDuration.addAndGet(d);
         updateMinMax(metrics.minDur, metrics.maxDur, d);
+        if (outcome.queued()) metrics.queued.incrementAndGet();
         if (outcome.completed()) {
             metrics.success.incrementAndGet();
             metrics.turnDurationMs[workerIdx][t] = d;
@@ -766,12 +800,13 @@ public final class LoadTestRunner {
     /**
      * One turn on {@link Path#STREAM}: send the /api/chat/stream request and read its SSE
      * response to the end. A failed turn is still HTTP 200: the chat stream reports it as an
-     * error frame and never sends the complete frame.
+     * error frame and never sends the complete frame. A completed turn is timed to its complete
+     * frame, as {@link Path#TURN} times one, not to the close of the response after it.
      */
     private static LoadTestTurnClient.Outcome streamTurn(OkHttpClient client, String baseUrl, String sessionCookie,
                                                          String turnBody, boolean compress, Duration timeout) {
         long t0 = System.nanoTime();
-        boolean completed = false;
+        long completedAt = -1;
         long ttftMs = -1;
         try {
             var builder = new okhttp3.Request.Builder()
@@ -784,16 +819,18 @@ public final class LoadTestRunner {
             try (var resp = call.execute()) {
                 if (resp.code() == 200) {
                     var read = consumeSseStream(resp.body(), t0);
-                    completed = read.completed();
+                    completedAt = read.completedAtNanos();
                     ttftMs = read.ttftMs();
                 } else {
                     resp.body().bytes();
                 }
             }
         } catch (IOException _) {
-            // No answer, or the stream broke off before its complete frame: a failed turn.
+            // No answer, or the stream broke off before it ended: a failed turn.
         }
-        return new LoadTestTurnClient.Outcome(completed, ttftMs, (System.nanoTime() - t0) / 1_000_000L);
+        boolean completed = completedAt >= 0;
+        long end = completed ? completedAt : System.nanoTime();
+        return new LoadTestTurnClient.Outcome(completed, false, ttftMs, (end - t0) / 1_000_000L);
     }
 
     /**
@@ -805,14 +842,15 @@ public final class LoadTestRunner {
      * error response, or an empty completion). Distinct from the server-side
      * {@code web/ttft} histogram, which excludes the network round-trip.
      *
-     * <p>{@code completed} is whether the {@code type:"complete"} frame arrived — the only
-     * signal that the turn succeeded.
+     * <p>{@code completedAtNanos} is when the {@code type:"complete"} frame arrived — the only
+     * signal that the turn succeeded — or {@code -1} when it never did.
      */
-    private record SseConsumeResult(long ttftMs, boolean completed) {}
+    private record SseConsumeResult(long ttftMs, long completedAtNanos) {}
 
     /**
-     * Read the SSE response body line-by-line, timestamping the first token frame for TTFT.
-     * Drains to EOF so the request timing covers the full round-trip.
+     * Read the SSE response body line-by-line, timestamping the first token frame for TTFT and
+     * the complete frame for the turn's end. Drains to EOF, so a stream that breaks off after
+     * its complete frame still fails the turn.
      *
      * <p>Uses substring matching on the raw {@code data:} line as a cheap
      * pre-filter before parsing JSON — token frames fire 50-200/sec per
@@ -822,7 +860,7 @@ public final class LoadTestRunner {
     private static SseConsumeResult consumeSseStream(ResponseBody body, long t0Nanos)
             throws IOException {
         long ttftMs = -1L;
-        boolean completed = false;
+        long completedAt = -1L;
         try (var source = body.source()) {
             String line;
             while ((line = source.readUtf8Line()) != null) {
@@ -831,12 +869,12 @@ public final class LoadTestRunner {
                 if (ttftMs < 0 && jsonStr.contains("\"type\":\"token\"")) {
                     ttftMs = (System.nanoTime() - t0Nanos) / 1_000_000L;
                 }
-                if (jsonStr.contains("\"type\":\"complete\"")) {
-                    completed = true;
+                if (completedAt < 0 && jsonStr.contains("\"type\":\"complete\"")) {
+                    completedAt = System.nanoTime();
                 }
             }
         }
-        return new SseConsumeResult(ttftMs, completed);
+        return new SseConsumeResult(ttftMs, completedAt);
     }
 
     /**

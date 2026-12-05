@@ -12,15 +12,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 
 /**
- * How one load-test client runs a turn on the chat page's path (JF-211): it subscribes to its conversation's stream
- * before its first turn, starts the turn with {@code POST /api/chat/turn} and reads the turn's end from the stream.
- * {@link FakeChatRoutes} stands in for the server at the HTTP boundary, so each turn sees exactly the answer and frames
- * under test.
+ * How one load-test client runs a turn on the chat page's path (JF-211): once its conversation is idle it subscribes to
+ * the conversation's stream, before its first turn, starts the turn with {@code POST /api/chat/turn} and reads the
+ * turn's end from the stream. {@link FakeChatRoutes} stands in for the server at the HTTP boundary, so each turn sees
+ * exactly the answer and frames under test.
  */
 class LoadTestTurnClientTest extends UnitTest {
 
     private static final long CONVERSATION = 7;
     private static final String BODY = "{\"agentId\":1,\"message\":\"hi\",\"conversationId\":7}";
+    private static final String IDLE = "GET /api/conversations/7/queue";
     private static final String SUBSCRIBE = "GET /api/conversations/7/stream";
     private static final String START = "POST /api/chat/turn 7";
     private static final String STOP = "POST /api/conversations/7/stop";
@@ -44,6 +45,16 @@ class LoadTestTurnClientTest extends UnitTest {
                 deadlines, timeout);
     }
 
+    /** The requests sent, with each run of polls for an idle conversation as one: how many depends on timing. */
+    private List<String> sent() {
+        var collapsed = new ArrayList<String>();
+        for (var line : routes.logged()) {
+            if (line.equals(IDLE) && !collapsed.isEmpty() && collapsed.getLast().equals(IDLE)) continue;
+            collapsed.add(line);
+        }
+        return collapsed;
+    }
+
     @Test
     void aStartedTurnIsTimedFromItsStreamToItsCompleteFrame() {
         var turn = FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.TOKEN,
@@ -52,8 +63,9 @@ class LoadTestTurnClientTest extends UnitTest {
             var outcome = client.runTurn(BODY);
 
             assertTrue(outcome.completed(), outcome::toString);
+            assertFalse(outcome.queued(), outcome::toString);
             assertTrue(outcome.ttftMs() >= 150 && outcome.ttftMs() <= outcome.durationMs(), outcome::toString);
-            assertEquals(List.of(SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -63,7 +75,7 @@ class LoadTestTurnClientTest extends UnitTest {
                 FakeChatRoutes.COMPLETE), Duration.ofSeconds(10))) {
             for (int t = 0; t < 3; t++) assertTrue(client.runTurn(BODY).completed());
 
-            assertEquals(List.of(SUBSCRIBE, START, START, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START, IDLE, START), sent());
         }
     }
 
@@ -75,9 +87,10 @@ class LoadTestTurnClientTest extends UnitTest {
             var outcome = client.runTurn(BODY);
 
             assertTrue(outcome.completed(), outcome::toString);
+            assertTrue(outcome.queued(), outcome::toString);
             assertEquals(-1, outcome.ttftMs(), outcome::toString);
             assertTrue(outcome.durationMs() >= 300, outcome::toString);
-            assertEquals(List.of(SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -91,7 +104,7 @@ class LoadTestTurnClientTest extends UnitTest {
             assertFalse(failed.completed(), failed::toString);
             assertTrue(failed.ttftMs() >= 0, failed::toString);
             assertTrue(next.completed(), next::toString);
-            assertEquals(List.of(SUBSCRIBE, START, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START), sent());
         }
     }
 
@@ -103,7 +116,7 @@ class LoadTestTurnClientTest extends UnitTest {
 
             assertFalse(outcome.completed(), outcome::toString);
             assertEquals(-1, outcome.ttftMs(), outcome::toString);
-            assertEquals(List.of(SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -117,7 +130,7 @@ class LoadTestTurnClientTest extends UnitTest {
             assertFalse(timedOut.completed(), timedOut::toString);
             assertTrue(timedOut.durationMs() >= 300, timedOut::toString);
             assertTrue(next.completed(), next::toString);
-            assertEquals(List.of(SUBSCRIBE, START, STOP, SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP, IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -132,12 +145,12 @@ class LoadTestTurnClientTest extends UnitTest {
             assertFalse(dropped.completed(), dropped::toString);
             assertTrue(dropped.ttftMs() >= 0, dropped::toString);
             assertTrue(next.completed(), next::toString);
-            assertEquals(List.of(SUBSCRIBE, START, STOP, SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP, IDLE, SUBSCRIBE, START), sent());
         }
     }
 
     @Test
-    void aRefusedStartFailsTheTurnAndLeavesTheSubscriptionAsItWas() {
+    void aRefusedStartFailsTheTurnAndTheNextTurnSubscribesAfresh() {
         try (var client = client((_, n) -> n == 0
                 ? FakeChatRoutes.Turn.answered(500, "{\"error\":\"internal_error\"}")
                 : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofSeconds(10))) {
@@ -146,7 +159,73 @@ class LoadTestTurnClientTest extends UnitTest {
 
             assertFalse(refused.completed(), refused::toString);
             assertTrue(next.completed(), next::toString);
-            assertEquals(List.of(SUBSCRIBE, START, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aStartRefusedAfterItsTurnBeganLeavesNoneOfThatTurnsFramesForTheNextTurn() {
+        try (var client = client((_, n) -> n == 0
+                ? FakeChatRoutes.Turn.refusedAfterBeginning(500, 100, FakeChatRoutes.INIT, FakeChatRoutes.ERROR)
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE),
+                Duration.ofSeconds(10))) {
+            var refused = client.runTurn(BODY);
+            var next = client.runTurn(BODY);
+
+            assertFalse(refused.completed(), refused::toString);
+            assertTrue(next.completed(), next::toString);
+            assertTrue(next.ttftMs() >= 0 && next.ttftMs() <= next.durationMs(), next::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void theNextTurnStartsOnlyOnceTheTurnBeforeLetsGoOfTheConversationAndIsTimedFromThere() {
+        // The server's chat-turn path publishes a turn's terminal frame before it releases the conversation.
+        try (var client = client((_, n) -> n == 0
+                ? FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE)
+                        .heldAfterEnd(300)
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE),
+                Duration.ofSeconds(10))) {
+            var first = client.runTurn(BODY);
+            var next = client.runTurn(BODY);
+
+            assertTrue(first.completed(), first::toString);
+            assertTrue(next.completed(), next::toString);
+            assertFalse(next.queued(), next::toString);
+            assertTrue(next.ttftMs() >= 0, next::toString);
+            assertTrue(next.durationMs() < 300, () -> "the wait for the conversation is outside the turn: " + next);
+            assertEquals(0, routes.startsWhileBusy.get());
+            assertTrue(routes.busyAnswers.get() >= 1, () -> String.valueOf(routes.busyAnswers.get()));
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START), sent());
+        }
+    }
+
+    @Test
+    void aTurnPastItsDeadlineAfterItsInitIsStoppedByTheTurnItsInitNamed() {
+        try (var client = client((_, n) -> n == 0 ? FakeChatRoutes.Turn.started(FakeChatRoutes.INIT_TURN_41)
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofMillis(300))) {
+            var timedOut = client.runTurn(BODY);
+            var next = client.runTurn(BODY);
+
+            assertFalse(timedOut.completed(), timedOut::toString);
+            assertTrue(next.completed(), next::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP + " turn 41", IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aStreamClosedBetweenTurnsIsReopenedWithoutFailingTheNextTurn() throws InterruptedException {
+        try (var client = client((_, n) -> n == 0
+                ? FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE).thenClose()
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofSeconds(10))) {
+            assertTrue(client.runTurn(BODY).completed());
+            // Long enough for the client's reader to see the close the server sent after the complete frame.
+            Thread.sleep(200);
+            var next = client.runTurn(BODY);
+
+            assertTrue(next.completed(), next::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -159,7 +238,7 @@ class LoadTestTurnClientTest extends UnitTest {
 
             assertFalse(lost.completed(), lost::toString);
             assertTrue(next.completed(), next::toString);
-            assertEquals(List.of(SUBSCRIBE, START, STOP, SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP, IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -171,7 +250,7 @@ class LoadTestTurnClientTest extends UnitTest {
 
             assertTrue(outcome.completed(), outcome::toString);
             assertEquals(-1, outcome.ttftMs(), outcome::toString);
-            assertEquals(List.of(SUBSCRIBE, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -184,7 +263,7 @@ class LoadTestTurnClientTest extends UnitTest {
 
             assertFalse(first.completed(), first::toString);
             assertFalse(second.completed(), second::toString);
-            assertEquals(List.of(SUBSCRIBE, SUBSCRIBE), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, IDLE, SUBSCRIBE), sent());
         }
     }
 
@@ -209,7 +288,7 @@ class LoadTestTurnClientTest extends UnitTest {
             var next = client.runTurn(BODY);
 
             assertTrue(next.completed(), next::toString);
-            assertEquals(List.of(SUBSCRIBE, START, START), routes.logged());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START), sent());
         } finally {
             holding.shutdownNow();
         }

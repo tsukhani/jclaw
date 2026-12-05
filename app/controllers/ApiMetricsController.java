@@ -37,11 +37,13 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 
 import static controllers.AgentAccess.Level.OPEN;
@@ -141,12 +143,13 @@ public class ApiMetricsController extends Controller {
      * Loadtest response schema descriptor (JCLAW-278). Used solely for OpenAPI
      * spec generation — the actual response is built as a JsonObject below so
      * the conditional fields (turnBuckets, serverSegments, provider, model,
-     * baseline, subscriberCost) are emitted only when populated, matching the historical wire format.
+     * baseline, subscriberCost, compareOrder) are emitted only when populated, matching the historical wire format.
      *
      * @param path               {@code turn} or {@code stream}, the path this run's turns took
      * @param totalRequests      total requests issued in the run
      * @param successCount       requests that returned a successful response
      * @param errorCount         requests that errored
+     * @param queuedCount        turns whose start was answered {@code queued}, which then ran on the sync path
      * @param wallClockMs        end-to-end wall-clock duration in ms
      * @param avgPerRequestMs    average per-request duration in ms
      * @param minPerRequestMs    fastest per-request duration in ms
@@ -167,8 +170,9 @@ public class ApiMetricsController extends Controller {
      * @param baseline           with {@code "path":"compare"}, the run on {@code stream} this one is compared with
      * @param subscriberCost     with {@code "path":"compare"}, what delivering frames to a subscriber cost, measure by
      *                           measure
+     * @param compareOrder       with {@code "path":"compare"}, the paths in the order they ran
      */
-    public record LoadtestResponse(String path, int totalRequests, int successCount, int errorCount,
+    public record LoadtestResponse(String path, int totalRequests, int successCount, int errorCount, int queuedCount,
                                    long wallClockMs, long avgPerRequestMs, long minPerRequestMs,
                                    long maxPerRequestMs, long avgTtftMs, long clientTtftMeanMs,
                                    long clientDurationMeanMs, int avgResponseTokens,
@@ -177,7 +181,8 @@ public class ApiMetricsController extends Controller {
                                    List<LoadTestRunner.TurnBucket> turnBuckets,
                                    List<LoadTestRunner.SegmentBreakdown> serverSegments,
                                    @Nullable LoadtestResponse baseline,
-                                   List<LoadTestRunner.SubscriberCost> subscriberCost) {}
+                                   List<LoadTestRunner.SubscriberCost> subscriberCost,
+                                   List<String> compareOrder) {}
 
     /** GET /api/metrics/latency — JSON snapshot of segment histograms.
      *  Returns the raw {@code LatencyStats.snapshot()} JSON tree which has a
@@ -840,9 +845,10 @@ public class ApiMetricsController extends Controller {
      *
      * <p>{@code path} is how each turn is started and read ({@link LoadTestRunner.Path}): {@code turn}, as the chat
      * page does, through {@code POST /api/chat/turn} and a subscription to the conversation's stream; {@code stream},
-     * through {@code POST /api/chat/stream}, with no subscriber; or {@code compare}, a run on {@code stream} and then
-     * one on {@code turn} at the same settings, each after its own warmup turn, answered with the {@code turn} run,
-     * the {@code stream} run as its {@code baseline}, and the {@code subscriberCost} between them (JF-211).
+     * through {@code POST /api/chat/stream}, with no subscriber; or {@code compare}, one run on each at the same
+     * settings, each after its own warmup turn, answered with the {@code turn} run, the {@code stream} run as its
+     * {@code baseline}, the {@code subscriberCost} between them, and the {@code compareOrder} they ran in, which
+     * alternates from one compare to the next (JF-211).
      *
      * <p>{@code turns} is the number of sequential chat requests each worker
      * sends *within the same conversation*, which the run creates empty before
@@ -910,22 +916,7 @@ public class ApiMetricsController extends Controller {
         }
 
         try {
-            LoadTestRunner.Result baseline = null;
-            long baselineTools = 0;
-            if (input.compare()) {
-                long toolsBefore = LoadTestSleepTool.invocations();
-                baseline = LoadTestRunner.run(input.request(LoadTestRunner.Path.STREAM));
-                baselineTools = LoadTestSleepTool.invocations() - toolsBefore;
-                // The second run starts from the database the first one did.
-                LoadTestRunner.cleanupConversations();
-            }
-            long toolsBefore = LoadTestSleepTool.invocations();
-            var result = LoadTestRunner.run(input.request(input.path()));
-            var out = buildLoadtestResponse(result, input, input.path(), LoadTestSleepTool.invocations() - toolsBefore);
-            if (baseline != null) {
-                out.add("baseline", buildLoadtestResponse(baseline, input, LoadTestRunner.Path.STREAM, baselineTools));
-                out.add("subscriberCost", GSON.toJsonTree(LoadTestRunner.subscriberCost(baseline, result)));
-            }
+            var out = input.compare() ? runCompare(input) : runOne(input, input.path()).response();
             teardownLoadtest(input);
             renderJSON(GSON.toJson(out));
         } catch (Result r) {
@@ -942,6 +933,37 @@ public class ApiMetricsController extends Controller {
                 MemoryStoreFactory.reset();
             }
         }
+    }
+
+    private record LoadtestRun(LoadTestRunner.Result result, JsonObject response) {}
+
+    private static LoadtestRun runOne(LoadtestInput input, LoadTestRunner.Path path) throws Exception {
+        long toolsBefore = LoadTestSleepTool.invocations();
+        var result = LoadTestRunner.run(input.request(path));
+        return new LoadtestRun(result, buildLoadtestResponse(result, input, LoadTestSleepTool.invocations() - toolsBefore));
+    }
+
+    /** {@code compare}: one run on each path, in {@link LoadTestRunner#nextCompareOrder}'s order. */
+    private static JsonObject runCompare(LoadtestInput input) throws Exception {
+        var order = LoadTestRunner.nextCompareOrder();
+        var runs = new EnumMap<LoadTestRunner.Path, LoadtestRun>(LoadTestRunner.Path.class);
+        for (var path : order) {
+            // The second run starts from the database the first one did.
+            if (!runs.isEmpty()) LoadTestRunner.cleanupConversations();
+            runs.put(path, runOne(input, path));
+        }
+        var withSubscriber = Objects.requireNonNull(runs.get(LoadTestRunner.Path.TURN));
+        var withoutSubscriber = Objects.requireNonNull(runs.get(LoadTestRunner.Path.STREAM));
+        var out = withSubscriber.response();
+        out.add("baseline", withoutSubscriber.response());
+        out.add("subscriberCost", GSON.toJsonTree(
+                LoadTestRunner.subscriberCost(withoutSubscriber.result(), withSubscriber.result())));
+        out.add("compareOrder", GSON.toJsonTree(order.stream().map(ApiMetricsController::pathName).toList()));
+        return out;
+    }
+
+    private static String pathName(LoadTestRunner.Path path) {
+        return path.name().toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -1107,12 +1129,13 @@ public class ApiMetricsController extends Controller {
     }
 
     private static JsonObject buildLoadtestResponse(LoadTestRunner.Result result, LoadtestInput input,
-                                                    LoadTestRunner.Path path, long toolInvocations) {
+                                                    long toolInvocations) {
         var out = new JsonObject();
-        out.addProperty("path", path.name().toLowerCase(Locale.ROOT));
+        out.addProperty("path", pathName(result.path()));
         out.addProperty("totalRequests", result.totalRequests());
         out.addProperty("successCount", result.successCount());
         out.addProperty("errorCount", result.errorCount());
+        out.addProperty("queuedCount", result.queuedCount());
         out.addProperty("wallClockMs", result.wallClockMs());
         out.addProperty("avgPerRequestMs", result.avgPerRequestMs());
         out.addProperty("minPerRequestMs", result.minPerRequestMs());
@@ -1123,7 +1146,8 @@ public class ApiMetricsController extends Controller {
         // performance (the mock-shape ttftMs / tokensPerSecond inputs are
         // ignored by the runner once it routes to a real provider).
         out.addProperty("avgTtftMs", result.avgTtftMs());
-        // Measured by the clients over their successful turns, so a run on each path compares like for like.
+        // Measured by the clients over their successful turns, from each start's send to its complete frame on either
+        // path, so a run on each compares like for like.
         out.addProperty("clientTtftMeanMs", result.clientTtftMeanMs());
         out.addProperty("clientDurationMeanMs", result.clientDurationMeanMs());
         out.addProperty("avgResponseTokens", result.avgResponseTokens());

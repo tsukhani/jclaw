@@ -997,9 +997,11 @@ Options:
                           conversation's stream, which each worker subscribes
                           to before its first turn; a turn that queues is read
                           when it drains. stream: POST /api/chat/stream, with
-                          no subscriber. compare: a stream run, then a turn
-                          run at the same settings, reporting per measure what
-                          delivering frames to a subscriber costs.
+                          no subscriber. compare: one run on each at the same
+                          settings, reporting per measure what delivering
+                          frames to a subscriber costs. The order alternates
+                          from one compare to the next, so run it twice and
+                          read both.
   --concurrency <n>       Parallel workers (default: 10). Each worker drives
                           one conversation across <turns> sequential requests.
   --turns <n>             Sequential chat requests per worker, all within the
@@ -4847,10 +4849,16 @@ if segs:
     print(fmt.format(*("-" * len(h) for h in headers)))
     for s in segs:
         print(fmt.format(s["segment"], s["count"], s["meanMs"], s["sumMs"]))
+for run in (data, data.get("baseline") or {}):
+    if run.get("queuedCount"):
+        print()
+        print("%s run: %d turn(s) queued behind the turn before them and ran on the sync path, which streams no tokens."
+              % (run["path"], run["queuedCount"]))
 costs = data.get("subscriberCost") or []
 if costs:
     print()
-    print("Subscriber cost (mean ms; the stream run has no subscriber, the turn run one per client):")
+    print("Subscriber cost (mean ms; the stream run has no subscriber, the turn run one per client; ran %s):"
+          % ", then ".join(data.get("compareOrder") or []))
     headers = ("Measure", "Stream", "Turn", "Cost")
     fmt = "  {:>24}  {:>8}  {:>8}  {:>6}"
     print(fmt.format(*headers))
