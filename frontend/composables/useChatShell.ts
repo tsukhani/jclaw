@@ -1,9 +1,9 @@
-// The Chat page's side-panel frame (mockup M1, _bmad-output/ux/M1/shell.md): each panel reports what it has, and the
-// frame decides where its slot shows. Panels never place themselves and never move focus.
-import { computed, inject, nextTick, provide, reactive, ref, watch, type ComputedRef, type InjectionKey, type Ref } from 'vue'
+// The Chat page's side-panel frame (JF-676): each panel reports what it has, and the frame decides where its slot
+// shows. Panels never place themselves and never move focus, so no panel's update pulls the operator away.
+import { computed, getCurrentScope, inject, nextTick, onScopeDispose, provide, reactive, ref, watch, type ComputedRef, type InjectionKey, type Ref } from 'vue'
 
 export type ChatShellSlot = 'outline' | 'rail'
-/** `slim` is the outline's 48 px column, shown only beside a rail that docked first (shell.md §4, F1). */
+/** `slim` is the outline's 48 px column, shown only beside a rail that docked first. */
 export type ChatShellSlotMode = 'docked' | 'slim' | 'overlay' | 'hidden'
 
 export interface ChatShellSlotView {
@@ -12,12 +12,12 @@ export interface ChatShellSlotView {
   mode: ChatShellSlotMode
   /** Docked (full or slim), or an overlay that is open. */
   shown: boolean
-  /** The rail's count while it is out of view (VA10); always 0 for the outline. */
+  /** The rail's count while it is out of view; always 0 for the outline. */
   badge: number
   badgeLabel: string
-  /** The outline's newcomer mark: it wants a place, has none, and has not been opened since it arrived. */
+  /** The outline's newcomer mark: it arrived after the conversation loaded, has no place, and was not opened since. */
   dot: boolean
-  /** Hidden, and opening it would need an overlay the window has no room for (shell.md §5, F18). */
+  /** Hidden, and opening it would need an overlay the window has no room for. */
   noRoom: boolean
 }
 
@@ -30,9 +30,12 @@ export const CONVERSATION_MIN = 480
 export const OVERLAY_ONLY_BELOW = 736
 /** An overlay's 49 px header and about six outline rows. */
 export const OVERLAY_HOST_MIN = 200
+/** Reports this soon after the first count as one load: the panels fetch apart, and the faster one must not go first. */
+export const ARRIVAL_SETTLE_MS = 1000
 
+export const NO_ROOM_REASON = 'the window is too short to open it here. Make it taller, or close the keyboard.'
 export const SLOT_STORAGE_KEY: Record<ChatShellSlot, string> = { outline: 'jclaw-chat-outline', rail: 'jclaw-chat-rail' }
-/** The four slot boxes a popup can open from (shell.md §9, F17). */
+/** The four slot boxes a popup can open from: a docked slot runs beside the composer, so a popup stays in its own. */
 export const SLOT_BOX_SELECTOR = '#chat-outline-panel-overlay, #chat-rail-panel-overlay, #chat-outline-panel, #chat-rail-panel'
 
 export type ChatShellPlacement = Record<ChatShellSlot, 'docked' | 'slim' | 'none'>
@@ -40,7 +43,7 @@ export type ChatShellPlacement = Record<ChatShellSlot, 'docked' | 'slim' | 'none
 /**
  * Walks the arrival order and places each slot while the conversation keeps {@link CONVERSATION_MIN}: the slot that
  * was there first keeps its dock, and the outline takes its slim form only beside a rail already docked, never to
- * admit a newcomer (shell.md §4).
+ * admit a newcomer.
  */
 export function placeSlots(width: number, order: readonly ChatShellSlot[], wants: (slot: ChatShellSlot) => boolean): ChatShellPlacement {
   const out: ChatShellPlacement = { outline: 'none', rail: 'none' }
@@ -69,7 +72,7 @@ export interface ChatShellApi {
   rail: ComputedRef<ChatShellSlotView>
   /** A panel reports content; a slot is available while any of its sources is. */
   setAvailable: (slot: ChatShellSlot, available: boolean, source?: string) => void
-  /** The toggle shows with nothing to dock yet (the rail on a web conversation, D10). */
+  /** The toggle shows with nothing to dock yet: the rail on a web conversation, so its empty Queue stays reachable. */
   setReachable: (slot: ChatShellSlot, reachable: boolean, source?: string) => void
   /** One rail section's share of the badge: `count` items, said as `label` ("2 waiting"). */
   setBadge: (source: string, count: number, label: string) => void
@@ -86,29 +89,37 @@ export interface ChatShellApi {
   boundaryFor: (el: Element | null | undefined) => HTMLElement | null
   /** The host is under OVERLAY_HOST_MIN and an open overlay runs on over the docked cards. */
   sheet: Readonly<Ref<boolean>>
+  /** The host and the docked cards together are under OVERLAY_HOST_MIN: no overlay can open. */
+  tooShort: Readonly<Ref<boolean>>
 }
 
-/** What the frame component writes and reads on top of the panels' API. */
+/** What the frame component and the chat page write and read on top of the panels' API. */
 export interface ChatShellFrame extends ChatShellApi {
   width: Ref<number>
   hostHeight: Ref<number>
   cardsHeight: Ref<number>
+  /** No conversation is open: the host takes no height, and every panel belongs to a conversation, so none shows. */
+  empty: Ref<boolean>
   host: Ref<HTMLElement | null>
   overlayEl: Ref<HTMLElement | null>
   overlayOpen: Readonly<Ref<ChatShellSlot | null>>
   placement: ComputedRef<ChatShellPlacement>
-  /** The host and the docked cards together are under OVERLAY_HOST_MIN: no overlay can open. */
   tooShort: ComputedRef<boolean>
   /** Closes the open overlay where focus already went elsewhere, so focus is left where it is. */
   dismissOverlay: () => void
+  /** Another conversation opened: its panels arrive as on a first load, and what the operator opened here closes. */
+  reset: () => void
 }
 
 export const CHAT_SHELL: InjectionKey<ChatShellFrame> = Symbol('chat-shell')
 
+// The load order: the rail first, since it holds live work the operator may act on, and the outline behind its toggle.
 const SLOTS: readonly ChatShellSlot[] = ['rail', 'outline']
 
 export const toggleId = (slot: ChatShellSlot) => `chat-${slot}-toggle`
 export const overlayTitleId = (slot: ChatShellSlot) => `chat-${slot}-title-overlay`
+const overlayPanelId = (slot: ChatShellSlot) => `chat-${slot}-panel-overlay`
+const dockedTitleId = (slot: ChatShellSlot) => `chat-${slot}-title`
 
 // Private-mode localStorage throws on access.
 function readClosed(slot: ChatShellSlot): boolean {
@@ -128,14 +139,21 @@ function writeClosed(slot: ChatShellSlot, closed: boolean) {
   }
 }
 
-function focusId(id: string) {
-  document.getElementById(id)?.focus()
+function focusFirst(targets: ReadonlyArray<string | (() => HTMLElement | null | undefined) | null>) {
+  for (const target of targets) {
+    const el = typeof target === 'function' ? target() : target ? document.getElementById(target) : null
+    if (el) {
+      el.focus()
+      return
+    }
+  }
 }
 
-export function createChatShell(): ChatShellFrame {
+export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: number } = {}): ChatShellFrame {
   const width = ref(0)
   const hostHeight = ref(0)
   const cardsHeight = ref(0)
+  const empty = ref(false)
   const host = ref<HTMLElement | null>(null)
   const overlayEl = ref<HTMLElement | null>(null)
 
@@ -144,9 +162,11 @@ export function createChatShell(): ChatShellFrame {
   const badges = reactive(new Map<string, { count: number, label: string }>())
 
   const userClosed = reactive<Record<ChatShellSlot, boolean>>({ outline: readClosed('outline'), rail: readClosed('rail') })
-  /** The operator opened it from its toggle with nothing in it (D10). */
-  const userOpened = reactive<Record<ChatShellSlot, boolean>>({ outline: false, rail: false })
-  const seen = reactive<Record<ChatShellSlot, boolean>>({ outline: false, rail: false })
+  // The operator opened the empty rail from its toggle: it keeps a place until they close it, while a rail opened for
+  // its content keeps one only while it has some, so an emptied queue never docks it later.
+  const railOpenedEmpty = ref(false)
+  /** Joined the order after the load settled, and not shown since. */
+  const fresh = reactive<Record<ChatShellSlot, boolean>>({ outline: false, rail: false })
   const arrival = ref<ChatShellSlot[]>([])
   const overlayOpen = ref<ChatShellSlot | null>(null)
   let opener: string | null = null
@@ -156,21 +176,30 @@ export function createChatShell(): ChatShellFrame {
     return false
   }
   const available = (slot: ChatShellSlot) => anyFor(availableBy, slot)
-  const reachable = (slot: ChatShellSlot) => available(slot) || anyFor(reachableBy, slot) || userOpened[slot]
-  const wants = (slot: ChatShellSlot) => !userClosed[slot] && (available(slot) || userOpened[slot])
+  const reachable = (slot: ChatShellSlot) => available(slot) || anyFor(reachableBy, slot)
+  const wants = (slot: ChatShellSlot) => !userClosed[slot]
+    && (available(slot) || (slot === 'rail' && railOpenedEmpty.value && reachable(slot)))
 
-  // A slot joins the order when it starts wanting a place and leaves it when it stops; on first load with both
-  // wanting, the rail goes first (live, actionable work) and the outline waits behind its toggle.
-  watch(() => SLOTS.map(wants), () => {
-    const next = arrival.value.filter(wants)
-    for (const slot of SLOTS) {
-      if (wants(slot) && !next.includes(slot)) {
-        next.push(slot)
-        seen[slot] = false
-      }
-    }
+  // While the load settles the order is SLOTS', whichever report came first; afterwards a newcomer goes last, so it
+  // never evicts a slot the operator may be reading.
+  let settling = true
+  let settleTimer: ReturnType<typeof setTimeout> | undefined
+  function endSettle() {
+    settling = false
+    clearTimeout(settleTimer)
+    settleTimer = undefined
+  }
+  function arrange() {
+    const before = arrival.value
+    const next = settling ? SLOTS.filter(wants) : before.filter(wants)
+    if (!settling) for (const slot of SLOTS) if (wants(slot) && !next.includes(slot)) next.push(slot)
+    for (const slot of next) if (!before.includes(slot)) fresh[slot] = !settling
     arrival.value = next
-  }, { immediate: true, flush: 'sync' })
+    if (settling && next.length && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
+  }
+  // Flushed before render, so the reports of one tick land together and follow SLOTS too.
+  watch(() => SLOTS.map(wants), arrange, { immediate: true })
+  if (getCurrentScope()) onScopeDispose(() => clearTimeout(settleTimer))
 
   const placement = computed(() => placeSlots(width.value, arrival.value, wants))
   const tooShort = computed(() => hostHeight.value + cardsHeight.value < OVERLAY_HOST_MIN)
@@ -192,7 +221,7 @@ export function createChatShell(): ChatShellFrame {
   })
 
   function view(slot: ChatShellSlot): ChatShellSlotView {
-    if (!reachable(slot)) return { reachable: false, mode: 'hidden', shown: false, badge: 0, badgeLabel: '', dot: false, noRoom: false }
+    if (empty.value || !reachable(slot)) return { reachable: false, mode: 'hidden', shown: false, badge: 0, badgeLabel: '', dot: false, noRoom: false }
     const p = placement.value[slot]
     const mode: ChatShellSlotMode = p === 'docked' ? 'docked' : p === 'slim' ? 'slim' : 'overlay'
     const shown = p !== 'none' || overlayOpen.value === slot
@@ -203,7 +232,7 @@ export function createChatShell(): ChatShellFrame {
       shown,
       badge,
       badgeLabel: badge ? railBadge.value.label : '',
-      dot: slot === 'outline' && !shown && wants(slot) && !seen[slot],
+      dot: slot === 'outline' && !shown && wants(slot) && fresh[slot],
       noRoom: !shown && noRoom(slot),
     }
   }
@@ -211,40 +240,62 @@ export function createChatShell(): ChatShellFrame {
   const rail = computed(() => view('rail'))
 
   watch([() => outline.value.shown, () => rail.value.shown], ([o, r]) => {
-    if (o) seen.outline = true
-    if (r) seen.rail = true
+    if (o) fresh.outline = false
+    if (r) fresh.rail = false
   }, { flush: 'sync' })
 
-  // An open overlay closes when its slot docks after all, loses its place, or the window leaves it no room.
-  watch([placement, tooShort, () => overlayOpen.value && reachable(overlayOpen.value)], () => {
+  /** `docked`: it closed because its slot docked, and an empty rail opened from its toggle keeps that place. */
+  function shutOverlay(docked = false) {
+    if (overlayOpen.value === 'rail' && !docked) railOpenedEmpty.value = false
+    overlayOpen.value = null
+    opener = null
+  }
+
+  // Closing an overlay the operator did not close unmounts it with focus still inside, which would drop to <body>.
+  // Runs before render, while the overlay is still in the DOM to ask.
+  function closeOverlayKeepingFocus() {
     const open = overlayOpen.value
     if (!open) return
-    if (placement.value[open] === 'docked' || tooShort.value || !reachable(open)) overlayOpen.value = null
+    const held = document.getElementById(overlayPanelId(open))?.contains(document.activeElement) ?? false
+    const docked = placement.value[open] === 'docked'
+    const back = opener
+    shutOverlay(docked)
+    if (!held) return
+    // The message box is last: a slot that lost its content takes its toggle with it.
+    const composer = () => host.value?.parentElement?.querySelector<HTMLElement>('[data-testid="chat-dock"] ~ textarea, [data-testid="chat-dock"] ~ * textarea')
+    nextTick(() => focusFirst(docked ? [dockedTitleId(open)] : [back, toggleId(open), composer]))
+  }
+
+  // An open overlay closes when its slot docks after all, loses its place, or the window leaves it no room.
+  watch([placement, tooShort, empty, () => overlayOpen.value && reachable(overlayOpen.value)], () => {
+    const open = overlayOpen.value
+    if (!open) return
+    if (placement.value[open] === 'docked' || tooShort.value || empty.value || !reachable(open)) closeOverlayKeepingFocus()
   })
 
   function setClosed(slot: ChatShellSlot, closed: boolean) {
     userClosed[slot] = closed
-    if (closed) userOpened[slot] = false
+    if (closed && slot === 'rail') railOpenedEmpty.value = false
     writeClosed(slot, closed)
   }
 
   function openOverlay(slot: ChatShellSlot, from: string) {
     // One overlay at a time: opening one closes the other without moving focus to it.
+    if (overlayOpen.value && overlayOpen.value !== slot) shutOverlay()
     overlayOpen.value = slot
     opener = from
-    nextTick(() => focusId(overlayTitleId(slot)))
+    nextTick(() => focusFirst([overlayTitleId(slot)]))
   }
 
   function close(slot: ChatShellSlot) {
     if (overlayOpen.value === slot) {
-      overlayOpen.value = null
       const back = opener ?? toggleId(slot)
-      opener = null
-      nextTick(() => focusId(back))
+      shutOverlay()
+      nextTick(() => focusFirst([back]))
       return
     }
     setClosed(slot, true)
-    nextTick(() => focusId(toggleId(slot)))
+    nextTick(() => focusFirst([toggleId(slot)]))
   }
 
   function toggle(slot: ChatShellSlot, from?: string) {
@@ -253,21 +304,35 @@ export function createChatShell(): ChatShellFrame {
       return
     }
     const v = view(slot)
+    if (!v.reachable || v.noRoom) return
     // A docked slot is a disclosure: focus stays on the toggle that hid it.
-    if (v.reachable && (v.mode === 'docked' || v.mode === 'slim')) {
+    if (v.mode === 'docked' || v.mode === 'slim') {
       setClosed(slot, true)
       return
     }
-    if (v.noRoom) return
-    // Reopening makes the slot want a place again, and the order watcher puts it last: it never evicts a docked slot.
     setClosed(slot, false)
-    userOpened[slot] = true
+    if (slot === 'rail' && !available(slot)) railOpenedEmpty.value = true
+    // Last in the order, so a press never evicts a slot that kept or took a dock meanwhile; the operator has acted,
+    // so the load is over.
+    arrival.value = [...arrival.value.filter(s => s !== slot), slot]
+    endSettle()
     if (placement.value[slot] === 'none') openOverlay(slot, from ?? toggleId(slot))
   }
 
-  function dismissOverlay() {
-    overlayOpen.value = null
-    opener = null
+  function expandSlim(from: string) {
+    if (!tooShort.value) openOverlay('outline', from)
+  }
+
+  function reset() {
+    closeOverlayKeepingFocus()
+    railOpenedEmpty.value = false
+    fresh.outline = false
+    fresh.rail = false
+    clearTimeout(settleTimer)
+    settleTimer = undefined
+    settling = true
+    arrival.value = []
+    arrange()
   }
 
   const boundary = computed(() => (overlayOpen.value ? overlayEl.value : null))
@@ -279,6 +344,7 @@ export function createChatShell(): ChatShellFrame {
     width,
     hostHeight,
     cardsHeight,
+    empty,
     host,
     overlayEl,
     overlayOpen,
@@ -294,8 +360,9 @@ export function createChatShell(): ChatShellFrame {
     setBadge: (source, count, label) => badges.set(source, { count, label }),
     toggle,
     close,
-    expandSlim: (from: string) => openOverlay('outline', from),
-    dismissOverlay,
+    expandSlim,
+    dismissOverlay: () => shutOverlay(),
+    reset,
   }
 }
 

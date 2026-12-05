@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// M1-03 and M1-04, the header toggles: a disclosure whose aria-expanded says whether the slot is in view, docked or
-// open. The rail's badge counts what waits or runs while the rail is out of view (VA10).
+// A side panel's header toggle: a disclosure whose aria-expanded says whether the slot is in view, docked or open.
+// The rail's badge counts what waits or runs while the rail is out of view.
 import { computed, ref } from 'vue'
 import { PanelLeft, PanelRight } from '@lucide/vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
-import { toggleId, useChatShell, type ChatShellSlot } from '~/composables/useChatShell'
+import { NO_ROOM_REASON, toggleId, useChatShell, type ChatShellSlot } from '~/composables/useChatShell'
 
 const props = defineProps<{ panel: ChatShellSlot }>()
 const shell = useChatShell()
@@ -24,7 +24,6 @@ const label = computed(() => {
   if (v.value.dot) return `${base}, updated`
   return base
 })
-const NO_ROOM = 'the window is too short to open it here. Make it taller, or close the keyboard.'
 const tip = ref<InstanceType<typeof ChatShellTip> | null>(null)
 function onClick() {
   if (v.value.noRoom) tip.value?.reveal()
@@ -36,7 +35,7 @@ function onClick() {
   <ChatShellTip
     v-if="v.reachable"
     ref="tip"
-    :text="v.noRoom ? `${label}: ${NO_ROOM}` : label"
+    :text="v.noRoom ? `${label}: ${NO_ROOM_REASON}` : label"
     side="bottom"
   >
     <button
@@ -47,7 +46,7 @@ function onClick() {
       :aria-expanded="v.shown"
       :aria-controls="controls"
       :aria-disabled="v.noRoom ? 'true' : undefined"
-      :aria-description="v.noRoom ? `Unavailable: ${NO_ROOM}` : undefined"
+      :aria-description="v.noRoom ? `Unavailable: ${NO_ROOM_REASON}` : undefined"
       class="relative inline-flex items-center justify-center w-8 h-8 shrink-0 rounded-md transition-colors
              focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       :class="v.noRoom

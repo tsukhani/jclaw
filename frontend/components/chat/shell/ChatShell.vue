@@ -1,16 +1,16 @@
 <script setup lang="ts">
-// M1-01, M1-02, M1-05, M1-06, M1-65: the Chat page's side-panel frame (_bmad-output/ux/M1/shell.md). One container
-// sizes everything from the page's own width W, so the nav's open or collapsed state counts without the frame reading
-// it. Each slot owns a 49 px header row, the height of a one-row chat header (F2). Overlays and their scrim cover the
-// overlay host only, never the docked cards or the composer (F16); they are non-modal, so the composer stays usable.
-import { computed, inject, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+// The Chat page's side-panel frame (JF-676). One container sizes everything from the page's own width W, so the nav's
+// open or collapsed state counts without the frame reading it. Each slot's header row is 49 px, a one-row chat
+// header's height, so one line runs across the page. Overlays and their scrim cover the overlay host only, never the
+// docked cards or the composer, and are non-modal, so the composer stays usable.
+import { computed, inject, onBeforeUnmount, onMounted, ref, watchEffect, watchSyncEffect } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import { PanelLeftClose, PanelRightClose } from '@lucide/vue'
 import { ChevronDoubleRightIcon } from '@heroicons/vue/24/outline'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
-import { CHAT_SHELL, OVERLAY_ONLY_BELOW, provideChatShell, type ChatShellSlot } from '~/composables/useChatShell'
+import { CHAT_SHELL, NO_ROOM_REASON, OVERLAY_ONLY_BELOW, provideChatShell, type ChatShellSlot } from '~/composables/useChatShell'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   /** No conversation is open: the overlay host takes no space, so the page's own spacers center its empty state. */
   empty?: boolean
 }>(), { empty: false })
@@ -29,6 +29,9 @@ defineSlots<{
 }>()
 
 const shell = inject(CHAT_SHELL, null) ?? provideChatShell()
+watchSyncEffect(() => {
+  shell.empty.value = props.empty
+})
 const host = shell.host
 const root = ref<HTMLElement | null>(null)
 const cards = ref<HTMLElement | null>(null)
@@ -63,7 +66,7 @@ const railOverlay = computed(() => shell.overlayOpen.value === 'rail' && rail.va
 watchEffect(() => {
   shell.overlayEl.value = outlineOverlay.value ? outlineOverlayEl.value : railOverlay.value ? railOverlayEl.value : null
 })
-// Under the host's minimum an open overlay runs on over the docked cards to the composer's top, never past it (F18).
+// Under the host's minimum an open overlay runs on over the docked cards to the composer's top, never past it.
 const sheetStyle = computed(() => (shell.sheet.value ? { bottom: `-${shell.cardsHeight.value}px` } : undefined))
 
 function onOverlayKey(e: KeyboardEvent, slot: ChatShellSlot) {
@@ -82,6 +85,12 @@ function onCardsFocus() {
 function onScrim() {
   const open = shell.overlayOpen.value
   if (open) shell.close(open)
+}
+const expandTip = ref<InstanceType<typeof ChatShellTip> | null>(null)
+// A tap neither hovers nor focuses, so a press on the disabled Expand shows its reason.
+function onExpand() {
+  if (shell.tooShort.value) expandTip.value?.reveal()
+  else shell.expandSlim('chat-outline-expand')
 }
 
 const HEADER_ROW = 'flex items-center gap-2 h-[49px] shrink-0 px-3 border-b border-neutral-300 dark:border-neutral-700'
@@ -160,7 +169,8 @@ const FADE_IN = 'motion-safe:transition-opacity motion-safe:duration-150'
             Outline
           </h2>
           <ChatShellTip
-            text="Expand outline"
+            ref="expandTip"
+            :text="shell.tooShort.value ? `Expand outline: ${NO_ROOM_REASON}` : 'Expand outline'"
             side="right"
             within="host"
           >
@@ -168,9 +178,12 @@ const FADE_IN = 'motion-safe:transition-opacity motion-safe:duration-150'
               id="chat-outline-expand"
               type="button"
               aria-label="Expand outline"
-              class="inline-flex items-center justify-center w-8 h-8 rounded-md text-fg-muted hover:text-fg-strong hover:bg-muted
+              :aria-disabled="shell.tooShort.value ? 'true' : undefined"
+              :aria-description="shell.tooShort.value ? `Unavailable: ${NO_ROOM_REASON}` : undefined"
+              class="inline-flex items-center justify-center w-8 h-8 rounded-md
                      focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
-              @click="shell.expandSlim('chat-outline-expand')"
+              :class="shell.tooShort.value ? 'cursor-not-allowed text-neutral-400 dark:text-neutral-500' : 'text-fg-muted hover:text-fg-strong hover:bg-muted'"
+              @click="onExpand"
             >
               <ChevronDoubleRightIcon
                 class="w-4 h-4"
@@ -191,11 +204,15 @@ const FADE_IN = 'motion-safe:transition-opacity motion-safe:duration-150'
       <div class="flex-1 min-w-0 min-h-0 flex flex-col">
         <slot name="header" />
         <slot name="notices" />
-        <!-- overflow-x-clip keeps a sliding overlay off the slots beside the host; a sheet still runs on below it. -->
+        <!--
+          overflow-x-clip keeps a sliding overlay off the slots beside the host; a sheet still runs on below it.
+          z-[1] makes the host its own stacking context: an overlay stays under the composer's popups, such as its
+          completion list rising over the transcript, and over the docked cards a sheet covers.
+        -->
         <div
           ref="host"
           data-testid="chat-overlay-host"
-          class="relative min-h-0 flex flex-col overflow-x-clip"
+          class="relative z-[1] min-h-0 flex flex-col overflow-x-clip"
           :class="empty ? '' : 'flex-1'"
         >
           <Transition

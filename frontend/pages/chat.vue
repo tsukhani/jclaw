@@ -72,7 +72,7 @@ import { hasOpenItem } from '~/utils/checklist'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 
 // Before the first await, so the page's own composables can report to the side-panel frame its template mounts.
-provideChatShell()
+const chatShell = provideChatShell()
 
 // Issued before either await so the two round trips overlap — in an SPA Nuxt
 // starts a useFetch at its call site, not at the await.
@@ -369,6 +369,9 @@ function showQueuedAndAnnounce(message: Parameters<typeof showQueued>[0]) {
 watch(selectedConvoId, () => {
   queuedAnnouncement.value = ''
 })
+// The page stays mounted across conversations, so the side panels' order and the rail the operator opened belong to
+// the one they were opened in.
+watch(selectedConvoId, () => chatShell.reset())
 
 const {
   chips: subagentChips,
@@ -960,7 +963,7 @@ function exportConversation() {
           and may shrink keeps the model combobox on the row midpoint while the agent select truncates beside it;
           absolute centering let the combobox cover the select below about 1,180px. Narrower, the row wraps and the
           combobox takes a line of its own. It follows the column, not the viewport: two docked side panels leave a
-          1440 px window a 624 px column (VA9). The container is the outer element, since a container query never
+          1440 px window a 624 px column. The container is the outer element, since a container query never
           matches the container itself.
         -->
         <!--

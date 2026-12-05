@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// M1-08, M1-66, M1-67: one rail section. Its header row sticks to the top of the rail's scroll column, is the
-// section's disclosure, and keeps its actions outside the disclosure button. A collapsed section never expands by
-// itself (VA3): something arriving unseen shows the dot instead (F4), and the folded summary says what it holds.
+// One rail section. Its header row sticks to the top of the rail's scroll column, is the section's disclosure, and
+// keeps its actions outside the disclosure button. A collapsed section never expands by itself, so the operator's
+// place holds: something arriving unseen shows the dot instead, and the folded summary says what it holds.
 import { onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { ChevronDownIcon } from '@heroicons/vue/24/outline'
 import { RAIL_SECTIONS_STORAGE_KEY } from '~/components/chat/shell/rail-sections'
@@ -13,8 +13,8 @@ const props = withDefaults(defineProps<{
   icon: Component
   count?: string
   /**
-   * The count in the 288 px rail: the title keeps its whole word, the count gives way first (F26). The switch sits at
-   * 300 px, since the 320 px rail's border leaves its column 319 px, under the 320 the mockup named.
+   * The count in the 288 px rail: the title keeps its whole word, the count gives way first. The switch sits at
+   * 300 px, since the 320 px rail's border leaves its column 319 px, which a 320 px query would count as narrow.
    */
   countShort?: string
   /** Bumped by the section's owner each time something arrives in it. */
@@ -67,7 +67,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer?.disconnect())
 
-/** A /btw answer is the one arrival that expands its section (VA3). */
+/** A /btw answer is the one arrival that expands its section: the operator asked for it and waits on it. */
 defineExpose({ expand: () => setOpen(true) })
 </script>
 

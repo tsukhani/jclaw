@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach, afterAll, beforeEach } from 'vites
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import type { ChatShellFrame } from '~/composables/useChatShell'
 import { visualEnabled } from '~/utils/visual/spec'
 import { serveConversation } from './conversation-endpoint'
 import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
@@ -2273,5 +2275,60 @@ describe('Chat page — composer error chips', () => {
     expect(chip.text()).toContain('/api/conversations/5/messages/11')
     await chip.find('button[title="Dismiss"]').trigger('click')
     expect(component.find('[data-testid="action-error"]').exists()).toBe(false)
+  })
+})
+
+describe('Chat page — side-panel frame (JF-676)', () => {
+  function serveTwoConversations() {
+    setupBaseChatApi()
+    registerEndpoint('/api/conversations', () => [6761, 6762].map(id => ({
+      id, agentId: 1, agentName: 'streaming-agent', channelType: 'web', peerId: 'admin', messageCount: 2,
+      preview: `question ${id}`, createdAt: '2026-12-05T08:00:00Z', updatedAt: '2026-12-05T08:00:00Z',
+    })))
+    for (const id of [6761, 6762]) {
+      serveConversation(id, [
+        { id: id * 10, role: 'user', content: `question ${id}`, createdAt: '2026-12-05T08:00:00Z' },
+        { id: id * 10 + 1, role: 'assistant', content: `answer ${id}`, createdAt: '2026-12-05T08:00:01Z' },
+      ])
+    }
+  }
+  const load = (component: VueWrapper, id: number) => (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(id)
+
+  it('renders an open conversation with no side-panel toggle, slot or scrim while no panel reports', async () => {
+    serveTwoConversations()
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    await load(component, 6761)
+    await flushPromises()
+
+    expect(component.find('[data-testid="chat-messages-scroll"]').text()).toContain('answer 6761')
+    expect(component.find('[data-testid="chat-overlay-host"]').classes()).toContain('flex-1')
+    for (const absent of ['#chat-outline-toggle', '#chat-rail-toggle', '#chat-outline-panel', '#chat-rail-panel',
+      '#chat-outline-panel-overlay', '#chat-rail-panel-overlay', '[data-testid="chat-shell-scrim"]']) {
+      expect(component.find(absent).exists(), absent).toBe(false)
+    }
+  })
+
+  it('takes away the empty rail the operator opened when another conversation opens', async () => {
+    serveTwoConversations()
+    const component = await mountSuspended(Chat, { attachTo: document.body })
+    await flushPromises()
+    await load(component, 6761)
+    await flushPromises()
+    // jsdom lays nothing out: the frame is given the size a 1440 px window measures.
+    const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+    shell.width.value = 1200
+    shell.hostHeight.value = 600
+    shell.setReachable('rail', true, 'queue')
+    await flushPromises()
+    await component.find('#chat-rail-toggle').trigger('click')
+    await flushPromises()
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+
+    await load(component, 6762)
+    await flushPromises()
+
+    expect(component.find('#chat-rail-panel').exists()).toBe(false)
+    expect(component.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity')
   })
 })

@@ -141,7 +141,7 @@ function keepFocusWhereItIs(event: Event) {
         <!--
           A header narrower than 44rem has no room for both counts beside the agent select; the label and the card
           keep them. It follows the conversation column (chat.vue's @container/conv), not the viewport: the long
-          reading wrapped inside the 624 px column two docked side panels leave a 1440 px window (VA9).
+          reading wrapped inside the 624 px column two docked side panels leave a 1440 px window.
         -->
         <span
           data-testid="context-readout-compact"

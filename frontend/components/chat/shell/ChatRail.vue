@@ -1,7 +1,6 @@
 <script setup lang="ts">
-// M1-07: the rail's one scroll column. Sections render in a fixed order (D52) whichever ticket fills them; a new
-// section joins by its name in RAIL_SECTIONS. scroll-padding keeps a row reached by Tab clear of a sticky section
-// header (VA4, WCAG 2.4.11).
+// The rail's one scroll column. Sections render in RAIL_SECTIONS' order whichever ticket fills them, so they never
+// shuffle as each lands. scroll-padding keeps a row reached by Tab clear of a sticky section header (WCAG 2.4.11).
 import { RAIL_SECTIONS } from '~/components/chat/shell/rail-sections'
 
 defineProps<{ mode: 'docked' | 'overlay' }>()
