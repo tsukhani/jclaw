@@ -8,8 +8,8 @@ import { useReaderScrollInput } from '~/composables/useReaderScrollInput'
  * Owns the messages viewport element and how it follows the conversation:
  *  - {@link UseChatScroll.scrollToBottom} pins the transcript to its bottom: a conversation opening, the operator's
  *    own send, a command's answer, rows appended for a reader at the bottom.
- *  - {@link UseChatScroll.followToBottom} follows a turn's frames for a reader who has not scrolled away, and the
- *    content observer follows growth while a turn streams.
+ *  - {@link UseChatScroll.followToBottom} follows a turn's frames for a reader who has not scrolled away, the content
+ *    observer follows growth while a turn streams, and an image or a video that loads outside one is followed too.
  *  - the reasoning-body pin keeps the in-flight message's fixed-height reasoning region on its latest thought.
  *
  * Only the reader's own input says they scrolled away (JF-229): the browser fires scroll events for the page's
@@ -57,9 +57,13 @@ export function useChatScroll(
   // The furthest the view could reach when it was placed. A clamp moves the view up to the very bottom once that falls
   // (rows that shrank, a taller viewport); any other move up is a move, even when rows below the view shrank too.
   let placedMax = 0
+  // A card the reader opened in place grows the rows with no scroll event, so the view's placement still reads as the
+  // bottom: their click is what says they are reading it.
+  let clickedSincePlaced = false
   function place(el: HTMLElement, top: number) {
     placedMax = Math.max(0, el.scrollHeight - el.clientHeight)
     placedTop = Math.min(Math.max(top, 0), placedMax)
+    clickedSincePlaced = false
   }
   function setScrollTop(el: HTMLElement, top: number) {
     const before = el.scrollTop
@@ -184,22 +188,48 @@ export function useChatScroll(
         pinnedToBottom = !readerAbove.value && atBottom(el)
         void pullOlderNearTop()
       })
+  // An image or a video with no size reserved for it (a finished reply's generated image, a conversation's history) grows
+  // the rows once its bytes arrive: after the follow, and outside a turn, where the content observer leaves growth alone
+  // (JF-230). The reader the view was last placed at the bottom for is followed down to it.
+  function followLoadedMedia(e: Event) {
+    if (!(e.target instanceof HTMLImageElement || e.target instanceof HTMLVideoElement)) return
+    const placedAtBottom = placedTop == null || placedMax - placedTop <= BOTTOM_SLACK_PX
+    if (placedAtBottom && !clickedSincePlaced) followToBottom()
+  }
+  function noteClick() {
+    clickedSincePlaced = true
+  }
+
   let observedContent: Element | null = null
+  // Held apart from messagesEl: the template ref is already cleared when onUnmounted runs.
+  let listened: HTMLElement | null = null
+  function unlisten() {
+    if (!listened) return
+    listened.removeEventListener('scroll', trackPinned)
+    listened.removeEventListener('load', followLoadedMedia, true)
+    listened.removeEventListener('loadedmetadata', followLoadedMedia, true)
+    listened.removeEventListener('click', noteClick, true)
+    listened = null
+  }
   watch(messagesEl, (el, prev) => {
     // A new list (an empty chat's first turn mounts one) starts with its reader at the bottom.
     pinnedToBottom = true
     readerAbove.value = false
     writtenTop = null
     placedTop = null
+    clickedSincePlaced = false
     if (!resizeObserver) return
-    if (prev instanceof HTMLElement) {
-      prev.removeEventListener('scroll', trackPinned)
-      resizeObserver.unobserve(prev)
-    }
+    unlisten()
+    if (prev instanceof HTMLElement) resizeObserver.unobserve(prev)
     if (observedContent) resizeObserver.unobserve(observedContent)
     observedContent = null
     if (el instanceof HTMLElement) {
+      listened = el
       el.addEventListener('scroll', trackPinned, { passive: true })
+      // Captured: neither media event bubbles, and a row may stop its click.
+      el.addEventListener('load', followLoadedMedia, true)
+      el.addEventListener('loadedmetadata', followLoadedMedia, true)
+      el.addEventListener('click', noteClick, true)
       resizeObserver.observe(el)
       observedContent = el.firstElementChild
       if (observedContent) resizeObserver.observe(observedContent)
@@ -228,7 +258,7 @@ export function useChatScroll(
     if (followRaf) cancelAnimationFrame(followRaf)
     if (reasoningScrollRaf) cancelAnimationFrame(reasoningScrollRaf)
     resizeObserver?.disconnect()
-    if (messagesEl.value instanceof HTMLElement) messagesEl.value.removeEventListener('scroll', trackPinned)
+    unlisten()
   })
 
   return { messagesEl, scrollToBottom, keepViewport, appendFollowing, followToBottom, scrolledAway: readonly(readerAbove) }
