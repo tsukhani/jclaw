@@ -11,7 +11,7 @@ from math import log
 from collections import defaultdict
 
 # ============ CONFIGURATION ============
-DATA_DIR = Path(__file__).parent.parent / "references" / "datasets"
+DATA_DIR = Path(__file__).parent / "datasets"
 MAX_RESULTS = 3
 
 CSV_CONFIG = {

@@ -114,6 +114,24 @@ final class SkillValueFiles {
                 || stripped.lines().count() == 1 && !stripped.contains(" ");
     }
 
+    /**
+     * Whether {@code text} is a JSON document or a YAML mapping, nested or not: a file the converter reads as values
+     * when the redactor flags one in it, since a config file's password can sit in any of its blocks.
+     */
+    static boolean isStructured(String path, String text) {
+        var stripped = text.strip();
+        if (stripped.isEmpty() || isDocument(path)) return false;
+        if (isJson(path, stripped)) {
+            try {
+                var parsed = JsonParser.parseString(stripped);
+                return parsed.isJsonObject() || parsed.isJsonArray();
+            } catch (JsonParseException _) {
+                return false;
+            }
+        }
+        return isYaml(path) && yamlMapping(text) != null;
+    }
+
     /** Whether {@code path} names prose or markup by its extension. */
     static boolean isDocument(String path) {
         var lower = path.toLowerCase(Locale.ROOT);

@@ -313,8 +313,8 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
             try (var walk = Files.walk(dir)) {
                 files = walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString()).sorted().toList();
             }
-            assertEquals(List.of("SKILL.md", "references/LICENSE", "references/guide.md", "references/notes.md"), files);
-            assertEquals(license, Files.readString(dir.resolve("references/LICENSE")));
+            assertEquals(List.of("SKILL.md", "references/LICENSE.md", "references/guide.md", "references/notes.md"), files);
+            assertEquals(license, Files.readString(dir.resolve("references/LICENSE.md")));
             assertEquals("\n# Billing\n\nRead [the notes](references/notes.md) and [the guide](references/guide.md).\n"
                             + "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the agent that uses it."
                             + " An agent cannot.\n\n```secrets\n"

@@ -385,13 +385,13 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
             assertEquals("claude-built-probe", result.skillName(), "the skill's own name, not the model's");
             assertEquals(List.of(), result.warnings(), "no binary went unscanned");
             assertEquals(List.of(), java.util.Objects.requireNonNull(result.conversion()).declared(), "no file holds a key");
-            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.txt")));
+            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.md")));
             assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("tools/requirements.txt")));
             var skillMd = Files.readString(global.resolve("SKILL.md"));
             var info = SkillLoader.parseSkillContent(skillMd, null);
             assertEquals("Fills PDF forms. Use when the user has a PDF form.", info.description());
             assertEquals(List.of("exec"), info.tools(), "the model mapped the tools the skill needs");
-            assertEquals("Complete terms in references/LICENSE.txt", SkillFrontmatter.of(skillMd).get("license"),
+            assertEquals("Complete terms in references/LICENSE.md", SkillFrontmatter.of(skillMd).get("license"),
                     "the license line follows the file it names");
         } finally {
             if (Files.exists(global)) SkillPromotionService.deleteRecursive(global);
@@ -463,7 +463,7 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         Files.writeString(stagedDir.resolve("references/NOTICE.txt"), notice);
         Files.writeString(stagedDir.resolve("references/guide.md"), "Ask Jane Doe.\n");
         var answer = new JsonObject();
-        for (var path : List.of("SKILL.md", "references/LICENSE", "references/NOTICE.txt", "references/guide.md")) {
+        for (var path : List.of("SKILL.md", "references/LICENSE.md", "references/NOTICE.md", "references/guide.md")) {
             answer.addProperty(path, "[REDACTED]\n");
         }
         nextAssistantContent = answer.toString();
@@ -472,18 +472,21 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
 
         var global = promotedGlobal.resolve("weather");
-        assertEquals(license, Files.readString(global.resolve("references/LICENSE")));
-        assertEquals(notice, Files.readString(global.resolve("references/NOTICE.txt")));
+        assertEquals(license, Files.readString(global.resolve("references/LICENSE.md")));
+        assertEquals(notice, Files.readString(global.resolve("references/NOTICE.md")));
         assertEquals("[REDACTED]\n", Files.readString(global.resolve("references/guide.md")), "the reviewer did answer");
         assertTrue(lastRequestBody.contains("references/guide.md"), lastRequestBody);
         assertFalse(lastRequestBody.contains("references/LICENSE"), lastRequestBody);
-        assertFalse(lastRequestBody.contains("NOTICE.txt"), lastRequestBody);
+        assertFalse(lastRequestBody.contains("NOTICE"), lastRequestBody);
         assertFalse(lastRequestBody.contains("jane@example.com"), "neither file's text reached the reviewer");
     }
 
-    /** Only a license's own names skip the reviewer: a script or a note whose name starts like one is reviewed. */
+    /**
+     * Only a license's own names skip the reviewer: a script, a note or a data file whose name starts like one is
+     * reviewed, and a license whose name carries its id still is not.
+     */
     @Test
-    void aScriptOrNoteNamedLikeALicenseStillReachesTheReviewer() throws Exception {
+    void aScriptNoteOrDataFileNamedLikeALicenseStillReachesTheReviewer() throws Exception {
         promotedGlobal = Files.createTempDirectory("skill-llm-mock-global-");
         SkillsPathFixture.point(promotedGlobal);
         SkillLoader.clearCache();
@@ -492,10 +495,12 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         Files.createDirectories(stagedDir.resolve("tools"));
         Files.createDirectories(stagedDir.resolve("references"));
         Files.writeString(stagedDir.resolve("tools/license_check.py"), "OWNER = 'jane@example.com'\n");
+        Files.writeString(stagedDir.resolve("tools/notice.json"), "{\"owner\": \"jane@example.com\"}\n");
         Files.writeString(stagedDir.resolve("references/notice-board.md"), "Ask jane@example.com.\n");
         Files.writeString(stagedDir.resolve("references/LICENSE-MIT"), license);
         var answer = new JsonObject();
-        for (var path : List.of("SKILL.md", "tools/license_check.py", "references/notice-board.md", "references/LICENSE-MIT")) {
+        for (var path : List.of("SKILL.md", "tools/license_check.py", "tools/notice.json", "references/notice-board.md",
+                "references/LICENSE-MIT.md")) {
             answer.addProperty(path, "[REDACTED]\n");
         }
         nextAssistantContent = answer.toString();
@@ -505,8 +510,9 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
 
         var global = promotedGlobal.resolve("weather");
         assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/license_check.py")));
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/notice.json")));
         assertEquals("[REDACTED]\n", Files.readString(global.resolve("references/notice-board.md")));
-        assertEquals(license, Files.readString(global.resolve("references/LICENSE-MIT")));
+        assertEquals(license, Files.readString(global.resolve("references/LICENSE-MIT.md")));
         assertFalse(lastRequestBody.contains("LICENSE-MIT"), lastRequestBody);
     }
 

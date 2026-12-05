@@ -67,6 +67,41 @@ class SkillVaultConverterTest extends UnitTest {
         return out;
     }
 
+    /** A one-page PDF holding {@code text}, or no text at all when it is null. */
+    private static void pdf(Path file, String text) throws Exception {
+        try (var doc = new org.apache.pdfbox.pdmodel.PDDocument()) {
+            var page = new org.apache.pdfbox.pdmodel.PDPage();
+            doc.addPage(page);
+            if (text != null) {
+                try (var cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+                    cs.beginText();
+                    cs.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                            org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                    cs.newLineAtOffset(72, 700);
+                    cs.showText(text);
+                    cs.endText();
+                }
+            }
+            doc.save(file.toFile());
+        }
+    }
+
+    /** {@code text} as PowerShell 5 writes it: UTF-16LE, after a byte order mark unless {@code bom} is false. */
+    private static byte[] utf16le(String text, boolean bom) {
+        var body = text.getBytes(StandardCharsets.UTF_16LE);
+        if (!bom) return body;
+        var out = new byte[body.length + 2];
+        out[0] = (byte) 0xFF;
+        out[1] = (byte) 0xFE;
+        System.arraycopy(body, 0, out, 2, body.length);
+        return out;
+    }
+
+    /** Every file of the converted skill as one text, to show no value reached any of them. */
+    private static String allText(SkillVaultConverter.Converted converted) throws Exception {
+        return String.join("\n", written(converted).values());
+    }
+
     // ==================== the acceptance skill ====================
 
     @Test
@@ -357,6 +392,153 @@ class SkillVaultConverterTest extends UnitTest {
                 + " declared: TOKEN_33. Declare them in another skill the agent has.")), thirtyThree.checks());
     }
 
+    // ==================== values in tools/, credentials/ and structured files ====================
+
+    /**
+     * Only real code in tools/ keeps what it holds: a file of values there, such as a .env or a config.json, goes to the
+     * vault and is removed, and the result names each script that reads it.
+     */
+    @Test
+    void aValuesFileInToolsGoesToTheVaultAndEachScriptThatReadsItIsNamed() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "tools/.env", "API_KEY=correcthorsebatterystaple\n",
+                "tools/config.json", "{\"password\": \"correcthorsebatterystaple2\", \"region\": \"eu-west-1\"}",
+                "tools/run.py", "from dotenv import load_dotenv\nload_dotenv('.env')\nconfig = json.load(open(HERE / 'config.json'))\n",
+                "tools/settings.py", "API_KEY = \"" + STRIPE_KEY + "\"\n",
+                "tools/colors.csv", "red,#f00\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/.env (API_KEY)"),
+                new Declared("PASSWORD", SECRET, "tools/config.json (password)"),
+                new Declared("REGION", SETTING, "tools/config.json (region)"),
+                new Declared("API_KEY_2", SECRET, "tools/settings.py (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/.env", "removed", List.of("API_KEY"), null),
+                new ValueFile("tools/config.json", "removed", List.of("PASSWORD", "REGION"), null),
+                new ValueFile("tools/settings.py", "keys-replaced", List.of("API_KEY_2"), null)), c.valueFiles());
+        assertEquals(List.of(Check.keysReplaced("tools/settings.py", List.of("API_KEY_2")),
+                Check.script("tools/run.py", "tools/.env", List.of("API_KEY")),
+                Check.script("tools/run.py", "tools/config.json", List.of("PASSWORD", "REGION"))), c.checks());
+        assertEquals(List.of("SKILL.md", "tools/colors.csv", "tools/run.py", "tools/settings.py"),
+                List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains("correcthorsebatterystaple"), allText(converted));
+    }
+
+    /**
+     * A script is named only for a file it reads: reading the template beside a removed .env is not reading the .env,
+     * and a word such as token in its code is not the removed credentials/token.
+     */
+    @Test
+    void aScriptIsNamedOnlyForAFileItReads() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "tools/.env", "API_KEY=correcthorsebatterystaple\n",
+                "tools/.env.example", "API_KEY=\n",
+                "credentials/token", "correcthorsebatterystaple3\n",
+                "tools/setup.py", "shutil.copy('.env.example', 'out')\ntoken = os.environ['TOKEN']\n",
+                "tools/run.py", "load_dotenv('.env')\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("TOKEN", SECRET, "credentials/token (the whole file)"),
+                new Declared("API_KEY", SECRET, "tools/.env (API_KEY)")), c.declared());
+        assertEquals(List.of(Check.script("tools/run.py", "tools/.env", List.of("API_KEY"))), c.checks());
+    }
+
+    /**
+     * In credentials/ only a README by its exact name is a document; any other file there is read as values, whatever
+     * its extension, so a note holding a password never reaches the library.
+     */
+    @Test
+    void aCredentialsFileWithADocumentsExtensionIsReadAsValues() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/access.md", "Password: correct horse battery staple\n",
+                "credentials/readme-first.md", "admin-console-passphrase\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "credentials/access.md (Password)"),
+                new Declared("README_FIRST", SECRET, "credentials/readme-first.md (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("credentials/access.md", "removed", List.of("PASSWORD"), null),
+                new ValueFile("credentials/readme-first.md", "removed", List.of("README_FIRST"), null)), c.valueFiles());
+        assertEquals(List.of(), c.moved());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains("correct horse battery staple"), allText(converted));
+    }
+
+    /**
+     * Outside credentials/, a JSON or YAML file the redactor flags is read as values even when it nests: its plain
+     * top-level keys are split out, a nested one is one value, and a file of only nested keys is one whole value.
+     */
+    @Test
+    void aJsonOrYamlFileWithANestedBlockTheRedactorFlagsIsReadAsValues() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "config.json", "{\"password\": \"correcthorsebatterystaple\", \"options\": {\"retries\": 3}}",
+                "settings.yaml", "database:\n  host: db.example.com\n  password: correcthorsebatterystaple\n",
+                "tools/schema.json", "{\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "config.json (password)"),
+                new Declared("OPTIONS", SECRET, "config.json (options)"),
+                new Declared("SETTINGS", SECRET, "settings.yaml (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("config.json", "removed", List.of("PASSWORD", "OPTIONS"), null),
+                new ValueFile("settings.yaml", "removed", List.of("SETTINGS"), null)), c.valueFiles());
+        assertEquals(List.of("SKILL.md", "tools/schema.json"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains("correcthorsebatterystaple"), allText(converted));
+    }
+
+    /**
+     * A key file written as UTF-16 with a byte order mark, as PowerShell 5 writes one, is decoded and read; one JClaw
+     * cannot read as text, such as UTF-16 with no mark or a keystore, is dropped with its check line, never copied.
+     */
+    @Test
+    void aKeyFileIsDecodedByItsByteOrderMarkOrDroppedWhenJclawCannotReadIt() throws Exception {
+        var dir = skill("SKILL.md", HEAD);
+        Files.createDirectories(dir.resolve("tools"));
+        Files.write(dir.resolve("tools/.env"), utf16le("API_KEY=correcthorsebatterystaple\r\n", true));
+        Files.write(dir.resolve("config.env"), utf16le("DB_PASSWORD=correcthorsebatterystaple\r\n", false));
+        var utf8Bom = "\uFEFFSLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\n".getBytes(StandardCharsets.UTF_8);
+        Files.write(dir.resolve("slack.env"), utf8Bom);
+        Files.write(dir.resolve("client.p12"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("SLACK_BOT_TOKEN", SECRET, "slack.env (SLACK_BOT_TOKEN)"),
+                new Declared("API_KEY", SECRET, "tools/.env (API_KEY)")), c.declared());
+        assertEquals(List.of(
+                new ValueFile("client.p12", "removed-undeclared", List.of(), "a binary file, which JClaw cannot read names from"),
+                new ValueFile("config.env", "removed-undeclared", List.of(), "a binary file, which JClaw cannot read names from"),
+                new ValueFile("slack.env", "removed", List.of("SLACK_BOT_TOKEN"), null),
+                new ValueFile("tools/.env", "removed", List.of("API_KEY"), null)), c.valueFiles());
+        assertEquals(List.of(Check.dropped("client.p12", "JClaw cannot read names from a binary file"),
+                Check.dropped("config.env", "JClaw cannot read names from a binary file")), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    /** The secrets block lists the secrets first and the settings after them, each in the order they were found. */
+    @Test
+    void secretsAreDeclaredBeforeSettings() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/config.json", "{\"stripe_api_key\": \"" + STRIPE_KEY + "\", \"billing_email\": \"billing@example.com\"}",
+                "credentials/webhook-signing-secret.txt", "whsec_0123456789abcdefABCDEF0123456789\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Declared("STRIPE_API_KEY", SECRET, "credentials/config.json (stripe_api_key)"),
+                new Declared("BILLING_EMAIL", SETTING, "credentials/config.json (billing_email)"),
+                new Declared("WEBHOOK_SIGNING_SECRET", SECRET, "credentials/webhook-signing-secret.txt (the whole file)")),
+                converted.conversion().declared(), "the record keeps the order the values were found in");
+        assertEquals(HEAD + SECTION
+                + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
+                + "WEBHOOK_SIGNING_SECRET=   # From credentials/webhook-signing-secret.txt (the whole file)\n"
+                + "setting BILLING_EMAIL=   # From credentials/config.json (billing_email)\n```\n",
+                written(converted).get("SKILL.md"));
+    }
+
     // ==================== keys outside credentials/ ====================
 
     @Test
@@ -410,8 +592,8 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(), c.declared());
         assertEquals(List.of(), c.valueFiles());
         assertEquals(Map.of("SKILL.md", HEAD,
-                "references/.env.example", "DB_PASSWORD=password\nAPI_KEY=correcthorsebatterystaple\n",
-                "references/defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}"), written(converted));
+                "tools/.env.example", "DB_PASSWORD=password\nAPI_KEY=correcthorsebatterystaple\n",
+                "tools/defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}"), written(converted));
     }
 
     /**
@@ -427,14 +609,14 @@ class SkillVaultConverterTest extends UnitTest {
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "references/notes.txt (line 2)"),
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "references/notes.md (line 2)"),
                 new Declared("SLACK_BOT_TOKEN", SECRET, "references/setup.md (line 3)")), c.declared());
-        assertEquals(List.of(new ValueFile("references/notes.txt", "keys-replaced", List.of("GITHUB_TOKEN"), null),
+        assertEquals(List.of(new ValueFile("references/notes.md", "keys-replaced", List.of("GITHUB_TOKEN"), null),
                 new ValueFile("references/setup.md", "keys-replaced", List.of("SLACK_BOT_TOKEN"), null)), c.valueFiles());
         var written = written(converted);
         assertEquals("# Setup\n\nexport SLACK_BOT_TOKEN=$SLACK_BOT_TOKEN\n", written.get("references/setup.md"));
-        assertEquals("Run:\nexport GITHUB_TOKEN=$GITHUB_TOKEN\n", written.get("references/notes.txt"));
-        assertTrue(written.get("SKILL.md").startsWith(HEAD + "\nSee [setup](references/setup.md) and `references/notes.txt`.\n"),
+        assertEquals("Run:\nexport GITHUB_TOKEN=$GITHUB_TOKEN\n", written.get("references/notes.md"));
+        assertTrue(written.get("SKILL.md").startsWith(HEAD + "\nSee [setup](references/setup.md) and `references/notes.md`.\n"),
                 written.get("SKILL.md"));
     }
 
@@ -459,9 +641,9 @@ class SkillVaultConverterTest extends UnitTest {
 
         var converted = SkillVaultConverter.convert(dir);
 
-        assertEquals(List.of(Check.warning("JClaw did not read references/over-limit.csv for keys, since it is larger"
+        assertEquals(List.of(Check.warning("JClaw did not read tools/over-limit.csv for keys, since it is larger"
                 + " than 2 MB: check that it holds none.")), converted.conversion().checks());
-        assertEquals(List.of("SKILL.md", "references/at-limit.csv", "references/over-limit.csv"),
+        assertEquals(List.of("SKILL.md", "tools/at-limit.csv", "tools/over-limit.csv"),
                 List.copyOf(converted.files().keySet()));
     }
 
@@ -536,17 +718,42 @@ class SkillVaultConverterTest extends UnitTest {
     // ==================== layout ====================
 
     @Test
-    void rootFilesGoByWhatTheyAreAndALicenseStaysUnchanged() throws Exception {
-        var dir = skill("SKILL.md", HEAD, "LICENSE", "MIT License\n", "helper.sh", "#!/bin/sh\necho hi\n",
+    void rootFilesGoByWhatTheyAreAndALicenseNoticeOrCopyingBecomesMarkdownWithItsTextUnchanged() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "LICENSE", "MIT License\n", "NOTICE", "Includes software by Example.\n",
+                "COPYING.txt", "GNU General Public License\n", "helper.sh", "#!/bin/sh\necho hi\n",
                 "requirements.txt", "requests==2.32.0\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
-        assertEquals(List.of(new Moved("LICENSE", "references/LICENSE", 1, false, null),
+        assertEquals(List.of(new Moved("COPYING.txt", "references/COPYING.md", 1, false, null),
+                new Moved("LICENSE", "references/LICENSE.md", 1, false, null),
+                new Moved("NOTICE", "references/NOTICE.md", 1, false, null),
                 new Moved("helper.sh", "tools/helper.sh", 1, false, null),
                 new Moved("requirements.txt", "tools/requirements.txt", 1, false, null)), converted.conversion().moved());
-        assertEquals("MIT License\n", written(converted).get("references/LICENSE"));
-        assertNull(converted.files().get("references/LICENSE").text(), "copied, not rewritten");
+        var written = written(converted);
+        assertEquals("MIT License\n", written.get("references/LICENSE.md"));
+        assertEquals("Includes software by Example.\n", written.get("references/NOTICE.md"));
+        assertEquals("GNU General Public License\n", written.get("references/COPYING.md"));
+        for (var license : List.of("references/LICENSE.md", "references/NOTICE.md", "references/COPYING.md")) {
+            assertNull(converted.files().get(license).text(), license + " is copied, not rewritten");
+            assertTrue(converted.files().get(license).license(), license);
+        }
+        assertFalse(converted.files().get("tools/helper.sh").license());
+    }
+
+    /** Only a license's own names are one: a script, a note or a values file whose name starts like one is not. */
+    @Test
+    void onlyALicensesOwnNamesAreALicense() {
+        for (var name : List.of("LICENSE", "LICENCE", "license.txt", "LICENSE.md", "LICENSE.rst", "NOTICE", "COPYING",
+                "COPYING.LESSER", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE.Apache-2.0", "LICENSE-BSD-3-Clause",
+                "LICENSE-MIT.md", "LICENSE.0BSD", "LICENSE-WTFPL", "LICENSE-UPL-1.0")) {
+            assertTrue(SkillVaultConverter.isLicense(name), name);
+        }
+        for (var name : List.of("license_check.py", "notice-board.md", "notice.json", "license_keys.env", "LICENSE.py",
+                "LICENSE.html", "licenses.md", "NOTICE.yaml", "COPYING.sh", "license-check", "LICENSE.pdf", "MY_LICENSE",
+                "LICENSE.markdown", "LICENSE_MIT", "notice.csv")) {
+            assertFalse(SkillVaultConverter.isLicense(name), name);
+        }
     }
 
     /** A front matter license line names the license file, so it follows the file as a link does. */
@@ -557,23 +764,132 @@ class SkillVaultConverterTest extends UnitTest {
 
         var converted = SkillVaultConverter.convert(dir);
 
-        assertEquals(List.of(new Moved("LICENSE.txt", "references/LICENSE.txt", 1, true, null)), converted.conversion().moved());
-        assertEquals("---\nname: probe\ndescription: d\nlicense: Complete terms in references/LICENSE.txt\n---\n# Probe\n",
+        assertEquals(List.of(new Moved("LICENSE.txt", "references/LICENSE.md", 1, true, null)), converted.conversion().moved());
+        assertEquals("---\nname: probe\ndescription: d\nlicense: Complete terms in references/LICENSE.md\n---\n# Probe\n",
                 written(converted).get("SKILL.md"));
+        assertEquals("Apache License, Version 2.0\n", written(converted).get("references/LICENSE.md"));
     }
 
+    /**
+     * A skill folder holds Markdown under references/ and code under tools/: a file code or the agent uses as it is,
+     * such as data, a template, an image or a font, goes to tools/ keeping its folder, and only a folder of Markdown
+     * goes to references/.
+     */
     @Test
-    void aFolderOfDataMovesWholeUnderReferencesAndOneWithAScriptUnderTools() throws Exception {
-        var dir = skill("SKILL.md", HEAD + "\nData lives in `datasets/`; templates in `templates/page.html`.\n",
+    void filesUsedAsTheyAreMoveIntoToolsKeepingTheirFolderAndAFolderOfMarkdownIntoReferences() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nData lives in `datasets/`; templates in `templates/page.html`; see"
+                        + " [the examples](examples/a.md).\n",
                 "datasets/a.csv", "x\n", "datasets/b.csv", "y\n",
-                "templates/page.html", "<html></html>\n", "templates/build.js", "console.log(1)\n");
+                "templates/page.html", "<html></html>\n", "templates/email.txt", "Dear {{name}},\n",
+                "starters/frame.jsx", "export const Frame = () => null;\n",
+                "examples/a.md", "A.\n", "examples/b.md", "B.\n",
+                "colors.csv", "red,#f00\n", "paper.tex", "\\documentclass{article}\n");
+        Files.createDirectories(dir.resolve("assets"));
+        Files.write(dir.resolve("assets/logo.png"), new byte[]{(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0});
 
         var converted = SkillVaultConverter.convert(dir);
 
-        assertEquals(List.of(new Moved("datasets/", "references/datasets/", 2, true, null),
+        assertEquals(List.of(new Moved("colors.csv", "tools/colors.csv", 1, false, null),
+                new Moved("paper.tex", "tools/paper.tex", 1, false, null),
+                new Moved("assets/", "tools/assets/", 1, false, null),
+                new Moved("datasets/", "tools/datasets/", 2, true, null),
+                new Moved("examples/", "references/examples/", 2, true, null),
+                new Moved("starters/", "tools/starters/", 1, false, null),
                 new Moved("templates/", "tools/templates/", 2, true, null)), converted.conversion().moved());
-        assertEquals(HEAD + "\nData lives in `references/datasets/`; templates in `tools/templates/page.html`.\n",
-                written(converted).get("SKILL.md"));
+        assertEquals(List.of("SKILL.md", "tools/assets/logo.png", "tools/colors.csv", "tools/datasets/a.csv",
+                "tools/datasets/b.csv", "references/examples/a.md", "references/examples/b.md", "tools/paper.tex",
+                "tools/starters/frame.jsx", "tools/templates/email.txt", "tools/templates/page.html"),
+                List.copyOf(converted.files().keySet()));
+        assertEquals(HEAD + "\nData lives in `tools/datasets/`; templates in `tools/templates/page.html`; see"
+                + " [the examples](references/examples/a.md).\n", written(converted).get("SKILL.md"));
+        assertEquals(List.of(), converted.conversion().checks());
+    }
+
+    /**
+     * references/ holds Markdown only: a license or a text document in it becomes Markdown in place, and a folder in
+     * it that holds data moves whole to tools/. A Markdown file in it never moves.
+     */
+    @Test
+    void referencesKeepsItsMarkdownAndEverythingElseInItBecomesMarkdownOrMovesToTools() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nLook values up in `references/datasets/colors.csv`; terms in"
+                        + " [LICENSE](references/LICENSE.txt).\n",
+                "references/guide.md", "Guide.\n", "references/LICENSE.txt", "MIT License\n",
+                "references/notes.txt", "Plain notes.\n", "references/datasets/colors.csv", "red,#f00\n",
+                "references/datasets/README.md", "The columns.\n", "references/examples/a.md", "A.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("references/LICENSE.txt", "references/LICENSE.md", 1, true, null),
+                new Moved("references/notes.txt", "references/notes.md", 1, false, null),
+                new Moved("references/datasets/", "tools/datasets/", 2, true, null)), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD + "\nLook values up in `tools/datasets/colors.csv`; terms in"
+                        + " [LICENSE](references/LICENSE.md).\n",
+                "references/guide.md", "Guide.\n", "references/LICENSE.md", "MIT License\n",
+                "references/notes.md", "Plain notes.\n", "tools/datasets/colors.csv", "red,#f00\n",
+                "tools/datasets/README.md", "The columns.\n", "references/examples/a.md", "A.\n"), written(converted));
+        assertTrue(converted.conversion().oldFormat());
+    }
+
+    /**
+     * A PDF, Word or HTML document becomes references/&lt;name&gt;.md holding its text, read for keys like any other
+     * reference, and the result says its layout and images were lost.
+     */
+    @Test
+    void aDocumentBecomesAMarkdownReferenceOfItsTextReadForKeys() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nRead [the guide](guide.pdf) and `docs/setup.html`.\n",
+                "docs/setup.html", "<html><body><h1>Setup</h1><p>export GITHUB_TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ0123"
+                        + "</p></body></html>\n",
+                "brief.rtf", "{\\rtf1\\ansi Use the staging bucket.\\par}\n");
+        pdf(dir.resolve("guide.pdf"), "Ask the finance team first.");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var lost = "converted to Markdown: its text only, without its layout or images";
+        var c = converted.conversion();
+        assertEquals(List.of(new Moved("brief.rtf", "references/brief.md", 1, false, lost),
+                new Moved("guide.pdf", "references/guide.md", 1, true, lost),
+                new Moved("docs/setup.html", "references/setup.md", 1, true, lost)), c.moved());
+        var written = written(converted);
+        assertEquals("Ask the finance team first.\n", written.get("references/guide.md"));
+        assertEquals("Use the staging bucket.\n", written.get("references/brief.md"));
+        assertEquals("Setup\nexport GITHUB_TOKEN=$GITHUB_TOKEN\n", written.get("references/setup.md"));
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "references/setup.md (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/setup.md", "keys-replaced", List.of("GITHUB_TOKEN"), null)),
+                c.valueFiles());
+        assertTrue(written.get("SKILL.md").startsWith(HEAD + "\nRead [the guide](references/guide.md) and"
+                + " `references/setup.md`.\n"), written.get("SKILL.md"));
+        assertEquals(List.of("SKILL.md", "references/brief.md", "references/setup.md", "references/guide.md"),
+                List.copyOf(converted.files().keySet()));
+    }
+
+    /** A document JClaw finds no text in is left out with a warning: a skill keeps a document only as Markdown. */
+    @Test
+    void aDocumentWithNoTextIsLeftOutWithAWarning() throws Exception {
+        var dir = skill("SKILL.md", HEAD);
+        pdf(dir.resolve("scan.pdf"), null);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new LeftOut("scan.pdf", "a document with no text JClaw can read")), c.leftOut());
+        assertEquals(List.of(Check.warning("scan.pdf was left out: JClaw found no text in it, and a skill keeps a"
+                + " document only as Markdown.")), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        assertTrue(SkillVaultConverter.isOldFormat(dir), "the library marks it before its text is read");
+    }
+
+    /** A plain text document keeps its text, byte for byte, under a Markdown name. */
+    @Test
+    void aTextDocumentKeepsItsTextUnderAMarkdownName() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "notes", "Plain notes.\n", "docs/usage.rst", "Usage\n=====\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("notes", "references/notes.md", 1, false, null),
+                new Moved("docs/usage.rst", "references/usage.md", 1, false, null)), converted.conversion().moved());
+        assertNull(converted.files().get("references/notes.md").text(), "copied, not rewritten");
+        assertEquals(Map.of("SKILL.md", HEAD, "references/notes.md", "Plain notes.\n",
+                "references/usage.md", "Usage\n=====\n"), written(converted));
     }
 
     @Test
@@ -600,27 +916,27 @@ class SkillVaultConverterTest extends UnitTest {
 
     @Test
     void aKeptFolderWhoseNameAFlattenedFileTookIsNumbered() throws Exception {
-        var dir = skill("SKILL.md", HEAD, "docs/examples", "A file named examples.\n", "examples/a.md", "A.\n");
+        var dir = skill("SKILL.md", HEAD, "scripts/examples", "#!/bin/sh\necho examples\n", "examples/a.py", "print(1)\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
-        assertEquals(List.of(new Moved("docs/examples", "references/examples", 1, false, null),
-                new Moved("examples/", "references/examples-2/", 1, false, null)), converted.conversion().moved());
-        assertEquals(Map.of("SKILL.md", HEAD, "references/examples", "A file named examples.\n",
-                "references/examples-2/a.md", "A.\n"), written(converted));
+        assertEquals(List.of(new Moved("scripts/examples", "tools/examples", 1, false, null),
+                new Moved("examples/", "tools/examples-2/", 1, false, null)), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/examples", "#!/bin/sh\necho examples\n",
+                "tools/examples-2/a.py", "print(1)\n"), written(converted));
     }
 
     @Test
     void aFlattenedFileUnderAPathARootFileTookKeepsItsFolder() throws Exception {
-        var dir = skill("SKILL.md", HEAD, "examples", "A file named examples.\n", "docs/examples/a.md", "A.\n");
+        var dir = skill("SKILL.md", HEAD, "examples.csv", "x\n", "docs/examples.csv/a.py", "print(1)\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
-        assertEquals(List.of(new Moved("examples", "references/examples", 1, false, null),
-                new Moved("docs/examples/a.md", "references/docs/examples/a.md", 1, false,
-                        "kept its folder: examples at the root took references/examples")), converted.conversion().moved());
-        assertEquals(Map.of("SKILL.md", HEAD, "references/examples", "A file named examples.\n",
-                "references/docs/examples/a.md", "A.\n"), written(converted));
+        assertEquals(List.of(new Moved("examples.csv", "tools/examples.csv", 1, false, null),
+                new Moved("docs/examples.csv/a.py", "tools/docs/examples.csv/a.py", 1, false,
+                        "kept its folder: examples.csv at the root took tools/examples.csv")), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/examples.csv", "x\n",
+                "tools/docs/examples.csv/a.py", "print(1)\n"), written(converted));
     }
 
     /** The executable bit alone makes a file a tool, text or not. */
@@ -631,7 +947,7 @@ class SkillVaultConverterTest extends UnitTest {
 
         var moved = SkillVaultConverter.convert(dir).conversion().moved();
 
-        assertEquals(List.of(new Moved("notes", "references/notes", 1, false, null),
+        assertEquals(List.of(new Moved("notes", "references/notes.md", 1, false, null),
                 new Moved("run", "tools/run", 1, false, null)), moved);
     }
 
@@ -684,7 +1000,7 @@ class SkillVaultConverterTest extends UnitTest {
 
         var c = SkillVaultConverter.convert(dir).conversion();
 
-        assertEquals(List.of(Check.moved("tools/search.py", "datasets/", "references/datasets/")), c.checks());
+        assertEquals(List.of(Check.moved("tools/search.py", "datasets/", "tools/datasets/")), c.checks());
     }
 
     // ==================== which skills are in the old format ====================

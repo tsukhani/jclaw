@@ -1720,8 +1720,8 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("imported", body.get("status").getAsString(), body.toString());
         assertEquals("[{\"path\":\".github/\",\"why\":\"repository files, not part of the skill\"}]",
                 conversion(body, "leftOut"));
-        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE", "references/notes.md"), libraryFiles("billing"));
-        assertEquals(license, Files.readString(globalSkillsDir.resolve("billing/references/LICENSE")));
+        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.md", "references/notes.md"), libraryFiles("billing"));
+        assertEquals(license, Files.readString(globalSkillsDir.resolve("billing/references/LICENSE.md")));
         assertEquals("\n# Billing\n\nRead [the notes](references/notes.md).\n" + SECRETS_SECTION
                 + "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
                 + "WEBHOOK_SECRET=   # From credentials/config.json (webhook_secret)\n```\n", libraryBody("billing"));
@@ -1771,7 +1771,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var script = "#!/usr/bin/env python3\r\n# Prévision du jour\r\nimport os\r\nKEY = os.environ[\"WEATHER_API_KEY\"]\r\n";
         var guide = "# Guide\n\nTempératures en °C, sans retour à la ligne final.";
         var upload = zipFile("weather/SKILL.md", skillMd, "weather/tools/today.py", script,
-                "weather/references/guide.md", guide, "weather/references/LICENSE", "MIT License\n");
+                "weather/references/guide.md", guide, "weather/references/LICENSE.md", "MIT License\n");
 
         var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
 
@@ -1786,11 +1786,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals(java.util.List.of("WEATHER_API_KEY [api.example.com] # The service's API key"), declaredLines("weather"),
                 "the imported skill still declares its secret");
         var stored = globalSkillsDir.resolve("weather");
-        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE", "references/guide.md", "tools/today.py"),
+        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.md", "references/guide.md", "tools/today.py"),
                 libraryFiles("weather"));
         assertArrayEquals(script.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("tools/today.py")));
         assertArrayEquals(guide.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/guide.md")));
-        assertArrayEquals("MIT License\n".getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/LICENSE")));
+        assertArrayEquals("MIT License\n".getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/LICENSE.md")));
         assertEquals("\n" + java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(skillMd).body()).strip() + "\n",
                 SkillLoader.splitFrontmatter(Files.readString(stored.resolve("SKILL.md"))).body(),
                 "the body as the import's conformance pass lays it out, a blank line after the front matter");

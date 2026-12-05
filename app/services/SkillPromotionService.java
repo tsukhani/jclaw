@@ -25,7 +25,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import static java.util.stream.Collectors.joining;
 
@@ -46,15 +45,6 @@ public class SkillPromotionService {
     private static final String SKILLS_DIR = "skills";
 
     private static final String EVENT_CATEGORY_SKILLS = "skills";
-    /**
-     * LICENSE, NOTICE or COPYING, any case, alone, after a license's id ({@code -MIT}, {@code .Apache-2.0},
-     * {@code -BSD-3-Clause}, {@code .LESSER}) or with a document's extension. Only these names skip the reviewer, so a
-     * script or a note whose name starts like one ({@code license_check.py}, {@code notice-board.md}) is reviewed.
-     */
-    private static final Pattern LICENSE_FILE = Pattern.compile("(?i)(?:licen[cs]e|notice|copying)"
-            + "(?:[-_.](?:mit|apache|bsd|isc|mpl|epl|gpl|lgpl|agpl|lesser|cc0|cc-by(?:-sa|-nd|-nc)*+|unlicense|zlib|artistic)"
-            + "(?:-?\\d++(?:\\.\\d++)*+)?+(?:-(?:clause|only|or-later|\\d-clause))*+)?+(?:\\.(?:txt|md|markdown|rst))?+");
-
     // Notification keys used when publishing promotion failures.
     private static final String NOTIFICATION_PROMOTE_FAILED = "skill.promote_failed";
     private static final String KEY_SKILL_NAME = "skillName";
@@ -327,7 +317,7 @@ public class SkillPromotionService {
             var out = entry.getValue();
             // A license may require its notice to travel unchanged, and its copyright line holds the name and email
             // the sanitizer is told to redact, so it never reaches the sanitizer.
-            if (!SkillLoader.isTextFile(entry.getKey()) || isLicense(entry.getKey())) {
+            if (!SkillLoader.isTextFile(entry.getKey()) || out.license()) {
                 copiedFiles.put(entry.getKey(), out);
                 continue;
             }
@@ -349,10 +339,6 @@ public class SkillPromotionService {
 
         var conversion = converted.conversion();
         return writeToGlobalRegistry(skillName, sanitized, copiedFiles, conversion, promotedFrom) ? conversion : null;
-    }
-
-    private static boolean isLicense(String path) {
-        return LICENSE_FILE.matcher(path.substring(path.lastIndexOf('/') + 1)).matches();
     }
 
     /**

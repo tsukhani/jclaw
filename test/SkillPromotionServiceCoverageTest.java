@@ -501,9 +501,9 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         SkillRegistryTool.deleteBySkill("widget");
     }
 
-    /** A picture at a workspace skill's root is a reference: it moves to references/, unchanged (JF-410). */
+    /** A picture at a workspace skill's root is used as it is, so it moves to tools/, unchanged (JF-410). */
     @Test
-    void promoteMovesARootPictureToReferences() throws Exception {
+    void promoteMovesARootPictureToTools() throws Exception {
         var agent = createAgent("promote-e2e-binary");
         installSkillCreatorWorkspace(agent);
         SkillLoader.clearCache();
@@ -520,8 +520,8 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertNotNull(payload);
 
         var global = globalSkillsDir.resolve("widget");
-        assertEquals(java.util.List.of("SKILL.md", "references/icon.png"), relativeFiles(global));
-        assertArrayEquals(png, Files.readAllBytes(global.resolve("references/icon.png")));
+        assertEquals(java.util.List.of("SKILL.md", "tools/icon.png"), relativeFiles(global));
+        assertArrayEquals(png, Files.readAllBytes(global.resolve("tools/icon.png")));
 
         SkillRegistryTool.deleteBySkill("widget");
     }
@@ -692,7 +692,8 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         assertEquals("no frontmatter here", payload.get("notes.md"), "other files untouched");
     }
 
-    // Anthropic's skills ship LICENSE.txt, a scripts/ folder and fonts: each lands in tools/ or references/ (JF-410).
+    // Anthropic's skills ship LICENSE.txt, a scripts/ folder and fonts: the license becomes Markdown, the fonts are used
+    // as they are, so they go to tools/ with the scripts (JF-410).
     @Test
     void aPublishedSkillTakesTheVaultLayoutWithItsFilesUnchanged() throws Exception {
         var staged = Files.createTempDirectory("skill-import-layout-");
@@ -710,12 +711,12 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
             assertTrue(SkillPromotionService.publishToGlobal(staged, "layout-probe"));
 
             var global = globalSkillsDir.resolve("layout-probe");
-            assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.txt", "references/canvas-fonts/Arsenal-Regular.ttf",
+            assertEquals(java.util.List.of("SKILL.md", "references/LICENSE.md", "tools/canvas-fonts/Arsenal-Regular.ttf",
                     "tools/requirements.txt", "tools/wacli"), relativeFiles(global));
-            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.txt")));
+            assertEquals("Apache License, Version 2.0\n", Files.readString(global.resolve("references/LICENSE.md")));
             assertEquals("pypdf==5.1.0\n", Files.readString(global.resolve("tools/requirements.txt")));
             assertArrayEquals(new byte[]{0, 1, 0, 0, 9},
-                    Files.readAllBytes(global.resolve("references/canvas-fonts/Arsenal-Regular.ttf")));
+                    Files.readAllBytes(global.resolve("tools/canvas-fonts/Arsenal-Regular.ttf")));
             assertEquals(java.util.List.of("wacli"),
                     SkillRegistryTool.findBySkill("layout-probe").stream().map(r -> r.toolName).toList());
         } finally {

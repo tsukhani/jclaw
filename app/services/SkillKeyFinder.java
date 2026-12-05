@@ -161,6 +161,11 @@ final class SkillKeyFinder {
         return !(IDENTIFIER.matcher(v).matches() && v.chars().noneMatch(Character::isDigit));
     }
 
+    /** Whether a value a values file gives is one, rather than a reference, a placeholder or a run such as xxxx. */
+    static boolean holdsAValue(String raw) {
+        return !holdsNothing(stripEdges(raw));
+    }
+
     private static String stripEdges(String raw) {
         return EDGES.matcher(raw.strip()).replaceAll("");
     }
