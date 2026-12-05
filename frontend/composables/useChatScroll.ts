@@ -1,5 +1,6 @@
 import { nextTick, onUnmounted, readonly, ref, watch, type Ref } from 'vue'
 import type { PrependOlder } from '~/composables/useChatConversation'
+import { useReaderScrollInput } from '~/composables/useReaderScrollInput'
 
 /**
  * Chat scroll coordination (JCLAW-690 stage 4).
@@ -45,17 +46,9 @@ export function useChatScroll(
     return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX
   }
 
-  // Only the reader's own input says they scrolled away. The browser fires scroll events for the page's own writes and
-  // for layout changes too (a conversation's rows swapped in as it opens), and any of them can land short of a bottom
-  // that is still growing: read as the reader's, one stopped the follow for good (JF-229). A moment after the reader's
-  // input the page's own writes are still told apart, as their events can land short of the bottom as well.
-  const READER_INPUT_MS = 600
-  const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
-  let readerInputAt = Number.NEGATIVE_INFINITY
-  // Held on the list's own box (its scrollbar, its margins) or with the middle button: a drag, which can outlast the
-  // moment; held on a row, the reader may drag a selection that carries the list along.
-  let draggingList = false
-  let pointerOnRow = false
+  const { byReader, forget: forgetReaderInput } = useReaderScrollInput(messagesEl)
+  // A moment after the reader's input the page's own writes are still told apart, as their events can land short of a
+  // bottom that is still growing too.
   let writtenTop: number | null = null
   // Where the page or the reader last put the view: a reader's move up or down is measured from here. A move up with no
   // input is never the reader's, however far: a full page load's layout settling (fonts, scroll anchoring) moves the
@@ -75,88 +68,6 @@ export function useChatScroll(
     if (el.scrollTop !== before) writtenTop = el.scrollTop
     place(el, el.scrollTop)
   }
-  function noteReaderInput() {
-    readerInputAt = performance.now()
-  }
-  function noteReaderWheel(e: Event) {
-    const wheel = e as WheelEvent
-    // A sideways swipe (a wide code block), a pinch-zoom, a wheel something else took, or one down at the very bottom
-    // does not move the list. Inside the slack it still can, and that is a reader coming back.
-    if (wheel.deltaY === 0 || wheel.ctrlKey || wheel.defaultPrevented) return
-    const el = e.currentTarget as HTMLElement
-    if (wheel.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return
-    noteReaderInput()
-  }
-  function noteReaderKey(e: Event) {
-    const key = (e as KeyboardEvent).key
-    const target = e.target as HTMLElement | null
-    if (!SCROLL_KEYS.has(key) || !target) return
-    if (target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
-    // Space presses a focused button rather than scrolling; on a link it still scrolls.
-    if (key === ' ' && target.closest('button, [role="button"], summary')) return
-    noteReaderInput()
-  }
-  function noteReaderPointer(e: Event) {
-    const button = (e as MouseEvent).button ?? 0
-    // A right-click opens a menu, and its release can go to the menu.
-    if (button > 1) return
-    if (button === 1 || e.target === e.currentTarget) {
-      draggingList = true
-      noteReaderInput()
-    }
-    else {
-      pointerOnRow = true
-    }
-  }
-  function noteReaderPointerMove(e: Event) {
-    // A move with no button held is a release this page never heard.
-    if ((e as PointerEvent).buttons === 0) {
-      endPointer()
-      return
-    }
-    if (pointerOnRow) noteReaderInput()
-  }
-  // Focus a click moved is not a scroll; focus Tab or a screen reader moved is.
-  function noteReaderFocus() {
-    if (!pointerOnRow && !draggingList) noteReaderInput()
-  }
-  function forgetReaderInput() {
-    readerInputAt = Number.NEGATIVE_INFINITY
-    draggingList = false
-    pointerOnRow = false
-  }
-  function endPointer() {
-    draggingList = false
-    pointerOnRow = false
-  }
-  function byReader(): boolean {
-    return draggingList || performance.now() - readerInputAt <= READER_INPUT_MS
-  }
-  const passive = { passive: true }
-  function watchReaderInput(el: HTMLElement) {
-    el.addEventListener('wheel', noteReaderWheel, passive)
-    // A touch scrolls only once it moves: a tap on a card is not a scroll.
-    el.addEventListener('touchmove', noteReaderInput, passive)
-    el.addEventListener('keydown', noteReaderKey)
-    // Tab, and a screen reader moving through the list, scroll it to the focused row.
-    el.addEventListener('focusin', noteReaderFocus)
-    el.addEventListener('pointerdown', noteReaderPointer)
-    el.addEventListener('pointermove', noteReaderPointerMove, passive)
-  }
-  function unwatchReaderInput(el: HTMLElement) {
-    el.removeEventListener('wheel', noteReaderWheel)
-    el.removeEventListener('touchmove', noteReaderInput)
-    el.removeEventListener('keydown', noteReaderKey)
-    el.removeEventListener('focusin', noteReaderFocus)
-    el.removeEventListener('pointerdown', noteReaderPointer)
-    el.removeEventListener('pointermove', noteReaderPointerMove)
-  }
-  // A drag can end anywhere on the page (captured, so a row that stops the event cannot hide it), at a context menu, or
-  // with the window losing focus mid-drag.
-  window.addEventListener('pointerup', endPointer, true)
-  window.addEventListener('pointercancel', endPointer, true)
-  window.addEventListener('contextmenu', endPointer, true)
-  window.addEventListener('blur', endPointer)
 
   async function keepViewport(prepend: () => void): Promise<boolean> {
     const el = messagesEl.value
@@ -280,18 +191,15 @@ export function useChatScroll(
     readerAbove.value = false
     writtenTop = null
     placedTop = null
-    forgetReaderInput()
     if (!resizeObserver) return
     if (prev instanceof HTMLElement) {
       prev.removeEventListener('scroll', trackPinned)
-      unwatchReaderInput(prev)
       resizeObserver.unobserve(prev)
     }
     if (observedContent) resizeObserver.unobserve(observedContent)
     observedContent = null
     if (el instanceof HTMLElement) {
       el.addEventListener('scroll', trackPinned, { passive: true })
-      watchReaderInput(el)
       resizeObserver.observe(el)
       observedContent = el.firstElementChild
       if (observedContent) resizeObserver.observe(observedContent)
@@ -320,14 +228,7 @@ export function useChatScroll(
     if (followRaf) cancelAnimationFrame(followRaf)
     if (reasoningScrollRaf) cancelAnimationFrame(reasoningScrollRaf)
     resizeObserver?.disconnect()
-    if (messagesEl.value instanceof HTMLElement) {
-      messagesEl.value.removeEventListener('scroll', trackPinned)
-      unwatchReaderInput(messagesEl.value)
-    }
-    window.removeEventListener('pointerup', endPointer, true)
-    window.removeEventListener('pointercancel', endPointer, true)
-    window.removeEventListener('contextmenu', endPointer, true)
-    window.removeEventListener('blur', endPointer)
+    if (messagesEl.value instanceof HTMLElement) messagesEl.value.removeEventListener('scroll', trackPinned)
   })
 
   return { messagesEl, scrollToBottom, keepViewport, appendFollowing, followToBottom, scrolledAway: readonly(readerAbove) }

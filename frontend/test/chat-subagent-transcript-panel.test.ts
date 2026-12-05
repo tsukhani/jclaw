@@ -177,14 +177,16 @@ describe('ChatSubagentTranscriptPanel', () => {
     await vi.waitFor(() => expect(second.wrapper.text()).toContain('reply 2'))
   })
 
-  it('keeps the reader\'s place above the bottom when a message arrives', async () => {
+  it('keeps the reader\'s place when they scroll up above the bottom and a message arrives', async () => {
     const server = serve(208, [row(1)])
     const { wrapper, status } = await mountPanel(208, 'RUNNING')
     await vi.waitFor(() => expect(wrapper.text()).toContain('reply 1'))
     const scroller = wrapper.find('[data-testid="subagent-transcript-scroll"]')
     const el = scroller.element as HTMLElement
     let height = 1000
-    fakeLayout(el, { scrollTop: 100, scrollHeight: () => height, clientHeight: 200 })
+    fakeLayout(el, { scrollTop: 800, scrollHeight: () => height, clientHeight: 200 })
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -700 }))
+    el.scrollTop = 100
     await scroller.trigger('scroll')
 
     height = 1400
@@ -193,6 +195,108 @@ describe('ChatSubagentTranscriptPanel', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('reply 2'))
     await nextTick()
     expect(el.scrollTop).toBe(100)
+  })
+
+  it('keeps following when a scroll event no reader input caused lands short of the bottom', async () => {
+    const server = serve(215, [row(1)])
+    const { wrapper, status } = await mountPanel(215, 'RUNNING')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('reply 1'))
+    const scroller = wrapper.find('[data-testid="subagent-transcript-scroll"]')
+    const el = scroller.element as HTMLElement
+    let height = 1000
+    // The browser's own scroll event as the rows render, 100 px short of a bottom that grew under it.
+    fakeLayout(el, { scrollTop: 700, scrollHeight: () => height, clientHeight: 200 })
+    await scroller.trigger('scroll')
+
+    height = 1400
+    server.rows.push(row(2))
+    status.value = 'COMPLETED'
+    await vi.waitFor(() => expect(wrapper.text()).toContain('reply 2'))
+    await nextTick()
+    expect(el.scrollTop).toBe(1400)
+  })
+
+  it('follows again when the reader scrolls back to within 24 px of the bottom, and not from 25 px', async () => {
+    for (const [convoId, fromBottom, followed] of [[216, 24, true], [217, 25, false]] as const) {
+      const server = serve(convoId, [row(1)])
+      const { wrapper, status } = await mountPanel(convoId, 'RUNNING')
+      await vi.waitFor(() => expect(wrapper.text()).toContain('reply 1'))
+      const scroller = wrapper.find('[data-testid="subagent-transcript-scroll"]')
+      const el = scroller.element as HTMLElement
+      let height = 1000
+      fakeLayout(el, { scrollTop: 800, scrollHeight: () => height, clientHeight: 200 })
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -700 }))
+      el.scrollTop = 100
+      await scroller.trigger('scroll')
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: 700 }))
+      el.scrollTop = 800 - fromBottom
+      await scroller.trigger('scroll')
+
+      height = 1400
+      server.rows.push(row(2))
+      status.value = 'COMPLETED'
+      await vi.waitFor(() => expect(wrapper.text()).toContain('reply 2'))
+      await nextTick()
+      expect(el.scrollTop, `${fromBottom} px from the bottom`).toBe(followed ? 1400 : 800 - fromBottom)
+    }
+  })
+
+  it('follows a reader who scrolled away once a scroll event with no input finds the view at the very bottom, not 2 px short', async () => {
+    const now = vi.spyOn(performance, 'now')
+    for (const [convoId, fromBottom, followed] of [[218, 1, true], [219, 2, false]] as const) {
+      const server = serve(convoId, [row(1)])
+      const { wrapper, status } = await mountPanel(convoId, 'RUNNING')
+      await vi.waitFor(() => expect(wrapper.text()).toContain('reply 1'))
+      const scroller = wrapper.find('[data-testid="subagent-transcript-scroll"]')
+      const el = scroller.element as HTMLElement
+      let height = 1000
+      fakeLayout(el, { scrollTop: 800, scrollHeight: () => height, clientHeight: 200 })
+      now.mockReturnValue(10_000)
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -700 }))
+      el.scrollTop = 100
+      await scroller.trigger('scroll')
+
+      // Long after the reader's input, the rows shrink until their bottom reaches the view.
+      now.mockReturnValue(20_000)
+      height = 300 + fromBottom
+      await scroller.trigger('scroll')
+
+      height = 1400
+      server.rows.push(row(2))
+      status.value = 'COMPLETED'
+      await vi.waitFor(() => expect(wrapper.text()).toContain('reply 2'))
+      await nextTick()
+      expect(el.scrollTop, `${fromBottom} px from the bottom`).toBe(followed ? 1400 : 100)
+    }
+  })
+
+  it('tells its own follow from the reader\'s scroll a moment after their input, though the rows grew before its event', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    const server = serve(220, [row(1)])
+    const { wrapper } = await mountPanel(220, 'RUNNING')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('reply 1'))
+    const scroller = wrapper.find('[data-testid="subagent-transcript-scroll"]')
+    const el = scroller.element as HTMLElement
+    let height = 1000
+    fakeLayout(el, { scrollTop: 780, scrollHeight: () => height, clientHeight: 200 })
+    // The reader wheels back down to the bottom.
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    el.scrollTop = 800
+    await scroller.trigger('scroll')
+
+    height = 1400
+    server.rows.push(row(2))
+    vi.advanceTimersByTime(5000)
+    await vi.waitFor(() => expect(el.scrollTop).toBe(1400))
+    // The rows render taller before the follow's own scroll event fires, still within the reader's moment.
+    height = 1800
+    await scroller.trigger('scroll')
+
+    height = 2200
+    server.rows.push(row(3))
+    vi.advanceTimersByTime(5000)
+    await vi.waitFor(() => expect(el.scrollTop).toBe(2200))
   })
 
   it('follows new messages when the reader is already at the bottom', async () => {
@@ -298,6 +402,37 @@ describe('ChatSubagentTranscriptPanel', () => {
     release()
     await vi.waitFor(() => expect(wrapper.text()).toContain('back again'))
     await vi.waitFor(() => expect(document.activeElement).toBe(wrapper.find('[data-testid="subagent-transcript-scroll"]').element))
+    wrapper.unmount()
+  })
+
+  it('keeps following after a retry hands focus to the transcript, as that focus is not the reader scrolling', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    const rows = [row(1, { content: 'back again' })]
+    const server = serveFlaky(221, rows)
+    server.fail = true
+    const { wrapper } = await mountPanel(221, 'RUNNING', true)
+    const retry = () => wrapper.find('[data-testid="subagent-transcript-retry"]')
+    await vi.waitFor(() => expect(retry().exists()).toBe(true))
+
+    server.fail = false
+    ;(retry().element as HTMLElement).focus()
+    await retry().trigger('click')
+    const scroller = wrapper.find('[data-testid="subagent-transcript-scroll"]')
+    const el = scroller.element as HTMLElement
+    await vi.waitFor(() => expect(document.activeElement).toBe(el))
+    let height = 1000
+    // The browser's own scroll event as the rows render, 100 px short of a bottom that grew under it.
+    fakeLayout(el, { scrollTop: 700, scrollHeight: () => height, clientHeight: 200 })
+    await scroller.trigger('scroll')
+
+    height = 1400
+    rows.push(row(2, { content: 'next reply' }))
+    vi.advanceTimersByTime(5000)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('next reply'))
+    await nextTick()
+    expect(el.scrollTop).toBe(1400)
     wrapper.unmount()
   })
 })

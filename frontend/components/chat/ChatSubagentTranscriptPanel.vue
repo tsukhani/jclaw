@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import { useChatMessageActions } from '~/composables/useChatMessageActions'
+import { useReaderScrollInput } from '~/composables/useReaderScrollInput'
 import type { SubagentRunStatus } from '~/composables/useChatSubagentChips'
 import { useSubagentTranscript } from '~/composables/useSubagentTranscript'
 import { shouldDisplayMessage } from '~/utils/display-message-filter'
@@ -39,16 +40,29 @@ const {
 
 const BOTTOM_SLACK_PX = 24
 const scrollEl = ref<HTMLElement | null>(null)
+const { byReader, forget: forgetReaderInput } = useReaderScrollInput(scrollEl)
 let followBottom = true
+// The follow's own scroll event can fire after the rows grew again, short of the new bottom, inside the reader's moment.
+let writtenTop: number | null = null
 
 function onScroll() {
   const el = scrollEl.value
-  if (el) followBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX
+  if (!el) return
+  const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+  const own = writtenTop != null && Math.abs(el.scrollTop - writtenTop) <= 1
+  writtenTop = null
+  if (byReader() && !own) followBottom = fromBottom <= BOTTOM_SLACK_PX
+  // Not the reader's: a layout change that leaves the view inside the slack is not them coming back.
+  else if (fromBottom <= 1) followBottom = true
 }
 
 function scrollToBottom() {
   const el = scrollEl.value
-  if (el) el.scrollTop = el.scrollHeight
+  if (!el) return
+  const before = el.scrollTop
+  el.scrollTop = el.scrollHeight
+  // A write that moved nothing fires no scroll event.
+  if (el.scrollTop !== before) writtenTop = el.scrollTop
 }
 
 // The revision, not the row count: a call's result can land on a row already shown, and the reader's own toggles must not scroll.
@@ -70,6 +84,8 @@ async function onRetry(event: Event) {
   if (hadFocus && !failed.value) {
     await nextTick()
     scrollEl.value?.focus()
+    // The page moved this focus, not the reader.
+    forgetReaderInput()
   }
 }
 </script>

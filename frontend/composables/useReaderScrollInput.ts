@@ -1,0 +1,123 @@
+import { onUnmounted, watch, type Ref } from 'vue'
+
+/**
+ * Tells whether the reader is scrolling `target` themselves (JF-229). The browser fires scroll events for the page's own
+ * writes and for layout changes too, and any of them can land short of a bottom that is still growing: read as the
+ * reader's, one stops a follow for good. The scroller may be swapped; its listeners move with it and go on unmount.
+ */
+export interface ReaderScrollInput {
+  /** True while the reader drags the scroller, and for a moment after their wheel, touch, scroll key or focus move. */
+  byReader: () => boolean
+  /** Forgets the reader's input, for when the page puts the view somewhere on purpose. */
+  forget: () => void
+}
+
+export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScrollInput {
+  const READER_INPUT_MS = 600
+  const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
+  let readerInputAt = Number.NEGATIVE_INFINITY
+  // Held on the scroller's own box (its scrollbar, its margins) or with the middle button: a drag, which can outlast the
+  // moment; held on a row, the reader may drag a selection that carries the scroller along.
+  let draggingList = false
+  let pointerOnRow = false
+
+  function noteReaderInput() {
+    readerInputAt = performance.now()
+  }
+  function noteReaderWheel(e: Event) {
+    const wheel = e as WheelEvent
+    // A sideways swipe (a wide code block), a pinch-zoom, a wheel something else took, or one down at the very bottom
+    // does not move the scroller. Inside a follow's slack it still can, and that is a reader coming back.
+    if (wheel.deltaY === 0 || wheel.ctrlKey || wheel.defaultPrevented) return
+    const el = e.currentTarget as HTMLElement
+    if (wheel.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return
+    noteReaderInput()
+  }
+  function noteReaderKey(e: Event) {
+    const key = (e as KeyboardEvent).key
+    const keyTarget = e.target as HTMLElement | null
+    if (!SCROLL_KEYS.has(key) || !keyTarget) return
+    if (keyTarget.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(keyTarget.tagName)) return
+    // Space presses a focused button rather than scrolling; on a link it still scrolls.
+    if (key === ' ' && keyTarget.closest('button, [role="button"], summary')) return
+    noteReaderInput()
+  }
+  function noteReaderPointer(e: Event) {
+    const button = (e as MouseEvent).button ?? 0
+    // A right-click opens a menu, and its release can go to the menu.
+    if (button > 1) return
+    if (button === 1 || e.target === e.currentTarget) {
+      draggingList = true
+      noteReaderInput()
+    }
+    else {
+      pointerOnRow = true
+    }
+  }
+  function noteReaderPointerMove(e: Event) {
+    // A move with no button held is a release this page never heard.
+    if ((e as PointerEvent).buttons === 0) {
+      endPointer()
+      return
+    }
+    if (pointerOnRow) noteReaderInput()
+  }
+  // Focus a click moved is not a scroll; focus Tab or a screen reader moved is.
+  function noteReaderFocus() {
+    if (!pointerOnRow && !draggingList) noteReaderInput()
+  }
+  function endPointer() {
+    draggingList = false
+    pointerOnRow = false
+  }
+  function forget() {
+    readerInputAt = Number.NEGATIVE_INFINITY
+    endPointer()
+  }
+  function byReader(): boolean {
+    return draggingList || performance.now() - readerInputAt <= READER_INPUT_MS
+  }
+
+  const passive = { passive: true }
+  function listen(el: HTMLElement) {
+    el.addEventListener('wheel', noteReaderWheel, passive)
+    // A touch scrolls only once it moves: a tap on a card is not a scroll.
+    el.addEventListener('touchmove', noteReaderInput, passive)
+    el.addEventListener('keydown', noteReaderKey)
+    // Tab, and a screen reader moving through the rows, scroll the scroller to the focused row.
+    el.addEventListener('focusin', noteReaderFocus)
+    el.addEventListener('pointerdown', noteReaderPointer)
+    el.addEventListener('pointermove', noteReaderPointerMove, passive)
+  }
+  function unlisten(el: HTMLElement) {
+    el.removeEventListener('wheel', noteReaderWheel)
+    el.removeEventListener('touchmove', noteReaderInput)
+    el.removeEventListener('keydown', noteReaderKey)
+    el.removeEventListener('focusin', noteReaderFocus)
+    el.removeEventListener('pointerdown', noteReaderPointer)
+    el.removeEventListener('pointermove', noteReaderPointerMove)
+  }
+  // A drag can end anywhere on the page (captured, so a row that stops the event cannot hide it), at a context menu, or
+  // with the window losing focus mid-drag.
+  window.addEventListener('pointerup', endPointer, true)
+  window.addEventListener('pointercancel', endPointer, true)
+  window.addEventListener('contextmenu', endPointer, true)
+  window.addEventListener('blur', endPointer)
+
+  // Input on a scroller no longer shown says nothing about the one that replaced it.
+  watch(target, (el, prev) => {
+    if (prev instanceof HTMLElement) unlisten(prev)
+    forget()
+    if (el instanceof HTMLElement) listen(el)
+  }, { immediate: true })
+
+  onUnmounted(() => {
+    if (target.value instanceof HTMLElement) unlisten(target.value)
+    window.removeEventListener('pointerup', endPointer, true)
+    window.removeEventListener('pointercancel', endPointer, true)
+    window.removeEventListener('contextmenu', endPointer, true)
+    window.removeEventListener('blur', endPointer)
+  })
+
+  return { byReader, forget }
+}
