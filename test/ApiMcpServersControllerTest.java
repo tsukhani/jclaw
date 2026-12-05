@@ -1355,6 +1355,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             String text;
             try {
                 text = askOnTurn(telegram, "asker", server).get(10, java.util.concurrent.TimeUnit.SECONDS);
+                services.NotificationBus.awaitDetachedForTest();
             } finally {
                 unsubscribe.run();
             }

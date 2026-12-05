@@ -19,25 +19,15 @@ import java.util.function.Consumer;
 import static utils.GsonHolder.GSON;
 
 /**
- * Simple in-memory pub/sub notification bus for pushing real-time events
- * to SSE-connected frontends. Any backend code can publish events;
- * the SSE endpoint subscribes listeners.
+ * In-memory pub/sub bus pushing typed events, {@code { "type": "skill.promoted", "data": { ... } }}, to the SSE
+ * clients of {@code /api/events} and to the in-process {@link #subscribeEvents} listeners.
  *
- * Events are typed JSON objects: { "type": "skill.promoted", "data": { ... } }
- *
- * Each listener invocation is dispatched on a per-task virtual-thread
- * executor with a per-listener timeout. Because every listener runs on its
- * own thread, all dispatches proceed concurrently and the publisher's total
- * wait is bounded to a single shared deadline ({@code LISTENER_TIMEOUT_MS}
- * from the first {@code get}) regardless of listener count — so a
- * slow/stalled SSE writer can never block the fan-out for other subscribers.
- * SSE listeners that throw are removed, and one still running at the deadline is
- * interrupted and removed.
- *
- * <p>{@link #publishDetached} hands that fan-out, wait included, to one bus-owned platform thread, for a
- * publisher on every turn's path that must not wait on a client. Those fan-outs run one at a time, so there a
- * client slow on every write delays later detached events for all clients, until it stalls past the deadline
- * and is dropped.
+ * <p>A publish runs the {@link #subscribeEvents} listeners on the caller's thread and hands the SSE fan-out to one
+ * bus-owned platform thread, so no caller, a turn's thread above all, waits on a client. Fan-outs run one at a time,
+ * in submission order; each dispatches every client on a virtual thread of its own and waits for them all against one
+ * shared {@link #LISTENER_TIMEOUT_MS} deadline. A client that throws is dropped, and one still writing at the deadline
+ * is interrupted and dropped, so a client slow on every write delays later events for all clients until it stalls
+ * past the deadline.
  */
 public class NotificationBus {
 
@@ -117,19 +107,9 @@ public class NotificationBus {
         return () -> eventListeners.remove(listener);
     }
 
-    /** Publish an event to all connected listeners. */
-    public static void publish(String type, Map<String, Object> data) {
-        notifyEventListeners(type, data);
-        var ssePayload = ssePayload(type, data);
-        if (listeners.isEmpty()) return;
-        fanOut(ssePayload);
-    }
-
     /**
-     * Publish as {@link #publish} does, but return once the {@link #subscribeEvents} listeners have heard it: the SSE
-     * clients get it afterwards, in submission order, on the bus's dispatcher thread, which waits on each for up to
-     * {@link #LISTENER_TIMEOUT_MS} and drops one that stalls, so a stalled client delays later detached events and
-     * never the caller. A failure is logged and never reaches the caller.
+     * Publish an event: the {@link #subscribeEvents} listeners hear it before this returns, and the SSE clients
+     * afterwards, in submission order, on the bus's dispatcher thread. A failure is logged and never reaches the caller.
      */
     public static void publishDetached(String type, Map<String, Object> data) {
         try {
@@ -171,7 +151,7 @@ public class NotificationBus {
         }
 
         // One shared deadline for the whole fan-out: dispatches run concurrently on
-        // their own virtual threads, so the publisher's total wait is bounded to
+        // their own virtual threads, so the dispatcher's total wait is bounded to
         // LISTENER_TIMEOUT_MS regardless of how many listeners are slow — get() each
         // future against the time REMAINING to that deadline, not a fresh budget each.
         var deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LISTENER_TIMEOUT_MS);
@@ -209,28 +189,12 @@ public class NotificationBus {
     }
 
     /**
-     * Publish once the ambient transaction commits, or now when there is none, so a client is
-     * never told about a row it cannot read yet. A failure is logged and never reaches the caller.
+     * {@link #publishDetached} once the ambient transaction commits, or now when there is none, so a client is never
+     * told about a row it cannot read yet; a rollback sends nothing.
      */
-    public static void publishAfterCommit(String type, Map<String, Object> data) {
-        afterCommit(type, () -> publish(type, data));
-    }
-
-    /** {@link #publishDetached} once the ambient transaction commits, or now when there is none; a rollback sends nothing. */
     public static void publishDetachedAfterCommit(String type, Map<String, Object> data) {
-        afterCommit(type, () -> publishDetached(type, data));
-    }
-
-    private static void afterCommit(String type, Runnable publish) {
-        Runnable guarded = () -> {
-            try {
-                publish.run();
-            } catch (RuntimeException e) {
-                Logger.warn(e, "NotificationBus: publishing %s failed", type);
-            }
-        };
         try {
-            Tx.afterCommit(guarded);
+            Tx.afterCommit(() -> publishDetached(type, data));
         } catch (RuntimeException e) {
             Logger.warn(e, "NotificationBus: could not schedule %s after commit", type);
         }
@@ -246,11 +210,6 @@ public class NotificationBus {
         } catch (ExecutionException | TimeoutException | RejectedExecutionException e) {
             throw new IllegalStateException("the bus's dispatcher did not drain", e);
         }
-    }
-
-    /** Convenience: publish a simple event with a message. */
-    public static void publish(String type, String key, Object value) {
-        publish(type, Map.of(key, value));
     }
 
     /** Number of active listeners (for diagnostics). */

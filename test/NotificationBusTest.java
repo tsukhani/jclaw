@@ -40,7 +40,7 @@ class NotificationBusTest extends UnitTest {
     // --- typed event listeners ---
 
     @Test
-    void anEventListenerHearsEachEventsTypeAndDataAndOneThatThrowsStaysSubscribed() {
+    void anEventListenerHearsEachEventBeforeThePublishReturnsAndOneThatThrowsStaysSubscribedAndReachesNoCaller() {
         var type = "test.typed-" + System.nanoTime();
         var thrown = new java.util.concurrent.atomic.AtomicInteger();
         var seen = new java.util.concurrent.CopyOnWriteArrayList<String>();
@@ -53,8 +53,8 @@ class NotificationBusTest extends UnitTest {
             if (t.equals(type)) seen.add(d.get("runId").toString());
         }));
 
-        NotificationBus.publish(type, Map.of("runId", 7));
-        NotificationBus.publish(type, Map.of("runId", 8));
+        NotificationBus.publishDetached(type, Map.of("runId", 7));
+        NotificationBus.publishDetached(type, Map.of("runId", 8));
 
         Assertions.assertEquals(java.util.List.of("7", "8"), seen);
         Assertions.assertEquals(2, thrown.get(), "a listener that throws is kept");
@@ -68,14 +68,14 @@ class NotificationBusTest extends UnitTest {
             if (t.equals(type)) heard.incrementAndGet();
         });
 
-        NotificationBus.publish(type, Map.of());
+        NotificationBus.publishDetached(type, Map.of());
         unsubscribe.run();
-        NotificationBus.publish(type, Map.of());
+        NotificationBus.publishDetached(type, Map.of());
 
         Assertions.assertEquals(1, heard.get());
     }
 
-    // --- detached publish: the caller never waits on an SSE client ---
+    // --- the caller never waits on an SSE client ---
 
     @Test
     void aDetachedPublishReturnsWhileAClientIsBlockedAndTheClientStaysSubscribedOnceItFrees() throws Exception {
@@ -167,22 +167,6 @@ class NotificationBusTest extends UnitTest {
         assertEquals(java.util.List.of("1", "2", "3", "4", "5"), received);
     }
 
-    @Test
-    void aDetachedPublishIsHeardByEventListenersBeforeItReturnsAndOneThatThrowsReachesNoCaller() {
-        var type = "test.detached-typed-" + System.nanoTime();
-        var heard = new java.util.concurrent.CopyOnWriteArrayList<Object>();
-        unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
-            if (t.equals(type)) throw new IllegalStateException("listener failure");
-        }));
-        unsubscribers.add(NotificationBus.subscribeEvents((t, d) -> {
-            if (t.equals(type)) heard.add(d.get("runId"));
-        }));
-
-        NotificationBus.publishDetached(type, Map.of("runId", 7));
-
-        assertEquals(java.util.List.of(7), heard);
-    }
-
     // --- subscribe / unsubscribe lifecycle ---
 
     @Test
@@ -211,7 +195,8 @@ class NotificationBusTest extends UnitTest {
         var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
         subscribe("test.event", received::add);
 
-        NotificationBus.publish("test.event", Map.of("key", "value"));
+        NotificationBus.publishDetached("test.event", Map.of("key", "value"));
+        NotificationBus.awaitDetachedForTest();
 
         assertEquals(1, received.size());
         assertTrue(received.getFirst().contains("test.event"));
@@ -225,7 +210,8 @@ class NotificationBusTest extends UnitTest {
         subscribe("multi.event", received1::add);
         subscribe("multi.event", received2::add);
 
-        NotificationBus.publish("multi.event", "msg", "hello");
+        NotificationBus.publishDetached("multi.event", Map.of("msg", "hello"));
+        NotificationBus.awaitDetachedForTest();
 
         assertEquals(1, received1.size());
         assertEquals(1, received2.size());
@@ -236,7 +222,8 @@ class NotificationBusTest extends UnitTest {
         var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
         subscribe("sse.test", received::add);
 
-        NotificationBus.publish("sse.test", Map.of("data", "payload"));
+        NotificationBus.publishDetached("sse.test", Map.of("data", "payload"));
+        NotificationBus.awaitDetachedForTest();
 
         var payload = received.getFirst();
         assertTrue(payload.startsWith("data: "), "SSE payload should start with 'data: '");
@@ -252,7 +239,8 @@ class NotificationBusTest extends UnitTest {
         NotificationBus.subscribe(msg -> { throw new RuntimeException("boom"); });
 
         // Publish to trigger the failure
-        NotificationBus.publish("fail.event", Map.of("x", "y"));
+        NotificationBus.publishDetached("fail.event", Map.of("x", "y"));
+        NotificationBus.awaitDetachedForTest();
 
         // The failed listener should have been removed
         assertEquals(before, NotificationBus.listenerCount());
@@ -281,7 +269,7 @@ class NotificationBusTest extends UnitTest {
     @Test
     void publishWithNoSubscribersDoesNotThrow() {
         // Should complete without error even if no subscribers exist
-        Assertions.assertDoesNotThrow(() -> NotificationBus.publish("orphan.event", Map.of("lonely", "true")));
+        Assertions.assertDoesNotThrow(() -> NotificationBus.publishDetached("orphan.event", Map.of("lonely", "true")));
     }
 
     // --- per-listener timeout: slow listener is auto-removed, fast listener still receives ---
@@ -294,14 +282,14 @@ class NotificationBusTest extends UnitTest {
         // Fast listener: records ONLY this test's own event. NotificationBus is a
         // process-global static and other threads in the JVM can publish other
         // events into this still-subscribed listener during the ~LISTENER_TIMEOUT_MS
-        // window the slow listener holds publish() open — filtering by the unique
+        // window the slow listener holds the fan-out open — filtering by the unique
         // published type isolates the assertion from that cross-talk (a `received::add`
         // recorded the stray event, failing line 163 with "expected 1 but was 2" on the
         // busier CI box). Tracked via @AfterEach cleanup.
         subscribe(msg -> { if (msg.contains("timeout.test")) received.add(msg); });
 
         // Slow listener: sleeps well past the per-listener timeout. Tracked too — even though
-        // publish() will remove it, the unsubscribe handle is a safe no-op if already gone.
+        // the fan-out will remove it, the unsubscribe handle is a safe no-op if already gone.
         var slowEntered = new java.util.concurrent.CountDownLatch(1);
         subscribe("timeout.test", msg -> {
             slowEntered.countDown();
@@ -316,9 +304,10 @@ class NotificationBusTest extends UnitTest {
         assertEquals(before + 2, NotificationBus.listenerCount(),
                 "Both listeners should be subscribed before publish");
 
-        var publishStart = System.currentTimeMillis();
-        NotificationBus.publish("timeout.test", Map.of("k", "v"));
-        var publishElapsed = System.currentTimeMillis() - publishStart;
+        var fanOutStart = System.currentTimeMillis();
+        NotificationBus.publishDetached("timeout.test", Map.of("k", "v"));
+        NotificationBus.awaitDetachedForTest();
+        var fanOutElapsed = System.currentTimeMillis() - fanOutStart;
 
         // Fast listener received the event.
         assertEquals(1, received.size(), "Fast listener should have received the event");
@@ -332,13 +321,13 @@ class NotificationBusTest extends UnitTest {
         assertEquals(before + 1, NotificationBus.listenerCount(),
                 "Slow listener should have been removed after exceeding the timeout");
 
-        // Total publish time was bounded by the timeout, not by the slow listener's sleep.
-        assertTrue(publishElapsed < NotificationBus.LISTENER_TIMEOUT_MS + 1_000L,
-                "publish() should not block past the per-listener timeout (elapsed=" + publishElapsed + "ms)");
+        // The fan-out was bounded by the timeout, not by the slow listener's sleep.
+        assertTrue(fanOutElapsed < NotificationBus.LISTENER_TIMEOUT_MS + 1_000L,
+                "the fan-out should not block past the per-listener timeout (elapsed=" + fanOutElapsed + "ms)");
     }
 
     @Test
-    void aListenerStillRunningAtTheDeadlineIsInterruptedOncePublishGivesUpOnIt() throws Exception {
+    void aListenerStillRunningAtTheDeadlineIsInterruptedOnceTheFanOutGivesUpOnIt() throws Exception {
         var type = "test.abort-" + System.nanoTime();
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
@@ -357,27 +346,28 @@ class NotificationBusTest extends UnitTest {
         });
 
         try {
-            NotificationBus.publish(type, Map.of("n", 1));
+            NotificationBus.publishDetached(type, Map.of("n", 1));
+            NotificationBus.awaitDetachedForTest();
             assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "the listener never started");
             assertTrue(ended.await(5, java.util.concurrent.TimeUnit.SECONDS),
-                    "the listener was still running 5 s after publish gave up on it");
+                    "the listener was still running 5 s after the fan-out gave up on it");
         } finally {
             release.countDown();
         }
         assertTrue(interrupted.get(), "the late listener ended because it was interrupted, not because it was released");
     }
 
-    // --- concurrent fan-out: many slow listeners do NOT serialize the publisher ---
+    // --- concurrent fan-out: many slow listeners do NOT serialize it ---
 
     @Test
-    void manySlowListenersDoNotSerializeThePublisher() throws Exception {
+    void manySlowListenersDoNotSerializeTheFanOut() throws Exception {
         int before = NotificationBus.listenerCount();
 
         // One healthy listener that records ONLY this test's own event — must still be
         // delivered. Filtering by the unique published type isolates the assertion from
         // cross-talk: NotificationBus is a process-global static and other threads in
         // the JVM can publish other events into this still-subscribed listener during
-        // the ~LISTENER_TIMEOUT_MS window the slow listeners hold publish() open (same
+        // the ~LISTENER_TIMEOUT_MS window the slow listeners hold the fan-out open (same
         // flake as slowListenerIsRemovedAndFastListenerStillReceives — "expected 1 but
         // was 2" on the busier CI box).
         var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
@@ -411,7 +401,7 @@ class NotificationBusTest extends UnitTest {
                 "All slow listeners should have been dispatched concurrently");
 
         assertTrue(manySlow < oneSlow * 3 / 2,
-                "publish() must not serialize behind slow listeners: %d listeners took %d ms against %d ms for one"
+                "the fan-out must not serialize behind slow listeners: %d listeners took %d ms against %d ms for one"
                         .formatted(slowCount, manySlow, oneSlow));
 
         // All slow listeners timed out and were removed; the healthy one remains.
@@ -421,7 +411,7 @@ class NotificationBusTest extends UnitTest {
 
     /**
      * Subscribe {@code count} listeners that each stall well past the timeout, publish
-     * {@code event}, and return how long {@code publish()} blocked. They all time out and
+     * {@code event}, and return how long its fan-out took. They all time out and
      * are removed, so the bus is left as it was found and the call can be repeated.
      *
      * @param entered counted down by each listener on entry, or {@code null} to skip
@@ -440,7 +430,8 @@ class NotificationBusTest extends UnitTest {
             });
         }
         var start = System.currentTimeMillis();
-        NotificationBus.publish(event, Map.of("k", "v"));
+        NotificationBus.publishDetached(event, Map.of("k", "v"));
+        NotificationBus.awaitDetachedForTest();
         return System.currentTimeMillis() - start;
     }
 

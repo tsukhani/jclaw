@@ -909,6 +909,7 @@ class McpClientTest extends UnitTest {
             assertEquals("{\"email\":{\"action\":\"cancel\"},\"plan\":{\"action\":\"cancel\"}}", result.content());
             assertEquals("JClaw: the operator did not answer the request for input from MCP server 'fake' within 0.3 seconds.",
                     result.note());
+            services.NotificationBus.awaitDetachedForTest();
             assertEquals(1, announced.size(), "the second form was never shown: " + announced);
             assertTrue(announced.getFirst().contains("\"message\":\"Your email?\""), announced.getFirst());
             assertEquals(2, calls(transports.getFirst()).size(), "one retry carries both cancels");

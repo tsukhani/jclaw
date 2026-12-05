@@ -602,7 +602,7 @@ public final class SubagentRegistry {
         data.put("childAgentId", run.childAgent.id);
         data.put("status", run.status.name());
         data.put("label", run.label);
-        NotificationBus.publishAfterCommit(type, data);
+        NotificationBus.publishDetachedAfterCommit(type, data);
         if (NotificationBus.BUS_SUBAGENT_RUN_ENDED.equals(type)) publishCodingRunDone(run);
     }
 
@@ -615,7 +615,7 @@ public final class SubagentRegistry {
         done.put("runId", run.id);
         done.put("status", run.status.name());
         if (run.status != SubagentRun.Status.COMPLETED && run.outcome != null) done.put("outcome", run.outcome);
-        NotificationBus.publishAfterCommit(NotificationBus.BUS_CODINGRUN_DONE, done);
+        NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_CODINGRUN_DONE, done);
     }
 
     /**

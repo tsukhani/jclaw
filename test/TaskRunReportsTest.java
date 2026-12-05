@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -84,6 +86,44 @@ class TaskRunReportsTest extends UnitTest {
                 + "\"outcome\":\"Its output was delivered to telegram.\"}").formatted(task, run, run), message.metadata);
         assertEquals(List.of(agent.id + "/" + chat + "/true/false"), turns,
                 "the turn gets the asking turn's trust as a value, and inherits none from the reporting thread");
+    }
+
+    @Test
+    void reportingARunWaitsForNoEventClientWhoseWritesBlock() {
+        var agent = agent("blocked");
+        var chat = webChat(agent);
+        var run = run(task(agent, "blocked-task", null), new TaskRunReports.Link(chat, true), r -> notRequested(r, null));
+        var unblock = new CountDownLatch(1);
+        var lines = new CopyOnWriteArrayList<String>();
+        var unsubscribe = NotificationBus.subscribe(line -> {
+            if (!line.contains("\"conversationId\":" + chat + "}")) return;
+            try {
+                unblock.await();
+                lines.add(line);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        long reportMs;
+        try {
+            long start = System.nanoTime();
+            assertTrue(TaskRunReports.report(run, recorder));
+            reportMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            unblock.countDown();
+            NotificationBus.awaitDetachedForTest();
+        } finally {
+            unblock.countDown();
+            unsubscribe.run();
+        }
+
+        assertTrue(reportMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
+                "the report and its turn waited " + reportMs + " ms on a blocked client");
+        assertEquals(List.of(agent.id + "/" + chat + "/true/false"), turns);
+        // Before the turn, so the chat shows the result, and after it, so it shows the answer.
+        var updated = com.google.gson.JsonParser.parseString(
+                "{\"type\":\"conversation.updated\",\"data\":{\"conversationId\":" + chat + "}}");
+        assertEquals(List.of(updated, updated),
+                lines.stream().map(line -> com.google.gson.JsonParser.parseString(line.substring("data: ".length()))).toList());
     }
 
     @Test

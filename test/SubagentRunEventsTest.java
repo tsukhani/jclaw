@@ -19,6 +19,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -148,6 +150,47 @@ class SubagentRunEventsTest extends TransactionalUnitTest {
         assertEquals((long) seed.childAgentId(), data.get("childAgentId").getAsLong());
     }
 
+    @Test
+    void aRunsStartAndEndWaitForNoEventClientWhoseWritesBlock() throws Exception {
+        var seed = seed("blocked");
+        var unblock = new CountDownLatch(1);
+        var lines = new CopyOnWriteArrayList<String>();
+        var unsubscribeBlocked = NotificationBus.subscribe(line -> {
+            if (!line.contains("\"childConversationId\":" + seed.childConvId() + ",")) return;
+            try {
+                unblock.await();
+                lines.add(line);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        long runId;
+        long callerMs;
+        try {
+            long start = System.nanoTime();
+            runId = insert(seed, "blocked");
+            commitAndReopen();
+            onVirtualThread(() -> persistTerminalRun(runId, SubagentRun.Status.COMPLETED));
+            callerMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            unblock.countDown();
+            NotificationBus.awaitDetachedForTest();
+        } finally {
+            unblock.countDown();
+            unsubscribeBlocked.run();
+        }
+
+        assertTrue(callerMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
+                "the spawn's start and end waited " + callerMs + " ms on a blocked client");
+        var data = "{\"runId\":%d,\"parentConversationId\":%d,\"parentTaskRunId\":null,\"childConversationId\":%d,"
+                + "\"childAgentId\":%d,\"status\":\"%s\",\"label\":\"blocked\"}";
+        assertEquals(List.of(
+                        JsonParser.parseString("{\"type\":\"" + STARTED + "\",\"data\":" + data.formatted(runId,
+                                seed.parentConvId(), seed.childConvId(), seed.childAgentId(), "RUNNING") + "}"),
+                        JsonParser.parseString("{\"type\":\"" + ENDED + "\",\"data\":" + data.formatted(runId,
+                                seed.parentConvId(), seed.childConvId(), seed.childAgentId(), "COMPLETED") + "}")),
+                lines.stream().map(line -> JsonParser.parseString(line.substring("data: ".length()))).toList());
+    }
+
     private static Seed seed(String tag) {
         var nonce = tag + System.nanoTime();
         return Tx.run(() -> {
@@ -223,6 +266,7 @@ class SubagentRunEventsTest extends TransactionalUnitTest {
     }
 
     private List<JsonObject> events(String type, long runId) {
+        NotificationBus.awaitDetachedForTest();
         return received.stream()
                 .map(sse -> JsonParser.parseString(sse.substring("data: ".length())).getAsJsonObject())
                 .filter(event -> type.equals(event.get("type").getAsString()))

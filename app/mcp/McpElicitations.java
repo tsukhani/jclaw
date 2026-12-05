@@ -267,7 +267,7 @@ public final class McpElicitations {
                 .formatted(server, quoted(message), fieldNames(schema)));
         WAITING.put(id, waiting);
         try {
-            NotificationBus.publish(BUS_ASKED, question.toBus());
+            NotificationBus.publishDetached(BUS_ASKED, question.toBus());
             // The delay runs on the JDK's scheduler, so the wait below parks untimed (JDK-8373224).
             CompletableFuture.delayedExecutor(left.toNanos(), TimeUnit.NANOSECONDS,
                             r -> Thread.ofVirtual().name("mcp-elicitation-timeout").start(r))
@@ -369,7 +369,7 @@ public final class McpElicitations {
         closed.put("id", id);
         closed.put("conversationId", question.conversationId());
         closed.put("action", action);
-        NotificationBus.publish(BUS_CLOSED, closed);
+        NotificationBus.publishDetached(BUS_CLOSED, closed);
         return true;
     }
 

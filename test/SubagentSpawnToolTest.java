@@ -813,6 +813,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             assertEquals("FAILED", json.get("status").getAsString(), json.toString());
             assertTrue(json.get("error").getAsString().contains("harness-boom"),
                     "the parent must be told why the run failed: " + json);
+            NotificationBus.awaitDetachedForTest();
             var failedRun = "\"runId\":" + json.get("run_id").getAsString() + ",\"status\":\"FAILED\"";
             var doneEvents = events.stream().filter(e -> e.contains(NotificationBus.BUS_CODINGRUN_DONE)).toList();
             assertTrue(doneEvents.stream().anyMatch(e -> e.contains(failedRun) && e.contains("harness-boom")),

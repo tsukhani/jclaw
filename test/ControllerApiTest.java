@@ -658,7 +658,7 @@ class ControllerApiTest extends FunctionalTest {
             }
             assertEquals(before + 1, services.NotificationBus.listenerCount(), "the stream never subscribed");
 
-            services.NotificationBus.publish(type, java.util.Map.of("n", 1));
+            services.NotificationBus.publishDetached(type, java.util.Map.of("n", 1));
 
             assertTrue(parked.await(5, TimeUnit.SECONDS), "the stream's write never started");
             assertTrue(done.await(5, TimeUnit.SECONDS), "the stream stayed open after the bus gave up on its write");

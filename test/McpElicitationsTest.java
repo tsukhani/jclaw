@@ -25,6 +25,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -206,6 +207,48 @@ class McpElicitationsTest extends UnitTest {
     }
 
     @Test
+    void aFormRaisedOnATurnWaitsForNoEventClientWhoseWritesBlock() throws Exception {
+        var conversation = conversation("web");
+        var unblock = new CountDownLatch(1);
+        var events = new CopyOnWriteArrayList<String>();
+        var unsubscribe = NotificationBus.subscribe(e -> {
+            if (!e.contains("\"conversationId\":" + conversation + ",")) return;
+            try {
+                unblock.await();
+                events.add(e);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        long turnMs;
+        try {
+            long start = System.nanoTime();
+            var answer = onTurn(conversation, new AtomicBoolean(), () -> McpElicitations.callWithWaitForTest(
+                    Duration.ofMillis(200), () -> McpElicitations.ask("srv", form("Quick?"), McpElicitations.newWait())));
+            assertEquals("{\"action\":\"cancel\"} JClaw: the operator did not answer the request for input from MCP server"
+                    + " 'srv' within 0.2 seconds.", answered(answer));
+            turnMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            unblock.countDown();
+            NotificationBus.awaitDetachedForTest();
+        } finally {
+            unblock.countDown();
+            unsubscribe.run();
+        }
+
+        assertTrue(turnMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
+                "the turn's tool call waited " + turnMs + " ms on a blocked client");
+        assertEquals(2, events.size(), String.valueOf(events));
+        var id = event(events.get(0)).getAsJsonObject("data").get("id").getAsString();
+        assertEquals(List.of(
+                JsonParser.parseString("{\"type\":\"mcp.elicitation\",\"data\":{\"id\":\"" + id + "\",\"conversationId\":"
+                        + conversation + ",\"server\":\"srv\",\"message\":\"Quick?\",\"requestedSchema\":" + FORM
+                        + ",\"expiresAt\":\"2026-10-25T12:00:00.200Z\"}}"),
+                JsonParser.parseString("{\"type\":\"mcp.elicitation.closed\",\"data\":{\"id\":\"" + id
+                        + "\",\"conversationId\":" + conversation + ",\"action\":\"cancel\"}}")),
+                events.stream().map(McpElicitationsTest::event).toList());
+    }
+
+    @Test
     void stopCancelsAnOpenFormAtOnce() throws Exception {
         var conversation = conversation("web");
         var stop = new AtomicBoolean();
@@ -235,6 +278,7 @@ class McpElicitationsTest extends UnitTest {
             var stopped = onTurn(conversation, new AtomicBoolean(), () -> ToolContext.withScope(conversation, null, () -> true,
                     new AtomicBoolean(), () -> McpElicitations.ask("srv", form("Later?"), McpElicitations.newWait())));
             assertEquals("{\"action\":\"cancel\"} " + TURN_ENDED, answered(stopped), "the turn's stop signal, read at once");
+            NotificationBus.awaitDetachedForTest();
         } finally {
             unsubscribe.run();
         }
@@ -258,6 +302,7 @@ class McpElicitationsTest extends UnitTest {
             }));
             assertEquals("{\"action\":\"cancel\"} {\"action\":\"cancel\"} JClaw: the operator did not answer the request for"
                     + " input from MCP server 'srv' within 0.2 seconds.", both.get(10, TimeUnit.SECONDS));
+            NotificationBus.awaitDetachedForTest();
         } finally {
             unsubscribe.run();
         }

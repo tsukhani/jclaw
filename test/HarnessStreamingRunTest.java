@@ -24,6 +24,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -97,13 +100,13 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         var parent = createAcpAgent("p-stream-bus");
         commitAndReopen();
 
-        // Subscribe BEFORE spawning: the harness reader publishes each step, and the
-        // spawn's terminal write the DONE, synchronously within the spawn, so by the
-        // time execute returns every event has been delivered to this listener.
+        // Subscribe BEFORE spawning: the spawn publishes each step and its DONE before
+        // execute returns, and the bus delivers them in order once drained.
         var received = new CopyOnWriteArrayList<String>();
         subscribe(received::add);
 
         var json = spawnAcp(parent.id);
+        NotificationBus.awaitDetachedForTest();
         assertEquals("COMPLETED", json.get("status").getAsString());
 
         long stepEvents = received.stream()
@@ -127,6 +130,48 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aRunsStepsWaitForNoEventClientWhoseWritesBlock() throws Exception {
+        var nonce = "streamblocked-" + System.nanoTime();
+        configureGenericJsonHarness(writeStreamingHarness(nonce, STEP_COUNT));
+        var parent = createAcpAgent("p-stream-blocked");
+        commitAndReopen();
+        var unblock = new CountDownLatch(1);
+        // Timed from the first step, so the harness's launch does not count.
+        var firstStepAt = new AtomicLong();
+        var received = new CopyOnWriteArrayList<String>();
+        subscribe(line -> {
+            if (!line.contains(nonce)) return;
+            firstStepAt.compareAndSet(0L, System.nanoTime());
+            try {
+                unblock.await();
+                received.add(line);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        com.google.gson.JsonObject json;
+        long afterFirstStepMs;
+        try {
+            json = spawnAcp(parent.id);
+            afterFirstStepMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - firstStepAt.get());
+            unblock.countDown();
+            NotificationBus.awaitDetachedForTest();
+        } finally {
+            unblock.countDown();
+        }
+
+        assertEquals("COMPLETED", json.get("status").getAsString(), json.toString());
+        assertTrue(afterFirstStepMs < NotificationBus.LISTENER_TIMEOUT_MS / 2,
+                "the run waited " + afterFirstStepMs + " ms on a blocked client after its first step");
+        assertEquals(java.util.stream.IntStream.range(0, STEP_COUNT)
+                        .mapToObj(i -> NotificationBus.BUS_CODINGRUN_STEP + " " + nonce + "-" + i).toList(),
+                received.stream().map(line -> {
+                    var event = JsonParser.parseString(line.substring("data: ".length())).getAsJsonObject();
+                    return event.get("type").getAsString() + " " + event.getAsJsonObject("data").get("text").getAsString();
+                }).toList());
+    }
+
+    @Test
     void nullChatCallbacksStillPersist() throws Exception {
         // No chat SSE turn is registered (no ToolContext.conversationId bound on the
         // spawn VT, no registerChatCallbacks), so callbacksFor(runId) is null — the
@@ -141,6 +186,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         subscribe(received::add);
 
         var json = spawnAcp(parent.id);
+        NotificationBus.awaitDetachedForTest();
         assertEquals("COMPLETED", json.get("status").getAsString());
         long runId = Long.parseLong(json.get("run_id").getAsString());
 
@@ -210,6 +256,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         subscribe(received::add);
 
         var json = spawnAcp(parent.id);
+        NotificationBus.awaitDetachedForTest();
         assertEquals("COMPLETED", json.get("status").getAsString(), json.toString());
         assertEquals(nonce + "-Hello world", json.get("reply").getAsString(),
                 "the reply is still every token, in order");

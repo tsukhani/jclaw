@@ -185,7 +185,7 @@ public final class TaskLifecycleEvents {
 
     /** Announce {@link #BUS_RUN_CANCELLED} once the cancel commits, so a reader finds the run CANCELLED. */
     public static void publishRunCancelled(Long taskId, Long runId) {
-        NotificationBus.publishAfterCommit(BUS_RUN_CANCELLED, Map.of("taskId", taskId, "runId", runId));
+        NotificationBus.publishDetachedAfterCommit(BUS_RUN_CANCELLED, Map.of("taskId", taskId, "runId", runId));
     }
 
     /** Mark a successful post-completion delivery via {@link DeliveryDispatcher#dispatchTaskDelivery}. */
@@ -245,7 +245,7 @@ public final class TaskLifecycleEvents {
         var data = new HashMap<String, Object>();
         data.put("taskId", taskId);
         if (runId != null) data.put("runId", runId);
-        NotificationBus.publish(type, data);
+        NotificationBus.publishDetached(type, data);
     }
 
     /**

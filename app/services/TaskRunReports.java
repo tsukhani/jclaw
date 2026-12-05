@@ -276,7 +276,7 @@ public final class TaskRunReports {
     }
 
     private static void conversationUpdated(Long conversationId) {
-        NotificationBus.publish(NotificationBus.BUS_CONVERSATION_UPDATED, Map.of("conversationId", conversationId));
+        NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_UPDATED, Map.of("conversationId", conversationId));
     }
 
     private static void runReportTurn(Agent agent, Conversation conversation, boolean ownerInitiated) {

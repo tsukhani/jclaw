@@ -343,7 +343,7 @@ public class SkillPromotionService {
         if (agent == null) {
             EventLogger.warn(EVENT_CATEGORY_SKILLS, "Promotion of '%s' refused: requesting agent id=%d not found"
                     .formatted(skillName, agentId));
-            NotificationBus.publish(NOTIFICATION_PROMOTE_FAILED, Map.of(
+            NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, skillName,
                     KEY_ERROR, "Requesting agent not found."
             ));
@@ -353,7 +353,7 @@ public class SkillPromotionService {
             EventLogger.warn(EVENT_CATEGORY_SKILLS,
                     "Promotion of '%s' refused: agent '%s' does not have the skill-creator capability"
                             .formatted(skillName, agent.name));
-            NotificationBus.publish(NOTIFICATION_PROMOTE_FAILED, Map.of(
+            NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, skillName,
                     KEY_ERROR, "Agent '" + agent.name + "' lacks the skill-creator capability. "
                             + "Install the skill-creator skill in this agent's workspace first."
@@ -379,7 +379,7 @@ public class SkillPromotionService {
         if (violations.isEmpty()) return true;
         EventLogger.warn(EVENT_CATEGORY_SKILLS, "Promotion of '%s' refused: malware detected in %d file(s)"
                 .formatted(skillName, violations.size()));
-        NotificationBus.publish(NOTIFICATION_PROMOTE_FAILED, Map.of(
+        NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                 KEY_SKILL_NAME, skillName,
                 KEY_ERROR, "Malware detected — " + formatViolations(violations)
                         + ". Remove the flagged file(s) and try again."
@@ -542,7 +542,7 @@ public class SkillPromotionService {
                                     workspaceHash.equals(globalHash)));
             if (workspaceHash.equals(globalHash) && !workspaceHash.isEmpty()) {
                 EventLogger.info(EVENT_CATEGORY_SKILLS, "Promotion of '%s' skipped: workspace copy is identical to global".formatted(skillName));
-                NotificationBus.publish("skill.promote_noop", Map.of(
+                NotificationBus.publishDetached("skill.promote_noop", Map.of(
                         KEY_SKILL_NAME, skillName,
                         "reason", "Workspace copy is identical to the global skill — nothing to promote."
                 ));
@@ -563,7 +563,7 @@ public class SkillPromotionService {
             if (cmp < 0) {
                 EventLogger.warn(EVENT_CATEGORY_SKILLS, "Promotion of '%s' refused: workspace version %s < global version %s"
                         .formatted(skillName, workspaceInfo.version(), globalInfo.version()));
-                NotificationBus.publish(NOTIFICATION_PROMOTE_FAILED, Map.of(
+                NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                         KEY_SKILL_NAME, skillName,
                         KEY_ERROR, "Workspace version " + workspaceInfo.version()
                                 + " is older than the global version " + globalInfo.version()
@@ -603,7 +603,7 @@ public class SkillPromotionService {
 
             var action = replacingExisting ? "replaced" : "created";
             EventLogger.info(EVENT_CATEGORY_SKILLS, "Promotion of '%s' completed (%s)".formatted(skillName, action));
-            NotificationBus.publish("skill.promoted", Map.of(
+            NotificationBus.publishDetached("skill.promoted", Map.of(
                     KEY_SKILL_NAME, skillName,
                     "folderName", skillName,
                     "replaced", replacingExisting
@@ -611,7 +611,7 @@ public class SkillPromotionService {
         } catch (IOException e) {
             // stageAndSwap already removed the staging dir on failure.
             EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to write promoted skill: " + e.getMessage());
-            NotificationBus.publish(NOTIFICATION_PROMOTE_FAILED, Map.of(
+            NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, skillName,
                     KEY_ERROR, e.getMessage()
             ));

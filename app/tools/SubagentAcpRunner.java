@@ -729,7 +729,7 @@ final class SubagentAcpRunner {
         payload.put("seq", seq);
         payload.put("kind", ev.kind());
         payload.put("text", ev.text());
-        NotificationBus.publish(NotificationBus.BUS_CODINGRUN_STEP, payload);
+        NotificationBus.publishDetached(NotificationBus.BUS_CODINGRUN_STEP, payload);
         persistHarnessStep(runId, seq, ev);
     }
 
