@@ -120,7 +120,7 @@ final class StreamingAgentRunner {
                 waiter);
         // The request thread's span (JCLAW-34) does not follow a new virtual thread by
         // itself; the wrap is what makes the turn a child of the HTTP server span.
-        Thread.ofVirtual().name("agent-stream").start(Context.current().wrap(() -> { runToEnd(turn); }));
+        Thread.ofVirtual().name("agent-stream").start(Context.current().wrap(() -> { runToEnd(turn, false); }));
     }
 
     /**
@@ -149,22 +149,23 @@ final class StreamingAgentRunner {
     /**
      * {@code turn} on the calling thread, returning how it ended once its terminal callback has run (JF-203). The
      * thread's bindings reach the turn, as an {@code agent-stream} fork drops them: an inline subagent's run marker, the
-     * current subagent run, the event-log capture.
+     * current subagent run, the event-log capture. An {@link Error} the turn hits reaches the caller once the turn has
+     * ended through its error callback.
      */
     static TurnOutcome runOnCallerThread(TurnRequest turn) {
-        return runToEnd(turn);
+        return runToEnd(turn, true);
     }
 
-    private static TurnOutcome runToEnd(TurnRequest turn) {
+    private static TurnOutcome runToEnd(TurnRequest turn, boolean callerThread) {
         try {
-            return runTurn(turn);
+            return runTurn(turn, callerThread);
         } finally {
             // A no-op once the turn was taken in; a caller awaiting it must never wait on a turn that died first.
             if (turn.admission() != null) turn.admission().complete(AgentRunner.TurnStart.FAILED);
         }
     }
 
-    private static TurnOutcome runTurn(TurnRequest turn) {
+    private static TurnOutcome runTurn(TurnRequest turn, boolean callerThread) {
         var agent = turn.agent();
         var channelType = turn.channelType();
         var isCancelled = cancelFlag(turn);
@@ -224,10 +225,12 @@ final class StreamingAgentRunner {
                         "Streaming error: %s".formatted(e.getMessage()));
                 tracedCb.onError().accept(e);
             } catch (@SuppressWarnings("java:S1181") Throwable t) {
-                // agent-stream is a virtual-thread root: an Error escaping it reached only system.out, and the client,
-                // given no terminal event, waited until it gave up (JF-189).
+                // Ended through onError either way, or the client, given no terminal event, waits until it gives up
+                // (JF-189). agent-stream is a virtual-thread root, where an Error escaping reached only system.out; a
+                // caller's thread still gets it.
                 EventLogger.error("llm", agent.name, channelType, "Streaming error: %s".formatted(t), t);
                 tracedCb.onError().accept(new RuntimeException(t.toString(), t));
+                if (callerThread && t instanceof Error error) throw error;
             } finally {
                 var sink = sinkRef[0];
                 if (sink != null && sink.droppedRows() > 0) {
@@ -364,6 +367,11 @@ final class StreamingAgentRunner {
             outcome.compareAndSet(null, ended);
         }
 
+        /** Whether a terminal callback has recorded how the turn ended. */
+        boolean ended() {
+            return outcome.get() != null;
+        }
+
         TurnOutcome outcome() {
             var ended = outcome.get();
             return ended != null ? ended : TurnOutcome.failed(conversationId,
@@ -466,6 +474,9 @@ final class StreamingAgentRunner {
                     cb.onInit().accept(conversation);
                 },
                 token -> {
+                    // A stop's terminal runs before a canceled synthesis pushes its note (CancellationManager
+                    // .cancelledReturn), and the reader and watchers were already told the turn is over.
+                    if (terminal.ended()) return;
                     if (firstTokenSeen.compareAndSet(false, true)) {
                         trace.mark(LatencyTrace.FIRST_TOKEN);
                     }

@@ -1108,7 +1108,9 @@ public class AgentRunner {
      * The streaming engine's turn on the calling thread, returning how it ended once {@code cb}'s terminal callback has
      * run (JF-203). The thread's bindings reach the turn, as {@link #runStreaming}'s forked thread drops them: an inline
      * subagent's run marker, the current subagent run, the event-log capture. With no {@code reader}, its calls keep the
-     * sync engine's retries and failover, and a failure the sync engine answers ends in that reply, saved.
+     * sync engine's retries and failover until a delta has gone out to the turn's watchers, and a failure the sync
+     * engine answers ends in that reply, saved. An {@link Error} the turn hits is rethrown once the turn has ended
+     * through {@code cb}'s error callback.
      *
      * @param ownership  how the turn holds the conversation's queue, and with it what may stop the turn
      * @param cb         the turn's callbacks; its terminal one runs on this thread

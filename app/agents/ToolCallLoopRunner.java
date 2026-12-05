@@ -1052,8 +1052,8 @@ public final class ToolCallLoopRunner {
 
     /**
      * {@code acc}, unless the primary refused it for length and the agent's fallback is another model: then
-     * {@code messages} on the fallback, or null when the turn was canceled while waiting. The streamed
-     * failover covers only an open breaker, so the fallback is asked here.
+     * {@code messages} on the fallback, or null when the turn was canceled while waiting. A read call fails
+     * over only on an open breaker, so the fallback is asked here.
      */
     private static LlmProvider.@Nullable StreamAccumulator onFallbackIfPrimaryRefused(StreamingTurnContext ctx,
                                                                                      List<ChatMessage> messages,
@@ -1071,7 +1071,7 @@ public final class ToolCallLoopRunner {
                         .formatted(failure.provider(), fallback.provider().config().name(), fallback.modelId()));
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(),
                 messages, ctx.tools());
-        var attempt = fallback.provider().chatStreamAccumulate(fallback.modelId(), messages, ctx.tools(),
+        var attempt = StreamedCall.start(fallback.provider(), null, fallback.modelId(), messages, ctx.tools(),
                 ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, ctx.thinkingMode(), ctx.channelType());
         if (!CancellationManager.awaitAccumulatorOrCancel(attempt, ctx.isCancelled(), ctx.agent(),
                 ctx.channelType(), ctx.cb())) return null;
@@ -1227,7 +1227,9 @@ public final class ToolCallLoopRunner {
                 ModelResolver.effectiveModelId(ctx.agent(), ctx.conversation()), NO_MODEL_CONFIGURED);
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(), retryMessages, tools);
 
-        var retry = StreamedCall.start(ctx.provider(), ctx.fallback(),
+        // On the primary alone, as the sync twin asks it: had this call failed over, the fallback asked below would
+        // be asked a second time.
+        var retry = StreamedCall.start(ctx.provider(), null,
                 modelId, retryMessages, tools, ctx.cb().onToken(), ctx.cb().onReasoning(),
                 maxTokens, null, ctx.channelType());
         var cancelled = awaitOrCancel(ctx, retry, priorContent, round);
@@ -1242,7 +1244,7 @@ public final class ToolCallLoopRunner {
                     "Synthesis retry also empty (%s) — retrying on fallback %s"
                             .formatted(describeEmpty(retry), fallback.provider().config().name() + " / " + fallback.modelId()));
             ctx.cb().onStatus().accept("Synthesizing response (fallback model)...");
-            var second = fallback.provider().chatStreamAccumulate(fallback.modelId(), retryMessages, tools,
+            var second = StreamedCall.start(fallback.provider(), null, fallback.modelId(), retryMessages, tools,
                     ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, null, ctx.channelType());
             cancelled = awaitOrCancel(ctx, second, priorContent, round);
             if (cancelled != null) return SynthesisRecovery.cancelledWith(cancelled);

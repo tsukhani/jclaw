@@ -24,6 +24,7 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
@@ -55,6 +56,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -77,7 +79,11 @@ class StreamingTurnEngineTest extends UnitTest {
     private static final String CONTEXT_LENGTH_BODY = """
             {"error":{"message":"This model's maximum context length is 100000 tokens. However, your messages \
             resulted in 100500 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}""";
+    private static final String BACKOFF_PERCENT = "llm.retry.backoff-percent";
     private static final String QUOTA_BODY = "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"out of credit\"}}";
+    /** What a turn ends on when every synthesis retry after a tool round came back empty. */
+    private static final String NO_SYNTHESIS = "*[The model returned no synthesis after tool calls. Tool results are in "
+            + "the conversation history above — try rephrasing your request or switching to a larger model.]*";
     /** A web turn's stop marker over the text it had streamed. */
     private static final String STOPPED_MID_REPLY = "%s\n\n" + ConversationService.STOPPED_REPLY_NOTE;
 
@@ -195,6 +201,22 @@ class StreamingTurnEngineTest extends UnitTest {
 
         assertEquals(List.of(assembling(onCaller)), messagesStartingWith(onCallerEvents, "Streaming: assembling"));
         assertEquals(List.of(), messagesStartingWith(forkedEvents, "Streaming: assembling"));
+    }
+
+    @Test
+    void anErrorInACallerThreadTurnReachesTheCallerOnceTheTurnEndedThroughOnError() {
+        var convo = seedConversation("web");
+        var told = new AtomicReference<Exception>();
+        var cb = new AgentRunner.StreamingCallbacks(_ -> { throw new StackOverflowError(); }, _ -> { }, _ -> { },
+                _ -> { }, _ -> { }, _ -> { }, told::set, () -> { });
+
+        var thrown = assertThrows(StackOverflowError.class, () -> AgentRunner.runStreamingOnCallerThread(convo.agent,
+                convo, "Hi", null, acquire(), cb, false, null));
+
+        assertEquals("java.lang.StackOverflowError", told.get().getMessage());
+        assertSame(thrown, told.get().getCause());
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn released the conversation before the Error went on");
+        assertEquals(0, bodies.size());
     }
 
     @Test
@@ -722,6 +744,59 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void anUnreadSynthesisRetryThatFailsOnThePrimaryAsksTheFallbackOnce() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), status(500, "down"), status(500, "down"),
+                status(500, "down"), status(500, "down"), json(reply("")), json(reply("Asked the fallback twice."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var outcome = runOnCallerThread(convo, ASK, acquire(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, NO_SYNTHESIS, false, List.of(), null,
+                false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the primary's retry is retried on the primary alone, then the fallback is asked once, as the sync "
+                        + "engine asks it");
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: " + NO_SYNTHESIS),
+                rows(convo.id));
+    }
+
+    @Test
+    void anUnreadSynthesisRetryOnTheFallbackRetriesAServerError() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), json(reply("")), status(500, "down"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var outcome = runOnCallerThread(convo, ASK, acquire(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, FALLBACK_MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
+                rows(convo.id));
+    }
+
+    @Test
+    void aReadSynthesisRetryWhileThePrimarysBreakerIsOpenAsksTheFallbackOnce() {
+        LlmResilience.breakerFor(provider).trip();
+        script.addAll(List.of(json(toolCall()), json(reply("")), json(reply("")),
+                json(reply("Asked the fallback twice."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var outcome = runOnCallerThread(convo, ASK, acquire(), new Tab(), true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, NO_SYNTHESIS, false, List.of(), null,
+                false), outcome);
+        assertEquals(List.of(FALLBACK_MODEL, FALLBACK_MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the open breaker sent every round to the fallback, and the synthesis retry asks it once");
+    }
+
+    @Test
     void anUnreadResendTrimmedAfterARefusalForLengthRetriesAServerError() {
         ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, "0");
         try {
@@ -789,8 +864,53 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(List.of(MODEL, MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
                 "the stop that ended the retry also ends the turn, so the fallback is not asked");
         assertStoppedNotFailed(tab);
+        assertEquals(List.of(), tab.tokens, "nothing streams after the stop ended the turn");
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok",
                 "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+    }
+
+    @Test
+    void aStopDuringAnUnreadSynthesisRetryOnTheFallbackEndsTheTurnWithoutWaitingForIt() {
+        var held = new HeldCall();
+        script.addAll(List.of(json(toolCall()), json(reply("")), json(reply("")), held));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        // Under the 5 s at which the turn's own wait would notice the stop.
+        var outcome = stoppedOnceHeld(convo, ASK, tab, held, Duration.ofSeconds(3));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertStoppedNotFailed(tab);
+        assertEquals(List.of(), tab.tokens, "nothing streams after the stop ended the turn");
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok",
+                "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+    }
+
+    @Test
+    void aStopDuringAnUnreadCallsBackoffEndsTheTurnWithoutWaitingItOut() {
+        var previous = Play.configuration.getProperty(BACKOFF_PERCENT);
+        // A first backoff of 30 s, so only the stop can end it inside the test's bound.
+        Play.configuration.setProperty(BACKOFF_PERCENT, "3000");
+        try {
+            script.addAll(List.of(status(500, "down"), json(reply("Never sent."))));
+            var convo = seedConversation("web");
+            var tab = new Tab();
+
+            var outcome = stoppedOnce(convo, "Hi", tab, turn -> awaitParkedIn(turn, "parkForMillis"),
+                    Duration.ofSeconds(3));
+
+            assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false),
+                    outcome);
+            assertEquals(1, bodies.size(), "the stop also keeps the retry from starting");
+            assertStoppedNotFailed(tab);
+            assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        } finally {
+            if (previous == null) Play.configuration.remove(BACKOFF_PERCENT);
+            else Play.configuration.setProperty(BACKOFF_PERCENT, previous);
+        }
     }
 
     @Test
@@ -807,6 +927,7 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(List.of(MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
                 "the stop that ended the retry also ends the turn, so the fallback is not asked");
         assertStoppedNotFailed(tab);
+        assertEquals(List.of(), tab.tokens, "nothing streams after the stop ended the turn");
         assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
     }
 
@@ -1073,20 +1194,64 @@ class StreamingTurnEngineTest extends UnitTest {
 
     /** An unread turn on {@code convo}, its conversation stopped while the turn waits on {@code held}. */
     private static TurnOutcome stoppedOnceHeld(Conversation convo, String message, Tab tab, HeldCall held) {
-        var outcome = new AtomicReference<TurnOutcome>();
-        var turn = Thread.ofPlatform().start(() -> outcome.set(runOnCallerThread(convo, message, acquire(), tab,
-                false)));
+        return stoppedOnceHeld(convo, message, tab, held, Duration.ofSeconds(10));
+    }
+
+    /** {@link #stoppedOnceHeld}, the turn ending within {@code within} of its stop. */
+    private static TurnOutcome stoppedOnceHeld(Conversation convo, String message, Tab tab, HeldCall held,
+                                               Duration within) {
         try {
-            assertTrue(held.reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the held call");
-            assertTrue(ConversationQueue.stop(convo.id), "test precondition: the turn held the conversation");
-            assertTrue(turn.join(Duration.ofSeconds(10)), "the stop ends the call the turn was waiting on");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
+            return stoppedOnce(convo, message, tab, _ -> {
+                try {
+                    assertTrue(held.reached.await(30, TimeUnit.SECONDS),
+                            "test precondition: the turn reached the held call");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }, within);
         } finally {
             held.release.countDown();
         }
+    }
+
+    /**
+     * An unread turn on {@code convo}, run on a thread of its own, its conversation stopped once {@code reached} returns
+     * for that thread; the turn must end within {@code within} of the stop.
+     */
+    private static TurnOutcome stoppedOnce(Conversation convo, String message, Tab tab, Consumer<Thread> reached,
+                                           Duration within) {
+        var outcome = new AtomicReference<TurnOutcome>();
+        var turn = Thread.ofPlatform().start(() -> outcome.set(runOnCallerThread(convo, message, acquire(), tab,
+                false)));
+        reached.accept(turn);
+        assertTrue(ConversationQueue.stop(convo.id), "test precondition: the turn held the conversation");
+        try {
+            assertTrue(turn.join(within), "the stop ends what the turn was waiting on");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
         return outcome.get();
+    }
+
+    /** Waits until {@code thread} is parked inside {@code method}, as a retry's backoff parks the turn's thread. */
+    private static void awaitParkedIn(Thread thread, String method) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            if (thread.getState() == Thread.State.WAITING
+                    && Arrays.stream(thread.getStackTrace()).anyMatch(f -> f.getMethodName().equals(method))) {
+                return;
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
+        throw new AssertionError("the turn never parked in %s: %s".formatted(method,
+                Arrays.toString(thread.getStackTrace())));
     }
 
     private static void assertStoppedNotFailed(Tab tab) {

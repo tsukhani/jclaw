@@ -51,8 +51,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1181,26 +1183,28 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
     /**
      * Ends a {@link #chatStreamAccumulateUnread} call from another thread, as its turn's stop does: the attempt in flight
-     * ends unread ({@link StreamAccumulator#cancel}), and no retry or failover follows it.
+     * ends unread ({@link StreamAccumulator#cancel}), or the backoff before the next one ends at once, and no retry or
+     * failover follows it.
      */
     public static final class CallStop {
         private volatile boolean stopped;
-        private volatile @Nullable StreamAccumulator attempt;
+        private volatile @Nullable Runnable ending;
 
         public void stop() {
             stopped = true;
-            var running = attempt;
-            if (running != null) running.cancel();
+            var end = ending;
+            if (end != null) end.run();
         }
 
         boolean stopped() {
             return stopped;
         }
 
-        // Each side writes its own field before it reads the other's, so a stop racing a new attempt still ends it.
-        private void running(StreamAccumulator started) {
-            attempt = started;
-            if (stopped) started.cancel();
+        // Each side writes its own field before it reads the other's, so a stop racing a new attempt or backoff still
+        // ends it.
+        private void during(Runnable end) {
+            ending = end;
+            if (stopped) end.run();
         }
     }
 
@@ -1231,7 +1235,12 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
         void running(StreamAccumulator attempt) {
             var known = stop;
-            if (known != null) known.running(attempt);
+            if (known != null) known.during(attempt::cancel);
+        }
+
+        void waiting(Future<?> backoff) {
+            var known = stop;
+            if (known != null) known.during(() -> backoff.cancel(false));
         }
     }
 
@@ -1306,7 +1315,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (timeoutEndsCall && timedOut(last)) {
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), last, site);
             }
-            if (attempt < MAX_RETRIES) backoffBeforeRetry(attempt);
+            if (attempt < MAX_RETRIES) backoffBeforeRetry(attempt, attempts);
         }
         throw exhausted("All retries exhausted for " + config.name(), last, site);
     }
@@ -1710,11 +1719,16 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     private void backoffBeforeRetry(int attempt) {
+        backoffBeforeRetry(attempt, Attempts.UNSEEN);
+    }
+
+    /** A stop in {@code attempts} ends the wait at once; the loop then returns the attempt that failed. */
+    private void backoffBeforeRetry(int attempt, Attempts attempts) {
         try {
             var backoff = backoffMsFor(attempt);
             EventLogger.warn("llm", "Retry %d/%d for %s after %dms"
                     .formatted(attempt + 1, MAX_RETRIES, config.name(), backoff));
-            parkForMillis(backoff);
+            parkForMillis(backoff, attempts);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             throw new LlmException("Interrupted during retry", ie);
@@ -1722,8 +1736,16 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     private static void parkForMillis(long delayMs) throws InterruptedException {
+        parkForMillis(delayMs, Attempts.UNSEEN);
+    }
+
+    private static void parkForMillis(long delayMs, Attempts attempts) throws InterruptedException {
+        var wait = RETRY_SCHEDULER.schedule(() -> null, delayMs, TimeUnit.MILLISECONDS);
+        attempts.waiting(wait);
         try {
-            RETRY_SCHEDULER.schedule(() -> null, delayMs, TimeUnit.MILLISECONDS).get();
+            wait.get();
+        } catch (CancellationException _) {
+            // Only a stop cancels the wait, and the retry loop sees it before starting another attempt.
         } catch (ExecutionException e) {
             throw new LlmException("Retry scheduler failed", e.getCause() != null ? e.getCause() : e);
         }
