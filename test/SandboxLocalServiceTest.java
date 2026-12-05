@@ -887,6 +887,45 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-697: GNU screen built with no socket folder of its own keeps its sessions' sockets in
+     * {@code /private/tmp/screens/S-<user>}, and a session there runs whatever command its client asks for, outside
+     * the fence. Only Apple's screen, which uses {@code $TMPDIR/.screen}, is on every Mac, so a throwaway server
+     * stands in at a socket in that folder. With no sandbox at all main reaches it at its path, through {@code /tmp},
+     * through {@code /System/Volumes/Data} and, where the disk ignores case, a case variant; fenced, by none of them. The folders are made and removed only where
+     * they were missing, since a regression would carry the operator's screen sessions away.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheMainAgentsFencedCommandReachesNoSocketInGnuScreensFolder() throws Exception {
+        assumeWorkingSandbox();
+        var user = "S-" + System.getProperty("user.name");
+        var root = Path.of("/private/tmp/screens");
+        var folder = root.resolve(user);
+        var made = new ArrayList<Path>();
+        for (var dir : List.of(root, folder)) {
+            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) continue;
+            made.addFirst(Files.createDirectory(dir,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))));
+        }
+        var socket = folder.resolve("4242.jf697-" + UUID.randomUUID().toString().substring(0, 8));
+        var paths = new ArrayList<>(List.of(socket, Path.of("/tmp/screens", user).resolve(socket.getFileName()),
+                Path.of("/System/Volumes/Data/private/tmp/screens", user).resolve(socket.getFileName())));
+        var caseVariant = Path.of("/private/tmp/SCREENS", user);
+        if (Files.isDirectory(caseVariant)) paths.add(caseVariant.resolve(socket.getFileName()));
+        try (var server = Server.atSocket(socket)) {
+            for (var path : paths) {
+                assertEquals(answeredBy(socket), lines(unfenced(() -> run(main(), connectTo(path)))), "control at " + path);
+            }
+            var controls = server.accepted();
+
+            for (var path : paths) assertEquals(REFUSED, lines(run(main(), connectTo(path))), "fenced at " + path);
+            assertEquals(controls, server.accepted());
+        } finally {
+            for (var dir : made) Files.deleteIfExists(dir);
+        }
+    }
+
+    /**
      * JF-697: the fenced command's own tmux gets a folder of its own, {@code TMUX_TMPDIR}, named for JClaw's pid in
      * JClaw's temp folder, where a server the command starts takes its connections behind the fence. A listener the
      * command starts with {@code nc} stands in for its tmux, at the path tmux would use.

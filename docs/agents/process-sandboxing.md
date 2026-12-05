@@ -291,37 +291,53 @@ started outside ran `cat` of the hidden file for the fenced `screen -X screen`, 
 bundle started it outside the sandbox, where it read the file. `launchctl submit` was refused (exit 1, no job ran),
 while outside it ran the job, so it needs no rule. macOS has no mount namespace, so `mainFenceMacosProfile` refuses the
 folders instead, after every grant (`MAC_DENY_SAME_USER_SERVICES`): no read, write, link or connection in
-`/private/tmp/tmux-<uid>`, tmux's default folder, anchored since root owns `/private/tmp` and the rule keeps the
+`/private/tmp/tmux-<uid>`, tmux's default folder, nor in `/private/tmp/screens`, where GNU screen built with no socket
+folder in the home keeps its `S-<user>` folder, both anchored since root owns `/private/tmp` and the rule keeps each
 folder itself from moving, nor in any folder named `.screen`, where macOS's screen 4.00.03 keeps its sessions' named
 pipes (`$TMPDIR/.screen`), matched by name since the command can rename the user's temp folder. Then `(deny lsopen)`,
 the operator's ruling (comment 17434): `open` of an app, of a file of the app's own type and of a URL of its own scheme
 each fails with error -54 and starts nothing, where with no sandbox each started the app (measured on 27.2.1), the cost
 accepted; the `browser` and Chrome tools do not run through the fence. A fenced client of a screen session started
-outside gets `Cannot access $TMPDIR/.screen: Operation not permitted`. A listener standing in for tmux's server in its
-real folder took no connection at its path, through `/tmp`, a case variant, `/System/Volumes/Data/private/tmp`, a hard
-link (refused at `ln`) or a symbolic link, and the socket could not be renamed nor its folder moved (measured on
-27.2.1). The command's own tmux gets `TMUX_TMPDIR`, set through `/usr/bin/env` after `sandbox-exec`, naming
-`jclaw-fence-<JClaw's pid>` in JClaw's temp folder (`fenceTmuxFolder`): private, made at a wrap that finds no folder
-there and replaced where anything but a folder stands at its name, so tmux follows no link a command left there. Where
-it cannot be made the command still runs and only its tmux fails, and where `java.io.tmpdir` is not an absolute path
-the command gets `env -u TMUX_TMPDIR`, so its tmux meets the refused default folder: the fence's rules hold either way,
-so neither refuses the command. A server it starts runs behind the fence and serves the later commands too, until
-JClaw restarts and names a new folder. Making the folder removes each `jclaw-fence-<pid>` of a process no longer
-running, unless something in it is a socket or a pipe: a tmux server that fence started may still listen there, behind
-that fence's rules, so that folder stays. A screen session cannot start inside any Seatbelt
-profile here, even a bare `(allow default)` (`screen -dmS` returns 0 and no session appears), so the command had none
-of its own to keep. `SandboxSameUserServiceTest.onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand` and
-`SandboxLocalServiceTest`'s `onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder`,
+outside gets `Cannot access $TMPDIR/.screen: Operation not permitted`, and one of a tmux server started outside
+`error connecting to /private/tmp/tmux-<uid>/<name> (Operation not permitted)`, where with no sandbox each had the
+session run `cat` of the hidden file (tmux 3.8, Homebrew's build run from a scratch folder, measured on 27.2.1). A
+listener standing in for tmux's server in its real folder took no connection at its path, through `/tmp`, a case
+variant, `/System/Volumes/Data/private/tmp`, a hard link (refused at `ln`) or a symbolic link, and the socket could not
+be renamed nor its folder moved; one standing in for GNU screen's in `/private/tmp/screens/S-<user>` took none at its
+path, a case variant, through `/tmp` or through `/System/Volumes/Data` (measured on 27.2.1; only Apple's screen is installed here, and
+which folder Homebrew's screen uses was not checked). The command's own tmux gets `TMUX_TMPDIR`, set through
+`/usr/bin/env` after `sandbox-exec`, naming `jclaw-fence-<JClaw's pid>` in JClaw's temp folder (`fenceTmuxFolder`):
+private, and made at a wrap that finds no folder there, after removing whatever else stands at its name so that the
+command's own tmux has a folder to use. That guarantees nothing, since a command can put a link back at any time: what
+keeps tmux's and screen's folders out of reach is the deny rule, which holds wherever a link leads (the symbolic link
+above). Where the folder cannot be made the command still runs and only its tmux fails, and where `java.io.tmpdir` is
+not an absolute path the command gets `env -u TMUX_TMPDIR`, so its tmux meets the refused default folder: the fence's
+rules hold either way, so neither refuses the command. A server it starts runs behind the fence and serves the later
+commands too, until JClaw restarts and names a new folder (measured with tmux 3.8). Making the folder removes each
+`jclaw-fence-<pid>` of a process no longer running, with what it holds as deep as tmux's layout
+(`tmux-<uid>/<socket>`), but keeps a socket or a pipe, with the folders leading to it: a tmux server that fence started
+may still listen there, behind that fence's rules. That sweep runs outside the fence, in a folder fenced commands write,
+so it removes each entry by its name in a folder it holds open (`SecureDirectoryStream`, `emptyFolder`) and never
+follows a link: a delete by path, after a walk, let a command swap a folder for a link to JClaw's files between the two
+and have a file there deleted (a racing thread won in 8,831 and in 10,152 tries, while against the open-folder sweep
+it won none of 200,000). A screen session cannot start inside any Seatbelt profile here, even a bare `(allow default)`
+(`screen -dmS` returns 0 and no session appears), so the command had none of its own to keep.
+`SandboxSameUserServiceTest`'s `onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand`,
+`onMacATmuxServerStartedOutsideRunsNothingForAFencedCommand` and `onMacTheFencedCommandsOwnTmuxRunsInAFolderOfItsOwn`
+(the tmux ones skip where tmux is not on the `PATH`) and `SandboxLocalServiceTest`'s
+`onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder`,
+`onMacTheMainAgentsFencedCommandReachesNoSocketInGnuScreensFolder`,
 `onMacTheMainAgentsFencedCommandsOwnTmuxListensInAFolderOfItsOwn` and
 `onMacTheMainAgentsFencedCommandCannotHaveLaunchServicesStartAnApp` probe each with an unfenced control,
-`ShellExecSandboxTest` covers the folder's cases, and
-`SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. No tmux was
-installed where this was measured, so the tmux tests of `SandboxSameUserServiceTest` skip there and are written from
-tmux's source, and that the command's own tmux runs in its folder is inferred (both JF-708). Left open (JF-708),
-inferred, not measured: a tmux server at a path of its own choosing (`tmux -S`, a `TMUX_TMPDIR` the operator set) or a
-screen session in a `SCREENDIR` with another name, a service on a TCP port, such as Remote Login's `sshd` taking the
-operator's key, which the fence leaves readable in `~/.ssh`, and Apple Events other than the `quit` the table below
-measured.
+`ShellExecSandboxTest` covers the folder's cases and the sweep, and
+`SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. Left open
+(JF-708), inferred, not measured: a tmux server at a path of its own choosing (`tmux -S`, a `TMUX_TMPDIR` the operator
+set) or a screen session in a `SCREENDIR` with another name, a service on a TCP port, such as Remote Login's `sshd`
+taking the operator's key, which the fence leaves readable in `~/.ssh`, and Apple Events other than the `quit` the
+table below measured. As on Linux, the home folder stays writable (JF-325), so a command can also leave something that
+runs later outside the fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, or a
+shell's startup file (`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator,
+so it is the operator's call, not a rule here.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the

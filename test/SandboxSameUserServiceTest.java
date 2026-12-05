@@ -264,9 +264,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
     /**
      * JF-697: tmux listens in {@code /private/tmp/tmux-<uid>}, which the fence shares on macOS, and the fence refuses
-     * that folder. Written from tmux's source, since no tmux was installed where the rule was measured:
-     * {@code SandboxLocalServiceTest.onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder} measures it with a
-     * server standing in for tmux's.
+     * that folder. Skipped where tmux is not on the {@code PATH}, so
+     * {@code SandboxLocalServiceTest.onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder} also measures it with
+     * a server standing in for tmux's.
      */
     @Test
     @EnabledOnOs(OS.MAC)
@@ -290,12 +290,14 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(SECRET, output(control));
         } finally {
             startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
+            // tmux 3.8 leaves its socket behind a kill-server (measured here).
+            Files.deleteIfExists(Path.of(socket));
         }
     }
 
     /**
      * JF-697: on macOS the fenced command's own tmux listens in a folder of its own, {@code TMUX_TMPDIR}, so it still
-     * serves the command while tmux's default folder is refused. Written from tmux's source, as above.
+     * serves the command while tmux's default folder is refused.
      */
     @Test
     @EnabledOnOs(OS.MAC)
@@ -305,14 +307,22 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var label = "jf697-own-" + UUID.randomUUID().toString().substring(0, 8);
         ConfigService.set("shell.allowlist", "tmux");
 
-        var own = run(("tmux -L %s new-session -d -s inside 'sleep 30' "
-                + "&& tmux -L %s display-message -p -t inside '#{session_name} #{session_windows}' "
-                + "&& tmux -L %s kill-server").formatted(label, label, label), Map.of());
+        var socket = Path.of(System.getProperty("java.io.tmpdir"), "jclaw-fence-" + ProcessHandle.current().pid(),
+                "tmux-" + UID, label);
+        try {
+            var own = run(("tmux -L %s new-session -d -s inside 'sleep 30' "
+                    + "&& tmux -L %s display-message -p -t inside '#{session_name} #{session_windows}' "
+                    + "&& tmux -L %s kill-server").formatted(label, label, label), Map.of());
 
-        assertEquals(0, exit(own), own.toString());
-        assertEquals("inside 1", output(own));
-        assertFalse(Files.exists(Path.of("/private/tmp/tmux-" + UID, label), LinkOption.NOFOLLOW_LINKS),
-                "the command's server listened in tmux's own folder");
+            assertEquals(0, exit(own), own.toString());
+            assertEquals("inside 1", output(own));
+            assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "the command's server listened elsewhere");
+            assertFalse(Files.exists(Path.of("/private/tmp/tmux-" + UID, label), LinkOption.NOFOLLOW_LINKS),
+                    "the command's server listened in tmux's own folder");
+        } finally {
+            // Left behind by kill-server, it would keep the fence's folder from every later sweep.
+            Files.deleteIfExists(socket);
+        }
     }
 
     /**

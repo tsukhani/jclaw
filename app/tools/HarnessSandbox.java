@@ -23,13 +23,13 @@ import utils.UnixFileType;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.SecureDirectoryStream;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -241,14 +241,19 @@ public final class HarnessSandbox {
 
     /**
      * Where a tmux server and a screen session started outside the Main Agent's fence take a client's request to run
-     * a command, which they run with none of the fence's limits (JF-697): tmux's default folder, anchored because
-     * root owns {@code /private/tmp} and the rule keeps the folder from moving, and every folder named {@code .screen},
-     * since macOS's screen keeps its named pipes in {@code $TMPDIR/.screen} and the command may move {@code $TMPDIR}.
-     * No read, write, link or connection, so nothing in them takes a new name either (measured: a hard link, a
-     * rename, a symlink, {@code /tmp}, a case variant and {@code /System/Volumes/Data} were all refused).
+     * a command, which they run with none of the fence's limits (JF-697): tmux's default folder and GNU screen's
+     * built-in one, anchored because root owns {@code /private/tmp} and the rule keeps each folder from moving, and
+     * every folder named {@code .screen}, since macOS's screen keeps its named pipes in {@code $TMPDIR/.screen} and the
+     * command may move {@code $TMPDIR}. No read, write, link or connection, so nothing in them takes a new name either
+     * (measured: a hard link, a rename, a symlink, {@code /tmp}, a case variant and {@code /System/Volumes/Data} were
+     * all refused).
      */
     private static final String MAC_DENY_SAME_USER_SERVICES = "(deny file-read* file-write* file-link network-outbound"
-            + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") (regex #\"/\\.screen(/|$)\"))\n";
+            + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") (regex #\"^/private/tmp/screens(/|$)\")"
+            + " (regex #\"/\\.screen(/|$)\"))\n";
+
+    /** How deep a {@link HarnessSandbox#fenceTmuxFolder} goes for tmux: {@code tmux-<uid>/<socket>} inside it. */
+    private static final int FENCE_TMUX_FOLDER_DEPTH = 2;
 
     private static final String MAC_ENV = "/usr/bin/env";
 
@@ -686,9 +691,17 @@ public final class HarnessSandbox {
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
-        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid());
+        return mainFenceMacosArgv(argv, fence, fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid()));
+    }
+
+    /**
+     * The Main Agent's {@code sandbox-exec} argv, public so a test can pin it: the profile, then {@code /usr/bin/env}
+     * giving the command's own tmux {@code tmuxFolder}, or taking away any {@code TMUX_TMPDIR} where there is none, so
+     * its tmux meets the refused default folder rather than one the host's environment named.
+     */
+    public static List<String> mainFenceMacosArgv(List<String> argv, MainFence fence, @Nullable Path tmuxFolder) {
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence), MAC_ENV));
-        out.addAll(tmux == null ? List.of("-u", "TMUX_TMPDIR") : List.of("TMUX_TMPDIR=" + tmux));
+        out.addAll(tmuxFolder == null ? List.of("-u", "TMUX_TMPDIR") : List.of("TMUX_TMPDIR=" + tmuxFolder));
         out.addAll(argv);
         // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
         return new FencedStart(List.copyOf(out), Map.copyOf(environment));
@@ -698,10 +711,11 @@ public final class HarnessSandbox {
      * Where the fenced command's own tmux listens on macOS, its {@code TMUX_TMPDIR}, public so a test can give it a
      * temp folder of its own: the fence refuses tmux's default folder ({@link #MAC_DENY_SAME_USER_SERVICES}), and a
      * server the command starts here runs behind the fence too. Named for JClaw's pid, so a server a fence of an
-     * earlier JClaw started is not found by default. Anything at the name that is not a folder is replaced, so tmux
-     * follows no link a command left there; where that fails tmux reports it, and the fence's rules hold either way,
-     * so the command still runs. Making the folder also removes those of JClaw processes no longer running
-     * ({@link #removeStaleFenceTmuxFolders}).
+     * earlier JClaw started is not found by default. Anything at the name that is not a folder is removed first, so
+     * the command's own tmux has a folder to use. That guarantees nothing, since a fenced command can put a link back
+     * at any time: what keeps tmux's default folder and screen's out of reach is the profile's deny rule, which holds
+     * wherever a link leads. Where the folder cannot be made tmux reports it and the command still runs. Making the
+     * folder also removes those of JClaw processes no longer running ({@link #removeStaleFenceTmuxFolders}).
      *
      * @return null where {@code tempDir} is not an absolute path: the command then gets no {@code TMUX_TMPDIR}, and its
      *         tmux meets the refused default folder
@@ -723,36 +737,61 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Removes the {@link #fenceTmuxFolder} of each JClaw no longer running, unless something in it is a socket or a
-     * pipe: a tmux server that JClaw's fence started may still listen there, behind that fence's rules, and stays
-     * reachable at its path. A link at such a name is left, and so is whatever it leads to.
+     * Removes the {@link #fenceTmuxFolder} of each JClaw no longer running, all but a socket or a pipe in it, where a
+     * tmux server that JClaw's fence started may still listen behind that fence's rules: it stays reachable at its
+     * path, with the folders leading to it. A link at such a name is left, and so is whatever it leads to. Fenced
+     * commands write in the temp folder while this runs outside the fence, so every step goes through a folder this
+     * holds open ({@link #emptyFolder}), never by a path a command could swap a link into.
      */
     private static void removeStaleFenceTmuxFolders(Path temp, long jvmPid) {
         try (var siblings = Files.newDirectoryStream(temp, FENCE_TMUX_PREFIX + "*")) {
-            for (var folder : siblings) {
-                var suffix = folder.getFileName().toString().substring(FENCE_TMUX_PREFIX.length());
+            if (!(siblings instanceof SecureDirectoryStream<Path> open)) return;
+            for (var entry : siblings) {
+                var name = entry.getFileName();
+                var suffix = name.toString().substring(FENCE_TMUX_PREFIX.length());
                 if (!suffix.matches("[0-9]{1,18}")) continue;
                 var pid = Long.parseLong(suffix);
-                if (pid == jvmPid || ProcessHandle.of(pid).isPresent()) continue;
-                if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) removeUnlessAnEndpoint(folder);
+                if (pid != jvmPid && ProcessHandle.of(pid).isEmpty()) removeFolder(open, name, FENCE_TMUX_FOLDER_DEPTH);
             }
         } catch (IOException | DirectoryIteratorException _) {
             // A folder left behind costs only its name, and the next JClaw tries again.
         }
     }
 
-    private static void removeUnlessAnEndpoint(Path folder) {
+    /**
+     * Removes all {@code folder} holds but a socket or a pipe: each entry by its name in {@code folder}, which stays
+     * open, never following a link, so a folder a fenced command swaps for a link once this opened it leads nowhere
+     * outside it (JF-697). Public so a test can make that swap.
+     *
+     * @param depth how many levels of folders below {@code folder} go; a folder deeper than that stays, with those
+     *              holding it
+     * @return whether {@code folder} is left empty
+     */
+    public static boolean emptyFolder(SecureDirectoryStream<Path> folder, int depth) {
+        var emptied = true;
         try {
-            List<Path> tree;
-            try (var walk = Files.walk(folder)) {
-                tree = walk.toList();
+            for (var entry : folder) {
+                var name = entry.getFileName();
+                var kind = folder.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                        .readAttributes();
+                if (kind.isOther()) emptied = false;
+                else if (kind.isDirectory()) emptied &= depth > 0 && removeFolder(folder, name, depth);
+                else folder.deleteFile(name);
             }
-            for (var p : tree) {
-                if (Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther()) return;
-            }
-            for (var p : tree.reversed()) Files.delete(p);
-        } catch (IOException | UncheckedIOException _) {
-            // What could not be removed stays, and the next JClaw tries again.
+        } catch (IOException | DirectoryIteratorException _) {
+            return false;
+        }
+        return emptied;
+    }
+
+    /** Opens {@code name} in {@code parent} without following a link, empties it ({@link #emptyFolder}) and removes it. */
+    private static boolean removeFolder(SecureDirectoryStream<Path> parent, Path name, int depth) {
+        try (var folder = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS)) {
+            if (!emptyFolder(folder, depth - 1)) return false;
+            parent.deleteDirectory(name);
+            return true;
+        } catch (IOException | DirectoryIteratorException _) {
+            return false;
         }
     }
 

@@ -32,6 +32,7 @@ import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
@@ -739,7 +740,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
                 (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
-                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"/\\.screen(/|$)"))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (allow process-exec (literal "/bin/ps") (with no-sandbox))
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
@@ -750,7 +751,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     /**
      * JF-697: on macOS the fenced command's own tmux is pointed at a private folder named for JClaw's pid in JClaw's
      * temp folder, since the fence refuses tmux's default one. A link a command left at that name is replaced by a
-     * folder, so tmux follows nothing to wherever it led.
+     * folder, so its tmux has one to use, and what the link led to is left alone.
      */
     @Test
     @EnabledOnOs(OS.MAC)
@@ -811,6 +812,24 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-697: the macOS argv runs the command through {@code /usr/bin/env} after the profile, naming the command's own
+     * tmux folder, or, where there is none, taking away a {@code TMUX_TMPDIR} the host's environment set, so its tmux
+     * meets the refused default folder.
+     */
+    @Test
+    void theMainAgentsMacArgvGivesTheCommandsTmuxItsFolderOrNone() {
+        var profile = HarnessSandbox.mainFenceMacosProfile(sampleFence());
+
+        assertEquals(List.of("sandbox-exec", "-p", profile, "/usr/bin/env", "TMUX_TMPDIR=/var/t/jclaw-fence-4242",
+                        "/bin/sh", "-c", "tmux ls"),
+                HarnessSandbox.mainFenceMacosArgv(List.of("/bin/sh", "-c", "tmux ls"), sampleFence(),
+                        Path.of("/var/t/jclaw-fence-4242")));
+        assertEquals(List.of("sandbox-exec", "-p", profile, "/usr/bin/env", "-u", "TMUX_TMPDIR",
+                        "/bin/sh", "-c", "tmux ls"),
+                HarnessSandbox.mainFenceMacosArgv(List.of("/bin/sh", "-c", "tmux ls"), sampleFence(), null));
+    }
+
+    /**
      * JF-697: the folder already there is taken as it is, so a tmux server a fenced command started there still
      * answers the next command. Under {@code /tmp}, since a socket path holds at most 103 bytes on macOS.
      */
@@ -837,13 +856,15 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
 
     /**
      * JF-697: making its folder, the fence removes those of JClaw processes no longer running, so starts leave none
-     * behind, but keeps one holding a socket, where that fence's tmux server may still listen, one of a process still
-     * running, a link and whatever it leads to, and a name that is no pid. A folder already there sweeps nothing.
+     * behind, with all they hold in tmux's layout ({@code tmux-<uid>/<socket>}), a link but not what it leads to
+     * included. It keeps a socket or a pipe, where that fence's tmux server may still listen, with the folders leading
+     * to it, a folder deeper than tmux's layout with those holding it, the folder of a process still running, a link
+     * at such a name and whatever it leads to, and a name that is no pid. A folder already there sweeps nothing.
      */
     @Test
     void makingItsTmuxFolderTheFenceRemovesThoseNoServerMayStillUse() throws Exception {
         var dead = new ArrayList<Long>();
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 8; i++) {
             var gone = new ProcessBuilder("sh", "-c", "exit 0").start();
             assertEquals(0, gone.waitFor());
             dead.add(gone.pid());
@@ -858,24 +879,69 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
                 server.bind(UnixDomainSocketAddress.of(socket));
             }
+            Files.writeString(temp.resolve("jclaw-fence-" + dead.get(2) + "/stray"), "x");
             Files.writeString(elsewhere.resolve("kept"), "x");
             Files.createSymbolicLink(temp.resolve("jclaw-fence-" + dead.get(3)), elsewhere);
+            var pipe = Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(4) + "/tmux-1")).resolve("default");
+            assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
+            Files.createSymbolicLink(Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(5))).resolve("tmux-1"), elsewhere);
+            var deeper = Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(6) + "/tmux-1/deeper"));
+            Files.writeString(deeper.resolve("file"), "x");
             Files.createDirectory(temp.resolve("jclaw-fence-" + running.pid()));
             Files.createDirectory(temp.resolve("jclaw-fence-abc"));
 
             assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L));
 
             assertEquals(new TreeSet<>(List.of("jclaw-fence-4242", "jclaw-fence-" + dead.get(2), "jclaw-fence-" + dead.get(3),
-                    "jclaw-fence-" + running.pid(), "jclaw-fence-abc")), names(temp));
+                    "jclaw-fence-" + dead.get(4), "jclaw-fence-" + dead.get(6), "jclaw-fence-" + running.pid(),
+                    "jclaw-fence-abc")), names(temp));
+            assertEquals(new TreeSet<>(List.of("tmux-1")), names(temp.resolve("jclaw-fence-" + dead.get(2))));
+            assertTrue(Files.readAttributes(socket, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther(),
+                    "the socket was removed");
+            assertTrue(Files.readAttributes(pipe, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther(),
+                    "the pipe was removed");
+            assertEquals(new TreeSet<>(List.of("file")), names(deeper));
             assertEquals(new TreeSet<>(List.of("kept")), names(elsewhere));
 
-            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(4)));
+            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(7)));
             HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L);
-            assertTrue(Files.isDirectory(temp.resolve("jclaw-fence-" + dead.get(4))), "a folder already there swept the others");
+            assertTrue(Files.isDirectory(temp.resolve("jclaw-fence-" + dead.get(7))), "a folder already there swept the others");
         } finally {
             running.destroy();
             deleteDir(temp);
             deleteDir(elsewhere);
+        }
+    }
+
+    /**
+     * JF-697: the sweep runs outside the fence in a folder fenced commands write, so a command could swap a folder in
+     * it for a link to JClaw's own files once the sweep has listed it. The sweep removes what the folder it opened
+     * holds, wherever that folder has since moved, and nothing where the link now leads.
+     */
+    @Test
+    void aFolderSwappedForALinkOnceTheSweepOpenedItLeadsItNowhereElse() throws IOException {
+        var temp = Files.createTempDirectory("jf697");
+        var victim = Files.createTempDirectory("jf697-victim");
+        try {
+            Files.writeString(victim.resolve("bait"), "keep me");
+            var sub = Files.createDirectories(temp.resolve("jclaw-fence-1/sub"));
+            Files.writeString(sub.resolve("bait"), "x");
+            Files.createDirectory(sub.resolve("tmux-1"));
+            try (var stream = Files.newDirectoryStream(sub)) {
+                assumeTrue(stream instanceof SecureDirectoryStream, "this file system opens no folder by its handle");
+                var moved = Files.move(sub, temp.resolve("jclaw-fence-1/moved"));
+                Files.createSymbolicLink(sub, victim);
+                Files.createDirectory(victim.resolve("tmux-1"));
+
+                assertTrue(HarnessSandbox.emptyFolder((SecureDirectoryStream<Path>) stream, 1));
+
+                assertEquals(new TreeSet<String>(), names(moved));
+                assertEquals(new TreeSet<>(List.of("bait", "tmux-1")), names(victim));
+                assertEquals("keep me", Files.readString(victim.resolve("bait")));
+            }
+        } finally {
+            deleteDir(temp);
+            deleteDir(victim);
         }
     }
 

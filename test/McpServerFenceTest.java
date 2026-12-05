@@ -193,7 +193,7 @@ class McpServerFenceTest extends UnitTest {
                 (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
                 (allow file-read* (subpath "/srv/jclaw/certs/google.json"))
-                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"/\\.screen(/|$)"))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (allow process-exec (literal "/bin/ps") (with no-sandbox))
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
