@@ -7,6 +7,7 @@ import play.Play;
 import play.test.UnitTest;
 import services.OwnAttachListener;
 import services.OwnAttachListener.Probe;
+import utils.UnixFileType;
 
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
@@ -279,9 +280,9 @@ class OwnAttachListenerTest extends UnitTest {
      */
     private List<String> ownIn(String flag) throws Exception {
         var classes = scratch.resolve("classes");
-        var name = OwnAttachListener.class.getName();
+        var names = List.of(OwnAttachListener.class.getName(), UnixFileType.class.getName());
         for (var compiled : Play.classes.all()) {
-            if (!compiled.name.equals(name) && !compiled.name.startsWith(name + "$")) continue;
+            if (names.stream().noneMatch(name -> compiled.name.equals(name) || compiled.name.startsWith(name + "$"))) continue;
             var file = classes.resolve(compiled.name.replace('.', '/') + ".class");
             Files.createDirectories(file.getParent());
             Files.write(file, compiled.javaByteCode != null ? compiled.javaByteCode : compiled.enhancedByteCode);

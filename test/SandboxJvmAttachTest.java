@@ -409,6 +409,20 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     }
 
     /**
+     * Whether a confined run here sees a procfs of its own PID namespace, where the pid its shell gives a process is
+     * the one {@code /proc} names. On Linux that takes a launch: in Docker the kernel mounts none, and the run keeps the
+     * host's. macOS gives a run no PID namespace.
+     */
+    private static boolean aRunSeesItsOwnPids() throws Exception {
+        if (!OS.LINUX.isCurrentOs()) return true;
+        var asRoot = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        var probe = new ProcessBuilder(HarnessSandbox.pidNamespaceProbe(HarnessSandbox.LinuxPids.OWN, asRoot))
+                .redirectErrorStream(true).start();
+        probe.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
+        return probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0;
+    }
+
+    /**
      * JF-682: a coding run confined under subagent.acp.sandbox can neither signal JClaw's own JVM nor attach to it,
      * before its attach listener is up and after, while the same command run unconfined does both.
      */
@@ -436,6 +450,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void aCodingRunStillAttachesToAJvmItStartsItself() throws Exception {
         assumeJcmd();
+        assumeTrue(aRunSeesItsOwnPids(), "a run here keeps the host's /proc: onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts");
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
 
         var confined = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, attachToAJvmStartedIn(runFolder));
@@ -443,6 +458,27 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assertTrue(confined.lines().contains(VM_VERSION_LINE), confined.toString());
         var last = confined.lines().subList(confined.lines().size() - 3, confined.lines().size());
         assertEquals(List.of("jcmd=0", "stopped", "socket-gone"), last, confined.toString());
+    }
+
+    /**
+     * JF-682: where the kernel mounts no procfs for the run's PID namespace, as in Docker, the run keeps the host's
+     * {@code /proc}, where the pid its shell gives a JVM it started names no process, so jcmd cannot attach to that
+     * JVM. The same pid still stops it, as signals go by the run's own namespace.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts() throws Exception {
+        assumeJcmd();
+        assumeTrue(!aRunSeesItsOwnPids(), "a run here sees its own pids: aCodingRunStillAttachesToAJvmItStartsItself");
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+
+        var confined = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, attachToAJvmStartedIn(runFolder));
+
+        var lines = confined.lines();
+        var pid = lines.getFirst().replaceFirst(":$", "");
+        assertTrue(lines.contains("java.io.IOException: non existent JVM pid: " + pid), confined.toString());
+        assertFalse(lines.contains(VM_VERSION_LINE), confined.toString());
+        assertEquals(List.of("jcmd=1", "stopped", "socket-gone"), lines.subList(lines.size() - 3, lines.size()), confined.toString());
     }
 
     /**
@@ -478,6 +514,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void mainConfinedUnderTheKeyStillAttachesToAJvmItStartsItself() throws Exception {
         assumeJcmd();
+        assumeTrue(aRunSeesItsOwnPids(), "a run here keeps the host's /proc: onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts");
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         // In the workspace, the one folder a Linux run of main's sees of the host's temp and home folders.
         var dir = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve("jf682-" + UUID.randomUUID()));

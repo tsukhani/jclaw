@@ -18,6 +18,7 @@ import utils.BuiltInSkills;
 import utils.ChannelOriginTrust;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
+import utils.UnixFileType;
 
 import java.io.File;
 import java.io.IOException;
@@ -87,9 +88,11 @@ import java.util.function.Supplier;
  * says: no network, writes only to its scratch folder, and of JClaw's folders and {@code $HOME} it reads only
  * the interpreter's own.
  *
- * <p>JF-682: a run either key confines can neither attach to JClaw's own JVM nor signal a process outside it, and
- * reaches a Unix socket outside it only where a harness declares one: {@link #keyConfinedMacosProfile}, and on Linux
- * {@link #linuxArgv(List, File, List, String, List, LinuxPids)}. JClaw's memory holds what the hidden folders hide.
+ * <p>JF-682: a run either key confines can neither attach to JClaw's own JVM nor signal a process outside it. On macOS
+ * it reaches only the Unix sockets outside it that a harness declares, name resolution's and the attach socket of any
+ * other JVM already listening (JF-695), {@link #keyConfinedMacosProfile}; on Linux the services under {@code /run} are
+ * out of its reach, {@link #linuxArgv(List, File, List, String, List, LinuxPids)}. JClaw's memory holds what the
+ * hidden folders hide.
  */
 public final class HarnessSandbox {
 
@@ -163,19 +166,18 @@ public final class HarnessSandbox {
     private static final String MAC_DENY_UNIX_SOCKETS = "(deny network-outbound (remote unix-socket))\n";
 
     /**
-     * A key-confined run's own JVMs: HotSpot's attach socket is {@code .java_pid<pid>}, bound as
-     * {@code .java_pid<pid>.tmp}, renamed to it and unlinked at exit. Any other socket may be neither renamed nor
-     * hard linked, so none can take such a name: a folder holding one may still move, but the socket keeps its own.
-     * The cost is that a run cannot remove a socket file it made either.
+     * Every JVM's attach socket, {@code .java_pid<pid>}, so that a run still attaches to a JVM it starts. Seatbelt
+     * cannot tell that socket from the one of a JVM outside the run, so a JVM outside whose listener is already up
+     * takes the connection too, and does what the run asks with the operator's rights (measured: a heap dump written
+     * where the run cannot write; JF-695). HotSpot binds the socket as {@code .java_pid<pid>.tmp}, renames it and
+     * unlinks it at exit. Any other socket may be neither renamed nor hard linked, so none can take such a name: a
+     * folder holding one may still move, but the socket keeps its own. The cost is that a run cannot remove a socket
+     * file it made either.
      */
     private static final String MAC_JVM_ATTACH_SOCKETS_ONLY = """
             (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
             (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
             """;
-
-    /** {@code st_mode}'s file-type bits, and the type a Unix socket has there. */
-    private static final int S_IFMT = 0170000;
-    private static final int S_IFSOCK = 0140000;
 
     /**
      * The temp folders a confined run may write to besides its write root. macOS shares them between every
@@ -1298,7 +1300,8 @@ public final class HarnessSandbox {
      * outside the sandbox refused, then, last so that no grant outranks them, every signal to a process outside the
      * run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An attached
      * client could read from JClaw's memory what the hidden folders hide, and SIGQUIT is the first step of an attach.
-     * The rule names JClaw's pid alone, so a JVM the run starts, a test JVM or a Gradle build, still attaches.
+     * The rule names JClaw's pid alone, so a JVM the run starts, a test JVM or a Gradle build, still attaches, and so
+     * does a JVM outside the run whose listener is already up ({@link #MAC_JVM_ATTACH_SOCKETS_ONLY}).
      *
      * <p>With the network, a Unix socket takes the run's connection only at mDNSResponder's path, which name
      * resolution goes through, at a JVM's attach socket ({@link #MAC_JVM_ATTACH_SOCKETS_ONLY}), and at each of
@@ -1331,8 +1334,8 @@ public final class HarnessSandbox {
 
     /**
      * The entries of a harness's {@code allowances} that are Unix sockets as the run starts, at their real paths, once
-     * each: the sockets it declares. A folder it declares is its state, not a socket, and an entry nothing listens at yet
-     * declares none.
+     * each: the sockets it declares. A folder or file it declares is its state, and an entry that is not a socket file
+     * as the run starts declares none; a socket file nothing listens at any longer still counts.
      */
     public static List<String> declaredSockets(List<String> allowances, String home) {
         var out = new LinkedHashSet<String>();
@@ -1345,8 +1348,8 @@ public final class HarnessSandbox {
 
     private static boolean isSocket(Path path) {
         try {
-            return (((Integer) Files.getAttribute(path, "unix:mode")) & S_IFMT) == S_IFSOCK;
-        } catch (IOException | UnsupportedOperationException | IllegalArgumentException _) {
+            return UnixFileType.of(path) == UnixFileType.SOCKET;
+        } catch (IOException | UnsupportedOperationException _) {
             return false;
         }
     }

@@ -858,8 +858,8 @@ class HarnessSandboxTest extends UnitTest {
 
     /**
      * A harness declares a socket by listing it among its allowances: an entry that is a Unix socket as the run starts,
-     * absolute or under $HOME, reached directly or through a link, counts once, at its real path. A folder, a file and
-     * a path nothing is at declare none.
+     * absolute or under $HOME, reached directly or through a link, counts once, at its real path, whether or not a
+     * server still listens there. A folder, a file and a path nothing is at declare none.
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
@@ -878,6 +878,10 @@ class HarnessSandboxTest extends UnitTest {
                     home.toString()));
             assertEquals(List.of(), HarnessSandbox.declaredSockets(new ClaudeAdapter().sandboxAllowances(), home.toString()));
             assertEquals(List.of(), HarnessSandbox.declaredSockets(List.of(), home.toString()));
+        }
+        try {
+            assertEquals(List.of(socket.toRealPath().toString()), HarnessSandbox.declaredSockets(List.of("agent.sock"), home.toString()),
+                    "a socket file its server no longer listens at still declares itself");
         } finally {
             Files.deleteIfExists(socket);
         }

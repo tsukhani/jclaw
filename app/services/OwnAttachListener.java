@@ -2,6 +2,7 @@ package services;
 
 import com.sun.management.HotSpotDiagnosticMXBean;
 import org.jspecify.annotations.Nullable;
+import utils.UnixFileType;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
@@ -13,7 +14,6 @@ import java.net.UnixDomainSocketAddress;
 import java.nio.channels.SocketChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -37,10 +37,6 @@ public final class OwnAttachListener {
     private static final Duration OWN_WAIT = Duration.ofSeconds(10);
 
     private static final long POLL_MILLIS = 50;
-
-    private static final int FILE_TYPE_MASK = 0170000;
-    private static final int SOCKET_FILE = 0140000;
-    private static final int SYMBOLIC_LINK = 0120000;
 
     private OwnAttachListener() {}
 
@@ -133,16 +129,18 @@ public final class OwnAttachListener {
         } catch (BindException e) {
             throw unprobed(socket, e);
         } catch (SocketException e) {
-            int type;
+            UnixFileType type;
             try {
-                type = (Integer) Files.getAttribute(socket, "unix:mode", LinkOption.NOFOLLOW_LINKS) & FILE_TYPE_MASK;
+                type = UnixFileType.of(socket);
             } catch (NoSuchFileException _) {
                 return Probe.ABSENT;
             }
             // macOS refuses a connection to a plain file with ENOTSOCK where Linux says ECONNREFUSED.
-            if (type == SOCKET_FILE) return Probe.BUSY;
-            if (type != SYMBOLIC_LINK) return Probe.REFUSED;
-            throw unprobed(socket, e);
+            return switch (type) {
+                case SOCKET -> Probe.BUSY;
+                case OTHER -> Probe.REFUSED;
+                case SYMBOLIC_LINK -> throw unprobed(socket, e);
+            };
         }
     }
 
