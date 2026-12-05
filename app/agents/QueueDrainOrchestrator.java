@@ -146,6 +146,7 @@ public final class QueueDrainOrchestrator {
         var pendingIds = ConversationQueue.pendingIdsOf(appendable);
         var msg = drained.getFirst(); // channel info is the same for all queued messages
         boolean runStarted = false;
+        var waiter = msg.waiter();
         try {
             var conversation = Tx.run(() -> ConversationService.findById(conversationId));
             if (conversation == null) {
@@ -156,8 +157,7 @@ public final class QueueDrainOrchestrator {
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
             var result = AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
-                    attachments, skipUserAppend, generation, pendingIds,
-                    ConversationQueue.replyTarget(msg.agent(), msg.channelType(), msg.peerId()));
+                    attachments, skipUserAppend, generation, pendingIds, ConversationQueue.replyTarget(msg));
             // Stopped before its USER row consumed them, the rows would run the message again after a restart.
             if (result.stopped()) ConversationQueue.discardPending(pendingIds);
         } catch (Exception e) {
@@ -172,6 +172,9 @@ public final class QueueDrainOrchestrator {
                 // ownership correctly on the empty path.
                 ConversationQueue.releaseOwnership(conversationId, generation);
             }
+        } finally {
+            // A turn that yielded, failed or found its conversation gone sends no reply, and the waiter still waits.
+            if (waiter != null) waiter.ended();
         }
     }
 

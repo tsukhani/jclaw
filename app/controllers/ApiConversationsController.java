@@ -193,8 +193,9 @@ public class ApiConversationsController extends Controller {
      * @param stopDropsQueue whether that Stop drops every queued message, as on a voice conversation, rather than running
      *                       the next, as on every other (JF-227)
      * @param pending        the queued messages the chat shows, in the order they run, each with its place in line
-     * @param clears         how many {@code /queue clear}s have dropped a queued message, so the chat drops its Queued
-     *                       rows at once rather than holding them as it does through a hand-over (JF-227)
+     * @param clears         how many {@code /queue clear}s, or voice barge-ins over a waiting utterance, have dropped a
+     *                       queued message, so the chat drops its Queued rows at once rather than holding them as it
+     *                       does through a hand-over (JF-227, JF-702)
      */
     public record QueueStatusResponse(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                                       List<ConversationQueue.PendingView> pending, int clears) {}

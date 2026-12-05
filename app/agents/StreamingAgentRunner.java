@@ -95,11 +95,14 @@ final class StreamingAgentRunner {
                              @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                              @Nullable Consumer<String> stopNotice) {
         runStreaming(agent, conversationId, channelType, peerId, userMessage, isCancelled, cb, acceptedAtNs,
-                attachments, admission, stopNotice, null);
+                attachments, admission, stopNotice, null, null);
     }
 
-    /** {@link #runStreaming} whose frames also go to {@code tab}, the chat stream that sent the turn (JF-209). */
-    @SuppressWarnings("java:S107") // the streaming entrypoint's surface plus a stop's notice and the request's stream
+    /**
+     * {@link #runStreaming} whose frames also go to {@code tab}, the chat stream that sent the turn (JF-209), and whose
+     * message, should it queue, carries {@code waiter}, its sender waiting on the reply (JF-702).
+     */
+    @SuppressWarnings("java:S107") // the streaming entrypoint's surface plus a stop's notice, the request's stream and its sender
     static void runStreaming(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
                              String userMessage,
                              AtomicBoolean isCancelled,
@@ -108,7 +111,8 @@ final class StreamingAgentRunner {
                              @Nullable List<AttachmentService.Input> attachments,
                              @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                              @Nullable Consumer<String> stopNotice,
-                             TurnBroadcast.@Nullable Tab tab) {
+                             TurnBroadcast.@Nullable Tab tab,
+                             ConversationQueue.@Nullable Waiter waiter) {
         Runnable turnBody = () -> {
             final Long[] conversationIdRef = {null};
             // GH-12: the queue generation acquired with, so a release after an operator stop is a no-op.
@@ -140,7 +144,8 @@ final class StreamingAgentRunner {
                 // Phase 1: Resolve conversation, acquire queue, persist user message
                 var conversationOpt = resolveConversationAndAcquireQueue(
                         agent, conversationId, channelType, peerId, userMessage, tracedCb, attachments,
-                        isCancelled, conversationIdRef, generationRef, sinkRef, broadcast, admission, stopNotice);
+                        isCancelled, conversationIdRef, generationRef, sinkRef, broadcast, admission, stopNotice,
+                        waiter);
                 if (conversationOpt.isEmpty()) return; // queued, not-found, or error — already handled
                 var conversation = conversationOpt.get();
                 trace.conversationId(conversation.id);
@@ -359,7 +364,7 @@ final class StreamingAgentRunner {
      * {@code broadcast}, and its fenced sink goes to {@code sinkRef[0]}. {@code admission}, when
      * given, learns the outcome: not found, queued, or started once the user's message is saved.
      */
-    @SuppressWarnings("java:S107") // the acquire needs the turn's cancel flag, slots for its ownership and sink, its broadcast, and where a stop's notice goes
+    @SuppressWarnings("java:S107") // the acquire needs the turn's cancel flag, slots for its ownership and sink, its broadcast, where a stop's notice goes and who waits on a queued message
     private static Optional<Conversation> resolveConversationAndAcquireQueue(
             Agent agent, @Nullable Long conversationId, String channelType, String peerId,
             String userMessage, AgentRunner.StreamingCallbacks cb,
@@ -367,7 +372,7 @@ final class StreamingAgentRunner {
             AtomicBoolean isCancelled, Long[] conversationIdRef, long[] generationRef,
             ConversationSink[] sinkRef, TurnBroadcast broadcast,
             @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
-            @Nullable Consumer<String> stopNotice) {
+            @Nullable Consumer<String> stopNotice, ConversationQueue.@Nullable Waiter waiter) {
 
         Conversation conversation = Tx.run(() -> {
             if (conversationId != null) {
@@ -385,8 +390,8 @@ final class StreamingAgentRunner {
             return Optional.empty();
         }
 
-        var queueMsg = new ConversationQueue.QueuedMessage(
-                userMessage, channelType, peerId, agent, attachments);
+        var queueMsg = new ConversationQueue.QueuedMessage(userMessage, channelType, peerId, agent, false,
+                attachments == null ? List.of() : attachments, waiter);
         long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, isCancelled, stopNotice);
         if (generation == ConversationQueue.NOT_ACQUIRED) {
             if (admission != null) {

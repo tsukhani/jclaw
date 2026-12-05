@@ -74,18 +74,34 @@ public class ConversationQueue {
      * @param senderId       JF-237: the channel's id of the member who sent it, {@link DangerousActionGate#senderId}
      *                       where it was enqueued; null where none was bound, and for a row stored before the column
      *                       existed. In a group chat it is what makes the message one member's.
+     * @param waiter         JF-702: the sender waiting on the message's reply, which its turn runs for; null when its
+     *                       reply goes to its channel, or nowhere
      */
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
-                                @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId) {
+                                @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId,
+                                @Nullable Waiter waiter) {
         public QueuedMessage {
             attachments = List.copyOf(attachments);
         }
 
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
+                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
+                             boolean ownerInitiated, @Nullable String senderId) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
+                    null);
+        }
+
         public QueuedMessage(String text, String channelType, String peerId, Agent agent,
                              boolean skipUserAppend, List<AttachmentService.Input> attachments) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, null);
+        }
+
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent,
+                             boolean skipUserAppend, List<AttachmentService.Input> attachments,
+                             @Nullable Waiter waiter) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, null,
-                    DangerousActionGate.ownerInitiated(), DangerousActionGate.senderId());
+                    DangerousActionGate.ownerInitiated(), DangerousActionGate.senderId(), waiter);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent) {
@@ -102,11 +118,56 @@ public class ConversationQueue {
         }
 
         private QueuedMessage withPendingId(@Nullable Long id) {
-            return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated, senderId);
+            return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated,
+                    senderId, waiter);
         }
 
         public List<String> attachmentNames() {
             return attachments.stream().map(a -> a.originalFilename() != null ? a.originalFilename() : a.kind()).toList();
+        }
+    }
+
+    /**
+     * The sender of a message who waits on its reply, as the voice overlay waits on an utterance (JF-702): no channel
+     * carries a voice reply, so a queued message's reply comes back here, and its turn runs on the sender's own cancel
+     * flag, so the sender's barge-in, or the operator's Stop, reaches it whether it waits or runs.
+     */
+    public static final class Waiter {
+        private final AtomicBoolean cancel;
+        private final Consumer<String> onReply;
+        private final Runnable onEnd;
+        private final AtomicBoolean queued = new AtomicBoolean();
+        private final AtomicBoolean ended = new AtomicBoolean();
+
+        /**
+         * @param cancel  the sender's cancel flag, which its message's turn runs on
+         * @param onReply sent the queued message's reply once its turn has saved it
+         * @param onEnd   run once the queued message's turn has ended, after any reply, or once the message is dropped
+         *                unrun, when {@code cancel} is set first
+         */
+        public Waiter(AtomicBoolean cancel, Consumer<String> onReply, Runnable onEnd) {
+            this.cancel = cancel;
+            this.onReply = onReply;
+            this.onEnd = onEnd;
+        }
+
+        public AtomicBoolean cancel() {
+            return cancel;
+        }
+
+        /** Whether the message waited behind another turn, so its reply comes here rather than from its own stream. */
+        public boolean queued() {
+            return queued.get();
+        }
+
+        /** The queued message's turn has ended; runs {@code onEnd} once. */
+        public void ended() {
+            if (ended.compareAndSet(false, true)) onEnd.run();
+        }
+
+        private void dropped() {
+            TurnCancellation.cancel(cancel);
+            ended();
         }
     }
 
@@ -165,8 +226,8 @@ public class ConversationQueue {
         /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
         int holds;
         /**
-         * How many {@link #clearWaiting} calls dropped a message. A read after a clear lists fewer messages while busy,
-         * as one after a hand-over does, and the chat page tells the two apart by this count.
+         * How many {@link #clearWaiting} and {@link #dropWaiting} calls dropped a message. A read after a clear lists
+         * fewer messages while busy, as one after a hand-over does, and the chat page tells the two apart by this count.
          */
         int clears;
         /**
@@ -242,6 +303,7 @@ public class ConversationQueue {
         // + a batched DB flush) happen AFTER releasing it, mirroring the "Message queued"
         // log below — never hold the ingress lock across that I/O.
         boolean droppedOverflow = false;
+        var dropped = new ArrayList<QueuedMessage>();
         @Nullable RuntimeException storeFailure = null;
         long acquired = NOT_ACQUIRED;
         List<QueuedMessage> handed = List.of();
@@ -252,6 +314,7 @@ public class ConversationQueue {
             if (!state.processing && ownerCancel != null && CHANNEL_STOPS.containsKey(ownerCancel)) {
                 // JF-197b: a stop set and renewed the conversation's flag after this streamed channel message read it.
                 // On that flag its turn would end at once as stopped; it runs as a drained message, on a fresh one.
+                markQueued(message);
                 state.processing = true;
                 state.generation = GENERATIONS.incrementAndGet();
                 handedGeneration = state.generation;
@@ -277,7 +340,7 @@ public class ConversationQueue {
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
             } else {
-                var dropped = new ArrayList<QueuedMessage>();
+                markQueued(message);
                 if (state.pending.size() >= MAX_QUEUE_SIZE) {
                     var oldest = state.pending.pollFirst();
                     if (oldest != null) dropped.add(oldest);
@@ -297,6 +360,7 @@ public class ConversationQueue {
             }
         }
 
+        dropWaiters(dropped);
         // Queued too: every tab open on the conversation re-reads its queue and shows the message waiting (JF-202).
         announceBusy(conversationId, true);
         if (acquired != NOT_ACQUIRED) return acquired;
@@ -359,6 +423,7 @@ public class ConversationQueue {
         }
         if (!dropped.isEmpty()) {
             discardPending(pendingIdsOf(dropped));
+            dropWaiters(dropped);
             EventLogger.warn(QUEUE, first.agent().name, first.channelType(),
                     "Queue overflow for conversation %d, dropped %d oldest message(s)"
                             .formatted(conversationId, dropped.size()));
@@ -539,6 +604,7 @@ public class ConversationQueue {
         @Nullable Consumer<String> notice = null;
         @Nullable RuntimeException markerFailure = null;
         boolean markerOwed;
+        List<QueuedMessage> dropped = List.of();
         synchronized (state) {
             // A stop's notice owns it with no turn behind it (decision 6): nothing runs to stop.
             if (!state.processing || state.ownerCancel == null) return OperatorStop.IDLE;
@@ -589,17 +655,13 @@ public class ConversationQueue {
                 state.ownerRequestPending = false;
                 state.ownerRequestWriting = false;
                 state.ownerReplySaved = false;
-                if (stopDropsQueue(channelType)) {
-                    discardPending(pendingIdsOf(List.copyOf(state.pending)));
-                    state.pending.clear();
-                }
+                if (stopDropsQueue(channelType)) dropped = dropAll(state);
             } else if (!stopDropsQueue(channelType) && !state.pending.isEmpty()) {
                 // JCLAW-117: the next message takes the conversation under this lock, so no arrival overtakes it.
                 handed = handOver(state);
                 handedGeneration = state.generation;
             } else {
-                discardPending(pendingIdsOf(List.copyOf(state.pending)));
-                state.pending.clear();
+                dropped = dropAll(state);
                 state.finishProcessing();
             }
         }
@@ -610,6 +672,7 @@ public class ConversationQueue {
                     .formatted(conversationId, markerFailure.getMessage()));
         }
         TurnCancellation.cancel(stopped);
+        dropWaiters(dropped);
         if (notice != null) {
             // Ahead of the thread, whose drain can find nothing queued and announce the conversation idle.
             announceBusy(conversationId, true);
@@ -707,7 +770,10 @@ public class ConversationQueue {
         return text -> AgentRunner.dispatchToChannel(agent, channelType, peerId, text);
     }
 
-    private static @Nullable Consumer<String> replyTarget(QueuedMessage message) {
+    /** {@link #replyTarget(Agent, String, String)} for {@code message}, whose {@link Waiter} takes its reply first. */
+    public static @Nullable Consumer<String> replyTarget(QueuedMessage message) {
+        var waiter = message.waiter();
+        if (waiter != null) return waiter.onReply;
         return replyTarget(message.agent(), message.channelType(), message.peerId());
     }
 
@@ -953,10 +1019,11 @@ public class ConversationQueue {
      * to, where a stop sends its notice.
      */
     private static List<QueuedMessage> handOver(QueueState state) {
-        state.ownerCancel = new AtomicBoolean(false);
         state.ownerTurn = TURNS.incrementAndGet();
         List<QueuedMessage> handed;
         var first = state.pending.removeFirst();
+        var waiter = first.waiter();
+        state.ownerCancel = waiter != null ? waiter.cancel() : new AtomicBoolean(false);
         if (batchesBySender(first)) {
             handed = new ArrayList<>(List.of(first));
             while (!state.pending.isEmpty() && sameSendersRun(first, state.pending.peekFirst())) {
@@ -1128,8 +1195,9 @@ public class ConversationQueue {
      * @param pending        the waiting messages in the order they run; one that is already a saved row (a yield
      *                       resume's announce) is left out, since the conversation shows it, but keeps its place in
      *                       line
-     * @param clears         how many {@code /queue clear}s have dropped a message from this queue, so a reader can tell
-     *                       a shorter list that a clear left from one a hand-over left
+     * @param clears         how many {@code /queue clear}s, or voice barge-ins over a waiting utterance, have dropped a
+     *                       message from this queue, so a reader can tell a shorter list that a clear left from one a
+     *                       hand-over left
      */
     public record Snapshot(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
                            List<PendingView> pending, int clears) {}
@@ -1199,9 +1267,60 @@ public class ConversationQueue {
             state.clears++;
             discardPending(pendingIdsOf(dropped));
         }
+        dropWaiters(dropped);
         // Something was queued, so a turn still holds the conversation; every tab open on it reads the queue again.
         announceBusy(conversationId, true);
         return dropped.size();
+    }
+
+    /**
+     * Drop the message waiting in {@code conversationId}'s queue for the {@link Waiter} on {@code flag}, as the voice
+     * overlay's barge-in does to an utterance still waiting (JF-702): the newest replaces it, as it replaces the one
+     * the overlay's own running turn answers (JF-222).
+     *
+     * @return whether such a message was waiting; once it has left the queue to run, {@link #ownerTurnOf} finds it
+     */
+    public static boolean dropWaiting(Long conversationId, AtomicBoolean flag) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        List<QueuedMessage> dropped;
+        synchronized (state) {
+            dropped = state.pending.stream().filter(m -> waitsOn(m, flag)).toList();
+            if (dropped.isEmpty()) return false;
+            state.pending.removeIf(m -> waitsOn(m, flag));
+            state.clears++;
+            discardPending(pendingIdsOf(dropped));
+        }
+        dropWaiters(dropped);
+        announceBusy(conversationId, true);
+        return true;
+    }
+
+    private static boolean waitsOn(QueuedMessage message, AtomicBoolean flag) {
+        var waiter = message.waiter();
+        return waiter != null && waiter.cancel() == flag;
+    }
+
+    /** Under the state lock, before a drain can run {@code message} and send its {@link Waiter} the reply. */
+    private static void markQueued(QueuedMessage message) {
+        var waiter = message.waiter();
+        if (waiter != null) waiter.queued.set(true);
+    }
+
+    /** Under the state lock: every waiting message leaves the queue unrun, with the rows that would run it again. */
+    private static List<QueuedMessage> dropAll(QueueState state) {
+        var dropped = List.copyOf(state.pending);
+        discardPending(pendingIdsOf(dropped));
+        state.pending.clear();
+        return dropped;
+    }
+
+    /** Outside the state lock: each {@link Waiter} on a dropped message learns that it will never run. */
+    private static void dropWaiters(List<QueuedMessage> dropped) {
+        for (var message : dropped) {
+            var waiter = message.waiter();
+            if (waiter != null) waiter.dropped();
+        }
     }
 
     // A Chat send into a channel conversation waits as "web" from the operator, never as the channel's sender.

@@ -78,9 +78,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String NOTICE = "This reply was stopped.";
     private static final String DROPPED = "Dropped 1 message rows a stopped turn wrote";
-    private static final String FINAL_REPLY = """
-            {"choices":[{"index":0,"message":{"role":"assistant","content":"It is now."},"finish_reason":"stop"}],
-            "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""";
+    private static final String FINAL_REPLY = completion(REPLY);
+    /** The subagent result a yield-resume answers, as the run's end saves it. */
+    private static final String ANNOUNCE = "[subagent reply] The forecast is sunny.";
+    private static final String RESUMED = "The forecast is sunny.";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -745,6 +746,208 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var beforeInit = new AtomicBoolean();
         assertTrue(abandonTurn(null, new AtomicReference<>(beforeInit)), "a turn with no session conversation yet");
         assertTrue(beforeInit.get(), "is still canceled");
+    }
+
+    // --- an utterance waiting behind a subagent's completion (JF-702) ---
+
+    @Test
+    void anUtteranceSpokenWhileASubagentsCompletionHoldsTheConversationIsSpokenOnceItRuns() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            assertFalse(overlay.heardMoreThan(1, 500), "the overlay's turn ended while its utterance waited: "
+                    + overlay.frames());
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        turn.get().awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), replied(VOICE_TURN), spoke(VOICE_TURN), turnComplete(VOICE_TURN)),
+                overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
+                rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aBargeInWhileTheUtteranceWaitsDropsItAndTheNewestIsSpokenOnceTheCompletionEnds() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turns = new ArrayList<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turns.add(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            bargeIn(convo, current, overlay);
+            assertEquals(0, ConversationQueue.getQueueSize(convo.id), "the waiting utterance is dropped");
+            turns.getFirst().awaitEnd();
+            turns.add(startNextUtterance(convo, current, overlay, NEXT));
+            awaitQueueSize(convo.id, 1);
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        for (var turn : turns) turn.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), FLUSH, heard(NEXT_TURN, NEXT), replied(NEXT_TURN), spoke(NEXT_TURN),
+                turnComplete(NEXT_TURN)), overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + NEXT, "assistant " + REPLY),
+                rows(convo.id), "the dropped utterance never ran");
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aStopFromChatWhileTheUtteranceWaitsStopsTheCompletionAndEndsTheOverlaysTurn() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            turn.get().awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), overlay.frames(),
+                "the overlay listens again at once");
+        assertNull(current.get());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + ConversationService.STOP_MARKER_CONTENT),
+                rows(convo.id), "the waiting utterance never ran");
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void aBargeInWhileTheWaitingUtteranceRunsStopsItAsTheOverlaysOwnTurn() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        var asked = new CountDownLatch(1);
+        var answer = new CountDownLatch(1);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            // The completion's call is in flight, so the utterance's own call is the next one the server takes.
+            first = reachedThenHeldReply(asked, answer, REPLY);
+            firstTaken.set(false);
+            release.countDown();
+            assertTrue(asked.await(30, TimeUnit.SECONDS), "test precondition: the utterance runs and asked the model");
+            bargeIn(convo, current, overlay);
+            assertFalse(ConversationQueue.isBusy(convo.id), "the barge-in freed the conversation at once");
+        } finally {
+            release.countDown();
+            answer.countDown();
+        }
+        resume.awaitEnd();
+        turn.get().awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(2, 500), "the overlay got " + overlay.frames());
+        assertEquals(wire(heard(ASK), FLUSH), overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK,
+                "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void anUtteranceWaitingWhenTheOverlayClosesNeverRuns() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            closeOverlay(current);
+            turn.get().awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(1, 500), "the overlay got " + overlay.frames());
+        assertEquals(wire(heard(ASK)), overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id),
+                "the utterance is not saved with no one to hear its reply");
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void aQueueClearFromChatWhileTheUtteranceWaitsEndsTheOverlaysTurnAndTheCompletionStillReplies()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            assertEquals(1, ConversationQueue.clearWaiting(convo.id, null, null));
+            turn.get().awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertEquals(1, calls.get());
     }
 
     // --- a web turn's Stop keeps the queue (JF-227) ---
@@ -1756,6 +1959,56 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private static AgentRunner.StreamingCallbacks callbacks(Consumer<String> onToken, Consumer<String> onComplete) {
         return new AgentRunner.StreamingCallbacks(_ -> { }, onToken, _ -> { }, _ -> { }, _ -> { }, onComplete,
                 _ -> { }, () -> { });
+    }
+
+    /** A one-round chat completion that replies {@code content}. */
+    private static String completion(String content) {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""".formatted(content);
+    }
+
+    /** A reply of {@code content}, held until {@code release} opens, opening {@code reached} once the request is in. */
+    private static Responder reachedThenHeldReply(CountDownLatch reached, CountDownLatch release, String content) {
+        return exchange -> {
+            reached.countDown();
+            release.await(30, TimeUnit.SECONDS);
+            LlmReplyFixture.send(exchange, completion(content));
+        };
+    }
+
+    /** The {@link #ANNOUNCE} row a subagent's end saves in its parent conversation before resuming it. */
+    private static void seedAnnounce(Conversation convo) {
+        ConversationService.appendMessage(convo, models.MessageRole.USER, ANNOUNCE, null, null, null);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+    }
+
+    /** The parent turn a subagent's end resumes, on a thread of its own, as {@code SubagentResponses} starts it. */
+    private static VoiceTurn resumeInBackground(Conversation convo) {
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofVirtual().start(() -> {
+            try {
+                var agent = Tx.run(() -> (Agent) Agent.findById(convo.agent.id));
+                var conversation = Tx.run(() -> (Conversation) Conversation.findById(convo.id));
+                AgentRunner.resumeAndDeliver(agent, conversation);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        return new VoiceTurn(thread, failure);
+    }
+
+    private static void awaitQueueSize(Long conversationId, int size) throws InterruptedException {
+        for (int i = 0; i < 200 && ConversationQueue.getQueueSize(conversationId) != size; i++) Thread.sleep(50);
+        assertEquals(size, ConversationQueue.getQueueSize(conversationId), "test precondition: the queue's size");
+    }
+
+    /** {@code VoiceController.cancelCurrent}, as a {@code bye} or the socket's close runs it. */
+    private static void closeOverlay(AtomicReference<AtomicBoolean> current) throws Exception {
+        var cancelCurrent = VoiceController.class.getDeclaredMethod("cancelCurrent", AtomicReference.class);
+        cancelCurrent.setAccessible(true);
+        onSocketThread(() -> cancelCurrent.invoke(null, current));
     }
 
     /** {@link #heldAfterFirstToken}, opening {@code reached} once the turn's request is in. */

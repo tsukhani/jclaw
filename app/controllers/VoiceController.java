@@ -72,7 +72,8 @@ import static controllers.AgentAccess.Level.OPEN;
  * and sends a {@code flush} so the client drops its queued playback immediately.
  * The stop frees the conversation at once, so the new utterance runs as its own
  * turn instead of queueing behind the one it interrupted, and the barged turn's
- * later writes are refused. Every frame carries a
+ * later writes are refused. An utterance that queues behind a turn the overlay did
+ * not start is spoken once it runs, as its own turn's reply. Every frame carries a
  * monotonic {@code turn} id so the client discards straggler audio from a
  * superseded turn.
  *
@@ -397,8 +398,9 @@ public class VoiceController extends WebSocketController {
      * Cancel the overlay's in-flight turn and, while it still owns its conversation, stop it through the queue as the
      * operator's Stop does, so the conversation is free for the next utterance at once (JF-222). A cancel alone reaches
      * a turn waiting on its model only at the next 5 s poll of its flag, and an utterance arriving before then would
-     * queue behind it, where its reply is saved but never spoken. Voice's stop also drops any utterance still waiting:
-     * the newest replaces it. A turn the overlay did not start, such as a subagent's completion, is not stopped.
+     * queue behind it. Voice's stop also drops any utterance still waiting: the newest replaces it. A turn the overlay
+     * did not start, such as a subagent's completion, is not stopped, but the overlay's utterance waiting behind it is
+     * dropped (JF-702).
      *
      * @return whether the overlay had a turn in flight
      */
@@ -406,7 +408,8 @@ public class VoiceController extends WebSocketController {
         // Cleared before the cancel: VoiceTurnSpeaker.endOnStop ends a turn that is still current with its own frames.
         var turn = current.getAndSet(null);
         if (turn == null) return false;
-        if (conversationId != null) {
+        // The drop first: an utterance leaves the queue only to run as the owner, where ownerTurnOf then finds it.
+        if (conversationId != null && !ConversationQueue.dropWaiting(conversationId, turn)) {
             var owner = ConversationQueue.ownerTurnOf(conversationId, turn);
             if (owner != null) ConversationQueue.stopOperatorTurn(conversationId, VOICE_CHANNEL, false, owner);
         }
@@ -474,21 +477,29 @@ public class VoiceController extends WebSocketController {
             // while the consumer below synthesizes them — so audio starts on the first
             // sentence instead of after the whole reply.
             var sentences = new LinkedBlockingQueue<String>();
-            AgentRunner.runStreaming(agent, plan.conversationId(), VOICE_CHANNEL, username,
-                    input.get().userMessage(), cancel, sentenceChunking(sentences, maxRunOn),
-                    System.nanoTime(), input.get().attachments());
+            // An utterance queued behind a turn the overlay did not start, such as a subagent's completion, is answered
+            // here once it runs: no channel carries a voice reply (JF-702).
+            var waiter = new ConversationQueue.Waiter(cancel, reply -> offerReply(reply, sentences, maxRunOn),
+                    () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
+            AgentRunner.runStreamingWithWaiter(agent, plan.conversationId(), VOICE_CHANNEL, username,
+                    input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter),
+                    System.nanoTime(), input.get().attachments(), waiter);
 
             // Consumer: speak each sentence as it arrives. The loop and its
             // degradation rules live in VoiceTurnSpeaker (JCLAW-869), where they are
             // reachable by a test — they encode four separate bug fixes.
             var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts());
-            boolean ended = speaker.speakAll(sentences, synthMs -> {
-                // First audio out — the voice-to-voice metric that matters most.
-                metrics.ttsSynth(synthMs);
-                metrics.firstAudioSent();
-                Logger.info("voice: turn %d — stt %dms, first audio %dms after endpoint",
-                        turnId, inputMs, (System.nanoTime() - t0) / 1_000_000L);
-            });
+            boolean ended;
+            // A queued utterance has no stream whose cancel would wake the speaker.
+            try (var _ = TurnCancellation.register(cancel, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN))) {
+                ended = speaker.speakAll(sentences, synthMs -> {
+                    // First audio out — the voice-to-voice metric that matters most.
+                    metrics.ttsSynth(synthMs);
+                    metrics.firstAudioSent();
+                    Logger.info("voice: turn %d — stt %dms, first audio %dms after endpoint",
+                            turnId, inputMs, (System.nanoTime() - t0) / 1_000_000L);
+                });
+            }
             if (ended && !cancel.get()) {
                 sink.send(Map.of("type", "turn_complete", "turn", turnId));
                 metrics.turnComplete();
@@ -546,9 +557,11 @@ public class VoiceController extends WebSocketController {
      *
      * <p>Every terminal callback — completion, error, cancellation — queues
      * {@code END_OF_TURN}. A consumer blocked on the queue would otherwise wait out
-     * its whole timeout on any path that is not a clean finish.
+     * its whole timeout on any path that is not a clean finish. The completion of an
+     * utterance that queued is the exception: its reply comes through {@code waiter}.
      */
-    private static AgentRunner.StreamingCallbacks sentenceChunking(Queue<String> sentences, int maxRunOn) {
+    private static AgentRunner.StreamingCallbacks sentenceChunking(Queue<String> sentences, int maxRunOn,
+                                                                   ConversationQueue.Waiter waiter) {
         var pending = new StringBuilder();
         return new AgentRunner.StreamingCallbacks(
                 _ -> { },
@@ -560,15 +573,28 @@ public class VoiceController extends WebSocketController {
                 },
                 _ -> { }, _ -> { }, _ -> { },
                 _ -> {
+                    if (waiter.queued()) return;
                     synchronized (pending) {
-                        var tail = pending.toString().strip();
-                        if (!tail.isEmpty()) sentences.offer(tail);
-                        pending.setLength(0);
+                        flushTail(pending, sentences);
                     }
                     sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
                 },
                 _ -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN),
                 () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
+    }
+
+    /** Queue a reply that arrived whole, sentence by sentence as a streamed one is. */
+    private static void offerReply(String reply, Queue<String> sentences, int maxRunOn) {
+        var buf = new StringBuilder(reply);
+        drainSentences(buf, sentences, maxRunOn);
+        flushTail(buf, sentences);
+    }
+
+    /** Queue what is left of the reply once it is over, though it ends on no sentence mark. */
+    private static void flushTail(StringBuilder buf, Queue<String> sentences) {
+        var tail = buf.toString().strip();
+        if (!tail.isEmpty()) sentences.offer(tail);
+        buf.setLength(0);
     }
 
     /** Adapt the voice socket to the speaker's sink: same write lock, same

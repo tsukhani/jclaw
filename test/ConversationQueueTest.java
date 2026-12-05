@@ -1825,6 +1825,105 @@ class ConversationQueueTest extends TransactionalUnitTest {
         }
     }
 
+    // --- a sender waiting on its queued message, as the voice overlay does (JF-702) ---
+
+    @Test
+    void aWaitedOnMessageRunsOnItsSendersFlagAndRepliesToItOnceHandedOver() {
+        long convId = 70201L;
+        var first = new Sender();
+        var second = new Sender();
+        try {
+            var gen = ConversationQueue.tryAcquireOwnership(convId, first.says("A", agent), first.flag);
+            assertFalse(first.waiter.queued(), "a message that acquires streams its own reply");
+            assertEquals(ConversationQueue.NOT_ACQUIRED,
+                    ConversationQueue.tryAcquireOwnership(convId, second.says("B", agent), second.flag));
+            assertTrue(second.waiter.queued(), "a message that waits is answered through its waiter");
+            assertNull(ConversationQueue.ownerTurnOf(convId, second.flag), "it does not own the conversation yet");
+
+            var next = ConversationQueue.drain(convId, gen);
+
+            assertEquals(List.of("B"), texts(next));
+            assertSame(second.flag, ConversationQueue.ownerCancel(convId, gen), "its turn runs on its sender's flag");
+            assertNotNull(ConversationQueue.ownerTurnOf(convId, second.flag), "so the sender's stop finds it running");
+            assertFalse(ConversationQueue.dropWaiting(convId, second.flag), "and it is no longer waiting to be dropped");
+            var reply = ConversationQueue.replyTarget(next.getFirst());
+            assertNotNull(reply);
+            reply.accept("It is now.");
+            assertEquals(List.of("It is now."), second.replies);
+            assertFalse(second.flag.get());
+            assertEquals(0, second.ends.get(), "its turn has not ended");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void dropWaitingDropsOnlyItsSendersMessageCancelsItEndsItOnceAndCountsAsAClear() {
+        long convId = 70202L;
+        var sender = new Sender();
+        try {
+            var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
+            ConversationQueue.tryAcquire(convId, sender.says("B", agent));
+            ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "web", "admin", agent));
+            assertFalse(ConversationQueue.dropWaiting(convId, new AtomicBoolean()), "no message waits on that flag");
+            assertFalse(ConversationQueue.dropWaiting(70203L, sender.flag), "a conversation the queue holds nothing for");
+
+            var dropped = new boolean[1];
+            var heard = busyAnnouncedWhile(convId, () -> dropped[0] = ConversationQueue.dropWaiting(convId, sender.flag));
+
+            assertTrue(dropped[0]);
+            assertEquals(List.of(busy(convId, true)), heard, "every open tab re-reads the queue");
+            assertEquals(List.of("C"), texts(ConversationQueue.waiting(convId, null, null)));
+            assertEquals(1, ConversationQueue.snapshot(convId, "web").clears(), "the chat drops its Queued row at once");
+            assertTrue(sender.flag.get(), "the sender's turn is canceled");
+            assertEquals(1, sender.ends.get());
+            assertFalse(ConversationQueue.dropWaiting(convId, sender.flag), "nothing is left waiting on it");
+            sender.waiter.ended();
+            assertEquals(1, sender.ends.get(), "the sender is told the message ended once");
+            assertEquals(List.of(), sender.replies);
+            assertEquals(gen, ConversationQueue.currentGeneration(convId), "the running turn keeps the conversation");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void theOverflowThatPushesOutAWaitedOnMessageCancelsItAndEndsIt() {
+        long convId = 70204L;
+        var sender = new Sender();
+        try {
+            ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
+            ConversationQueue.tryAcquire(convId, sender.says("oldest", agent));
+            for (int i = 1; i < 20; i++) {
+                ConversationQueue.tryAcquire(convId, new QueuedMessage("Msg " + i, "web", "admin", agent));
+            }
+            assertEquals(20, ConversationQueue.getQueueSize(convId), "test precondition: the queue is full");
+            assertFalse(sender.flag.get(), "a full queue drops nothing");
+            assertEquals(0, sender.ends.get());
+
+            ConversationQueue.tryAcquire(convId, new QueuedMessage("Overflow", "web", "admin", agent));
+
+            assertEquals(20, ConversationQueue.getQueueSize(convId));
+            assertEquals("Msg 1", ConversationQueue.waiting(convId, null, null).getFirst().text());
+            assertTrue(sender.flag.get(), "the sender's turn is canceled");
+            assertEquals(1, sender.ends.get());
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    /** A sender waiting on its message: the replies it is sent, and how often it is told the message ended. */
+    private static final class Sender {
+        final AtomicBoolean flag = new AtomicBoolean();
+        final List<String> replies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final AtomicInteger ends = new AtomicInteger();
+        final ConversationQueue.Waiter waiter = new ConversationQueue.Waiter(flag, replies::add, ends::incrementAndGet);
+
+        QueuedMessage says(String text, Agent agent) {
+            return new QueuedMessage(text, "voice", "admin#702", agent, false, List.of(), waiter);
+        }
+    }
+
     @Test
     void aClearDropsTheWaitingMessagesLeavesTheSubagentResultAndTheRunningTurnAndTellsEveryTab() {
         long convId = 18002L;

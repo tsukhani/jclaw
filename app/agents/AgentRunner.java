@@ -1069,7 +1069,22 @@ public class AgentRunner {
                                          @Nullable Long acceptedAtNs,
                                          @Nullable List<AttachmentService.Input> attachments) {
         StreamingAgentRunner.runStreaming(agent, conversationId, ChannelType.WEB.value, peerId, userMessage,
-                isCancelled, cb, acceptedAtNs, attachments, null, null, tab);
+                isCancelled, cb, acceptedAtNs, attachments, null, null, tab, null);
+    }
+
+    /**
+     * {@link #runStreaming} for a message whose sender waits on its reply, as the voice overlay does (JF-702): the turn
+     * runs on {@code waiter}'s flag. When another turn holds the conversation the message queues, {@code cb} completes
+     * with the queued notice once {@link ConversationQueue.Waiter#queued} is true, and the reply goes to
+     * {@code waiter} once the message runs.
+     */
+    @SuppressWarnings("java:S107") // runStreaming's surface, with the waiter's flag as the turn's
+    public static void runStreamingWithWaiter(Agent agent, Long conversationId, String channelType, String peerId,
+                                              String userMessage, StreamingCallbacks cb, @Nullable Long acceptedAtNs,
+                                              @Nullable List<AttachmentService.Input> attachments,
+                                              ConversationQueue.Waiter waiter) {
+        StreamingAgentRunner.runStreaming(agent, conversationId, channelType, peerId, userMessage, waiter.cancel(), cb,
+                acceptedAtNs, attachments, null, null, null, waiter);
     }
 
     /**
