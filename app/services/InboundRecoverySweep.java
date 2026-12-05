@@ -155,43 +155,86 @@ public final class InboundRecoverySweep {
     /** Where a held asker was told: what the owner DMs compare against, so its owner is not told twice. */
     public record Told(String channelType, @Nullable String peerId, @Nullable Long agentId) {}
 
-    private record Appended(Delivery delivery, Told told) {}
-
     /**
-     * Append {@code notice} to the held asker and send it on its channel, into its placeholder when it has one. The
+     * Append {@code notice} to the held asker, once: {@link #sendNotice} sends it on the conversation's channel. The
      * caller ends the hold.
      *
      * @return where it was told, or null when the notice was not added
      */
-    public static @Nullable Told tellAsker(HeldAsker asker, String notice) {
+    public static @Nullable Told appendNotice(HeldAsker asker, String notice) {
         var conversationId = asker.conversationId();
         try {
-            var appended = Tx.run(() -> {
+            var told = Tx.run(() -> {
                 Conversation conversation = Conversation.findById(conversationId);
                 // Re-read in the transaction: under a message added since the boot, the notice would answer nothing.
                 if (conversation == null || hasRequestSince(conversation, asker.cutoff())) return null;
                 ConversationService.appendAssistantMessage(conversation, notice, null);
                 NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_CONVERSATION_UPDATED,
                         Map.of("conversationId", conversationId));
-                return new Appended(deliveryOf(conversation), new Told(conversation.channelType, conversation.peerId,
-                        conversation.agent == null ? null : conversation.agent.id));
+                return toldIn(conversation);
             });
-            if (appended == null) {
+            if (told == null) {
                 EventLogger.info(CATEGORY, "Boot recovery: conversation %d, which asked for the restart, is gone or has a newer message, so it gets no restart notice"
                         .formatted(conversationId));
                 return null;
             }
-            send(asker, appended.delivery(), notice, () -> EventLogger.warn(CATEGORY,
-                    "Boot recovery: the restart notice for conversation %d was not delivered".formatted(conversationId)));
             EventLogger.info(CATEGORY, "Boot recovery: added the restart notice to conversation %d, which asked for the restart"
                     .formatted(conversationId));
-            return appended.told();
+            return told;
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "Boot recovery: no restart notice for conversation %d: %s"
                     .formatted(conversationId, e.getMessage()));
             return null;
         }
     }
+
+    /** Where an earlier boot told the asker before it died: the owner DMs compare against it all the same. */
+    public static @Nullable Told toldEarlier(Long conversationId) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            return conversation == null ? null : toldIn(conversation);
+        });
+    }
+
+    private static Told toldIn(Conversation conversation) {
+        return new Told(conversation.channelType, conversation.peerId,
+                conversation.agent == null ? null : conversation.agent.id);
+    }
+
+    /**
+     * Send the notice {@link #appendNotice} added on the held asker's channel, into its placeholder when it has one.
+     * Exactly one of {@code delivered} and {@code undelivered} runs, perhaps later and on another thread, so a caller
+     * can send it again after a failure. A conversation with no peer has nothing to send to: its row is the notice.
+     */
+    public static void sendNotice(HeldAsker asker, String notice, Runnable delivered, Runnable undelivered) {
+        var conversationId = asker.conversationId();
+        Delivery delivery;
+        boolean peerless;
+        try {
+            var read = Tx.run(() -> {
+                Conversation conversation = Conversation.findById(conversationId);
+                return conversation == null ? null : new Peered(deliveryOf(conversation), conversation.peerId == null);
+            });
+            if (read == null) {
+                undelivered.run();
+                return;
+            }
+            delivery = read.delivery();
+            peerless = read.peerless();
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "Boot recovery: the restart notice for conversation %d could not be read: %s"
+                    .formatted(conversationId, e.getMessage()));
+            undelivered.run();
+            return;
+        }
+        if (peerless && asker.placeholder() == null) {
+            delivered.run();
+            return;
+        }
+        send(asker, peerless ? null : delivery, notice, delivered, undelivered);
+    }
+
+    private record Peered(Delivery delivery, boolean peerless) {}
 
     /**
      * What a held asker the notice did not reach gets instead, as any other conversation the restart cut off does:
@@ -212,7 +255,7 @@ public final class InboundRecoverySweep {
                     .formatted(conversationId, e.getMessage()));
         }
         if (delivery != null || asker.placeholder() != null) {
-            send(asker, delivery, INTERRUPT_NOTE, () -> EventLogger.warn(CATEGORY,
+            send(asker, delivery, INTERRUPT_NOTE, () -> {}, () -> EventLogger.warn(CATEGORY,
                     "Boot recovery: the interrupt note for conversation %d was not delivered".formatted(conversationId)));
         }
     }
@@ -224,27 +267,29 @@ public final class InboundRecoverySweep {
     }
 
     /**
-     * Into the placeholder the restart cut off, else as a message: the user sees one either way.
+     * Into the placeholder the restart cut off, else as a message: the user sees one either way. Exactly one of
+     * {@code delivered} and {@code undelivered} runs.
      *
      * @param delivery the conversation's channel, or null when only its placeholder is told
      */
-    private static void send(HeldAsker asker, @Nullable Delivery delivery, String text, Runnable undelivered) {
+    private static void send(HeldAsker asker, @Nullable Delivery delivery, String text, Runnable delivered,
+                             Runnable undelivered) {
         var placeholder = asker.placeholder();
         if (placeholder != null) {
             try {
                 TelegramChannel.editMessageText(placeholder.botToken(), placeholder.chatId(), placeholder.messageId(), text);
+                delivered.run();
                 return;
             } catch (TelegramApiException | RuntimeException e) {
                 EventLogger.warn(CATEGORY, "Boot recovery: the placeholder of conversation %d could not be edited: %s"
                         .formatted(asker.conversationId(), e.getMessage()));
             }
         }
-        if (delivery == null) return;
-        var channel = delivery.channel();
-        if (channel == null) {
+        var channel = delivery == null ? null : delivery.channel();
+        if (delivery == null || channel == null) {
             undelivered.run();
         } else {
-            channel.sendTextWhenConnected(delivery.peerId(), text, delivery.agent(), undelivered);
+            channel.sendTextWhenConnected(delivery.peerId(), text, delivery.agent(), delivered, undelivered);
         }
     }
 

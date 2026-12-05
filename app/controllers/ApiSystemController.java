@@ -12,12 +12,15 @@ import services.JavaRuntimePatchCheck;
 import services.JavaRuntimeService;
 import services.RestartService;
 import services.SubagentRegistry;
+import services.SystemEventDelivery;
 import services.UpgradeService;
 import utils.ApiResponses;
+import utils.AppClock;
 import utils.RestartNarrator;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -280,6 +283,21 @@ public class ApiSystemController extends Controller {
         ApiResponses.ok("currentVersion", plan.currentVersion(),
                 "targetVersion", plan.targetVersion(),
                 "installKind", plan.installKind());
+    }
+
+    /** @param systemBack the {@code system.back} payload, as {@link services.NotificationBus#BUS_SYSTEM_BACK} lists it */
+    public record SystemBack(@Nullable Map<String, Object> systemBack) {}
+
+    /**
+     * GET /api/system/back — the "JClaw is back" notice this JVM published, for a tab that opened or reconnected
+     * after the event stream carried it, which replays nothing (JF-351). {@code systemBack} is null when none went out
+     * in the last 10 minutes.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SystemBack.class)))
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's banner; the agent that asked reads the notice in its "
+            + "own conversation")
+    public static void systemBack() {
+        renderJSON(GSON.toJson(new SystemBack(SystemEventDelivery.recentNotice(AppClock.now()))));
     }
 
     /**

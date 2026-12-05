@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 /**
- * JF-351: the record a hand-off leaves for the boot that follows it, which tells each event once.
+ * JF-351: the record a hand-off leaves for the boot that follows it, which tells each destination of the newest event
+ * once its send succeeded.
  */
 class SystemEventsTest extends UnitTest {
 
@@ -43,13 +44,44 @@ class SystemEventsTest extends UnitTest {
     @Test
     void anEventReadsBackAsItWasRecordedWithEveryField() {
         var recorded = recordAt(HANDED_OFF, Kind.RESTORE, "main", 42L, "jclaw-20291231T235900Z.zip");
+        var newer = recordAt(HANDED_OFF.plusSeconds(1), Kind.RESTART, null, null, null);
         SystemEvents.markStopped(HANDED_OFF.plusSeconds(2), HANDED_OFF);
         SystemEvents.claim(HANDED_OFF.plusSeconds(10), BOOT);
-        SystemEvents.markDelivered(recorded.id(), HANDED_OFF.plusSeconds(30));
+        SystemEvents.markDeliveredTo(recorded.id(), "conversation:42");
+        SystemEvents.markDeliveredTo(recorded.id(), "telegram:7:111");
+        SystemEvents.markSuperseded(recorded.id(), newer.id(), HANDED_OFF.plusSeconds(30));
 
-        assertEquals(List.of(new SystemEvent(recorded.id(), Kind.RESTORE, HANDED_OFF, "main", 42L,
-                        "jclaw-20291231T235900Z.zip", HANDED_OFF.plusSeconds(2), BOOT, HANDED_OFF.plusSeconds(30))),
-                SystemEvents.allForTest());
+        assertEquals(new SystemEvent(recorded.id(), Kind.RESTORE, HANDED_OFF, "main", 42L,
+                        "jclaw-20291231T235900Z.zip", HANDED_OFF.plusSeconds(2), BOOT,
+                        List.of("conversation:42", "telegram:7:111"), newer.id(), HANDED_OFF.plusSeconds(30)),
+                SystemEvents.allForTest().getFirst());
+    }
+
+    @Test
+    void eachDestinationIsMarkedOnceAndOnlyWhileTheEventsDeliveryHasNotEnded() {
+        var event = recordAt(HANDED_OFF, Kind.RESTART, "main", 42L, null);
+
+        SystemEvents.markDeliveredTo(event.id(), "telegram:7:111");
+        SystemEvents.markDeliveredTo(event.id(), "telegram:7:111");
+        var pending = SystemEvents.pending(event.id());
+        SystemEvents.markDelivered(event.id(), HANDED_OFF.plusSeconds(30));
+        SystemEvents.markDeliveredTo(event.id(), "slack:8:U444");
+
+        assertEquals(List.of("telegram:7:111"), pending == null ? null : pending.deliveredTo());
+        assertEquals(List.of("telegram:7:111"), SystemEvents.allForTest().getFirst().deliveredTo(),
+                "a send that succeeds after the delivery ended changes nothing");
+        assertNull(SystemEvents.pending(event.id()), "its delivery has ended");
+        assertNull(SystemEvents.pending("no-such-event"));
+    }
+
+    @Test
+    void anEventWithoutTheDeliveryFieldsHasToldNobodyAndIsSupersededByNone() throws IOException {
+        Files.createDirectories(SystemEvents.file().getParent());
+        Files.writeString(SystemEvents.file(), "{\"events\":[{\"id\":\"x\",\"kind\":\"restart\",\"occurredAt\":"
+                + HANDED_OFF.toEpochMilli() + "}]}");
+
+        assertEquals(List.of(new SystemEvent("x", Kind.RESTART, HANDED_OFF, null, null, null, null, null, List.of(),
+                null, null)), SystemEvents.allForTest());
     }
 
     @Test
@@ -77,13 +109,20 @@ class SystemEventsTest extends UnitTest {
     }
 
     @Test
-    void anEventIsMarkedDeliveredOnceAtMost() {
+    void anEventsDeliveryEndsOnceAndASupersededOneNamesTheEventToldInItsPlace() {
         var event = recordAt(HANDED_OFF, Kind.RESTART, null, null, null);
+        var older = recordAt(HANDED_OFF.minusSeconds(5), Kind.UPGRADE, null, null, "1.0.40");
 
         assertTrue(SystemEvents.markDelivered(event.id(), HANDED_OFF.plusSeconds(30)));
-        assertFalse(SystemEvents.markDelivered(event.id(), HANDED_OFF.plusSeconds(40)), "it was told already");
+        assertFalse(SystemEvents.markDelivered(event.id(), HANDED_OFF.plusSeconds(40)), "it has ended already");
+        assertFalse(SystemEvents.markSuperseded(event.id(), older.id(), HANDED_OFF.plusSeconds(40)));
         assertFalse(SystemEvents.markDelivered("no-such-event", HANDED_OFF.plusSeconds(40)));
-        assertEquals(HANDED_OFF.plusSeconds(30), SystemEvents.allForTest().getFirst().deliveredAt());
+        assertTrue(SystemEvents.markSuperseded(older.id(), event.id(), HANDED_OFF.plusSeconds(31)));
+
+        assertEquals(List.of(HANDED_OFF.plusSeconds(30) + " superseded by null",
+                        HANDED_OFF.plusSeconds(31) + " superseded by " + event.id()),
+                SystemEvents.allForTest().stream().map(e -> e.deliveredAt() + " superseded by " + e.supersededBy())
+                        .toList());
     }
 
     @Test
@@ -188,9 +227,10 @@ class SystemEventsTest extends UnitTest {
 
     @Test
     void anEventNamesWhoAskedAndWhenJClawWentDown() {
-        var operators = new SystemEvent("x", Kind.UPGRADE, HANDED_OFF, null, null, "1.0.40", null, null, null);
-        var agents = new SystemEvent("y", Kind.RESTART, HANDED_OFF, "main", 42L, null, HANDED_OFF.plusSeconds(3),
+        var operators = new SystemEvent("x", Kind.UPGRADE, HANDED_OFF, null, null, "1.0.40", null, null, List.of(),
                 null, null);
+        var agents = new SystemEvent("y", Kind.RESTART, HANDED_OFF, "main", 42L, null, HANDED_OFF.plusSeconds(3),
+                null, List.of(), null, null);
 
         assertEquals("the operator", operators.requester());
         assertEquals("agent main", agents.requester());

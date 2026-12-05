@@ -91,9 +91,14 @@ public final class WhatsAppCobaltChannel implements Channel {
 
     /** Held until the binding's session has logged in: at boot it is usually still reconnecting (JF-278). */
     @Override
-    public void sendTextWhenConnected(String peerId, String text, Agent agent, Runnable undelivered) {
+    public void sendTextWhenConnected(String peerId, String text, Agent agent, Runnable delivered,
+                                      Runnable undelivered) {
         WhatsAppCobaltRunner.whenConnected(bindingId, () -> {
-            if (!sendText(peerId, text, agent).ok()) undelivered.run();
+            if (sendText(peerId, text, agent).ok()) {
+                delivered.run();
+            } else {
+                undelivered.run();
+            }
         }, undelivered);
     }
 

@@ -16,7 +16,9 @@ import services.ConversationService;
 import services.InternalApiTokenService;
 import services.JavaRuntimePatchCheck;
 import services.JavaRuntimeService;
+import services.NotificationBus;
 import services.RestartService;
+import services.SystemEventDelivery;
 import services.SystemEvents;
 import services.Tx;
 import services.UpgradeService;
@@ -42,6 +44,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
+import static utils.GsonHolder.GSON;
+
 /**
  * The restart, upgrade and Java runtime endpoints. Every test here installs the
  * matching {@code spawnerForTest} first — without it a POST would hand off for
@@ -59,6 +63,8 @@ class ApiSystemControllerTest extends FunctionalTest {
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
+        // An earlier class in this JVM may have published one.
+        SystemEventDelivery.forgetPublishedForTest();
         AuthFixture.seedAdminPassword("changeme");
         spawned.clear();
         upgrades.clear();
@@ -86,6 +92,7 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     @AfterEach
     void clearSeam() {
+        SystemEventDelivery.forgetPublishedForTest();
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
         UpgradeService.spawnerForTest = null;
@@ -389,6 +396,49 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertEquals("none", body.get("state").getAsString(), "no restart brought this test JVM up");
         assertTrue(body.get("failure").isJsonNull());
         assertEquals(0, body.getAsJsonArray("steps").size());
+    }
+
+    // --- JClaw is back ---
+
+    @Test
+    void theJClawIsBackNoticeRefusesAnUnauthenticatedCaller() {
+        assertEquals(401, GET("/api/system/back").status.intValue());
+    }
+
+    @Test
+    void aTabThatOpensAfterTheJClawIsBackNoticeWentOutReadsItAndBeforeAnyWentOutReadsNone() {
+        login();
+        var before = GET("/api/system/back");
+        assertEquals(200, before.status.intValue());
+        assertEquals("{\"systemBack\":null}", getContent(before));
+
+        var event = SystemEvents.record(SystemEvents.Kind.RESTART, null, null, null);
+        assertNotNull(event);
+        var published = new CopyOnWriteArrayList<String>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_SYSTEM_BACK.equals(type)) published.add(GSON.toJson(data));
+        });
+        try {
+            SystemEventDelivery.deliver(event, null, null);
+        } finally {
+            unsubscribe.run();
+        }
+        var after = GET("/api/system/back");
+
+        assertEquals(1, published.size());
+        assertEquals(200, after.status.intValue());
+        assertEquals("{\"systemBack\":" + published.getFirst() + "}", getContent(after));
+        assertEquals(event.id(), json(after).getAsJsonObject("systemBack").get("id").getAsString());
+    }
+
+    @Test
+    void anAgentIsRefusedTheJClawIsBackNoticeMainIncluded() {
+        var main = mainWithAConversation();
+
+        var resp = asAgent(() -> GET(agentRequest(main.agentId(), main.conversationId()), "/api/system/back"));
+
+        assertEquals(403, resp.status.intValue());
+        assertEquals("operator_only", json(resp).get("code").getAsString());
     }
 
     @Test

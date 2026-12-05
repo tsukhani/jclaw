@@ -134,14 +134,24 @@ public interface Channel {
         return sendText(peerId, text);
     }
 
+    /** {@link #sendTextWhenConnected(String, String, Agent, Runnable, Runnable)} for a caller told only of a failure. */
+    default void sendTextWhenConnected(String peerId, String text, Agent agent, Runnable undelivered) {
+        sendTextWhenConnected(peerId, text, agent, () -> {}, undelivered);
+    }
+
     /**
      * {@link #sendText(String, String, Agent)} for a message that may be sent while this channel is still connecting
      * at boot (JF-278): at once here, since most channels send through the provider's API; a channel that sends
-     * through a live session holds it until the session is up. {@code undelivered} runs when it is not sent. Returns
-     * without waiting for a session.
+     * through a live session holds it until the session is up. Exactly one of {@code delivered} and
+     * {@code undelivered} runs, perhaps later and on another thread. Returns without waiting for a session.
      */
-    default void sendTextWhenConnected(String peerId, String text, Agent agent, Runnable undelivered) {
-        if (!sendText(peerId, text, agent).ok()) undelivered.run();
+    default void sendTextWhenConnected(String peerId, String text, Agent agent, Runnable delivered,
+                                       Runnable undelivered) {
+        if (sendText(peerId, text, agent).ok()) {
+            delivered.run();
+        } else {
+            undelivered.run();
+        }
     }
 
     /**

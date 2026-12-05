@@ -3,20 +3,26 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type DOMWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import DefaultLayout from '~/layouts/default.vue'
-import type { SystemBack } from '~/composables/useSystemBack'
+import { SYSTEM_BACK_DISMISSED_KEY, type SystemBack } from '~/composables/useSystemBack'
 
 // The SSE bus is mocked so a test delivers the server's events to the handlers the layout registers.
 const bus = vi.hoisted(() => ({
   handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
+  openHandlers: [] as Array<() => void>,
 }))
 vi.mock('~/composables/useEventBus', () => ({
   useEventBus: () => {
     const on = (type: string, handler: (data: unknown, type: string) => void) => {
       bus.handlers.push({ type, handler })
     }
-    return { on, off: () => {}, onEvent: on, onOpen: () => {} }
+    return { on, off: () => {}, onEvent: on, onOpen: (handler: () => void) => bus.openHandlers.push(handler) }
   },
 }))
+
+/** The event stream (re)connecting, as each reconnect after a restart does. */
+function reconnect() {
+  for (const handler of bus.openHandlers) handler()
+}
 
 function emitBus(type: string, data: unknown) {
   for (const entry of bus.handlers) {
@@ -26,6 +32,7 @@ function emitBus(type: string, data: unknown) {
 
 // As SystemEventDelivery publishes it: SystemEventDeliveryTest pins the same payload.
 const RESTARTED: SystemBack = {
+  id: '6f1c2a9e-restart',
   kind: 'restart',
   requestedBy: 'the operator',
   occurredAt: '2030-01-01T00:00:00Z',
@@ -37,6 +44,7 @@ const RESTARTED: SystemBack = {
     + '(Asia/Kuala_Lumpur). The restart succeeded.',
 }
 const ROLLED_BACK: SystemBack = {
+  id: '0b7d4e21-upgrade',
   kind: 'upgrade',
   requestedBy: 'the operator',
   detail: '1.0.40',
@@ -64,6 +72,13 @@ registerEndpoint('/api/system/upgrade', () => ({
   activeSubagentRuns: 0,
   commit: null,
 }))
+// What GET /api/system/back serves: the last notice for 10 minutes after it went out, then none.
+let served: SystemBack | null = null
+let systemBackCalls = 0
+registerEndpoint('/api/system/back', () => {
+  systemBackCalls++
+  return { systemBack: served }
+})
 registerEndpoint('/api/auth/status', () => ({ passwordSet: true }))
 registerEndpoint('/api/onboarding/tour-status', () => ({ completed: true, step: 0 }))
 registerEndpoint('/api/config', () => ({}))
@@ -85,6 +100,10 @@ beforeEach(() => {
   useState<SystemBack | null>('system:back').value = null
   useState<boolean>('auth:authenticated').value = true
   bus.handlers.length = 0
+  bus.openHandlers.length = 0
+  served = null
+  systemBackCalls = 0
+  localStorage.removeItem(SYSTEM_BACK_DISMISSED_KEY)
 })
 
 afterEach(() => {
@@ -93,9 +112,67 @@ afterEach(() => {
 })
 
 describe('default layout — JClaw is back', () => {
-  it('shows nothing until the event arrives', async () => {
+  it('shows nothing while the server has no notice to serve', async () => {
     await mountLayout()
+    await vi.waitFor(() => expect(systemBackCalls).toBe(1))
     expect(banner()).toBeUndefined()
+  })
+
+  it('shows the notice to a tab that opens after it went out', async () => {
+    served = RESTARTED
+    await mountLayout()
+
+    await vi.waitFor(() => expect(banner()?.find('span.flex-1').text()).toBe(RESTARTED.notice))
+  })
+
+  it('shows the notice to a tab whose event stream reconnects after it went out', async () => {
+    await mountLayout()
+    await vi.waitFor(() => expect(systemBackCalls).toBe(1))
+    expect(banner()).toBeUndefined()
+
+    served = ROLLED_BACK
+    reconnect()
+
+    await vi.waitFor(() => expect(banner()?.find('span.flex-1').text()).toBe(ROLLED_BACK.notice))
+    expect(banner()?.classes()).toContain('bg-amber-50')
+  })
+
+  it('keeps a closed notice closed across a reconnect, a reload and its own event, and shows a newer one', async () => {
+    served = RESTARTED
+    await mountLayout()
+    await vi.waitFor(() => expect(banner()).toBeDefined())
+    await banner()!.find('button[aria-label="Dismiss"]').trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem(SYSTEM_BACK_DISMISSED_KEY)).toBe(RESTARTED.id)
+
+    reconnect()
+    await vi.waitFor(() => expect(systemBackCalls).toBe(2))
+    expect(banner()).toBeUndefined()
+
+    layout!.unmount()
+    await mountLayout()
+    await vi.waitFor(() => expect(systemBackCalls).toBe(3))
+    expect(banner()).toBeUndefined()
+
+    emitBus('system.back', RESTARTED)
+    await flushPromises()
+    expect(banner()).toBeUndefined()
+
+    served = ROLLED_BACK
+    reconnect()
+    await vi.waitFor(() => expect(banner()?.find('span.flex-1').text()).toBe(ROLLED_BACK.notice))
+  })
+
+  it('leaves an open notice open once the server stops serving it', async () => {
+    served = RESTARTED
+    await mountLayout()
+    await vi.waitFor(() => expect(banner()).toBeDefined())
+
+    served = null
+    reconnect()
+    await vi.waitFor(() => expect(systemBackCalls).toBe(2))
+
+    expect(banner()?.find('span.flex-1').text()).toBe(RESTARTED.notice)
   })
 
   it('shows the notice the server sent as an information banner the operator can close', async () => {
@@ -132,9 +209,10 @@ describe('default layout — JClaw is back', () => {
     await flushPromises()
     expect(banner()?.find('span.flex-1').text()).toBe(ROLLED_BACK.notice)
 
-    emitBus('system.back', RESTARTED)
+    const restartedAgain: SystemBack = { ...RESTARTED, id: 'a24e90c3-restart', notice: RESTARTED.notice.replace('08:00:30', '08:05:30') }
+    emitBus('system.back', restartedAgain)
     await flushPromises()
     expect(layout!.findAll('[role="alert"]').filter((b: DOMWrapper<Element>) => b.text().includes('JClaw is back'))).toHaveLength(1)
-    expect(banner()?.find('span.flex-1').text()).toBe(RESTARTED.notice)
+    expect(banner()?.find('span.flex-1').text()).toBe(restartedAgain.notice)
   })
 })

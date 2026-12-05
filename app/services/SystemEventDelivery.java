@@ -18,6 +18,7 @@ import services.SystemEvents.SystemEvent;
 import services.database.DatabaseService;
 import utils.AppClock;
 import utils.RestartNarrator;
+import utils.RetryScheduler;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -33,12 +34,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Tells the operator, and the conversation whose turn asked, that JClaw is back after a hand-off that stopped it
  * (JF-351). The notice says what stopped JClaw, when it went down and came back, and how the hand-off ended as
  * jclaw.sh recorded it, which it does only once the new JVM answers: the boot holds the asker and waits for that
  * result off its own thread.
+ *
+ * <p>The operator's ruling on delivery (JF-351, 2026-12-05): only the newest event is told, each destination is
+ * marked delivered once its own send succeeded, and a failed send is retried a few times during the boot before it
+ * is given up. A boot that dies between a send and its mark tells that destination again at the next boot.
  */
 public final class SystemEventDelivery {
 
@@ -50,10 +58,28 @@ public final class SystemEventDelivery {
     private static final Duration POLL = Duration.ofSeconds(1);
 
     /**
-     * Test seam: when non-null, the pause between the polls for a pending result, so a test runs the whole wait in
-     * moments. The notice still names the wait it stands for.
+     * The pauses before each retry of a destination's failed send, after which it is given up: a channel still
+     * reconnecting at boot, or a provider's brief outage, is usually over within them.
      */
-    public static volatile @Nullable Duration pollForTest;
+    static final List<Duration> RETRY_PAUSES =
+            List.of(Duration.ofSeconds(10), Duration.ofSeconds(30), Duration.ofSeconds(90));
+
+    /**
+     * How long after it went out a tab that opens or reconnects still shows the notice: a tab's event stream gives up
+     * after about 7 minutes of reconnecting, and the operator who reloads it then still sees it.
+     */
+    static final Duration SHOWN_FOR = Duration.ofMinutes(10);
+
+    /**
+     * Test seam: when non-null, every pause this class takes, between the polls for a pending result and before a
+     * send is retried, so a test runs the whole wait in moments. The notice still names the wait it stands for.
+     */
+    public static volatile @Nullable Duration pauseForTest;
+
+    /** The last notice published, which {@link #recentNotice} serves to a tab that connected after it went out. */
+    private record Published(Map<String, Object> payload, Instant at) {}
+
+    private static volatile @Nullable Published lastPublished;
 
     /** The start of the message jclaw.sh records as a repair's "done" when the engine recovered only part of the file. */
     static final String REPAIR_INCOMPLETE = "Repair incomplete";
@@ -72,6 +98,11 @@ public final class SystemEventDelivery {
     private record Dm(String channelType, String peerId, Agent agent, @Nullable Channel channel,
                       @Nullable String slackToken) {
 
+        /** Its key in {@link SystemEvent#deliveredTo}. */
+        String key() {
+            return channelType + ":" + agent.id + ":" + peerId;
+        }
+
         /** Without the bot token, which a log of this record would otherwise print. */
         @Override
         public String toString() {
@@ -79,11 +110,27 @@ public final class SystemEventDelivery {
         }
     }
 
+    /** A send that reports through exactly one of its callbacks, perhaps later and on another thread. */
+    @FunctionalInterface
+    private interface Send {
+        void run(Runnable delivered, Runnable failed);
+    }
+
+    /**
+     * One place the notice goes.
+     *
+     * @param key       its key in {@link SystemEvent#deliveredTo}
+     * @param name      how a log line names it
+     * @param giveUp    logs that it was not told
+     * @param settled   runs once it is told or given up, with whether it was told
+     */
+    private record Destination(String key, String name, Send send, Runnable giveUp, Consumer<Boolean> settled) {}
+
     private SystemEventDelivery() {}
 
     /**
      * The newest of the events a boot claimed, which one notice covers: the others share its stop or were superseded,
-     * so they are marked delivered untold.
+     * so they are marked superseded untold.
      */
     public static @Nullable SystemEvent newest(List<SystemEvent> claimed) {
         if (claimed.isEmpty()) return null;
@@ -93,7 +140,7 @@ public final class SystemEventDelivery {
         }
         for (var event : claimed) {
             if (event == newest) continue;
-            SystemEvents.markDelivered(event.id(), AppClock.now());
+            SystemEvents.markSuperseded(event.id(), newest.id(), AppClock.now());
             EventLogger.info(CATEGORY, "The %s recorded at %s is superseded by a later one, so it gets no notice of its own"
                     .formatted(event.kind().subcommand(), event.occurredAt()));
         }
@@ -101,8 +148,8 @@ public final class SystemEventDelivery {
     }
 
     /**
-     * Deliver {@code event}'s notice once, and end {@code asker}'s hold after it: at once when its result is known,
-     * else on a thread of its own once jclaw.sh records it.
+     * Deliver {@code event}'s notice to each destination not told yet, and end {@code asker}'s hold once its own send
+     * is told or given up: at once when the result is known, else on a thread of its own once jclaw.sh records it.
      *
      * @param asker         the conversation that asked, held for the notice; null when no conversation is told
      * @param lastMessageAt the newest message the previous run saved ({@link InboundRecoverySweep#previousRunStopped}),
@@ -128,7 +175,7 @@ public final class SystemEventDelivery {
             deliverNow(event, asker, result, back);
             return;
         }
-        var poll = Objects.requireNonNullElse(pollForTest, POLL);
+        var poll = Objects.requireNonNullElse(pauseForTest, POLL);
         // A platform thread: it sleeps between polls, which a virtual thread must not do on a timed wait (JDK-8373224).
         Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("system-event-notice").start(() -> {
             var awaited = awaitResult(event, back, poll);
@@ -165,25 +212,40 @@ public final class SystemEventDelivery {
     }
 
     private static void deliverNow(SystemEvent event, @Nullable HeldAsker asker, Result result, Instant back) {
-        boolean told = false;
+        boolean askerSending = false;
+        boolean askerTold = false;
         try {
-            if (!SystemEvents.markDelivered(event.id(), back)) return;
+            var pending = SystemEvents.pending(event.id());
+            if (pending == null) return;
             var zone = TimezoneResolver.appZone();
+            var destinations = new ArrayList<Destination>();
             InboundRecoverySweep.Told toldAsker = null;
             if (asker != null) {
-                toldAsker = InboundRecoverySweep.tellAsker(asker, notice(event, result, back, zone, true));
-                told = toldAsker != null;
+                var key = askerKey(asker.conversationId());
+                if (pending.deliveredTo().contains(key)) {
+                    toldAsker = InboundRecoverySweep.toldEarlier(asker.conversationId());
+                    askerTold = true;
+                } else {
+                    var text = notice(event, result, back, zone, true);
+                    toldAsker = InboundRecoverySweep.appendNotice(asker, text);
+                    askerTold = toldAsker != null;
+                    if (askerTold) destinations.add(askerDestination(asker, key, text));
+                }
             }
             var dmNotice = notice(event, result, back, zone, false);
-            int sent = tellOwners(dmNotice, toldAsker);
-            EventLogger.info(CATEGORY, "Told the operator JClaw is back after the %s on %d direct message(s)"
-                    .formatted(event.kind().subcommand(), sent));
-            NotificationBus.publishDetached(NotificationBus.BUS_SYSTEM_BACK, payload(event, result, back, dmNotice));
+            var dms = ownerDestinations(dmNotice, toldAsker, pending.deliveredTo());
+            destinations.addAll(dms);
+            askerSending = destinations.size() > dms.size();
+            start(event, destinations);
+            EventLogger.info(CATEGORY, "Telling the operator JClaw is back after the %s on %d direct message(s)"
+                    .formatted(event.kind().subcommand(), dms.size()));
+            publish(payload(event, result, back, dmNotice));
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "The notice that JClaw is back after the %s was not completed"
                     .formatted(event.kind().subcommand()), e.toString());
         } finally {
-            release(asker, told);
+            // An asker whose notice is being sent is released once that send is told or given up.
+            if (!askerSending) release(asker, askerTold);
         }
     }
 
@@ -195,6 +257,111 @@ public final class SystemEventDelivery {
         } finally {
             ConversationQueue.handOn(asker.conversationId(), asker.generation());
         }
+    }
+
+    private static String askerKey(long conversationId) {
+        return "conversation:" + conversationId;
+    }
+
+    /**
+     * The asker's notice is in its conversation already, so its queue runs after the send whether or not the channel
+     * took it: the agent reads the notice there on its next turn.
+     */
+    private static Destination askerDestination(HeldAsker asker, String key, String text) {
+        var name = "conversation %d, which asked for it".formatted(asker.conversationId());
+        return new Destination(key, name,
+                (delivered, failed) -> InboundRecoverySweep.sendNotice(asker, text, delivered, failed),
+                () -> EventLogger.warn(CATEGORY, "The notice that JClaw is back was not delivered to %s, after %d attempts"
+                        .formatted(name, attempts())),
+                _ -> release(asker, true));
+    }
+
+    /**
+     * Sends each destination's notice, retrying a failed one after each of {@link #RETRY_PAUSES}, and ends the event's
+     * delivery once every destination is told or given up. The first attempts run on this thread.
+     */
+    private static void start(SystemEvent event, List<Destination> destinations) {
+        if (destinations.isEmpty()) {
+            SystemEvents.markDelivered(event.id(), AppClock.now());
+            return;
+        }
+        var unsettled = new AtomicInteger(destinations.size());
+        Runnable settledOne = () -> {
+            if (unsettled.decrementAndGet() == 0) SystemEvents.markDelivered(event.id(), AppClock.now());
+        };
+        for (var destination : destinations) attempt(event, destination, 1, settledOne);
+    }
+
+    private static void attempt(SystemEvent event, Destination destination, int attempt, Runnable settledOne) {
+        var reported = new AtomicBoolean();
+        Runnable delivered = () -> {
+            if (!reported.compareAndSet(false, true)) return;
+            SystemEvents.markDeliveredTo(event.id(), destination.key());
+            settle(destination, true, settledOne);
+        };
+        Runnable failed = () -> {
+            if (reported.compareAndSet(false, true)) retryOrGiveUp(event, destination, attempt, settledOne);
+        };
+        try {
+            destination.send().run(delivered, failed);
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "The notice that JClaw is back could not be sent to %s: %s"
+                    .formatted(destination.name(), e.getMessage()));
+            failed.run();
+        }
+    }
+
+    private static void retryOrGiveUp(SystemEvent event, Destination destination, int attempt, Runnable settledOne) {
+        if (attempt > RETRY_PAUSES.size()) {
+            // Off the thread that reported it, which may be the retry scheduler's one: settling writes the event file
+            // and can hand the asker's queue on.
+            Thread.ofVirtual().inheritInheritableThreadLocals(false).name("system-event-notice-given-up").start(() -> {
+                destination.giveUp().run();
+                settle(destination, false, settledOne);
+            });
+            return;
+        }
+        var pause = Objects.requireNonNullElse(pauseForTest, RETRY_PAUSES.get(attempt - 1));
+        EventLogger.info(CATEGORY, "The notice that JClaw is back was not delivered to %s; trying again in %d s"
+                .formatted(destination.name(), RETRY_PAUSES.get(attempt - 1).toSeconds()));
+        // The scheduler's one thread only times the pause: a send can take as long as its channel's own retries.
+        RetryScheduler.schedule(() -> Thread.ofVirtual().inheritInheritableThreadLocals(false)
+                .name("system-event-notice-retry")
+                .start(() -> attempt(event, destination, attempt + 1, settledOne)), pause.toMillis());
+    }
+
+    private static void settle(Destination destination, boolean told, Runnable settledOne) {
+        try {
+            destination.settled().accept(told);
+        } finally {
+            settledOne.run();
+        }
+    }
+
+    private static int attempts() {
+        return RETRY_PAUSES.size() + 1;
+    }
+
+    private static void publish(Map<String, Object> payload) {
+        lastPublished = new Published(payload, AppClock.now());
+        NotificationBus.publishDetached(NotificationBus.BUS_SYSTEM_BACK, payload);
+    }
+
+    /**
+     * The {@code system.back} payload this JVM last published, while a tab that opens or reconnects should still
+     * show it: the event stream replays nothing, so a tab that was reconnecting when it went out reads it here.
+     *
+     * @return the payload, or null when none was published within {@link #SHOWN_FOR} of {@code now}
+     */
+    public static @Nullable Map<String, Object> recentNotice(Instant now) {
+        var published = lastPublished;
+        if (published == null || now.isAfter(published.at().plus(SHOWN_FOR))) return null;
+        return published.payload();
+    }
+
+    /** Forgets the last notice published, which outlives a test class in its JVM. */
+    public static void forgetPublishedForTest() {
+        lastPublished = null;
     }
 
     /** How {@code event} ended, from the file jclaw.sh writes for its kind. */
@@ -318,41 +485,42 @@ public final class SystemEventDelivery {
 
     /**
      * The operator's own DM on each enabled binding that names one, sent by the agent bound there: never a guest's or
-     * a group, since only the owner fields are read. The DM the asker was told in is skipped.
-     *
-     * @return how many were sent or queued for a connection
+     * a group, since only the owner fields are read. The DM the asker was told in is skipped, and so is one an
+     * earlier boot told.
      */
-    private static int tellOwners(String text, InboundRecoverySweep.@Nullable Told toldAsker) {
-        List<Dm> targets = Tx.run(SystemEventDelivery::ownerDms);
-        int sent = 0;
-        for (var dm : targets) {
+    private static List<Destination> ownerDestinations(String text, InboundRecoverySweep.@Nullable Told toldAsker,
+                                                       List<String> toldBefore) {
+        List<Dm> dms = Tx.run(SystemEventDelivery::ownerDms);
+        var destinations = new ArrayList<Destination>();
+        for (var dm : dms) {
+            if (toldBefore.contains(dm.key())) continue;
             if (toldAsker != null
                     && isToldAsker(dm.channelType(), dm.peerId(), dm.agent().id, dm.slackToken(), toldAsker)) continue;
-            Runnable undelivered = () -> EventLogger.warn(CATEGORY, dm.agent().name, dm.channelType(),
-                    "The notice that JClaw is back was not delivered to the operator's direct message");
-            try {
-                var slackToken = dm.slackToken();
-                var channel = dm.channel();
-                if (slackToken != null) {
-                    var outcome = SlackChannel.sendForDelivery(slackToken, dm.peerId(), text);
-                    if (!outcome.ok()) {
-                        undelivered.run();
-                        continue;
-                    }
-                } else if (channel != null) {
-                    channel.sendTextWhenConnected(dm.peerId(), text, dm.agent(), undelivered);
-                } else {
-                    undelivered.run();
-                    continue;
-                }
-                sent++;
-            } catch (RuntimeException e) {
-                EventLogger.warn(CATEGORY, dm.agent().name, dm.channelType(),
-                        "The notice that JClaw is back was not delivered to the operator's direct message: %s"
-                                .formatted(e.getMessage()));
-            }
+            destinations.add(new Destination(dm.key(),
+                    "the operator's %s direct message from agent %s".formatted(dm.channelType(), dm.agent().name),
+                    (delivered, failed) -> sendDm(dm, text, delivered, failed),
+                    () -> EventLogger.warn(CATEGORY, dm.agent().name, dm.channelType(),
+                            ("The notice that JClaw is back was not delivered to the operator's direct message after "
+                                    + "%d attempts").formatted(attempts())),
+                    _ -> {}));
         }
-        return sent;
+        return destinations;
+    }
+
+    private static void sendDm(Dm dm, String text, Runnable delivered, Runnable failed) {
+        var slackToken = dm.slackToken();
+        var channel = dm.channel();
+        if (slackToken != null) {
+            if (SlackChannel.sendForDelivery(slackToken, dm.peerId(), text).ok()) {
+                delivered.run();
+            } else {
+                failed.run();
+            }
+        } else if (channel != null) {
+            channel.sendTextWhenConnected(dm.peerId(), text, dm.agent(), delivered, failed);
+        } else {
+            failed.run();
+        }
     }
 
     private static List<Dm> ownerDms() {
@@ -407,6 +575,7 @@ public final class SystemEventDelivery {
 
     private static Map<String, Object> payload(SystemEvent event, Result result, Instant back, String notice) {
         var data = new LinkedHashMap<String, Object>();
+        data.put("id", event.id());
         data.put("kind", event.kind().subcommand());
         data.put("requestedBy", event.requester());
         if (event.conversationId() != null) data.put("conversationId", event.conversationId());

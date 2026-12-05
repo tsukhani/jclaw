@@ -30,6 +30,7 @@ import services.EventLogger;
 import services.InboundRecoverySweep;
 import services.NotificationBus;
 import services.RestartService;
+import services.SystemEventDelivery;
 import services.SystemEvents;
 import services.Tx;
 import tools.ConversationSendTool;
@@ -140,6 +141,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         llmServer.stop(0);
         for (var name : agentNames) deleteRecursive(AgentService.workspacePath(name));
         SeparateTx.run(() -> ConfigService.delete("app.timezone"));
+        SystemEventDelivery.pauseForTest = null;
+        SystemEventDelivery.forgetPublishedForTest();
         Files.deleteIfExists(SystemEvents.file());
         Files.deleteIfExists(RestartService.statusFile());
     }
@@ -469,7 +472,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertNull(InboundRecoverySweep.restartAsker(event(stoppedAt), boot, null), "no previous run wrote anything");
         assertNull(InboundRecoverySweep.restartAsker(null, boot, stoppedAt));
         assertNull(InboundRecoverySweep.restartAsker(new SystemEvents.SystemEvent("x", SystemEvents.Kind.RESTART,
-                stoppedAt, null, null, null, null, null, null), boot, stoppedAt), "the operator's button names no conversation");
+                stoppedAt, null, null, null, null, null, List.of(), null, null), boot, stoppedAt),
+                "the operator's button names no conversation");
     }
 
     @Test
@@ -491,7 +495,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRestartNoticeTheChannelCannotDeliverIsLoggedWithItsConversation() throws Exception {
+    void aRestartNoticeTheChannelCannotDeliverIsTriedFourTimesThenLoggedWithItsConversationAndItsQueueRuns()
+            throws Exception {
         var agent = persistAgent();
         var peer = "354" + (System.nanoTime() % 1_000_000);
         var convo = persistConversation(agent, "telegram", peer);
@@ -502,20 +507,36 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(convo);
         var restart = askedFrom(agent, convo.id);
         restartFinished();
+        SystemEventDelivery.pauseForTest = Duration.ofMillis(1);
+        var givenUp = "The notice that JClaw is back was not delivered to conversation " + convo.id
+                + ", which asked for it, after 4 attempts";
 
         List<EventLogger.Captured> events;
         try {
-            // Nothing listens on port 1, so the send is refused at once.
+            // Nothing listens on port 1, so each send is refused at once.
             TelegramChannel.installForTest(token, TelegramUrl.builder().schema("http").host("127.0.0.1").port(1).build());
-            events = EventLogger.captureForTest(() -> sweepAfter(restart));
+            events = EventLogger.captureMatchingForTest(
+                    e -> e.message().contains("conversation " + convo.id + ", which asked for it"),
+                    seen -> {
+                        sweepAfter(restart);
+                        awaitLogged(seen, givenUp);
+                    });
+            awaitIdle(convo);
         } finally {
             TelegramChannel.clearForTest(token);
         }
 
-        assertEquals(List.of("WARN Boot recovery: the restart notice for conversation " + convo.id + " was not delivered"),
-                events.stream().filter(e -> e.category().equals("queue") && e.level().equals("WARN"))
-                        .map(e -> e.level() + " " + e.message()).toList());
-        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(convo));
+        assertEquals(List.of(
+                        "INFO The notice that JClaw is back was not delivered to conversation " + convo.id
+                                + ", which asked for it; trying again in 10 s",
+                        "INFO The notice that JClaw is back was not delivered to conversation " + convo.id
+                                + ", which asked for it; trying again in 30 s",
+                        "INFO The notice that JClaw is back was not delivered to conversation " + convo.id
+                                + ", which asked for it; trying again in 90 s",
+                        "WARN " + givenUp),
+                events.stream().map(e -> e.level() + " " + e.message()).toList());
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(convo),
+                "the notice stays in the conversation, which gets no interrupt note on top of it");
     }
 
     @Test
@@ -548,7 +569,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anAskerWhoseNoticeCannotBeMarkedSentGetsTheInterruptNoteInstead() throws Exception {
+    void anAskerWhoseEventsDeliveryAnEarlierBootEndedGetsTheInterruptNoteInstead() throws Exception {
         var agent = persistAgent();
         var peer = "351" + (System.nanoTime() % 1_000_000);
         var convo = persistConversation(agent, "telegram", peer);
@@ -559,7 +580,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(convo);
         var restart = askedFrom(agent, convo.id);
         restartFinished();
-        // Marked by a boot that then died: the notice is told at most once, so this boot does not tell it.
+        // Ended by a boot that then died: no later boot delivers it again.
         assertTrue(SystemEvents.markDelivered(restart.id(), PREVIOUS_PROCESS));
 
         List<Sent> sent;
@@ -580,7 +601,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
 
     private static SystemEvents.SystemEvent event(Instant occurredAt) {
         return new SystemEvents.SystemEvent("x", SystemEvents.Kind.RESTART, occurredAt, "main", 42L, null, null, null,
-                null);
+                List.of(), null, null);
     }
 
     /** The restart {@code agent}'s turn in {@code convo} asked for, as the previous process recorded it. */

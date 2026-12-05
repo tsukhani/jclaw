@@ -23,7 +23,8 @@ import java.util.function.UnaryOperator;
 
 /**
  * What a hand-off that stops this JVM records before it does (JF-351): a restart, an upgrade, or a database restore,
- * repair or compaction, which the boot that follows delivers once as a "JClaw is back" notice. A file beside
+ * repair or compaction, which the boot that follows delivers as a "JClaw is back" notice, marking each destination
+ * once its own send succeeded. A file beside
  * {@code logs/restart-status.json}, not a table: a restore replaces the database with this JVM down, so a row
  * written before the stop would be gone when the next boot looks for it.
  */
@@ -58,11 +59,19 @@ public final class SystemEvents {
      * @param detail         what it acts on: a restore's backup, an upgrade's target version; null for none
      * @param stoppedAt      when the JVM that recorded it stopped, stamped by its shutdown; null after a hard stop
      * @param claimedBy      the start time, in epoch ms, of the JVM delivering it; null until a boot takes it
-     * @param deliveredAt    null until its notice went out
+     * @param deliveredTo    the destinations whose send succeeded, which a boot that takes it again skips
+     * @param supersededBy   the newer event told in its place; null unless one was
+     * @param deliveredAt    when its delivery ended: each destination told or given up, or nobody to be told; null
+     *                       while a boot may still deliver it
      */
     public record SystemEvent(String id, Kind kind, Instant occurredAt, @Nullable String agent,
                               @Nullable Long conversationId, @Nullable String detail, @Nullable Instant stoppedAt,
-                              @Nullable Long claimedBy, @Nullable Instant deliveredAt) {
+                              @Nullable Long claimedBy, List<String> deliveredTo, @Nullable String supersededBy,
+                              @Nullable Instant deliveredAt) {
+
+        public SystemEvent {
+            deliveredTo = List.copyOf(deliveredTo);
+        }
 
         /** Who asked, as a notice names them. */
         public String requester() {
@@ -75,15 +84,26 @@ public final class SystemEvents {
         }
 
         SystemEvent withStoppedAt(Instant at) {
-            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, at, claimedBy, deliveredAt);
+            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, at, claimedBy, deliveredTo,
+                    supersededBy, deliveredAt);
         }
 
         SystemEvent withClaimedBy(long claimant) {
-            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, stoppedAt, claimant, deliveredAt);
+            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, stoppedAt, claimant,
+                    deliveredTo, supersededBy, deliveredAt);
         }
 
-        SystemEvent withDeliveredAt(Instant at) {
-            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, stoppedAt, claimedBy, at);
+        SystemEvent withDeliveredTo(String destination) {
+            if (deliveredTo.contains(destination)) return this;
+            var told = new ArrayList<>(deliveredTo);
+            told.add(destination);
+            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, stoppedAt, claimedBy, told,
+                    supersededBy, deliveredAt);
+        }
+
+        SystemEvent withDeliveredAt(Instant at, @Nullable String newer) {
+            return new SystemEvent(id, kind, occurredAt, agent, conversationId, detail, stoppedAt, claimedBy,
+                    deliveredTo, newer, at);
         }
     }
 
@@ -102,7 +122,7 @@ public final class SystemEvents {
     public static synchronized @Nullable SystemEvent record(Kind kind, @Nullable String agent,
                                                           @Nullable Long conversationId, @Nullable String detail) {
         var event = new SystemEvent(UUID.randomUUID().toString(), kind, AppClock.now(), agent, conversationId, detail,
-                null, null, null);
+                null, null, List.of(), null, null);
         try {
             // An unreadable file is replaced: its events could not be delivered anyway.
             var events = new ArrayList<>(readOrEmpty());
@@ -169,22 +189,50 @@ public final class SystemEvents {
         return taken;
     }
 
+    /** The event as the file holds it now, while its delivery has not ended; null once it has, or when unreadable. */
+    public static synchronized @Nullable SystemEvent pending(String id) {
+        return readOrEmpty().stream().filter(e -> e.id().equals(id) && e.deliveredAt() == null).findFirst()
+                .orElse(null);
+    }
+
     /**
-     * Marks the event delivered, ahead of the sends: told once at most, since an event that stays undelivered is
-     * delivered again at the next boot.
+     * Marks one destination told, once its send succeeded: a boot that takes the event again, after this one died
+     * delivering it, skips it. Dying between the send and this mark tells that destination twice, which the operator
+     * accepted (JF-351).
+     */
+    public static synchronized void markDeliveredTo(String id, String destination) {
+        update(events -> events.stream()
+                        .map(e -> e.id().equals(id) && e.deliveredAt() == null ? e.withDeliveredTo(destination) : e)
+                        .toList(),
+                "A destination the notice that JClaw is back reached could not be marked told, so a later boot may "
+                        + "tell it again");
+    }
+
+    /**
+     * Ends the event's delivery: each destination was told or given up, or nobody is to be told. No boot takes it
+     * again.
      *
-     * @return whether it was marked; false when it is gone, already delivered, or the file could not be written
+     * @return whether it was marked; false when it is gone, already ended, or the file could not be written
      */
     public static synchronized boolean markDelivered(String id, Instant at) {
+        return end(id, at, null);
+    }
+
+    /** Ends the delivery of an event a newer one is told in place of, since one notice says JClaw is back. */
+    public static synchronized boolean markSuperseded(String id, String newer, Instant at) {
+        return end(id, at, newer);
+    }
+
+    private static boolean end(String id, Instant at, @Nullable String newer) {
         try {
             var events = read();
             var match = events.stream().filter(e -> e.id().equals(id) && e.deliveredAt() == null).findFirst();
             if (match.isEmpty()) return false;
-            write(events.stream().map(e -> e.id().equals(id) ? e.withDeliveredAt(at) : e).toList());
+            write(events.stream().map(e -> e.id().equals(id) ? e.withDeliveredAt(at, newer) : e).toList());
             return true;
         } catch (IOException | RuntimeException e) {
-            EventLogger.warn(CATEGORY, "The notice that JClaw is back could not be marked sent, so it is not sent",
-                    e.toString());
+            EventLogger.warn(CATEGORY, "The notice that JClaw is back could not be marked done, so a later boot may "
+                    + "deliver it again", e.toString());
             return false;
         }
     }
@@ -262,6 +310,10 @@ public final class SystemEvents {
         json.addProperty("detail", event.detail());
         json.addProperty("stoppedAt", millis(event.stoppedAt()));
         json.addProperty("claimedBy", event.claimedBy());
+        var told = new JsonArray();
+        event.deliveredTo().forEach(told::add);
+        json.add("deliveredTo", told);
+        json.addProperty("supersededBy", event.supersededBy());
         json.addProperty("deliveredAt", millis(event.deliveredAt()));
         return json;
     }
@@ -272,7 +324,16 @@ public final class SystemEvents {
         return new SystemEvent(json.get("id").getAsString(), kind,
                 Instant.ofEpochMilli(json.get("occurredAt").getAsLong()), text(json, "agent"),
                 number(json, "conversationId"), text(json, "detail"), instant(json, "stoppedAt"),
-                number(json, "claimedBy"), instant(json, "deliveredAt"));
+                number(json, "claimedBy"), texts(json, "deliveredTo"), text(json, "supersededBy"),
+                instant(json, "deliveredAt"));
+    }
+
+    private static List<String> texts(JsonObject json, String key) {
+        var value = present(json, key);
+        if (value == null) return List.of();
+        var texts = new ArrayList<String>();
+        value.getAsJsonArray().forEach(element -> texts.add(element.getAsString()));
+        return texts;
     }
 
     private static @Nullable Long millis(@Nullable Instant at) {

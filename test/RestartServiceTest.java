@@ -222,12 +222,13 @@ class RestartServiceTest extends UnitTest {
     private static String recorded(SystemEvents.Kind kind, @Nullable String agent, @Nullable Long conversationId,
                                    @Nullable String detail) {
         return described(List.of(new SystemEvents.SystemEvent("", kind, HANDED_OFF, agent, conversationId, detail,
-                null, null, null))).getFirst();
+                null, null, List.of(), null, null))).getFirst();
     }
 
     private static List<String> described(List<SystemEvents.SystemEvent> events) {
         return events.stream().map(e -> new SystemEvents.SystemEvent("", e.kind(), e.occurredAt(), e.agent(),
-                e.conversationId(), e.detail(), e.stoppedAt(), e.claimedBy(), e.deliveredAt()).toString()).toList();
+                e.conversationId(), e.detail(), e.stoppedAt(), e.claimedBy(), e.deliveredTo(), e.supersededBy(),
+                e.deliveredAt()).toString()).toList();
     }
 
     private static void deleteRecursively(Path path) throws IOException {

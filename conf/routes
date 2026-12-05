@@ -378,6 +378,8 @@ GET     /api/system/restart                     ApiSystemController.restartPrefl
 POST    /api/system/restart                     ApiSystemController.restart
 GET     /api/system/restart/progress            ApiSystemController.restartProgress
 POST    /api/system/aot-cache                   ApiSystemController.setAotCache
+# The "JClaw is back" notice, for a tab that connected after the event stream carried it (JF-351).
+GET     /api/system/back                        ApiSystemController.systemBack
 
 # OpenTelemetry export (JCLAW-34). GET is the runtime's view of the otel.* keys;
 # POST emits one span and reports whether the collector confirmed it.
