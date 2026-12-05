@@ -379,6 +379,32 @@ class SideQuestionTest extends UnitTest {
         assertEquals(List.of(), usageRows(convo.id));
     }
 
+    @Test
+    void deletingTheAgentDropsTheThreadOfItsConversationsHandOffChildThatAnotherAgentOwns() {
+        var parent = seed("web", "Plan the migration.", "I asked the planner.");
+        var child = Tx.run(() -> {
+            var callee = AgentService.create("btw-callee-" + UUID.randomUUID().toString().substring(0, 8),
+                    model.provider, HeldModel.MODEL);
+            callee.enabled = true;
+            callee.save();
+            var conversation = ConversationService.create(callee, "web", "admin");
+            conversation.parentConversation = Conversation.findById(parent.id);
+            conversation.save();
+            ConversationService.appendUserMessage(conversation, "Plan the migration.");
+            ConversationService.appendAssistantMessage(conversation, "Step one backs up the database.", null);
+            return conversation;
+        });
+        conversations.add(child.id);
+        btw(child, ASK);
+        assertEquals(1, SideThreads.of(child.id).size());
+
+        Tx.run(() -> AgentService.delete(Agent.findById(parent.agent.id)));
+
+        assertNull(Tx.run(() -> ConversationService.findById(child.id)), "the database's cascade took the child");
+        assertEquals(List.of(), SideThreads.of(child.id));
+        assertEquals(List.of(), usageRows(child.id));
+    }
+
     // --- beside a running turn ---
 
     @Test
