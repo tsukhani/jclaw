@@ -10,6 +10,7 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import services.ConversationService;
 import services.SessionCompactor;
+import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
 
 import java.util.ArrayList;
@@ -137,6 +138,8 @@ public final class MessageHydrator {
         for (var msg : history) {
             if (untaken.contains(msg.id)) continue;
             var role = MessageRole.fromValue(msg.role);
+            // JF-339: the chat page's record of a self-edit request; the spawn's own result tells the model.
+            if (role == MessageRole.SYSTEM && JclawEditRecords.KIND.equals(msg.messageKind)) continue;
             if (role == MessageRole.SYSTEM && SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE.equals(msg.messageKind)) {
                 afterRound.add(ChatMessage.assistant(msg.content));
                 if (!insideToolRound(messages.getLast())) releaseHeld(messages, afterRound);

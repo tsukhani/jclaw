@@ -344,6 +344,12 @@ public class ToolRegistry {
             return parallelSafe() ? null : name();
         }
 
+        /** {@link #serializationGroup()} for one call with {@code argsJson}, for a tool one of whose calls needs no
+         *  queue the others share. The default ignores the arguments. */
+        default @Nullable String serializationGroup(String argsJson) {
+            return serializationGroup();
+        }
+
         /** Optional grouping key for the {@code /tools} admin page. Tools
          *  sharing the same {@code group} render as a single card with
          *  their {@link #actions()} folded together. Used by
@@ -467,6 +473,13 @@ public class ToolRegistry {
         var tool = tools.get(toolName);
         if (tool == null) return toolName;
         return tool.serializationGroup();
+    }
+
+    /** {@link #serializationGroupFor(String)} for one call: {@link Tool#serializationGroup(String)} of its arguments. */
+    public static @Nullable String serializationGroupFor(@Nullable String toolName, @Nullable String argsJson) {
+        var tool = tools.get(toolName);
+        if (tool == null) return toolName;
+        return argsJson == null ? tool.serializationGroup() : tool.serializationGroup(argsJson);
     }
 
     /** {@link Tool#readsOnly(String)} of the registered tool; false for an unknown name or null arguments. */

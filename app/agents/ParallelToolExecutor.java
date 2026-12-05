@@ -126,7 +126,7 @@ public final class ParallelToolExecutor {
         // JCLAW-462: expose the run scope (conversation id for chat, task-run
         // id for task fires) to tools that need it (ccr_retrieve) via
         // ToolContext, set on this tool's own VT.
-        var result = ToolContext.withScope(conversationId, taskRunId, cancelled, turnCancel,
+        var result = ToolContext.withScope(conversationId, taskRunId, cancelled, turnCancel, toolCall.id(),
                 () -> ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools));
         logResult(agent, displayName, result.text());
         return result;
@@ -291,8 +291,8 @@ public final class ParallelToolExecutor {
         var unsafeGroups = new LinkedHashMap<String, List<Integer>>();
         var safeCalls = new ArrayList<Integer>();
         for (int i = 0; i < toolCalls.size(); i++) {
-            var name = toolCalls.get(i).function().name();
-            var groupKey = ToolRegistry.serializationGroupFor(name);
+            var call = toolCalls.get(i).function();
+            var groupKey = ToolRegistry.serializationGroupFor(call.name(), call.arguments());
             if (groupKey == null) {
                 safeCalls.add(i);
             } else {

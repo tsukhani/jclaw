@@ -6,6 +6,7 @@ import agents.ToolAction;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
@@ -428,6 +429,23 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     @Override
     public String serializationGroup() { return "subagent_lifecycle"; }
 
+    /** JF-339: a call asking to edit JClaw's own files waits minutes on the operator, and only its own result needs
+     *  that wait, so it queues behind nothing and holds up no other spawn or yield. Its run's row does not exist
+     *  before the operator approves, so no yield of the same batch can name it. */
+    @Override
+    public @Nullable String serializationGroup(String argsJson) {
+        // Every spawn of a tool round passes here, and a parse costs about 0.4 µs where a scan costs a few ns.
+        if (!argsJson.contains(ARG_EDIT_JCLAW)) return serializationGroup();
+        try {
+            if (JsonParser.parseString(argsJson) instanceof JsonObject args && SubagentAcpRunner.asksToEditJclaw(args)) {
+                return null;
+            }
+        } catch (JsonParseException _) {
+            // Malformed arguments fail in execute; they queue as any other call.
+        }
+        return serializationGroup();
+    }
+
     @Override
     public String execute(String argsJson, Agent parentAgent) {
         var args = JsonParser.parseString(argsJson).getAsJsonObject();
@@ -500,7 +518,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         if (acpError != null) return acpError;
         var editsJclaw = SubagentAcpRunner.asksToEditJclaw(args);
         if (editsJclaw) {
-            var unasked = JclawEditApprovals.refusalHere(parentAgent);
+            var unasked = JclawEditApprovals.refusalHere(parentAgent, parsed.resolvedTask());
             if (unasked != null) return unasked;
         }
 
@@ -532,26 +550,45 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                     .formatted(parentAgent.name);
         }
         final var parentConvIdFinal = parentConv == null ? null : parentConv.id;
-        // JF-339: asked before any row is written, so a decline, a lapse or Stop leaves nothing behind.
+        // JF-339: asked before any row is written, so a decline, a lapse or Stop leaves nothing behind. The checks
+        // above run again on approval: the turn's other calls ran while the operator read the request.
+        JclawEditApprovals.Approval approval = null;
         if (editsJclaw) {
-            var refused = JclawEditApprovals.ask(parentAgent, parsed.resolvedTask());
-            if (refused != null) return refused;
+            switch (JclawEditApprovals.ask(parentAgent, parsed.resolvedTask())) {
+                case JclawEditApprovals.NotStarted(var text) -> { return text; }
+                case JclawEditApprovals.Approval approved -> approval = approved;
+            }
+            var failed = approval.recheck(parentAgent, args);
+            if (failed != null) return failed;
         }
 
-        var summary = SubagentChildBootstrap.buildInheritSummary(parentAgent, parentConvIdFinal, parsed.resolvedContext());
-        // The summary can be a model call: a turn stopped meanwhile starts no child and writes no rows.
-        if (ToolContext.cancelled()) return STOPPED_BEFORE_START;
-        var bootstrap = SubagentChildBootstrap.bootstrapChildInTx(parentAgent, parentConv, parsed, summary);
-        if (bootstrap.error() != null) return bootstrap.error();
-        var childAgentId = bootstrap.childAgentId();
-        var childConvId = bootstrap.childConvId();
+        SubagentChildBootstrap.Bootstrap bootstrap;
+        Long runId;
+        @Nullable String summaryError;
+        try {
+            var summary = SubagentChildBootstrap.buildInheritSummary(parentAgent, parentConvIdFinal, parsed.resolvedContext());
+            // The summary can be a model call: a turn stopped meanwhile starts no child and writes no rows.
+            if (ToolContext.cancelled()) {
+                if (approval != null) approval.failed("the turn was stopped before the run started");
+                return STOPPED_BEFORE_START;
+            }
+            bootstrap = SubagentChildBootstrap.bootstrapChildInTx(parentAgent, parentConv, parsed, summary);
+            if (bootstrap.error() != null) {
+                if (approval != null) approval.failed("JClaw could not set the run up");
+                return bootstrap.error();
+            }
+            // Step 3: insert the SubagentRun audit row (RUNNING + startedAt). It commits at once, and is
+            // visible to the thread we hand the run to, only because insideTransaction refused a caller
+            // holding a transaction: its Tx.run would join that one.
+            runId = SubagentRunStore.insertSubagentRun(parentAgentId, bootstrap.childAgentId(), parentConvIdFinal,
+                    parentTaskRunId, bootstrap.childConvId(), parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
+            if (approval != null) approval.started(runId);
+            summaryError = summary.errorReason();
+        } catch (RuntimeException e) {
+            if (approval != null) approval.failed("JClaw could not set the run up");
+            throw e;
+        }
         var childAgentName = bootstrap.childAgentName();
-
-        // Step 3: insert the SubagentRun audit row (RUNNING + startedAt). It commits at once, and is
-        // visible to the thread we hand the run to, only because insideTransaction refused a caller
-        // holding a transaction: its Tx.run would join that one.
-        var runId = SubagentRunStore.insertSubagentRun(parentAgentId, childAgentId, parentConvIdFinal,
-                parentTaskRunId, childConvId, parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
         var runIdStr = String.valueOf(runId);
         EventLogger.recordSubagentSpawn(
                 parentAgent.name, childAgentName,
@@ -570,10 +607,10 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // skipped, see bootstrapChild). The spawn-time event makes the
         // degradation auditable; the terminal event below covers the run
         // itself once it finishes.
-        if (summary.errorReason() != null) {
+        if (summaryError != null) {
             EventLogger.recordSubagentError(
                     parentAgent.name, childAgentName,
-                    runIdStr, parsed.resolvedMode(), parsed.resolvedContext(), summary.errorReason());
+                    runIdStr, parsed.resolvedMode(), parsed.resolvedContext(), summaryError);
         }
 
         final boolean inlineMode = MODE_INLINE.equals(parsed.resolvedMode());

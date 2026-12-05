@@ -33,6 +33,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -303,11 +305,15 @@ final class SubagentAcpRunner {
      */
     private static Workplace jclawEditPlace(Long runId) {
         var fence = HarnessSandbox.JclawEditFence.current();
-        var closed = fence.exceptions().stream().map(Path::toString).toList();
+        var readOnly = fence.readOnly().stream().filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS))
+                .map(Path::toString).toList();
+        var hidden = fence.hiddenInside().stream().map(Path::toString).toList();
         // Seq -2: ahead of the model-override and channel-approval steps, where a folder step goes.
         dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
                 "editing JClaw's own files, as the operator approved: writes " + fence.checkout()
-                        + (closed.isEmpty() ? "" : " except " + String.join(", ", closed)), null), -2);
+                        + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
+                        + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
+                        + "; changes stay uncommitted for the operator", null), -2);
         return new Workplace(fence.checkout().toFile(), fence);
     }
 

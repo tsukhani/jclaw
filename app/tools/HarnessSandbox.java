@@ -919,26 +919,58 @@ public final class HarnessSandbox {
      *
      * @param checkout the one folder it writes besides the temp folders and its harness's own state: JClaw's
      *                 application folder, which on a source install is the checkout
-     * @param hidden   JClaw's secret folders ({@link SandboxHiddenRoots#secrets()}), neither readable nor writable,
-     *                 inside {@code checkout} as well
+     * @param readOnly inside {@code checkout}, what it reads but never writes, whether or not each exists yet: git runs
+     *                 {@code .githooks/} as the operator at the next commit, and {@code .git/config} names the hooks
+     *                 path and aliases (the operator's ruling D6a). The run leaves its changes uncommitted.
+     * @param hidden   neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
+     *                 ({@link SandboxHiddenRoots#secrets()}) and every agent's workspace, whose persona files an
+     *                 agent's own edit waits on the operator to change (JF-136, D6a)
      */
-    public record JclawEditFence(Path checkout, List<Path> hidden) {
+    public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden) {
+
+        /** The folders inside the checkout an approved run reads but never writes. */
+        public static final List<String> READ_ONLY = List.of(".git", ".githooks");
 
         /** The fence for this install. */
         public static JclawEditFence current() {
-            return new JclawEditFence(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()),
-                    SandboxHiddenRoots.secrets());
+            var checkout = SandboxHiddenRoots.canonical(Play.applicationPath.toPath());
+            var hidden = new LinkedHashSet<>(SandboxHiddenRoots.secrets());
+            hidden.add(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot()));
+            return new JclawEditFence(checkout,
+                    READ_ONLY.stream().map(name -> SandboxHiddenRoots.canonical(checkout.resolve(name))).toList(),
+                    List.copyOf(hidden));
         }
 
-        /**
-         * The hidden folders inside {@link #checkout}, outermost only and sorted: the folders there the run may not
-         * write, as the operator is told before approving it.
-         */
-        public List<Path> exceptions() {
+        /** The hidden folders inside {@link #checkout}, outermost only and sorted. */
+        public List<Path> hiddenInside() {
             var inside = hidden.stream().filter(p -> p.startsWith(checkout) && !p.equals(checkout)).distinct().toList();
             return inside.stream()
                     .filter(p -> inside.stream().noneMatch(outer -> !outer.equals(p) && p.startsWith(outer)))
                     .sorted().toList();
+        }
+
+        /** The hidden folders outside {@link #checkout}, sorted. */
+        public List<Path> hiddenOutside() {
+            return hidden.stream().filter(p -> !p.startsWith(checkout)).distinct().sorted().toList();
+        }
+    }
+
+    /**
+     * Why a coding run the operator would approve to edit JClaw's own files could not be confined here, or null when it
+     * can: what {@link #wrapJclawEdit} would throw. The request is refused before the operator is asked then (D18).
+     */
+    public static @Nullable String jclawEditUnavailable() {
+        var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
+        if (override == CustomAgentOverride.PASSTHROUGH) return null;
+        if (override.unavailableReason() != null) return override.unavailableReason();
+        var ready = availability();
+        if (!ready.available()) return ready.reason();
+        if (!ready.mechanism().equals(BWRAP)) return null;
+        try {
+            confinedRunPids();
+            return null;
+        } catch (SandboxUnavailableException e) {
+            return e.getMessage();
         }
     }
 
@@ -1004,10 +1036,13 @@ public final class HarnessSandbox {
 
     /**
      * Wrap a coding run the operator approved to edit JClaw's own files (JF-339), confined whatever
-     * {@link #ACP_SANDBOX_KEY} says: the confined coding run's sandbox ({@link #macosProfile}, {@link #linuxArgv})
-     * with {@code fence.checkout()} as its write root and {@code fence.hidden()} as the folders it hides, so it writes
-     * the checkout, the temp folders and {@code allowances}, its harness's own state, and keeps the network its model
-     * needs. It fails closed: where no sandbox starts, nothing may be launched. It honors
+     * {@link #ACP_SANDBOX_KEY} says (D18): the sandbox {@code subagent.acp.sandbox} gives a coding run, with
+     * {@code fence.checkout()} as its write root, {@code fence.hidden()} as the folders it hides and
+     * {@code fence.readOnly()} kept from writes. So it writes the checkout, the temp folders and {@code allowances}, its
+     * harness's own state, keeps the network its model needs, and, as JF-682 confines a coding run, neither signals nor
+     * attaches to JClaw's JVM and reaches no local service outside it but the sockets its harness declares. On macOS
+     * that is {@link #jclawEditMacosProfile}, which also refuses LaunchServices; on Linux {@link #jclawEditLinuxArgv}.
+     * It fails closed: where no sandbox starts, nothing may be launched. It honors
      * {@link #setCustomAgentOverrideForTest} as {@link #wrapMainFence} does.
      *
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
@@ -1019,15 +1054,51 @@ public final class HarnessSandbox {
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var home = System.getProperty("user.home", "");
-        var checkout = fence.checkout().toFile();
         if (ready.mechanism().equals(BWRAP)) {
-            return linuxArgv(argv, checkout, withTrustFolder(allowances), home,
-                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), false);
+            var present = new JclawEditFence(fence.checkout(), fence.readOnly(),
+                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()));
+            return jclawEditLinuxArgv(argv, present, withTrustFolder(allowances), home, RUNS_AS_ROOT,
+                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
         }
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p",
-                macosProfile(checkout, allowances, home, fence.hidden(), false) + macTrustFolderReadOnly()));
+        var profile = jclawEditMacosProfile(fence, allowances, home, declaredSockets(allowances, home),
+                ProcessHandle.current().pid());
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile + macTrustFolderReadOnly()));
         out.addAll(argv);
         return List.copyOf(out);
+    }
+
+    /**
+     * The approved self-edit run's Seatbelt profile, public so a test can pin its text on any host: a coding run's
+     * {@link #keyConfinedMacosProfile} around the checkout, then {@code fence.readOnly()} kept from writes and hard links,
+     * and {@link #MAC_DENY_LAUNCH_SERVICES}, as the operator ruled for a confined coding run (JF-695): an app
+     * LaunchServices starts runs outside the sandbox, where the hidden folders are open to it.
+     */
+    public static String jclawEditMacosProfile(JclawEditFence fence, List<String> allowances, String home,
+                                               List<Path> declaredSockets, long jvmPid) {
+        var sb = new StringBuilder(keyConfinedMacosProfile(fence.checkout().toFile(), allowances, home, fence.hidden(),
+                false, declaredSockets, jvmPid));
+        for (var p : fence.readOnly()) sb.append(rule("deny", "file-write* file-link", p.toString()));
+        return sb.append(MAC_DENY_LAUNCH_SERVICES).toString();
+    }
+
+    /**
+     * The approved self-edit run's bwrap argv, public so a test can pin it on any host: a coding run's
+     * {@link #linuxArgv(List, File, List, String, List, boolean, boolean, List, LinuxPids)} around the checkout, in a
+     * user namespace, a PID namespace and a session of its own, with runtime folders of its own, and
+     * {@code fence.readOnly()} bound read-only over the checkout's writable bind. The kernel renames and removes no mount
+     * point, so neither can be moved aside. bwrap binds only a path that exists, so one missing stays writable here,
+     * where the macOS rule covers it either way; a source checkout tracks {@code .githooks/}, and a bundle has neither.
+     *
+     * @param fence      with only the hidden folders that exist: a tmpfs needs its mount point
+     * @param allowances the harness's own state and the trust folder ({@link #withTrustFolder})
+     */
+    @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
+    public static List<String> jclawEditLinuxArgv(List<String> argv, JclawEditFence fence, List<String> allowances,
+                                                  String home, boolean asRoot, List<String> ownRuntime, LinuxPids pids) {
+        var reads = new ArrayList<>(allowances);
+        for (var p : fence.readOnly()) reads.add(p.toString());
+        return inOwnUserNamespace(linuxArgv(argv, fence.checkout().toFile(), reads, home, fence.hidden(), false, asRoot,
+                ownRuntime, pids));
     }
 
     /**

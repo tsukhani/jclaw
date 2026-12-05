@@ -14,8 +14,9 @@ import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
 import tools.JclawEditApprovals;
+import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
-import utils.TestJvm;
+import utils.AppClock;
 
 import java.time.Duration;
 import java.util.List;
@@ -23,6 +24,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import static utils.GsonHolder.GSON;
 
 /** JF-339: the routes the chat page lists and answers a request to edit JClaw's own files through. */
 class ApiJclawEditsControllerTest extends FunctionalTest {
@@ -33,12 +36,15 @@ class ApiJclawEditsControllerTest extends FunctionalTest {
     @BeforeEach
     void setUp() {
         AuthFixture.seedAdminPassword("changeme");
+        // No run starts here, so the requests need no working sandbox on this host.
+        ShellSandboxDefaults.resetUnconfined();
         ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, HARNESS);
         ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "generic");
     }
 
     @AfterEach
     void tearDown() {
+        ShellSandboxDefaults.reset();
         ConfigService.delete(SubagentSpawnTool.ACP_COMMAND_KEY);
         ConfigService.delete(SubagentSpawnTool.ACP_HARNESS_KEY);
         ConfigService.clearCache();
@@ -97,49 +103,81 @@ class ApiJclawEditsControllerTest extends FunctionalTest {
         throw new AssertionError("no request ever waited in conversation " + conversationId);
     }
 
+    /** The conversation's messages as the chat page loads them. */
+    private JsonArray messagesOf(long conversationId) {
+        return JsonParser.parseString(getContent(GET("/api/conversations/" + conversationId + "/messages")))
+                .getAsJsonArray();
+    }
+
     @Test
-    void theOperatorSeesTheWaitingRequestAndDeclinesIt() throws Exception {
+    void theOperatorSeesTheWaitingRequestAndItsRecordAndDeclinesIt() throws Exception {
         login();
         var chat = webChat();
-        var asked = utils.AppClock.now();
+        var asked = AppClock.now();
         var reply = askOnTurn(chat, "rename the setting");
         var listed = awaitPending(chat.conversationId());
-        var seen = utils.AppClock.now();
+        var seen = AppClock.now();
         assertEquals(1, listed.size());
         var request = listed.get(0).getAsJsonObject();
-        var id = request.get("id").getAsString();
+        var waiting = JclawEditApprovals.pendingFor(chat.conversationId()).getFirst();
+        assertEquals(GSON.toJsonTree(waiting.toMap()), request, "the route lists the request whole");
         var root = Play.applicationPath.toPath().toRealPath();
-        var jvm = TestJvm.number();
-        var expected = new JsonObject();
-        expected.addProperty("id", id);
-        expected.addProperty("conversationId", chat.conversationId());
-        expected.addProperty("agent", chat.agentName());
-        expected.addProperty("task", "rename the setting");
-        expected.addProperty("harness", "generic");
-        expected.addProperty("command", HARNESS);
-        var writable = new JsonArray();
-        writable.add(root.toString());
-        expected.add("writable", writable);
-        var exceptions = new JsonArray();
-        for (var p : List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm + "/.skill-staging")) {
-            exceptions.add(root.resolve(p).toString());
-        }
-        expected.add("exceptions", exceptions);
-        var expiresAt = java.time.Instant.parse(request.get("expiresAt").getAsString());
-        assertFalse(expiresAt.isBefore(asked.plus(JclawEditApprovals.ANSWER_WAIT)), "five minutes from the ask");
-        assertFalse(expiresAt.isAfter(seen.plus(JclawEditApprovals.ANSWER_WAIT)), "five minutes from the ask");
-        expected.add("expiresAt", request.get("expiresAt"));
-        assertEquals(expected, request);
+        assertEquals(chat.agentName(), request.get("agent").getAsString());
+        assertEquals("rename the setting", request.get("task").getAsString());
+        assertEquals("generic", request.get("harness").getAsString());
+        assertEquals("jf339-harness", request.get("harnessName").getAsString());
+        assertEquals(HARNESS, request.get("command").getAsString());
+        assertEquals(root.toString(), request.get("checkout").getAsString());
+        assertEquals(1, request.get("ordinal").getAsInt());
+        var raisedAt = java.time.Instant.parse(request.get("raisedAt").getAsString());
+        assertFalse(raisedAt.isBefore(asked) || raisedAt.isAfter(seen), "raised while the call ran");
+        assertEquals(raisedAt.plusSeconds(300).toString(), request.get("expiresAt").getAsString(),
+                "the instance's approval timeout, five minutes unless set");
+        assertTrue(request.getAsJsonArray("writable").contains(GSON.toJsonTree(
+                java.util.Map.of("name", "conf", "usedOutside", "JClaw reads it when it next starts"))), request.toString());
 
-        var declined = answer(id, "{\"action\":\"decline\"}");
+        var recordId = request.get("recordId").getAsLong();
+        var records = messagesOf(chat.conversationId());
+        assertEquals(1, records.size(), records.toString());
+        var record = records.get(0).getAsJsonObject();
+        assertEquals(recordId, record.get("id").getAsLong());
+        assertEquals("system", record.get("role").getAsString());
+        assertEquals(JclawEditRecords.KIND, record.get("messageKind").getAsString());
+        assertEquals("pending", record.getAsJsonObject("metadata").get("state").getAsString());
+        assertEquals(request.get("id"), record.getAsJsonObject("metadata").get("requestId"));
+        assertEquals(request.get("expiresAt"), record.getAsJsonObject("metadata").get("deadline"));
+
+        var declined = answer(request.get("id").getAsString(), "{\"action\":\"decline\"}");
         assertIsOk(declined);
         assertEquals(JsonParser.parseString("{\"status\":\"ok\",\"action\":\"decline\"}"), body(declined));
         assertEquals("Error: the operator declined the coding run that would edit JClaw's own files, so none started.",
                 reply.get(10, TimeUnit.SECONDS));
         assertEquals("[]", getContent(pendingIn(chat.conversationId())));
-        var again = answer(id, "{\"action\":\"approve\"}");
+        assertEquals("declined", messagesOf(chat.conversationId()).get(0).getAsJsonObject()
+                .getAsJsonObject("metadata").get("state").getAsString());
+        var again = answer(request.get("id").getAsString(), "{\"action\":\"approve\"}");
         assertEquals(404, again.status.intValue());
         assertEquals("This request is no longer waiting for an answer.", body(again).get("message").getAsString());
+    }
+
+    @Test
+    void anApprovalAfterTheConversationReadOutsideContentIsAConflictAndStartsNothing() throws Exception {
+        login();
+        var chat = webChat();
+        var reply = askOnTurn(chat, "rename the setting");
+        var id = awaitPending(chat.conversationId()).get(0).getAsJsonObject().get("id").getAsString();
+        ConversationService.noteReadOutsideContent(chat.conversationId());
+        var refused = answer(id, "{\"action\":\"approve\"}");
+        assertEquals(409, refused.status.intValue());
+        assertEquals("conflict", body(refused).get("code").getAsString(), getContent(refused));
+        assertEquals(JclawEditApprovals.TAINTED_ANSWER, body(refused).get("message").getAsString());
+        assertTrue(reply.get(10, TimeUnit.SECONDS).startsWith("Error: the operator approved the coding run that edits"
+                + " JClaw's own files, but this conversation read outside content"));
+        assertEquals("[]", getContent(pendingIn(chat.conversationId())));
+        var metadata = messagesOf(chat.conversationId()).get(0).getAsJsonObject().getAsJsonObject("metadata");
+        assertEquals("not_asked", metadata.get("state").getAsString());
+        assertEquals("outside_content", metadata.get("reason").getAsString());
+        assertEquals(404, answer(id, "{\"action\":\"approve\"}").status.intValue(), "the request is closed");
     }
 
     @Test

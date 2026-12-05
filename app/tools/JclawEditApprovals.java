@@ -1,46 +1,69 @@
 package tools;
 
+import agents.DangerousActionGate;
 import agents.ToolContext;
+import com.google.gson.JsonObject;
 import mcp.McpElicitations;
-import mcp.McpViewTools;
 import models.Agent;
+import models.ChannelType;
+import models.Conversation;
 import org.jspecify.annotations.Nullable;
+import services.AcpHarnessProbe;
+import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.NotificationBus;
 import services.SubagentRegistry;
+import services.Tx;
 import utils.AppClock;
+import utils.ChannelOriginTrust;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * JF-339: a coding run that edits JClaw's own files ({@code subagent_spawn} with {@code editJclaw=true}) starts only
- * once the operator approves it in the web chat. Only a turn of the operator's own web chat may ask, one no task, guest
- * or subagent runs and whose conversation has read no outside content, since outside text could have written the
- * request. The request names the run's task, its harness and the folders it may then write, and waits on its own tool
- * call alone; a decline, no answer within {@link #ANSWER_WAIT}, or the turn ending starts nothing. It is this registry's
- * own question, so {@code tool.approval.offChannelPolicy} and standing tool grants never answer it.
+ * once the operator approves it in the web chat. Only a top-level turn of the operator's own web chat that someone
+ * watches may ask, and only while its conversation has read no outside content, since outside text could have written
+ * the request; the run is always confined ({@link HarnessSandbox#wrapJclawEdit}), so a host where no sandbox starts is
+ * refused too. The request names the run's task, its harness and the folders it may then write, and waits on its own
+ * tool call alone; a decline, no answer by its deadline, or the turn ending starts nothing. It is this registry's own
+ * question, so {@code tool.approval.offChannelPolicy} and standing tool grants never answer it.
  *
- * <p>The registry is in memory: a restart drops a waiting request along with the call behind it.
+ * <p>Each request, and each refusal of an operator's turn elsewhere, leaves a record in the transcript
+ * ({@link JclawEditRecords}). The waiting requests are in memory: a restart drops them with the calls behind them, and
+ * {@code jobs.JclawEditRecordSweepJob} lapses their records at the next boot.
  */
 public final class JclawEditApprovals {
 
-    public static final Duration ANSWER_WAIT = Duration.ofMinutes(5);
     /** Bus event: a request is waiting. Payload: the {@link Request}'s fields. */
     public static final String BUS_ASKED = "codingrun.jclawedit";
-    /** Bus event: a request is answered or gone. Payload: {@code id}, {@code conversationId}, {@code action}. */
+    /** Bus event: a request is answered or gone. Payload: {@code id}, {@code conversationId}, {@code recordId}, {@code action}. */
     public static final String BUS_CLOSED = "codingrun.jclawedit.closed";
     public static final String APPROVE = "approve";
     public static final String DECLINE = "decline";
@@ -48,44 +71,94 @@ public final class JclawEditApprovals {
     public static final String LAPSE = "lapse";
     /** The closing action of a request whose turn ended first: Stop, or the chat closing. */
     public static final String CANCEL = "cancel";
+    /** The closing action of a request approved after its conversation read outside content. */
+    public static final String TAINTED = "tainted";
 
+    /** What the operator is told when an approval comes after the conversation read outside content. */
+    public static final String TAINTED_ANSWER = "This conversation has read outside content since the request was"
+            + " raised, so JClaw did not start the run. Start a new conversation to ask again.";
+
+    /** Folders in the checkout whose files something besides the run reads or runs, with what does. */
+    private static final Map<String, String> USED_OUTSIDE = Map.of("conf", "JClaw reads it when it next starts");
+
+    private static final String APP_ORIGIN = "app";
+    /** The origin a not-asked record gives a web-chat turn no one watches. */
+    private static final String API_ORIGIN = "api";
+    private static final int DEFAULT_WAIT_SECONDS = 300;
     /** How much of a task an audit line quotes; the request itself carries it whole. */
     private static final int LOGGED_TASK_CHARS = 500;
+    private static final Pattern BREADTH = Pattern.compile("^breadth limit (\\d+) exceeded");
 
     private static final ScopedValue<Duration> WAIT_OVERRIDE = ScopedValue.newInstance();
     private static final ConcurrentHashMap<String, Waiting> WAITING = new ConcurrentHashMap<>();
     private static final AtomicLong ORDER = new AtomicLong();
+    /** Each turn's requests, numbered in the order its calls raise them, under a key the records carry. */
+    private static final Map<AtomicBoolean, Tally> TURNS = Collections.synchronizedMap(new WeakHashMap<>());
 
     private JclawEditApprovals() {}
+
+    /** One top-level folder of the checkout the run may write, and what besides the run uses it, if anything. */
+    public record Folder(String name, @Nullable String usedOutside) {}
 
     /**
      * A coding run waiting for the operator's approval to edit JClaw's own files, as the chat page shows it.
      *
-     * @param agent      the agent whose turn asks
-     * @param harness    the coding harness the run starts ({@code subagent.acp.harness})
-     * @param command    the command that starts it ({@code subagent.acp.command})
-     * @param writable   the folders the run may write once approved: JClaw's checkout
-     * @param exceptions the folders inside {@code writable} it may neither write nor read: JClaw's secret folders
+     * @param recordId      the transcript record ({@link JclawEditRecords}), or null where it could not be written
+     * @param toolCallId    the {@code subagent_spawn} call that waits on it
+     * @param turn          one key for every request its turn raised
+     * @param ordinal       its place among them, from 1
+     * @param agent         the agent whose turn asks
+     * @param harness       the coding harness the run starts ({@code subagent.acp.harness})
+     * @param harnessName   that harness's name for people
+     * @param command       the command that starts it ({@code subagent.acp.command})
+     * @param checkout      the folder the run writes: JClaw's application folder
+     * @param writable      the folders directly in {@code checkout} it may write, C-locale order, dot-folders last
+     * @param readOnly      those it reads but never writes, as names
+     * @param hidden        the folders inside {@code checkout} it may neither read nor write, as relative paths
+     * @param hiddenOutside the folders outside {@code checkout} it may neither read nor write, as absolute paths
      */
-    public record Request(String id, long conversationId, String agent, String task, String harness, String command,
-                          List<String> writable, List<String> exceptions, String expiresAt) {
+    public record Request(String id, long conversationId, @Nullable Long recordId, @Nullable String toolCallId,
+                          String turn, int ordinal, String agent, String task, String harness, String harnessName,
+                          String command, String checkout, List<Folder> writable, List<String> readOnly,
+                          List<String> hidden, List<String> hiddenOutside, String raisedAt, String expiresAt) {
 
-        Map<String, Object> toBus() {
+        public Map<String, Object> toMap() {
             var out = new LinkedHashMap<String, Object>();
             out.put("id", id);
             out.put("conversationId", conversationId);
+            out.put("recordId", recordId);
+            out.put("toolCallId", toolCallId);
+            out.put("turn", turn);
+            out.put("ordinal", ordinal);
             out.put("agent", agent);
             out.put("task", task);
             out.put("harness", harness);
+            out.put("harnessName", harnessName);
             out.put("command", command);
-            out.put("writable", writable);
-            out.put("exceptions", exceptions);
+            out.put("checkout", checkout);
+            out.put("writable", writable.stream().map(f -> {
+                var folder = new LinkedHashMap<String, Object>();
+                folder.put("name", f.name());
+                folder.put("usedOutside", f.usedOutside());
+                return folder;
+            }).toList());
+            out.put("readOnly", readOnly);
+            out.put("hidden", hidden);
+            out.put("hiddenOutside", hiddenOutside);
+            out.put("raisedAt", raisedAt);
             out.put("expiresAt", expiresAt);
             return out;
         }
     }
 
-    private record Waiting(Request request, long order, CompletableFuture<String> action) {}
+    private record Answer(String action, Instant at) {}
+
+    private record Waiting(Request request, long order, CompletableFuture<Answer> answer) {}
+
+    private record Tally(String key, AtomicInteger raised) {}
+
+    /** Where a request stands among its turn's. */
+    private record Place(String turn, int ordinal) {}
 
     /** What became of the operator's answer to a request. */
     public sealed interface Outcome {
@@ -95,81 +168,308 @@ public final class JclawEditApprovals {
         record NotPending() implements Outcome {}
         /** The answer was refused; the request stays open. */
         record Refused(String message) implements Outcome {}
+        /** An approval came after the conversation read outside content: the request is closed and nothing starts. */
+        record Tainted(String message) implements Outcome {}
     }
+
+    /** What {@link #ask} came to: a run the operator approved, or the tool's text when none may start. */
+    public sealed interface Asked permits NotStarted, Approval {}
+
+    /** No run starts; {@code text} is what the agent is told. */
+    public record NotStarted(String text) implements Asked {}
+
+    /**
+     * A request the operator approved, which the spawn checks again and then reports on: {@link #started} once the
+     * run's row exists, else {@link #failed}. Its record stays {@code pending} until one of them.
+     */
+    public static final class Approval implements Asked {
+        private final Request request;
+        private final Instant answeredAt;
+        private final AtomicBoolean ended = new AtomicBoolean();
+
+        private Approval(Request request, Instant answeredAt) {
+            this.request = request;
+            this.answeredAt = answeredAt;
+        }
+
+        /**
+         * The spawn's checks run again on {@code spawning}'s current state, since the turn's other calls ran while the
+         * operator read the request. Null when the run may start, else the agent's text, with the record moved to
+         * {@code start_failed} and the reason in the operator's words.
+         */
+        @Nullable String recheck(Agent spawning, JsonObject args) {
+            var failure = startFailure(spawning, args);
+            if (failure == null) return null;
+            failed(failure.forOperator());
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, request.agent(), null,
+                    "The operator approved a coding run that edits JClaw's own files, but it did not start: "
+                            + failure.forAgent());
+            return "Error: the operator approved the coding run that edits JClaw's own files, but it did not start: "
+                    + failure.forAgent() + " No coding run started.";
+        }
+
+        /** The run's row is written as {@code runId}: the record turns {@code approved}. */
+        void started(long runId) {
+            if (!ended.compareAndSet(false, true)) return;
+            var changes = new LinkedHashMap<String, Object>();
+            changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.APPROVED);
+            changes.put(JclawEditRecords.FIELD_ANSWERED_AT, answeredAt.toString());
+            changes.put(JclawEditRecords.FIELD_RUN_ID, runId);
+            JclawEditRecords.update(request.conversationId(), request.recordId(), changes);
+        }
+
+        /** No run row was written: the record turns {@code start_failed}, {@code detail} in the operator's words. */
+        void failed(String detail) {
+            if (!ended.compareAndSet(false, true)) return;
+            var changes = new LinkedHashMap<String, Object>();
+            changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.START_FAILED);
+            changes.put(JclawEditRecords.FIELD_ANSWERED_AT, answeredAt.toString());
+            changes.put(JclawEditRecords.FIELD_DETAIL, detail);
+            JclawEditRecords.update(request.conversationId(), request.recordId(), changes);
+        }
+    }
+
+    private record Failure(String forAgent, String forOperator) {}
 
     /**
      * Null when the turn on this thread may ask the operator to approve {@code spawning}'s edit of JClaw's own files,
-     * else what the agent is told; nothing is asked or started then.
+     * else what the agent is told; nothing is asked or started then. A turn that is not the operator's (a subagent's,
+     * a task's, a channel guest's) is told why and leaves no record. The operator's own turn elsewhere than the web
+     * chat, a conversation that read outside content and a host where no sandbox starts each leave a
+     * {@code not_asked} record, so the operator sees why nothing was asked.
      */
-    static @Nullable String refusalHere(Agent spawning) {
-        var why = whyUnasked(spawning);
-        if (why == null) return null;
+    static @Nullable String refusalHere(Agent spawning, String task) {
+        if (spawning.parentAgent != null || SubagentRegistry.inSubagentTurn()) return unasked(spawning, "it is a subagent's turn");
+        var conversationId = ToolContext.conversationId();
+        if (ToolContext.taskRunId() != null || ToolContext.noParentChat() || conversationId == null) {
+            return unasked(spawning, "it is a task's run");
+        }
+        var conversation = Tx.run(() -> Conversation.<Conversation>findById(conversationId) instanceof Conversation c
+                ? new Where(c.channelType, c.parentConversation != null) : null);
+        if (conversation == null) return unasked(spawning, "its conversation is gone");
+        if (conversation.child()) return unasked(spawning, "it is a subagent's turn");
+        var origin = DangerousActionGate.effectiveOrigin(conversationId, conversation::channel);
+        // A hosted app's bundle writes its turn's text, so the app is no operator; the record tells the one who built it.
+        var app = APP_ORIGIN.equals(origin);
+        if (!app && !DangerousActionGate.operatorTurn(conversationId)) {
+            return unasked(spawning, "it is not the operator's own turn");
+        }
+        var web = ChannelOriginTrust.WEB.equals(origin) || origin == null;
+        if (app || !web || !McpElicitations.offeredHere()) {
+            // A web-chat turn no one can stop, such as an /api/chat/send call's, is the API's.
+            var from = app ? APP_ORIGIN : web ? API_ORIGIN : Objects.requireNonNullElse(origin, API_ORIGIN);
+            notAsked(conversationId, spawning, task, JclawEditRecords.NOT_WEB_CHAT, from, null);
+            return ("Not started: JClaw asks the operator to approve a run that edits its own files only in its web chat,"
+                    + " and this turn came from %s. Tell the operator to ask for it in JClaw's web chat.")
+                    .formatted(originName(from));
+        }
+        if (ConversationService.hasReadOutsideContent(conversationId)) {
+            notAsked(conversationId, spawning, task, JclawEditRecords.OUTSIDE_CONTENT, null, null);
+            return unasked(spawning, "this conversation has read outside content, which could have written the request");
+        }
+        var unconfined = HarnessSandbox.jclawEditUnavailable();
+        if (unconfined != null) {
+            notAsked(conversationId, spawning, task, JclawEditRecords.SANDBOX, null, unconfined);
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
+                    "Refused a coding run that would edit JClaw's own files: its sandbox cannot start here: " + unconfined);
+            return "Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start on this"
+                    + " computer: " + unconfined + ". The operator was not asked, and no coding run started.";
+        }
+        return null;
+    }
+
+    private record Where(String channel, boolean child) {}
+
+    private static String unasked(Agent spawning, String why) {
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
                 "Refused a coding run that would edit JClaw's own files: this turn cannot ask the operator, since " + why);
         return "Error: editJclaw needs the operator's approval in the web chat, and this turn cannot ask for it: "
                 + why + ". No coding run started.";
     }
 
-    private static @Nullable String whyUnasked(Agent spawning) {
-        if (spawning.parentAgent != null || SubagentRegistry.inSubagentTurn()) return "it is a subagent's turn";
-        if (ToolContext.taskRunId() != null || ToolContext.noParentChat()) return "it is a task's run";
-        if (!McpViewTools.webChatDispatchOrNot()) return "it is not a turn of the operator's own web chat";
-        // The same turns an MCP server's form waits on: one whose Stop can end the wait, and not an /api/chat/send call's.
-        if (!McpElicitations.offeredHere()) return "no one watches it, so no one could answer";
-        var conversationId = ToolContext.conversationId();
-        if (conversationId == null || ConversationService.hasReadOutsideContent(conversationId)) {
-            return "this conversation has read outside content, which could have written the request";
-        }
-        return null;
+    private static void notAsked(long conversationId, Agent spawning, String task, String reason,
+                                 @Nullable String origin, @Nullable String detail) {
+        var fields = baseFields(task, spawning.name, place(), ToolContext.toolCallId());
+        fields.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.NOT_ASKED);
+        fields.put(JclawEditRecords.FIELD_REASON, reason);
+        if (origin != null) fields.put("origin", origin);
+        if (detail != null) fields.put(JclawEditRecords.FIELD_DETAIL, detail);
+        fields.put("raisedAt", AppClock.now().toString());
+        JclawEditRecords.insert(conversationId, fields);
+    }
+
+    private static LinkedHashMap<String, Object> baseFields(String task, String agent, Place place,
+                                                            @Nullable String toolCallId) {
+        var fields = new LinkedHashMap<String, Object>();
+        fields.put("task", task);
+        fields.put("agent", agent);
+        var harness = SubagentAcpRunner.resolveHarnessId();
+        fields.put("harness", harness);
+        fields.put("harnessName", harnessName(harness, SubagentAcpRunner.resolveAcpCommand()));
+        fields.put("turn", place.turn());
+        fields.put("ordinal", place.ordinal());
+        fields.put("toolCallId", toolCallId);
+        return fields;
+    }
+
+    private static Place place() {
+        var flag = ToolContext.turnCancel();
+        if (flag == null) return new Place(UUID.randomUUID().toString(), 1);
+        var tally = TURNS.computeIfAbsent(flag, _ -> new Tally(UUID.randomUUID().toString(), new AtomicInteger()));
+        return new Place(tally.key(), tally.raised().incrementAndGet());
     }
 
     /**
      * Puts {@code spawning}'s request to run {@code task} on JClaw's own files to the operator in this turn's web chat,
      * once {@link #refusalHere} found it may, and blocks this tool call alone until they answer, the turn ends or the
-     * wait runs out. Null once they approve, else what the agent is told; nothing is started then.
+     * deadline passes ({@code telegram.approval.timeout-seconds}, JClaw's one approval timeout).
      */
-    static @Nullable String ask(Agent spawning, String task) {
+    static Asked ask(Agent spawning, String task) {
         var conversationId = Objects.requireNonNull(ToolContext.conversationId(),
                 "a request is asked only on a web-chat turn, once refusalHere has passed it");
-        var wait = WAIT_OVERRIDE.orElse(ANSWER_WAIT);
+        var wait = WAIT_OVERRIDE.isBound() ? WAIT_OVERRIDE.get() : configuredWait();
         var stopped = "Error: the turn ended (Stop, or the chat closed) before the operator answered the request to"
                 + " edit JClaw's own files, so no coding run started.";
         var turnCancel = ToolContext.turnCancel();
-        if (ToolContext.cancelled() || (turnCancel != null && turnCancel.get())) return stopped;
-        var fence = HarnessSandbox.JclawEditFence.current();
-        var harness = SubagentAcpRunner.resolveHarnessId();
-        var command = String.join(" ", SubagentAcpRunner.resolveAcpCommand());
+        if (ToolContext.cancelled() || (turnCancel != null && turnCancel.get())) return new NotStarted(stopped);
+
+        var place = place();
         var id = UUID.randomUUID().toString();
-        var request = new Request(id, conversationId, spawning.name, task, harness, command,
-                List.of(fence.checkout().toString()), fence.exceptions().stream().map(Path::toString).toList(),
-                AppClock.now().plus(wait).toString());
+        var toolCallId = ToolContext.toolCallId();
+        var raisedAt = AppClock.now();
+        var expiresAt = raisedAt.plus(wait);
+        var fields = baseFields(task, spawning.name, place, toolCallId);
+        fields.put("requestId", id);
+        fields.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.PENDING);
+        fields.put("raisedAt", raisedAt.toString());
+        fields.put("deadline", expiresAt.toString());
+        var recordId = JclawEditRecords.insert(conversationId, fields);
+
+        var fence = HarnessSandbox.JclawEditFence.current();
+        var checkout = fence.checkout();
+        var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
+                spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
+                String.join(" ", SubagentAcpRunner.resolveAcpCommand()), checkout.toString(), writableFolders(fence),
+                fence.readOnly().stream().filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
+                        .map(p -> checkout.relativize(p).toString()).toList(),
+                fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList(),
+                fence.hiddenOutside().stream().map(Path::toString).toList(),
+                raisedAt.toString(), expiresAt.toString());
         var waiting = new Waiting(request, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the request can be answered, so the question always precedes its answer.
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
                 "Asked the operator to approve a %s coding run that edits JClaw's own files: %s"
-                        .formatted(harness, quoted(task)));
+                        .formatted(request.harness(), quoted(task)));
         WAITING.put(id, waiting);
+        Answer answer;
         try {
-            NotificationBus.publishDetached(BUS_ASKED, request.toBus());
+            NotificationBus.publishDetached(BUS_ASKED, request.toMap());
             // The delay runs on the JDK's scheduler, so the wait below parks untimed (JDK-8373224).
             CompletableFuture.delayedExecutor(wait.toNanos(), TimeUnit.NANOSECONDS,
                             r -> Thread.ofVirtual().name("jclaw-edit-timeout").start(r))
                     .execute(() -> close(id, LAPSE, "no answer in time"));
-            String action;
             try (var _ = ToolContext.onCancel(() -> close(id, CANCEL, "the turn ended"))) {
-                action = waiting.action().join();
+                answer = waiting.answer().join();
             }
-            return switch (action) {
-                case APPROVE -> null;
-                case DECLINE -> "Error: the operator declined the coding run that would edit JClaw's own files, so none"
-                        + " started.";
-                case LAPSE -> ("Error: the operator did not answer the request to edit JClaw's own files within %s, so"
-                        + " no coding run started.").formatted(spoken(wait));
-                default -> stopped;
-            };
         } finally {
             WAITING.remove(id, waiting);
         }
+        var changes = new LinkedHashMap<String, Object>();
+        return switch (answer.action()) {
+            case APPROVE -> new Approval(request, answer.at());
+            case DECLINE -> {
+                changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.DECLINED);
+                changes.put(JclawEditRecords.FIELD_ANSWERED_AT, answer.at().toString());
+                JclawEditRecords.update(conversationId, recordId, changes);
+                yield new NotStarted("Error: the operator declined the coding run that would edit JClaw's own files,"
+                        + " so none started.");
+            }
+            case LAPSE -> {
+                changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.LAPSED);
+                changes.put(JclawEditRecords.FIELD_REASON, JclawEditRecords.DEADLINE);
+                JclawEditRecords.update(conversationId, recordId, changes);
+                yield new NotStarted(("Error: the operator did not answer the request to edit JClaw's own files within"
+                        + " %s, so no coding run started.").formatted(spoken(wait)));
+            }
+            case TAINTED -> {
+                changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.NOT_ASKED);
+                changes.put(JclawEditRecords.FIELD_REASON, JclawEditRecords.OUTSIDE_CONTENT);
+                changes.put(JclawEditRecords.FIELD_ANSWERED_AT, answer.at().toString());
+                JclawEditRecords.update(conversationId, recordId, changes);
+                yield new NotStarted("Error: the operator approved the coding run that edits JClaw's own files, but"
+                        + " this conversation read outside content while the request waited, which could have"
+                        + " written it, so no coding run started.");
+            }
+            default -> {
+                changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.LAPSED);
+                changes.put(JclawEditRecords.FIELD_REASON, JclawEditRecords.STOPPED);
+                JclawEditRecords.update(conversationId, recordId, changes);
+                yield new NotStarted(stopped);
+            }
+        };
+    }
+
+    private static Duration configuredWait() {
+        var seconds = ConfigService.getInt(DangerousActionGate.APPROVAL_TIMEOUT_KEY, DEFAULT_WAIT_SECONDS);
+        return Duration.ofSeconds(seconds > 0 ? seconds : DEFAULT_WAIT_SECONDS);
+    }
+
+    /**
+     * The real folders directly in the checkout that the run may write, symlinks left out since a write through one
+     * lands where it points: C-locale order with the dot-folders last, the order the prompt lists them in.
+     */
+    public static List<Folder> writableFolders(HarnessSandbox.JclawEditFence fence) {
+        var checkout = fence.checkout();
+        var closed = new HashSet<Path>(fence.readOnly());
+        closed.addAll(fence.hiddenInside());
+        var names = new ArrayList<String>();
+        try (var entries = Files.list(checkout)) {
+            entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) && !closed.contains(p))
+                    .forEach(p -> names.add(p.getFileName().toString()));
+        } catch (IOException e) {
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, "Could not list " + checkout + ": " + e.getMessage());
+        }
+        names.sort(Comparator.<String, Boolean>comparing(n -> n.startsWith(".")).thenComparing(JclawEditApprovals::byBytes));
+        return names.stream().map(n -> new Folder(n, USED_OUTSIDE.get(n))).toList();
+    }
+
+    private static int byBytes(String a, String b) {
+        return Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The checks a spawn runs before raising a request, run again on approval, with the failure in both voices. */
+    private static @Nullable Failure startFailure(Agent spawning, JsonObject args) {
+        var name = spawning.name;
+        Agent current = Tx.run(() -> Agent.<Agent>findById(spawning.id));
+        if (current == null) return new Failure("agent '" + name + "' was deleted.", name + " was deleted");
+        if (!current.isMain() && !current.acpAllowed) {
+            return new Failure("agent '" + name + "' may no longer use runtime=\"acp\".",
+                    name + " is no longer allowed to start coding runs");
+        }
+        if (SubagentAcpRunner.resolveAcpCommand().isEmpty()) {
+            return new Failure("no harness command is set ('" + SubagentSpawnTool.ACP_COMMAND_KEY + "').",
+                    "no coding harness is set up any more (Settings › Coding)");
+        }
+        var acpError = SubagentAcpRunner.acpRuntimeError(args, current);
+        if (acpError != null) {
+            return new Failure(acpError, "the coding harness settings in Settings › Coding are not valid any more");
+        }
+        var limit = Tx.run(() -> SubagentLimits.enforceRecursionLimits(current));
+        if (limit != null) {
+            var breadth = BREADTH.matcher(limit);
+            if (breadth.find()) {
+                return new Failure(limit, "%s already had %s subagents running, the most Settings › Subagents allows at once"
+                        .formatted(name, breadth.group(1)));
+            }
+            if (limit.startsWith("parent agent")) return new Failure(limit, name + " was deleted");
+            return new Failure(limit, name + " is already as deep as Settings › Subagents allows subagents to go");
+        }
+        var unconfined = HarnessSandbox.jclawEditUnavailable();
+        if (unconfined != null) {
+            return new Failure("its sandbox cannot start here: " + unconfined + ".",
+                    "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
+        }
+        return null;
     }
 
     /** The requests waiting in {@code conversationId}, oldest first. */
@@ -181,11 +481,29 @@ public final class JclawEditApprovals {
                 .toList();
     }
 
-    /** The operator's answer to the request {@code id}: {@link #APPROVE} or {@link #DECLINE}. */
+    /** The records of the requests waiting in this process, which a sweep for a restart must leave alone. */
+    public static Set<Long> liveRecordIds() {
+        var live = new HashSet<Long>();
+        for (var w : WAITING.values()) {
+            if (w.request().recordId() != null) live.add(w.request().recordId());
+        }
+        return live;
+    }
+
+    /**
+     * The operator's answer to the request {@code id}: {@link #APPROVE} or {@link #DECLINE}. An approval is checked
+     * against the conversation once more: a call of the same turn may have read outside content while the request
+     * waited, and then nothing starts.
+     */
     public static Outcome resolve(String id, @Nullable String action) {
-        if (!WAITING.containsKey(id)) return new Outcome.NotPending();
+        var waiting = WAITING.get(id);
+        if (waiting == null) return new Outcome.NotPending();
         var taken = APPROVE.equals(action) ? APPROVE : DECLINE.equals(action) ? DECLINE : null;
         if (taken == null) return new Outcome.Refused("Field 'action' must be approve or decline");
+        if (taken.equals(APPROVE) && ConversationService.hasReadOutsideContent(waiting.request().conversationId())) {
+            return close(id, TAINTED, "the conversation read outside content while it waited")
+                    ? new Outcome.Tainted(TAINTED_ANSWER) : new Outcome.NotPending();
+        }
         var why = taken.equals(APPROVE) ? "the operator approved" : "the operator declined";
         return close(id, taken, why) ? new Outcome.Answered(taken) : new Outcome.NotPending();
     }
@@ -206,13 +524,34 @@ public final class JclawEditApprovals {
         var request = waiting.request();
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, request.agent(), null,
                 "The coding run that would edit JClaw's own files: %s (%s): %s".formatted(action, why, quoted(request.task())));
-        waiting.action().complete(action);
+        waiting.answer().complete(new Answer(action, AppClock.now()));
         var closed = new LinkedHashMap<String, Object>();
         closed.put("id", id);
         closed.put("conversationId", request.conversationId());
+        closed.put("recordId", request.recordId());
         closed.put("action", action);
         NotificationBus.publishDetached(BUS_CLOSED, closed);
         return true;
+    }
+
+    /** The harness's name for people: the built-in harness's own, else the command's program. */
+    static String harnessName(String harness, List<String> command) {
+        for (var h : AcpHarnessProbe.HARNESSES) {
+            if (h.id().equals(harness)) return h.displayName();
+        }
+        if (command.isEmpty()) return harness;
+        var program = command.getFirst();
+        return program.substring(program.lastIndexOf('/') + 1);
+    }
+
+    private static String originName(String origin) {
+        if (ChannelType.TELEGRAM.value.equals(origin)) return "Telegram";
+        if (ChannelType.SLACK.value.equals(origin)) return "Slack";
+        if (ChannelType.WHATSAPP.value.equals(origin)) return "WhatsApp";
+        if (ChannelType.VOICE.value.equals(origin)) return "voice mode";
+        if (APP_ORIGIN.equals(origin)) return "a hosted app";
+        if (API_ORIGIN.equals(origin)) return "the API, where no one watches the turn";
+        return origin;
     }
 
     private static String quoted(String task) {

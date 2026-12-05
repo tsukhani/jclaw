@@ -607,13 +607,23 @@ operator's call, not a rule here.
 
 **A coding run the operator approved to edit JClaw's own files is confined whatever `subagent.acp.sandbox` says
 (JF-339).** `subagent_spawn` with `editJclaw=true` starts the harness in the checkout (`Play.applicationPath`), not a
-session folder, so the only thing between it and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`: the whole checkout
-is its write root, and `JclawEditFence.hidden` (`SandboxHiddenRoots.secrets()`: data, certs and logs, the backup
-folder, kept skill files, `.skill-staging`) can be neither read nor written. `conf/` stays writable, as under the
-`MainFence`, since editing JClaw includes its configuration. It fails closed: with no sandbox on the host the approved
-run fails rather than starts unconfined. The fence is worked out again at launch, so the folders the approval prompt
-listed are the ones enforced. `JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the
-same script.
+session folder, so the only thing between it and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`. It is a coding
+run's sandbox around a different write root: the whole checkout. `JclawEditFence.hidden` (`SandboxHiddenRoots.secrets()`:
+data, certs and logs, the backup folder, kept skill files, `.skill-staging`, plus the workspace root, whose persona
+files an agent's own edit waits on the operator to change) can be neither read nor written, and `JclawEditFence.readOnly`
+(`.git/` and `.githooks/`, which git reads and runs as the operator at the next command or commit) can be read but not
+written, so the run leaves its changes uncommitted (the operator's ruling D6a on JF-339). `conf/` stays writable, as
+under the `MainFence`, since editing JClaw includes its configuration. On macOS the profile is
+`keyConfinedMacosProfile`'s (the unix-socket, signal and JVM-attach denies of JF-682), then the read-only rules and
+`(deny lsopen)`, the operator's ruling on JF-695 for a confined coding run; on Linux it is the coding run's bwrap argv
+in a user namespace, a PID namespace and a session of its own, with runtime folders of its own, and the read-only
+folders bound read-only over the checkout (bwrap binds only a path that exists, so a missing `.githooks/` stays
+writable there, while the macOS rule covers it either way). Without those denies the run could signal and attach to
+JClaw's JVM, whose memory holds what the hidden folders hide, and act through any local service. It fails closed: where no sandbox starts, the operator is not
+asked at all (`HarnessSandbox.jclawEditUnavailable`, D18), and one lost while the request waits fails the run on
+approval. The fence is worked out again at launch, so the folders the approval prompt listed are the ones enforced.
+`JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the same script, and pins the profile
+text and the bwrap argv on every host.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the

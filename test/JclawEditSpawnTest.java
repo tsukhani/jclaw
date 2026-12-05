@@ -1,5 +1,7 @@
 import agents.DangerousActionGate;
+import agents.MessageHydrator;
 import agents.ToolContext;
+import agents.ToolRegistry;
 import agents.TurnCancellation;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -21,18 +23,27 @@ import services.SubagentRegistry;
 import services.Tx;
 import tools.HarnessSandbox;
 import tools.JclawEditApprovals;
+import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
+import utils.SandboxHiddenRoots;
 import utils.TestJvm;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -44,11 +55,14 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-339: a coding run that edits JClaw's own files starts only once the operator approves it in the web chat, only a
- * turn of the operator's own web chat can ask, and the approved run starts in the checkout inside its sandbox.
+ * turn of the operator's own web chat can ask, the approved run starts in the checkout inside its sandbox, and the
+ * transcript keeps a record of each request and of what came of it.
  */
 class JclawEditSpawnTest extends UnitTest {
 
     private static final Instant T0 = Instant.parse("2026-12-05T09:00:00Z");
+    /** When the operator answers: {@link #answer} runs on this clock. */
+    private static final Instant T1 = Instant.parse("2026-12-05T09:01:00Z");
     private static final String TASK = "fix the typo in the README";
     private static final String EDIT = "{\"task\":\"" + TASK + "\",\"runtime\":\"acp\",\"editJclaw\":true}";
     private static final String CANNOT_ASK = "Error: editJclaw needs the operator's approval in the web chat, and this"
@@ -64,7 +78,8 @@ class JclawEditSpawnTest extends UnitTest {
         ConfigService.clearCache();
         new jobs.ToolRegistrationJob().doJob();
         DangerousActionGate.clearGrantsForTest();
-        ShellSandboxDefaults.reset();
+        // Only the test that runs the harness needs the real sandbox; the rest ask on any host.
+        ShellSandboxDefaults.resetUnconfined();
         dir = Files.createDirectories(Play.applicationPath.toPath()
                 .resolve("tmp/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
         sentinel = dir.resolve("harness-ran");
@@ -79,14 +94,15 @@ class JclawEditSpawnTest extends UnitTest {
     @AfterEach
     void tearDown() throws Exception {
         for (var key : List.of(SubagentSpawnTool.ACP_COMMAND_KEY, SubagentSpawnTool.ACP_HARNESS_KEY,
-                SubagentSpawnTool.ACP_MODE_KEY, DangerousActionGate.CFG_OFF_CHANNEL_POLICY)) {
+                SubagentSpawnTool.ACP_MODE_KEY, DangerousActionGate.CFG_OFF_CHANNEL_POLICY,
+                DangerousActionGate.APPROVAL_TIMEOUT_KEY, SubagentSpawnTool.BREADTH_LIMIT_KEY)) {
             ConfigService.delete(key);
         }
         ConfigService.clearCache();
         DangerousActionGate.clearGrantsForTest();
         ShellSandboxDefaults.reset();
         try (var files = Files.walk(dir)) {
-            for (var p : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
         }
     }
 
@@ -100,7 +116,8 @@ class JclawEditSpawnTest extends UnitTest {
                     "test-model");
             agent.acpAllowed = true;
             agent.save();
-            var conversation = ConversationService.create(agent, channel, channel.equals("web") ? "admin" : "peer-1");
+            var conversation = ConversationService.create(agent, channel,
+                    channel.equals("web") || channel.equals("voice") ? "admin" : "peer-1");
             return new Chat(agent.id, agent.name, conversation.id);
         });
     }
@@ -137,23 +154,95 @@ class JclawEditSpawnTest extends UnitTest {
         String around(Supplier<String> body);
     }
 
-    /** A turn of {@code chat}'s conversation whose cancel flag is {@code stop}, as a chat turn's tool call runs. */
+    /** The call {@code call-1} of a turn of {@code chat}'s conversation whose cancel flag is {@code stop}. */
     private static Scope turn(Chat chat, AtomicBoolean stop) {
-        return body -> ToolContext.withScope(chat.conversationId(), null, null, stop, body);
+        return turn(chat, stop, "call-1");
+    }
+
+    private static Scope turn(Chat chat, AtomicBoolean stop, String toolCallId) {
+        return body -> ToolContext.withScope(chat.conversationId(), null, null, stop, toolCallId, body);
     }
 
     private static CompletableFuture<String> spawnOnTurn(Chat chat, AtomicBoolean stop, String argsJson) {
         return spawn(chat, argsJson, turn(chat, stop));
     }
 
+    /** The operator's answer, given at {@link #T1}. */
+    private static JclawEditApprovals.Outcome answer(String id, @org.jspecify.annotations.Nullable String action) {
+        return AppClock.callWith(Clock.fixed(T1, ZoneOffset.UTC), () -> JclawEditApprovals.resolve(id, action));
+    }
+
     private static JclawEditApprovals.Request awaitRequest(long conversationId) throws InterruptedException {
+        return awaitRequests(conversationId, 1).getFirst();
+    }
+
+    private static List<JclawEditApprovals.Request> awaitRequests(long conversationId, int count)
+            throws InterruptedException {
         var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (System.nanoTime() < deadline) {
             var pending = JclawEditApprovals.pendingFor(conversationId);
-            if (!pending.isEmpty()) return pending.getFirst();
+            if (pending.size() >= count) return pending;
             Thread.sleep(10);
         }
-        throw new AssertionError("no request ever waited in conversation " + conversationId);
+        throw new AssertionError(count + " requests never waited in conversation " + conversationId);
+    }
+
+    /** The records in {@code conversationId}'s transcript, oldest first, as the chat page reads them. */
+    private static List<Map<String, Object>> records(long conversationId) {
+        List<Long> ids = Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 and messageKind = ?2 order by id",
+                    conversationId, JclawEditRecords.KIND).fetch();
+            var out = new ArrayList<Long>();
+            for (var m : rows) {
+                assertEquals("system", m.role);
+                out.add(m.id);
+            }
+            return out;
+        });
+        return ids.stream().map(JclawEditRecords::read).toList();
+    }
+
+    /** What a record raised at {@link #T0} on {@code chat}'s turn holds, before its state. */
+    private Map<String, Object> raised(Chat chat, String turn, long ordinal, String toolCallId) {
+        var fields = new HashMap<String, Object>();
+        fields.put("task", TASK);
+        fields.put("agent", chat.agentName());
+        fields.put("harness", "generic");
+        fields.put("harnessName", "harness.sh");
+        fields.put("turn", turn);
+        fields.put("ordinal", ordinal);
+        fields.put("toolCallId", toolCallId);
+        fields.put("raisedAt", T0.toString());
+        return fields;
+    }
+
+    /** The record of {@code request} while it waits. */
+    private Map<String, Object> pendingRecord(Chat chat, JclawEditApprovals.Request request) {
+        var fields = raised(chat, request.turn(), request.ordinal(), request.toolCallId());
+        fields.put("requestId", request.id());
+        fields.put("state", "pending");
+        fields.put("deadline", request.expiresAt());
+        return fields;
+    }
+
+    private static Map<String, Object> with(Map<String, Object> fields, Object... changes) {
+        var out = new HashMap<>(fields);
+        for (int i = 0; i < changes.length; i += 2) out.put((String) changes[i], changes[i + 1]);
+        return out;
+    }
+
+    /** The top-level folders of {@code root} an approved run may write, listed apart from the code under test. */
+    private static List<JclawEditApprovals.Folder> writableIn(Path root, Set<String> closed) throws Exception {
+        try (var entries = Files.list(root)) {
+            return entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
+                    .map(p -> p.getFileName().toString())
+                    .filter(n -> !closed.contains(n))
+                    .sorted(Comparator.<String, Boolean>comparing(n -> n.startsWith("."))
+                            .thenComparing((a, b) -> Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8),
+                                    b.getBytes(StandardCharsets.UTF_8))))
+                    .map(n -> new JclawEditApprovals.Folder(n, n.equals("conf") ? "JClaw reads it when it next starts" : null))
+                    .toList();
+        }
     }
 
     private static long runsStartedBy(Chat chat) {
@@ -185,21 +274,66 @@ class JclawEditSpawnTest extends UnitTest {
         var request = awaitRequest(chat.conversationId());
         var root = checkout();
         var jvm = TestJvm.number();
-        assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), chat.agentName(), TASK,
-                "generic", harness.toString(), List.of(root.toString()),
-                List.of(root.resolve("certs").toString(), root.resolve("data").toString(), root.resolve("logs").toString(),
-                        root.resolve("tmp/test-skill-kept/" + jvm).toString(),
-                        root.resolve("workspace-test/" + jvm + "/.skill-staging").toString()),
-                "2026-12-05T09:05:00Z"), request);
+        var readOnly = List.of(".git", ".githooks").stream()
+                .filter(n -> Files.isDirectory(root.resolve(n), LinkOption.NOFOLLOW_LINKS)).toList();
+        var hiddenOutside = new ArrayList<String>();
+        for (var p : SandboxHiddenRoots.current()) {
+            if (!p.startsWith(root)) hiddenOutside.add(p.toString());
+        }
+        hiddenOutside.sort(null);
+        assertNotNull(request.recordId());
+        assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
+                request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
+                writableIn(root, Set.of(".git", ".githooks", "certs", "data", "logs")), readOnly,
+                List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm), hiddenOutside,
+                "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
+        assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
         assertFalse(reply.isDone(), "the spawn waits for the operator");
-        assertEquals(0L, runsStartedBy(chat), "nothing is written before the operator answers");
+        assertEquals(0L, runsStartedBy(chat), "no run row before the operator answers");
         assertFalse(Files.exists(sentinel), "the harness waits for the operator");
-        assertEquals(new JclawEditApprovals.Outcome.Answered("decline"), JclawEditApprovals.resolve(request.id(), "decline"));
+
+        assertEquals(new JclawEditApprovals.Outcome.Answered("decline"), answer(request.id(), "decline"));
         assertEquals("Error: the operator declined the coding run that would edit JClaw's own files, so none started.",
                 reply.get(10, TimeUnit.SECONDS));
         assertNothingStarted(chat);
-        assertEquals(new JclawEditApprovals.Outcome.NotPending(), JclawEditApprovals.resolve(request.id(), "approve"),
+        assertEquals(List.of(with(pendingRecord(chat, request), "state", "declined", "answeredAt", T1.toString())),
+                records(chat.conversationId()));
+        assertEquals(new JclawEditApprovals.Outcome.NotPending(), answer(request.id(), "approve"),
                 "a declined request takes no second answer");
+    }
+
+    @Test
+    void theDeadlineIsTheInstancesApprovalTimeout() throws Exception {
+        ConfigService.set(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "120");
+        var chat = chat("web");
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+        assertEquals("2026-12-05T09:02:00Z", request.expiresAt());
+        assertEquals("2026-12-05T09:02:00Z", records(chat.conversationId()).getFirst().get("deadline"));
+        answer(request.id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+    }
+
+    /** The folders the prompt lists: real ones only, the closed ones left out, C-locale order with dot-folders last. */
+    @Test
+    void theWritableFoldersAreTheCheckoutsRealFoldersButTheClosedOnesInCLocaleOrderDotFoldersLast() throws Exception {
+        var root = Files.createDirectories(dir.resolve("checkout"));
+        for (var d : List.of("app", "Zeta", ".idea", "conf", "data", ".git", "frontend", "tmp/kept", "_build")) {
+            Files.createDirectories(root.resolve(d));
+        }
+        Files.createSymbolicLink(root.resolve("linked"), root.resolve("app"));
+        Files.writeString(root.resolve("README.md"), "readme\n");
+        var fence = new HarnessSandbox.JclawEditFence(root, List.of(root.resolve(".git"), root.resolve(".githooks")),
+                List.of(root.resolve("data"), root.resolve("tmp/kept")));
+        assertEquals(List.of(new JclawEditApprovals.Folder("Zeta", null), new JclawEditApprovals.Folder("_build", null),
+                        new JclawEditApprovals.Folder("app", null),
+                        new JclawEditApprovals.Folder("conf", "JClaw reads it when it next starts"),
+                        new JclawEditApprovals.Folder("frontend", null), new JclawEditApprovals.Folder("tmp", null),
+                        new JclawEditApprovals.Folder(".idea", null)),
+                JclawEditApprovals.writableFolders(fence));
+        var empty = Files.createDirectories(dir.resolve("empty"));
+        assertEquals(List.of(), JclawEditApprovals.writableFolders(new HarnessSandbox.JclawEditFence(empty, List.of(),
+                List.of())));
     }
 
     @Test
@@ -209,23 +343,25 @@ class JclawEditSpawnTest extends UnitTest {
         var request = awaitRequest(chat.conversationId());
         for (var action : new String[] {"accept", "APPROVE", "", null}) {
             assertEquals(new JclawEditApprovals.Outcome.Refused("Field 'action' must be approve or decline"),
-                    JclawEditApprovals.resolve(request.id(), action), String.valueOf(action));
+                    answer(request.id(), action), String.valueOf(action));
         }
         assertEquals(List.of(request), JclawEditApprovals.pendingFor(chat.conversationId()));
+        assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
         assertFalse(reply.isDone());
-        JclawEditApprovals.resolve(request.id(), "decline");
+        answer(request.id(), "decline");
         reply.get(10, TimeUnit.SECONDS);
         assertNothingStarted(chat);
     }
 
     @Test
     void anApprovedRunStartsInTheCheckoutInsideItsSandbox() throws Exception {
+        ShellSandboxDefaults.reset();
         var ready = HarnessSandbox.availability();
         assumeTrue(ready.available(), "no sandbox on this host: " + ready.reason());
         var chat = chat("web");
         var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
         var request = awaitRequest(chat.conversationId());
-        assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), JclawEditApprovals.resolve(request.id(), "approve"));
+        assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
 
         var result = JsonParser.parseString(reply.get(30, TimeUnit.SECONDS)).getAsJsonObject();
         var root = checkout();
@@ -243,25 +379,123 @@ class JclawEditSpawnTest extends UnitTest {
             return out;
         });
         var jvm = TestJvm.number();
-        assertEquals("editing JClaw's own files, as the operator approved: writes " + root + " except "
+        var readOnly = new ArrayList<String>();
+        for (var n : List.of(".git", ".githooks")) {
+            if (Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)) readOnly.add(root.resolve(n).toString());
+        }
+        assertEquals("editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
                 + String.join(", ", root.resolve("certs").toString(), root.resolve("data").toString(),
                 root.resolve("logs").toString(), root.resolve("tmp/test-skill-kept/" + jvm).toString(),
-                root.resolve("workspace-test/" + jvm + "/.skill-staging").toString()), steps.getFirst());
+                root.resolve("workspace-test/" + jvm).toString())
+                + "; read only: " + String.join(", ", readOnly) + "; changes stay uncommitted for the operator",
+                steps.getFirst());
         assertEquals(List.of(), JclawEditApprovals.pendingFor(chat.conversationId()));
+        assertEquals(List.of(with(pendingRecord(chat, request), "state", "approved", "answeredAt", T1.toString(),
+                "runId", runId)), records(chat.conversationId()));
     }
 
     @Test
-    void anApprovedRunWhereNoSandboxStartsFailsAndLaunchesNothing() throws Exception {
+    void whereNoSandboxStartsTheOperatorIsNotAskedAndTheRecordSaysWhy() throws Exception {
         HarnessSandbox.setCustomAgentOverrideForTest(
                 HarnessSandbox.CustomAgentOverride.unavailable("no sandbox on this host (test)"));
         var chat = chat("web");
-        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
-        JclawEditApprovals.resolve(awaitRequest(chat.conversationId()).id(), "approve");
-        var result = JsonParser.parseString(reply.get(30, TimeUnit.SECONDS)).getAsJsonObject();
-        assertEquals("FAILED", result.get("status").getAsString(), result.toString());
-        assertEquals("no sandbox on this host (test)", result.get("error").getAsString(), result.toString());
-        assertFalse(Files.exists(sentinel), "the harness never launched unconfined");
+        var flag = new AtomicBoolean();
+        assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start on"
+                        + " this computer: no sandbox on this host (test). The operator was not asked, and no coding run"
+                        + " started.", spawn(chat, EDIT, turn(chat, flag)).get(30, TimeUnit.SECONDS));
+        assertNothingStarted(chat);
+        var record = records(chat.conversationId()).getFirst();
+        assertEquals(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
+                "reason", "sandbox", "detail", "no sandbox on this host (test)"), record);
     }
+
+    // ==================== approved, but the run does not start ====================
+
+    /**
+     * Approves a request after {@code change} ran while it waited, and checks that no run started, the agent was told
+     * {@code forAgent}, and the record says {@code forOperator}.
+     */
+    private void assertApprovedButNotStarted(Chat chat, Runnable change, String forAgent, String forOperator)
+            throws Exception {
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+        change.run();
+        assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
+        assertEquals("Error: the operator approved the coding run that edits JClaw's own files, but it did not start: "
+                + forAgent + " No coding run started.", reply.get(30, TimeUnit.SECONDS));
+        assertFalse(Files.exists(sentinel), "the harness never launched");
+        assertEquals(List.of(), JclawEditApprovals.pendingFor(chat.conversationId()));
+        assertEquals(with(pendingRecord(chat, request), "state", "start_failed", "answeredAt", T1.toString(),
+                "detail", forOperator), records(chat.conversationId()).getLast());
+    }
+
+    @Test
+    void aSandboxLostWhileTheRequestWaitedStartsNothing() throws Exception {
+        var chat = chat("web");
+        assertApprovedButNotStarted(chat, () -> HarnessSandbox.setCustomAgentOverrideForTest(
+                        HarnessSandbox.CustomAgentOverride.unavailable("no sandbox on this host (test)")),
+                "its sandbox cannot start here: no sandbox on this host (test).",
+                "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
+        assertEquals(0L, runsStartedBy(chat));
+    }
+
+    @Test
+    void anAgentWhoseCodingRunsWereRevokedWhileTheRequestWaitedStartsNothing() throws Exception {
+        var chat = chat("web");
+        assertApprovedButNotStarted(chat, () -> Tx.run(() -> {
+                    Agent agent = Agent.findById(chat.agentId());
+                    agent.acpAllowed = false;
+                    agent.save();
+                }), "agent '" + chat.agentName() + "' may no longer use runtime=\"acp\".",
+                chat.agentName() + " is no longer allowed to start coding runs");
+        assertEquals(0L, runsStartedBy(chat));
+    }
+
+    @Test
+    void aHarnessUnsetOrMisconfiguredWhileTheRequestWaitedStartsNothing() throws Exception {
+        var chat = chat("web");
+        assertApprovedButNotStarted(chat, () -> ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, ""),
+                "no harness command is set ('subagent.acp.command').",
+                "no coding harness is set up any more (Settings › Coding)");
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        assertApprovedButNotStarted(chat, () -> ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "sideways"),
+                "Error: 'subagent.acp.mode' must be one of " + SubagentSpawnTool.ACP_MODES + " (got 'sideways').",
+                "the coding harness settings in Settings › Coding are not valid any more");
+        assertEquals(0L, runsStartedBy(chat));
+    }
+
+    @Test
+    void anAgentThatReachedItsSubagentLimitWhileTheRequestWaitedStartsNothing() throws Exception {
+        ConfigService.set(SubagentSpawnTool.BREADTH_LIMIT_KEY, "1");
+        var chat = chat("web");
+        assertApprovedButNotStarted(chat, () -> Tx.run(() -> {
+                    var run = new SubagentRun();
+                    run.parentAgent = Agent.findById(chat.agentId());
+                    run.childAgent = run.parentAgent;
+                    run.childConversation = Conversation.findById(chat.conversationId());
+                    run.save();
+                }), "breadth limit 1 exceeded (running children: 1).",
+                chat.agentName() + " already had 1 subagents running, the most Settings › Subagents allows at once");
+        assertEquals(1L, runsStartedBy(chat), "only the run the change wrote");
+    }
+
+    @Test
+    void anApprovalAfterTheConversationReadOutsideContentIsRefusedAndStartsNothing() throws Exception {
+        var chat = chat("web");
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+        ConversationService.noteReadOutsideContent(chat.conversationId());
+        assertEquals(new JclawEditApprovals.Outcome.Tainted(JclawEditApprovals.TAINTED_ANSWER),
+                answer(request.id(), "approve"));
+        assertEquals("Error: the operator approved the coding run that edits JClaw's own files, but this conversation"
+                + " read outside content while the request waited, which could have written it, so no coding run"
+                + " started.", reply.get(10, TimeUnit.SECONDS));
+        assertNothingStarted(chat);
+        assertEquals(List.of(with(pendingRecord(chat, request), "state", "not_asked", "reason", "outside_content",
+                "answeredAt", T1.toString())), records(chat.conversationId()));
+    }
+
+    // ==================== no answer ====================
 
     @Test
     void anUnansweredRequestLapsesAndStartsNothing() throws Exception {
@@ -279,33 +513,33 @@ class JclawEditSpawnTest extends UnitTest {
                     + " coding run started.", reply.get(10, TimeUnit.SECONDS));
             assertNothingStarted(chat);
             NotificationBus.awaitDetachedForTest();
-            assertEquals(2, events.size(), String.valueOf(events));
-            var asked = event(events.get(0));
-            var id = asked.getAsJsonObject("data").get("id").getAsString();
-            var root = checkout();
-            var jvm = TestJvm.number();
-            var expected = new JsonObject();
-            expected.addProperty("type", "codingrun.jclawedit");
-            var data = new JsonObject();
-            data.addProperty("id", id);
-            data.addProperty("conversationId", chat.conversationId());
-            data.addProperty("agent", chat.agentName());
-            data.addProperty("task", TASK);
-            data.addProperty("harness", "generic");
-            data.addProperty("command", harness.toString());
-            var writable = new com.google.gson.JsonArray();
-            writable.add(root.toString());
-            data.add("writable", writable);
-            var exceptions = new com.google.gson.JsonArray();
-            for (var p : List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm + "/.skill-staging")) {
-                exceptions.add(root.resolve(p).toString());
+            var byType = new HashMap<String, List<JsonObject>>();
+            for (var e : events) {
+                var frame = event(e);
+                byType.computeIfAbsent(frame.get("type").getAsString(), _ -> new ArrayList<>()).add(frame.getAsJsonObject("data"));
             }
-            data.add("exceptions", exceptions);
-            data.addProperty("expiresAt", "2026-12-05T09:00:00.300Z");
-            expected.add("data", data);
-            assertEquals(expected, asked);
-            assertEquals(JsonParser.parseString("{\"type\":\"codingrun.jclawedit.closed\",\"data\":{\"id\":\"" + id
-                    + "\",\"conversationId\":" + chat.conversationId() + ",\"action\":\"lapse\"}}"), event(events.get(1)));
+            assertEquals(Set.of("codingrun.jclawedit", "codingrun.jclawedit.closed", "codingrun.jclawedit.record"),
+                    byType.keySet(), String.valueOf(events));
+            var asked = byType.get("codingrun.jclawedit");
+            assertEquals(1, asked.size());
+            var id = asked.getFirst().get("id").getAsString();
+            var recordId = asked.getFirst().get("recordId").getAsLong();
+            assertEquals("2026-12-05T09:00:00.300Z", asked.getFirst().get("expiresAt").getAsString());
+            assertEquals("harness.sh", asked.getFirst().get("harnessName").getAsString());
+            assertEquals("call-1", asked.getFirst().get("toolCallId").getAsString());
+            assertEquals(List.of(JsonParser.parseString("{\"id\":\"" + id + "\",\"conversationId\":" + chat.conversationId()
+                    + ",\"recordId\":" + recordId + ",\"action\":\"lapse\"}")), byType.get("codingrun.jclawedit.closed"));
+            var recordEvents = byType.get("codingrun.jclawedit.record");
+            assertEquals(List.of("pending", "lapsed"), recordEvents.stream().map(r -> r.get("state").getAsString()).toList());
+            for (var r : recordEvents) {
+                assertEquals(recordId, r.get("recordId").getAsLong());
+                assertEquals(chat.conversationId(), r.get("conversationId").getAsLong());
+            }
+            assertEquals("deadline", recordEvents.getLast().get("reason").getAsString());
+            var record = records(chat.conversationId()).getFirst();
+            assertEquals("lapsed", record.get("state"));
+            assertEquals("deadline", record.get("reason"));
+            assertEquals("2026-12-05T09:00:00.300Z", record.get("deadline"));
         } finally {
             unsubscribe.run();
         }
@@ -316,13 +550,87 @@ class JclawEditSpawnTest extends UnitTest {
         var chat = chat("web");
         var stop = new AtomicBoolean();
         var reply = spawnOnTurn(chat, stop, EDIT);
-        awaitRequest(chat.conversationId());
+        var request = awaitRequest(chat.conversationId());
         var t0 = System.nanoTime();
         TurnCancellation.cancel(stop);
         assertEquals("Error: the turn ended (Stop, or the chat closed) before the operator answered the request to edit"
                 + " JClaw's own files, so no coding run started.", reply.get(10, TimeUnit.SECONDS));
         assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos(), "Stop does not wait out the request");
         assertNothingStarted(chat);
+        assertEquals(List.of(with(pendingRecord(chat, request), "state", "lapsed", "reason", "stopped")),
+                records(chat.conversationId()));
+    }
+
+    @Test
+    void aRestartLapsesTheRecordsOfRequestsNoLongerWaitingAndLeavesTheWaitingOnes() throws Exception {
+        var chat = chat("web");
+        var orphan = JclawEditRecords.insert(chat.conversationId(),
+                new HashMap<>(Map.of("state", "pending", "task", TASK, "requestId", "gone")));
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+
+        assertTrue(JclawEditRecords.lapseAllPendingBut(JclawEditApprovals.liveRecordIds()) >= 1);
+        assertEquals(Map.of("state", "lapsed", "reason", "restart", "task", TASK, "requestId", "gone"),
+                JclawEditRecords.read(orphan));
+        assertEquals(pendingRecord(chat, request), JclawEditRecords.read(request.recordId()), "still waiting");
+        new jobs.JclawEditRecordSweepJob().doJob();
+        assertEquals(pendingRecord(chat, request), JclawEditRecords.read(request.recordId()), "still waiting");
+        answer(request.id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+    }
+
+    // ==================== two requests in one turn ====================
+
+    @Test
+    void twoRequestsOfOneTurnWaitTogetherNumberedInTheOrderRaised() throws Exception {
+        var chat = chat("web");
+        var flag = new AtomicBoolean();
+        var first = spawn(chat, EDIT, turn(chat, flag, "call-a"));
+        var firstRequest = awaitRequest(chat.conversationId());
+        var second = spawn(chat, EDIT, turn(chat, flag, "call-b"));
+        var both = awaitRequests(chat.conversationId(), 2);
+        assertEquals(firstRequest, both.getFirst());
+        var secondRequest = both.getLast();
+        assertEquals(List.of(1, 2), both.stream().map(JclawEditApprovals.Request::ordinal).toList());
+        assertEquals(List.of("call-a", "call-b"), both.stream().map(JclawEditApprovals.Request::toolCallId).toList());
+        assertEquals(firstRequest.turn(), secondRequest.turn(), "one turn, one key");
+
+        answer(firstRequest.id(), "decline");
+        first.get(10, TimeUnit.SECONDS);
+        assertEquals(List.of(secondRequest), JclawEditApprovals.pendingFor(chat.conversationId()));
+        assertFalse(second.isDone(), "the second still waits");
+        answer(secondRequest.id(), "decline");
+        second.get(10, TimeUnit.SECONDS);
+        assertEquals(List.of(1L, 2L), records(chat.conversationId()).stream().map(r -> r.get("ordinal")).toList());
+
+        var nextTurn = spawn(chat, EDIT, turn(chat, new AtomicBoolean(), "call-c"));
+        var third = awaitRequest(chat.conversationId());
+        assertEquals(1, third.ordinal(), "a new turn counts from 1");
+        assertNotEquals(firstRequest.turn(), third.turn());
+        answer(third.id(), "decline");
+        nextTurn.get(10, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void aCallAskingToEditJclawQueuesBehindNoOtherSpawnAndOthersStillQueue() {
+        assertNull(ToolRegistry.serializationGroupFor(SubagentSpawnTool.TOOL_NAME, EDIT));
+        for (var args : List.of("{\"task\":\"x\",\"runtime\":\"acp\",\"editJclaw\":false}", "{\"task\":\"x\"}",
+                "{\"task\":\"x\",\"editJclaw\":\"true\"}", "{not json", "[]")) {
+            assertEquals("subagent_lifecycle", ToolRegistry.serializationGroupFor(SubagentSpawnTool.TOOL_NAME, args), args);
+        }
+        assertEquals("subagent_lifecycle", ToolRegistry.serializationGroupFor(SubagentSpawnTool.TOOL_NAME));
+    }
+
+    @Test
+    void theRecordStaysOutOfTheModelsHistory() throws Exception {
+        var chat = chat("web");
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        answer(awaitRequest(chat.conversationId()).id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+        assertEquals(1, records(chat.conversationId()).size());
+        var messages = Tx.run(() -> MessageHydrator.buildMessages("the system prompt",
+                Conversation.findById(chat.conversationId())).messages());
+        assertEquals(List.of(llm.LlmTypes.ChatMessage.system("the system prompt")), messages);
     }
 
     @Test
@@ -334,7 +642,7 @@ class JclawEditSpawnTest extends UnitTest {
             var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
             var request = awaitRequest(chat.conversationId());
             assertFalse(reply.isDone(), policy + ": still waiting for the operator");
-            JclawEditApprovals.resolve(request.id(), "decline");
+            answer(request.id(), "decline");
             assertEquals("Error: the operator declined the coding run that would edit JClaw's own files, so none"
                     + " started.", reply.get(10, TimeUnit.SECONDS), policy);
             assertNothingStarted(chat);
@@ -353,6 +661,7 @@ class JclawEditSpawnTest extends UnitTest {
             assertEquals(AgentService.workspacePath(chat.agentName()).resolve("coding/fix-the-typo-in-the-readme")
                     .toRealPath().toString(), result.get("reply").getAsString(), args);
             assertEquals(List.of(), JclawEditApprovals.pendingFor(chat.conversationId()), args);
+            assertEquals(List.of(), records(chat.conversationId()), args);
             Files.deleteIfExists(sentinel);
         }
     }
@@ -364,6 +673,7 @@ class JclawEditSpawnTest extends UnitTest {
                 "{\"task\":\"" + TASK + "\",\"runtime\":\"acp\",\"editJclaw\":\"true\"}").get(30, TimeUnit.SECONDS);
         assertEquals("Error: 'editJclaw' must be true or false.", reply);
         assertNothingStarted(chat);
+        assertEquals(List.of(), records(chat.conversationId()));
     }
 
     @Test
@@ -377,6 +687,7 @@ class JclawEditSpawnTest extends UnitTest {
                         "{\"task\":\"" + TASK + "\",\"runtime\":\"acp\",\"folder\":\"site\",\"editJclaw\":true}")
                 .get(30, TimeUnit.SECONDS));
         assertNothingStarted(chat);
+        assertEquals(List.of(), records(chat.conversationId()));
     }
 
     @Test
@@ -386,13 +697,15 @@ class JclawEditSpawnTest extends UnitTest {
                 spawnOnTurn(chat, new AtomicBoolean(), "{\"tasks\":[\"a\",\"b\"],\"runtime\":\"acp\",\"editJclaw\":true}")
                         .get(30, TimeUnit.SECONDS));
         assertNothingStarted(chat);
+        assertEquals(List.of(), records(chat.conversationId()));
     }
 
-    // ==================== each turn that cannot ask ====================
+    // ==================== turns that are not the operator's: no request, no record ====================
 
     private void assertCannotAsk(Chat chat, Scope scope, String why) throws Exception {
         assertEquals(CANNOT_ASK + why + ". No coding run started.", spawn(chat, EDIT, scope).get(30, TimeUnit.SECONDS));
         assertNothingStarted(chat);
+        assertEquals(List.of(), records(chat.conversationId()), "nothing was raised, so there is no record");
     }
 
     @Test
@@ -418,38 +731,6 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     @Test
-    void aGuestsWhatsAppChatCannotAsk() throws Exception {
-        var chat = chat("whatsapp");
-        assertCannotAsk(chat, turn(chat, new AtomicBoolean()), "it is not a turn of the operator's own web chat");
-    }
-
-    @Test
-    void theOperatorsOwnTelegramChatCannotAskSinceTheApprovalIsInTheWebChat() throws Exception {
-        var chat = chat("telegram");
-        assertCannotAsk(chat, body -> DangerousActionGate.withOwnerInitiated(true,
-                () -> turn(chat, new AtomicBoolean()).around(body)), "it is not a turn of the operator's own web chat");
-    }
-
-    @Test
-    void aTurnNoOneWatchesCannotAsk() throws Exception {
-        var chat = chat("web");
-        var flag = new AtomicBoolean();
-        assertCannotAsk(chat, body -> McpElicitations.unwatched(flag,
-                () -> ToolContext.withScope(chat.conversationId(), null, null, flag, body)),
-                "no one watches it, so no one could answer");
-        assertCannotAsk(chat, body -> ToolContext.withScope(chat.conversationId(), null, body),
-                "no one watches it, so no one could answer");
-    }
-
-    @Test
-    void aConversationThatReadOutsideContentCannotAsk() throws Exception {
-        var chat = chat("web");
-        ConversationService.markReadOutsideContent(chat.conversationId());
-        assertCannotAsk(chat, turn(chat, new AtomicBoolean()),
-                "this conversation has read outside content, which could have written the request");
-    }
-
-    @Test
     void aSubagentsChildConversationCannotAsk() throws Exception {
         var parent = chat("web");
         var child = Tx.run(() -> {
@@ -459,6 +740,74 @@ class JclawEditSpawnTest extends UnitTest {
             c.save();
             return new Chat(parent.agentId(), parent.agentName(), c.id);
         });
-        assertCannotAsk(child, turn(child, new AtomicBoolean()), "it is not a turn of the operator's own web chat");
+        assertCannotAsk(child, turn(child, new AtomicBoolean()), "it is a subagent's turn");
+    }
+
+    @Test
+    void aGuestsChannelChatCannotAsk() throws Exception {
+        for (var channel : List.of("whatsapp", "telegram", "slack")) {
+            var chat = chat(channel);
+            assertCannotAsk(chat, turn(chat, new AtomicBoolean()), "it is not the operator's own turn");
+        }
+    }
+
+    // ==================== the operator's turns elsewhere: refused before asking, with a record ====================
+
+    private void assertNotAsked(Chat chat, Scope scope, String text, String reason, @org.jspecify.annotations.Nullable String origin)
+            throws Exception {
+        assertEquals(text, spawn(chat, EDIT, scope).get(30, TimeUnit.SECONDS));
+        assertNothingStarted(chat);
+        var records = records(chat.conversationId());
+        assertEquals(1, records.size(), String.valueOf(records));
+        var record = records.getFirst();
+        var expected = with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked", "reason", reason);
+        if (origin != null) expected.put("origin", origin);
+        assertEquals(expected, record);
+    }
+
+    private static String notFromTheWebChat(String where) {
+        return "Not started: JClaw asks the operator to approve a run that edits its own files only in its web chat,"
+                + " and this turn came from " + where + ". Tell the operator to ask for it in JClaw's web chat.";
+    }
+
+    @Test
+    void theOperatorsOwnChannelChatIsRefusedBeforeAskingSinceTheApprovalIsInTheWebChat() throws Exception {
+        for (var channel : List.of("telegram", "slack", "whatsapp")) {
+            var chat = chat(channel);
+            var name = Map.of("telegram", "Telegram", "slack", "Slack", "whatsapp", "WhatsApp").get(channel);
+            assertNotAsked(chat, body -> DangerousActionGate.withOwnerInitiated(true,
+                    () -> turn(chat, new AtomicBoolean()).around(body)), notFromTheWebChat(name), "not_web_chat", channel);
+        }
+    }
+
+    @Test
+    void voiceModeAndAHostedAppAreRefusedBeforeAsking() throws Exception {
+        var voice = chat("voice");
+        assertNotAsked(voice, turn(voice, new AtomicBoolean()), notFromTheWebChat("voice mode"), "not_web_chat", "voice");
+        var app = chat("app");
+        assertNotAsked(app, turn(app, new AtomicBoolean()), notFromTheWebChat("a hosted app"), "not_web_chat", "app");
+    }
+
+    @Test
+    void aWebChatTurnNoOneWatchesIsTheApisAndRefusedBeforeAsking() throws Exception {
+        var chat = chat("web");
+        var flag = new AtomicBoolean();
+        assertNotAsked(chat, body -> McpElicitations.unwatched(flag,
+                        () -> ToolContext.withScope(chat.conversationId(), null, null, flag, "call-1", body)),
+                notFromTheWebChat("the API, where no one watches the turn"), "not_web_chat", "api");
+        var noFlag = chat("web");
+        assertEquals(notFromTheWebChat("the API, where no one watches the turn"),
+                spawn(noFlag, EDIT, body -> ToolContext.withScope(noFlag.conversationId(), null, null, null, "call-1", body))
+                        .get(30, TimeUnit.SECONDS));
+        assertEquals("api", records(noFlag.conversationId()).getFirst().get("origin"));
+    }
+
+    @Test
+    void aConversationThatReadOutsideContentIsRefusedBeforeAsking() throws Exception {
+        var chat = chat("web");
+        ConversationService.markReadOutsideContent(chat.conversationId());
+        assertNotAsked(chat, turn(chat, new AtomicBoolean()),
+                CANNOT_ASK + "this conversation has read outside content, which could have written the request. No"
+                        + " coding run started.", "outside_content", null);
     }
 }

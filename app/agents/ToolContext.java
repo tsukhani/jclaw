@@ -34,10 +34,11 @@ public final class ToolContext {
     /**
      * The scope ids visible to a tool during its dispatch; at most one id is set. {@code cancel}
      * reads the turn's stop signals (Stop in chat, a subagent kill), or is null when it has none;
-     * {@code turnCancel} is the turn's own cancel flag, which {@link #onCancel} registers against.
+     * {@code turnCancel} is the turn's own cancel flag, which {@link #onCancel} registers against;
+     * {@code toolCallId} is the model's id for the call being dispatched.
      */
     public record Scope(@Nullable Long conversationId, @Nullable Long taskRunId, @Nullable BooleanSupplier cancel,
-                        @Nullable AtomicBoolean turnCancel) {}
+                        @Nullable AtomicBoolean turnCancel, @Nullable String toolCallId) {}
 
     private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
 
@@ -57,8 +58,15 @@ public final class ToolContext {
     public static <T> T withScope(@Nullable Long conversationId, @Nullable Long taskRunId,
                                   @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
                                   Supplier<T> body) {
+        return withScope(conversationId, taskRunId, cancel, turnCancel, null, body);
+    }
+
+    /** {@link #withScope(Long, Long, BooleanSupplier, AtomicBoolean, Supplier)} plus the call's id, for {@link #toolCallId()}. */
+    public static <T> T withScope(@Nullable Long conversationId, @Nullable Long taskRunId,
+                                  @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
+                                  @Nullable String toolCallId, Supplier<T> body) {
         var prev = SCOPE.get();
-        SCOPE.set(new Scope(conversationId, taskRunId, cancel, turnCancel));
+        SCOPE.set(new Scope(conversationId, taskRunId, cancel, turnCancel, toolCallId));
         try {
             return body.get();
         } finally {
@@ -104,6 +112,12 @@ public final class ToolContext {
         if (s == null) return false;
         var cancel = s.cancel();
         return (cancel != null && cancel.getAsBoolean()) || TaskRunRegistry.isCancelled(s.taskRunId());
+    }
+
+    /** The id the model gave the call being dispatched, or {@code null} outside a dispatch that carries one. */
+    public static @Nullable String toolCallId() {
+        var s = SCOPE.get();
+        return s == null ? null : s.toolCallId();
     }
 
     /** The dispatching turn's own cancel flag, or {@code null} when the scope carries none. */

@@ -18,7 +18,10 @@ import static utils.GsonHolder.GSON;
 
 /**
  * JF-339: the coding runs waiting for the operator's approval to edit JClaw's own files, and the operator's answer.
- * The chat page lists a conversation's on load and hears new ones on {@link JclawEditApprovals#BUS_ASKED}.
+ * The chat page lists a conversation's on load and on every bus reconnect, since the bus replays nothing, and hears new
+ * ones on {@link JclawEditApprovals#BUS_ASKED}. Each request's transcript record is a message of kind
+ * {@link tools.JclawEditRecords#KIND}, read with the conversation's messages and heard on
+ * {@link tools.JclawEditRecords#BUS_RECORD}.
  */
 @With(AuthCheck.class)
 public class ApiJclawEditsController extends Controller {
@@ -39,13 +42,15 @@ public class ApiJclawEditsController extends Controller {
                     KEY_FIELD, "conversationId");
             throw ApiResponses.unreachable();
         }
-        renderJSON(GSON.toJson(JclawEditApprovals.pendingFor(conversationId)));
+        renderJSON(GSON.toJson(JclawEditApprovals.pendingFor(conversationId).stream()
+                .map(JclawEditApprovals.Request::toMap).toList()));
     }
 
     /**
      * POST /api/subagents/jclaw-edits/{id} — approve or decline a coding run that would edit JClaw's own files. An
      * action other than those two is a 400 naming the field, and leaves the request waiting; a request no longer
-     * waiting is a 404.
+     * waiting is a 404. An approval after the conversation read outside content is a 409: the request closes and
+     * nothing starts.
      */
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = EditAnswer.class)))
     @Operation(summary = "Approve or decline a coding run that would edit JClaw's own files")
@@ -63,6 +68,8 @@ public class ApiJclawEditsController extends Controller {
                     ApiResponses.error(404, ApiResponses.NOT_FOUND, "This request is no longer waiting for an answer.");
             case JclawEditApprovals.Outcome.Refused(var message) ->
                     ApiResponses.error(400, ApiResponses.INVALID_REQUEST, message, KEY_FIELD, "action");
+            case JclawEditApprovals.Outcome.Tainted(var message) ->
+                    ApiResponses.error(409, ApiResponses.CONFLICT, message);
         }
     }
 }

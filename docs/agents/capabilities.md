@@ -24,7 +24,8 @@ positive frozen-page bound, in place of the 30 s default), `McpElicitations.call
 (any positive wait before an unanswered MCP form is cancelled, in place of 5 minutes),
 `TelegramChannel.callWithBackgroundCopyWaitForTest` (any positive wait a Telegram turn's send gives a photo's
 document copy before returning, in place of 60 s, JF-263), `JclawEditApprovals.callWithWaitForTest`
-(any positive wait before an unanswered request to edit JClaw's own files lapses, in place of 5 minutes, JF-339),
+(any positive wait before an unanswered request to edit JClaw's own files lapses, in place of
+`telegram.approval.timeout-seconds`, JF-339),
 `HttpFactories.runWith` /
 `callWith` (a canned transport), `AppClock.runWith` / `callWith` (a fixed clock),
 `PlaywrightBrowserTool.callWithFailingScreenForTest` (every `BrowserScreenProxy` it opens fails to
