@@ -8,6 +8,8 @@ import play.Logger;
 import play.db.jpa.JPA;
 import play.libs.F;
 
+import java.util.function.Consumer;
+
 /**
  * Transaction helper for running JPA operations from any thread context.
  * If already inside a JPA transaction (request thread, @OnApplicationStart job),
@@ -121,15 +123,37 @@ public class Tx {
      * default package, which cannot see package-private members.
      */
     public static void afterCommit(Session session, Runnable action) {
+        afterCompletion(session, committed -> {
+            if (committed) action.run();
+        });
+    }
+
+    /**
+     * Run {@code action} once the ambient transaction ends, with whether it committed, or at once, as committed, when
+     * there is no transaction to wait for. Unlike {@link #afterCommit}, a rollback runs it too, for state that must not
+     * outlive the transaction whichever way it ends. It runs as {@link #afterCommit}'s action does, with the
+     * transaction's connection back in the pool, but still inside its completion: a write it makes needs a thread of
+     * its own.
+     */
+    public static void afterCompletion(Consumer<Boolean> action) {
+        if (!JPA.isInsideTransaction()) {
+            action.accept(true);
+            return;
+        }
+        afterCompletion(JPA.em().unwrap(Session.class), action);
+    }
+
+    /** {@link #afterCompletion(Consumer)} on {@code session}'s transaction, for a test that drives its boundary. */
+    public static void afterCompletion(Session session, Consumer<Boolean> action) {
         session.getTransaction().registerSynchronization(new Synchronization() {
             @Override
             public void beforeCompletion() {
-                // no-op: the run/skip decision is made after completion
+                // no-op: the action learns the outcome after completion
             }
 
             @Override
             public void afterCompletion(int status) {
-                if (status == Status.STATUS_COMMITTED) action.run();
+                action.accept(status == Status.STATUS_COMMITTED);
             }
         });
     }

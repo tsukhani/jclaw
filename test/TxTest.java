@@ -11,7 +11,9 @@ import play.test.UnitTest;
 import services.Tx;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -146,6 +148,64 @@ class TxTest extends UnitTest {
             if (em.isOpen()) em.close();
         }
         assertFalse(ran.get(), "a rolled-back transaction must not fire the after-commit action");
+    }
+
+    // --- afterCompletion: either outcome (JF-225) ---
+
+    @Test
+    void afterCompletionReportsACommit() {
+        var outcomes = new ArrayList<Boolean>();
+        EntityManager em = JPA.newEntityManager("default");
+        try {
+            em.getTransaction().begin();
+            Tx.afterCompletion(em.unwrap(Session.class), outcomes::add);
+            assertEquals(List.of(), outcomes, "the action must not run while the transaction is still open");
+            em.getTransaction().commit();
+        } finally {
+            if (em.isOpen()) em.close();
+        }
+        assertEquals(List.of(true), outcomes);
+    }
+
+    @Test
+    void afterCompletionReportsARollback() {
+        var outcomes = new ArrayList<Boolean>();
+        EntityManager em = JPA.newEntityManager("default");
+        try {
+            em.getTransaction().begin();
+            Tx.afterCompletion(em.unwrap(Session.class), outcomes::add);
+            em.getTransaction().rollback();
+        } finally {
+            if (em.isOpen()) em.close();
+        }
+        assertEquals(List.of(false), outcomes);
+    }
+
+    @Test
+    void afterCompletionOfATxRunThatThrowsReportsARollback() throws Exception {
+        var outcomes = new CopyOnWriteArrayList<Boolean>();
+        var probe = new Thread(() -> {
+            try {
+                Tx.run(() -> {
+                    Tx.afterCompletion(outcomes::add);
+                    throw new IllegalStateException("abandoned");
+                });
+            } catch (IllegalStateException _) {
+                // The rollback under test.
+            }
+        });
+        probe.start();
+        probe.join();
+        assertEquals(List.of(false), outcomes);
+    }
+
+    @Test
+    void afterCompletionRunsAtOnceAsCommittedWhenThereIsNoTransactionToWaitFor() throws Exception {
+        var outcomes = new CopyOnWriteArrayList<Boolean>();
+        var probe = new Thread(() -> Tx.afterCompletion(outcomes::add));
+        probe.start();
+        probe.join();
+        assertEquals(List.of(true), outcomes);
     }
 
     // --- JF-397: an after-commit action holds no pooled connection ---

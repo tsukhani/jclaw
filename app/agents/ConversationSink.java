@@ -177,10 +177,19 @@ public class ConversationSink implements AgentExecutionSink {
     @Override
     public void appendUserMessage(String content,
                                   @Nullable List<AttachmentService.Input> attachments) {
+        // Before the row: the queue's monitor is never awaited while this transaction holds the conversation row a stop
+        // writes its marker to (the sync prologue's transaction goes on to assemble the whole prompt).
+        if (!discarding && fenced && !ConversationQueue.startRequestWrite(conversation.id, generation)) {
+            discarding = true;
+        }
         if (dropping()) {
             // The stop that refused this row dropped the message; a restart must not run it.
             ConversationQueue.discardPending(pendingIds);
             return;
+        }
+        // On a rollback too: a stop before the commit cannot read the row, and holds the conversation for its marker.
+        if (fenced) {
+            Tx.afterCompletion(committed -> ConversationQueue.endRequestWrite(conversation.id, generation, committed));
         }
         var managed = ConversationService.findById(conversation.id);
         if (managed == null) {
@@ -189,10 +198,6 @@ public class ConversationSink implements AgentExecutionSink {
         }
         ConversationService.appendUserMessage(managed, content, attachments);
         PendingInbound.deleteByIds(pendingIds);
-        // Once the row commits: a stop reads committed rows only, so until then the request must count as unsaved.
-        // After the commit too, so the queue's monitor is never awaited while this transaction holds the conversation
-        // row a stop writes its marker to (the sync prologue's transaction goes on to assemble the whole prompt).
-        if (fenced) Tx.afterCommit(() -> ConversationQueue.requestSaved(conversation.id, generation));
     }
 
     @Override

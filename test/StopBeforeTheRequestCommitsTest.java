@@ -1,0 +1,399 @@
+import agents.AgentRunner;
+import agents.ConversationSink;
+import agents.QueueDrainOrchestrator;
+import channels.ChannelTransport;
+import channels.TelegramChannel;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
+import llm.LlmResilience;
+import llm.ProviderRegistry;
+import models.Agent;
+import models.Conversation;
+import models.MessageRole;
+import models.TelegramBinding;
+import org.hibernate.Session;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.db.DB;
+import play.db.jpa.JPA;
+import play.test.UnitTest;
+import services.AgentService;
+import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationQueue.OperatorStop;
+import services.ConversationQueue.QueuedMessage;
+import services.ConversationService;
+import services.EventLogger;
+import services.Tx;
+import utils.CircuitBreakers;
+
+import java.net.InetSocketAddress;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+
+/**
+ * JF-225: a stop that lands while a turn's request row is written but not yet committed reads the conversation without
+ * it, as the live database's READ COMMITTED does, so it cannot write that request's marker itself. The marker goes
+ * under the request once the row commits, before anything the next message adds. The test database reads uncommitted
+ * rows, so each stop here reads through a connection that sees committed rows only.
+ */
+class StopBeforeTheRequestCommitsTest extends UnitTest {
+
+    private static final String MODEL = "uncommitted-stop-model";
+    private static final String EARLIER = "What is two and two?";
+    private static final String EARLIER_REPLY = "Four.";
+    private static final String ASK = "Summarize the report.";
+    private static final String NEXT = "And the appendix?";
+    private static final String NEXT_REPLY = "The appendix lists the sources.";
+    private static final String PEER = "5151";
+    private static final String MARKER = "assistant (stop_marker): " + ConversationService.STOP_MARKER_CONTENT;
+    private static final List<String> EARLIER_ROWS = List.of("user: " + EARLIER, "assistant: " + EARLIER_REPLY);
+
+    private final CountDownLatch modelCalled = new CountDownLatch(1);
+    private HttpServer llmServer;
+    private String provider;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        ToolRegistryFixture.canonicalForTest();
+        provider = "uncommitted-stop-" + UUID.randomUUID().toString().substring(0, 8);
+        llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer.createContext("/chat/completions", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                modelCalled.countDown();
+                LlmReplyFixture.send(exchange, """
+                        {"choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],
+                        "usage":{"prompt_tokens":120,"completion_tokens":6,"total_tokens":126}}""".formatted(NEXT_REPLY));
+            } catch (Exception _) {
+                exchange.close();
+            }
+        });
+        llmServer.start();
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
+        ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+        ConfigService.set("provider." + provider + ".models",
+                "[{\"id\":\"" + MODEL + "\",\"name\":\"Uncommitted stop\",\"contextWindow\":100000,\"maxTokens\":4096}]");
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
+        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+            ProviderRegistry.refresh();
+            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
+        }
+        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+    }
+
+    @AfterEach
+    void tearDown() {
+        try {
+            if (llmServer != null) llmServer.stop(0);
+            for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
+                ConfigService.delete("provider." + provider + suffix);
+            }
+            ProviderRegistry.refresh();
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        } finally {
+            ToolRegistryFixture.release();
+        }
+    }
+
+    @Test
+    void aStopWhileTheSyncProloguesRequestIsUncommittedLeavesTheMarkerUnderIt() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+        var stop = new AtomicReference<OperatorStop>();
+
+        whileTheDrainedPrologueHoldsItsRequest(convo, ASK,
+                () -> stop.set(readingCommittedRowsOnly(() -> ConversationQueue.stopOperatorTurn(convo.id, "web"))));
+        awaitIdle(convo.id);
+        awaitCommitted(convo.id, "user: " + ASK);
+
+        assertEquals(OperatorStop.STOPPED, stop.get());
+        assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"));
+    }
+
+    @Test
+    void theMessageQueuedBehindTheStoppedRequestRunsOnlyOnceTheMarkerIsUnderIt() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+
+        whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+            assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                    "test precondition: the next message queues behind the running turn");
+            assertEquals(OperatorStop.STOPPED,
+                    readingCommittedRowsOnly(() -> ConversationQueue.stopOperatorTurn(convo.id, "web")));
+        });
+        assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran");
+        awaitIdle(convo.id);
+
+        var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+        assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+        assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+    }
+
+    @Test
+    void aChannelStopWhileTheRequestIsUncommittedTellsThePersonOnceAndLeavesTheMarkerUnderIt() throws Exception {
+        try (var telegram = new MockTelegramServer()) {
+            var convo = seedConversation("telegram", PEER);
+            var token = bindTelegram(telegram, convo.agent);
+            try {
+                var stop = new AtomicReference<OperatorStop>();
+
+                whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> stop.set(readingCommittedRowsOnly(
+                        () -> ConversationQueue.stopOperatorTurn(convo.id, "telegram"))));
+                awaitIdle(convo.id);
+                awaitCommitted(convo.id, "user: " + ASK);
+                // The notice goes out off the stop's thread: 500 ms lets a second one that was coming arrive.
+                Thread.sleep(500);
+
+                assertEquals(OperatorStop.STOPPED, stop.get());
+                assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
+                assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"));
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    @Test
+    void aRequestWrittenAfterTheStopThatTookTheConversationIsNotSaved() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, ASK), null);
+        var sink = ConversationSink.announcing(convo, true, generation,
+                ConversationQueue.ownerCancel(convo.id, generation), List.of());
+
+        assertTrue(ConversationQueue.stop(convo.id));
+        onItsOwnThread(() -> Tx.run(() -> sink.appendUserMessage(ASK, null)));
+
+        assertEquals(EARLIER_ROWS, committedRows(convo.id, "id"));
+        assertEquals(1, sink.droppedRows());
+        assertFalse(ConversationQueue.isBusy(convo.id), "the stop released the conversation");
+    }
+
+    @Test
+    void aStoppedRequestWhoseTransactionCommitsGetsItsMarkerAndThenFreesTheConversation() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+
+        stopWhileTheRequestIsWritten(convo, false);
+        awaitIdle(convo.id);
+
+        assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"));
+    }
+
+    @Test
+    void aStoppedRequestWhoseTransactionRollsBackLeavesNoRowAndFreesTheConversation() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+
+        stopWhileTheRequestIsWritten(convo, true);
+        awaitIdle(convo.id);
+
+        assertEquals(EARLIER_ROWS, committedRows(convo.id, "id"));
+        assertTrue(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)), "a new message takes the conversation");
+        ConversationQueue.releaseOwnership(convo.id);
+    }
+
+    // --- helpers ---
+
+    /**
+     * Owns {@code convo} with {@code text} as the request, through a fenced sink on a thread of its own whose
+     * transaction writes the request and then waits: the stop runs while it waits, and the transaction then commits, or
+     * rolls back when {@code rollBack}.
+     */
+    private void stopWhileTheRequestIsWritten(Conversation convo, boolean rollBack) throws Exception {
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, ASK), null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
+        var sink = ConversationSink.announcing(convo, true, generation,
+                ConversationQueue.ownerCancel(convo.id, generation), List.of());
+        var written = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var writer = Thread.ofPlatform().start(() -> {
+            try {
+                Tx.run(() -> {
+                    sink.appendUserMessage(ASK, null);
+                    written.countDown();
+                    awaitQuietly(release, 30);
+                    if (rollBack) throw new IllegalStateException("prompt assembly failed");
+                });
+            } catch (IllegalStateException _) {
+                // The rollback this test asked for.
+            }
+        });
+        try {
+            assertTrue(written.await(30, TimeUnit.SECONDS), "test precondition: the request was written");
+            assertTrue(readingCommittedRowsOnly(() -> ConversationQueue.stop(convo.id)));
+            assertTrue(ConversationQueue.isBusy(convo.id), "the conversation waits for the request's transaction");
+        } finally {
+            release.countDown();
+        }
+        writer.join(30_000);
+        assertFalse(writer.isAlive(), "the request's transaction ended");
+    }
+
+    /**
+     * Runs {@code text} as a message drained to the turn after the one owning {@code convo}, as a queued, restored or
+     * resumed message runs: a sync turn whose prologue transaction writes the request and goes on to assemble the
+     * prompt before it commits. {@code body} runs while that transaction holds the written request uncommitted; the
+     * prologue then goes on.
+     */
+    private void whileTheDrainedPrologueHoldsItsRequest(Conversation convo, String text, Runnable body)
+            throws InterruptedException {
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "running"), null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
+        assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, text)));
+        var handed = ConversationQueue.drain(convo.id, generation);
+        var agentName = convo.agent.name;
+        var held = new AtomicBoolean();
+        var inPrologue = new CountDownLatch(1);
+        var bodyDone = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        // Logged inside the prologue's transaction, after its request row was written and before it commits.
+        EventLogger.captureMatchingForTest(e -> {
+            if (agentName.equals(e.agentId()) && e.message().startsWith("Calling ") && held.compareAndSet(false, true)) {
+                inPrologue.countDown();
+                awaitQuietly(bodyDone, 30);
+            }
+            return false;
+        }, _ -> {
+            QueueDrainOrchestrator.runOwned(convo.id, generation, handed);
+            try {
+                assertTrue(inPrologue.await(30, TimeUnit.SECONDS), "test precondition: the prologue wrote the request");
+                body.run();
+            } catch (Throwable t) {
+                failure.set(t);
+            } finally {
+                bodyDone.countDown();
+            }
+        });
+        if (failure.get() instanceof AssertionError e) throw e;
+        if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    /**
+     * {@code stop} in a transaction whose connection reads committed rows only, as every connection on the live
+     * database does; the stop's own reads join it.
+     */
+    private static <T> T readingCommittedRowsOnly(Supplier<T> stop) {
+        return Tx.run(() -> {
+            var session = JPA.em().unwrap(Session.class);
+            var original = new AtomicInteger();
+            session.doWork(c -> {
+                original.set(c.getTransactionIsolation());
+                c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            });
+            try {
+                return stop.get();
+            } finally {
+                session.doWork(c -> c.setTransactionIsolation(original.get()));
+            }
+        });
+    }
+
+    /** The conversation's committed rows, read through a connection of its own, ordered by {@code orderBy}. */
+    private static List<String> committedRows(Long conversationId, String orderBy) {
+        try (var connection = DB.getDataSource().getConnection()) {
+            connection.setAutoCommit(true);
+            connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            try (var query = connection.prepareStatement("SELECT role, message_kind, content FROM message"
+                    + " WHERE conversation_id = ? ORDER BY " + orderBy)) {
+                query.setLong(1, conversationId);
+                try (var result = query.executeQuery()) {
+                    var rows = new ArrayList<String>();
+                    while (result.next()) {
+                        var kind = result.getString(2);
+                        rows.add(result.getString(1) + (kind == null ? "" : " (" + kind + ")") + ": "
+                                + result.getString(3));
+                    }
+                    return rows;
+                }
+            }
+        } catch (SQLException e) {
+            return List.of("unreadable: " + e.getMessage());
+        }
+    }
+
+    private static List<String> rows(List<String> first, String... rest) {
+        var all = new ArrayList<>(first);
+        all.addAll(List.of(rest));
+        return all;
+    }
+
+    /** A conversation of a fresh agent on the stub model, holding an earlier request and its reply. */
+    private Conversation seedConversation(String channelType, String peerId) {
+        return Tx.run(() -> {
+            var agent = AgentService.create("uncommitted-stop-" + UUID.randomUUID().toString().substring(0, 8),
+                    provider, MODEL, null, null, false);
+            var convo = ConversationService.create(agent, channelType, peerId);
+            ConversationService.appendUserMessage(convo, EARLIER);
+            ConversationService.appendMessage(convo, MessageRole.ASSISTANT, EARLIER_REPLY, null, null, null);
+            return convo;
+        });
+    }
+
+    private static QueuedMessage message(Conversation convo, String text) {
+        return new QueuedMessage(text, convo.channelType, convo.peerId, convo.agent);
+    }
+
+    private static String bindTelegram(MockTelegramServer telegram, Agent agent) {
+        var token = "uncommitted-stop-" + System.nanoTime();
+        Tx.run(() -> {
+            var binding = new TelegramBinding();
+            binding.agent = Agent.findById(agent.id);
+            binding.botToken = token;
+            binding.telegramUserId = PEER;
+            binding.transport = ChannelTransport.POLLING;
+            binding.enabled = true;
+            binding.save();
+        });
+        telegram.start();
+        TelegramChannel.installForTest(token, telegram.telegramUrl());
+        return token;
+    }
+
+    private static List<String> sentTexts(MockTelegramServer telegram) {
+        return telegram.requests().stream()
+                .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                .toList();
+    }
+
+    /** Whether {@code latch} opened within {@code seconds}. */
+    private static boolean awaitQuietly(CountDownLatch latch, int seconds) {
+        try {
+            return latch.await(seconds, TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static void onItsOwnThread(Runnable body) throws InterruptedException {
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofPlatform().start(() -> {
+            try {
+                body.run();
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        thread.join(30_000);
+        assertFalse(thread.isAlive(), "the write ended within 30s");
+        if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    /** The stopped turn's prologue commits after the stop returns: waits, up to 10 s, for {@code row} to commit. */
+    private static void awaitCommitted(Long conversationId, String row) throws InterruptedException {
+        for (int i = 0; i < 200 && !committedRows(conversationId, "id").contains(row); i++) Thread.sleep(50);
+    }
+
+    private static void awaitIdle(Long conversationId) throws InterruptedException {
+        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
+        assertFalse(ConversationQueue.isBusy(conversationId), "the conversation was released");
+    }
+}

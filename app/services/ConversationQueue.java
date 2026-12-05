@@ -142,6 +142,15 @@ public class ConversationQueue {
         /** Whether the owner's message has yet to be saved as its USER row, so its reply cannot have been saved. */
         boolean ownerRequestPending;
         /**
+         * Whether that USER row is written in a transaction still open (JF-225): a stop reads committed rows only, so it
+         * cannot mark the row itself.
+         */
+        boolean ownerRequestWriting;
+        /** The stopped generation whose written request is owed its stop marker; 0 when none. */
+        long markerOwedTo;
+        /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
+        int holds;
+        /**
          * How many {@link #clearWaiting} calls dropped a message. A read after a clear lists fewer messages while busy,
          * as one after a hand-over does, and the chat page tells the two apart by this count.
          */
@@ -164,6 +173,7 @@ public class ConversationQueue {
             ownerNotice = null;
             ownerSender = null;
             ownerRequestPending = false;
+            ownerRequestWriting = false;
             return wasProcessing;
         }
 
@@ -247,6 +257,7 @@ public class ConversationQueue {
                 state.ownerNotice = ownerNotice;
                 state.ownerSender = message.senderId();
                 state.ownerRequestPending = !message.skipUserAppend();
+                state.ownerRequestWriting = false;
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
             } else {
@@ -321,6 +332,7 @@ public class ConversationQueue {
                 state.ownerNotice = replyTarget(first);
                 state.ownerSender = first.senderId();
                 state.ownerRequestPending = true;
+                state.ownerRequestWriting = false;
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
                 queued = restored.subList(1, restored.size());
@@ -353,8 +365,9 @@ public class ConversationQueue {
     /**
      * Stop the turn running in {@code conversationId}, whatever the channel (GH-12): set its owner's cancel flag, write
      * the stop marker, hand the conversation to the next pending message or, with none, release it so the next send
-     * acquires instead of queueing, and end the turn on the conversation's stream as stopped. The stopped turn's later
-     * release carries a stale generation and is a no-op. The operator's Stop makes this stop through
+     * acquires instead of queueing, and end the turn on the conversation's stream as stopped. A request the turn has
+     * written but not committed gets its marker once it commits, and only then is the conversation handed on (JF-225).
+     * The stopped turn's later release carries a stale generation and is a no-op. The operator's Stop makes this stop through
      * {@link #stopOperatorTurn}; tests drive the queue through this one.
      *
      * @return {@code true} when a turn owned the conversation and was stopped; {@code false}, changing nothing,
@@ -495,6 +508,7 @@ public class ConversationQueue {
         long handedGeneration = 0;
         @Nullable Consumer<String> notice = null;
         @Nullable RuntimeException markerFailure = null;
+        boolean markerOwed;
         synchronized (state) {
             // A stop's notice owns it with no turn behind it (decision 6): nothing runs to stop.
             if (!state.processing || state.ownerCancel == null) return OperatorStop.IDLE;
@@ -529,15 +543,25 @@ public class ConversationQueue {
             stoppedGeneration = state.generation;
             state.lastStopped = new StoppedOwner(stoppedGeneration, stopped);
             state.generation = GENERATIONS.incrementAndGet();
-            if (notice != null) {
-                // Decision 6: owned by the notice, and by no turn, so a message that arrives meanwhile queues behind
-                // it and a second Stop finds nothing to stop. Its thread hands the conversation on once it is sent.
+            // The marker above may have closed an older request, or none: the row being written gets its own once it
+            // commits, before the next message runs, so it lands under the request and ahead of that message (JF-225).
+            markerOwed = state.ownerRequestWriting;
+            if (notice != null || markerOwed) {
+                // Decision 6: owned by the notice and the owed marker, and by no turn, so a message that arrives
+                // meanwhile queues behind them and a second Stop finds nothing to stop. The last done hands it on.
                 handedGeneration = state.generation;
+                state.holds = (notice != null ? 1 : 0) + (markerOwed ? 1 : 0);
+                if (markerOwed) state.markerOwedTo = stoppedGeneration;
                 state.ownerCancel = null;
                 state.ownerTurn = 0;
                 state.ownerNotice = null;
                 state.ownerSender = null;
                 state.ownerRequestPending = false;
+                state.ownerRequestWriting = false;
+                if (stopDropsQueue(channelType)) {
+                    discardPending(pendingIdsOf(List.copyOf(state.pending)));
+                    state.pending.clear();
+                }
             } else if (!stopDropsQueue(channelType) && !state.pending.isEmpty()) {
                 // JCLAW-117: the next message takes the conversation under this lock, so no arrival overtakes it.
                 handed = handOver(state);
@@ -559,6 +583,8 @@ public class ConversationQueue {
             // Ahead of the thread, whose drain can find nothing queued and announce the conversation idle.
             announceBusy(conversationId, true);
             sendThenHandOn(conversationId, handedGeneration, notice);
+        } else if (markerOwed) {
+            // Announces nothing: still busy, until the request's transaction ends, which may already have handed it on.
         } else if (handed.isEmpty()) {
             announceBusy(conversationId, false);
         } else {
@@ -586,10 +612,25 @@ public class ConversationQueue {
                                 .formatted(conversationId, e.getMessage()));
                     } finally {
                         // Whatever the send threw, an Error included: else the conversation stays owned by no one.
-                        var next = drain(conversationId, generation);
-                        if (!next.isEmpty()) QueueDrainOrchestrator.runOwned(conversationId, generation, next);
+                        releaseHold(conversationId, generation);
                     }
                 }));
+    }
+
+    /**
+     * One of what the stop that left {@code conversationId} owned by no turn at {@code generation} owed is done. The
+     * last hands the conversation to what is queued, or releases it.
+     */
+    private static void releaseHold(Long conversationId, long generation) {
+        var state = queues.get(conversationId);
+        if (state == null) return;
+        synchronized (state) {
+            if (state.generation != generation || state.holds == 0) return;
+            state.holds--;
+            if (state.holds > 0) return;
+        }
+        var next = drain(conversationId, generation);
+        if (!next.isEmpty()) QueueDrainOrchestrator.runOwned(conversationId, generation, next);
     }
 
     /**
@@ -606,12 +647,58 @@ public class ConversationQueue {
         return replyTarget(message.agent(), message.channelType(), message.peerId());
     }
 
-    /** The owner at {@code generation} saved its message's USER row (JF-197b): its reply can be saved from here on. */
-    public static void requestSaved(Long conversationId, long generation) {
+    /**
+     * The owner at {@code generation} is about to write its message's USER row; its caller must not hold a lock a stop's
+     * marker write waits on. False, and it writes none, once a stop has taken the conversation from it: the row would
+     * land after the next message's, with no marker. Else, until {@link #endRequestWrite}, a stop owes the row a marker
+     * (JF-225).
+     */
+    public static boolean startRequestWrite(Long conversationId, long generation) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        synchronized (state) {
+            if (!state.processing || state.generation != generation) return false;
+            if (state.ownerRequestPending) state.ownerRequestWriting = true;
+            return true;
+        }
+    }
+
+    /**
+     * The transaction that wrote the USER row of the owner at {@code generation} ended. Once it {@code committed}, the
+     * reply can be saved (JF-197b). When a stop took the conversation meanwhile, the marker it owes goes under the row,
+     * and only then is the conversation handed on (JF-225).
+     */
+    public static void endRequestWrite(Long conversationId, long generation, boolean committed) {
         var state = queues.get(conversationId);
         if (state == null) return;
+        long held;
         synchronized (state) {
-            if (state.generation == generation) state.ownerRequestPending = false;
+            if (state.generation == generation) {
+                state.ownerRequestWriting = false;
+                if (committed) state.ownerRequestPending = false;
+                return;
+            }
+            if (state.markerOwedTo != generation) return;
+            state.markerOwedTo = 0;
+            held = state.generation;
+        }
+        // A thread of its own: this runs inside the ending transaction's completion, where no write can be made.
+        Thread.ofVirtual().inheritInheritableThreadLocals(false).name("stop-marker")
+                .start(Context.current().wrap(() -> markThenHandOn(conversationId, held, committed)));
+    }
+
+    private static void markThenHandOn(Long conversationId, long generation, boolean committed) {
+        try {
+            if (committed && ConversationService.appendStopMarkerIfUnanswered(conversationId)) {
+                // The stop's terminal frame went out before the request committed: an open chat page fetches both now.
+                NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_UPDATED,
+                        Map.of("conversationId", conversationId));
+            }
+        } catch (RuntimeException e) {
+            EventLogger.warn(QUEUE, "Stop marker not written for conversation %d: %s"
+                    .formatted(conversationId, e.getMessage()));
+        } finally {
+            releaseHold(conversationId, generation);
         }
     }
 
@@ -798,6 +885,7 @@ public class ConversationQueue {
         var sender = handed.getFirst().senderId();
         state.ownerSender = handed.stream().allMatch(m -> Objects.equals(sender, m.senderId())) ? sender : null;
         state.ownerRequestPending = handed.stream().anyMatch(m -> !m.skipUserAppend());
+        state.ownerRequestWriting = false;
         return handed;
     }
 
