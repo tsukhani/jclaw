@@ -44,7 +44,7 @@ class RestartServiceTest extends UnitTest {
 
         assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("main", 42L));
 
-        assertEquals(List.of(), SystemEvents.all(),
+        assertEquals(List.of(), SystemEvents.allForTest(),
                 "JClaw stays up, so no later boot tells anyone about a restart that never ran");
     }
 
@@ -56,7 +56,7 @@ class RestartServiceTest extends UnitTest {
         assertThrows(IllegalStateException.class,
                 () -> at(HANDED_OFF.plusSeconds(1), () -> RestartService.requestRestart("main", 42L)));
 
-        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 7L, null)), described(SystemEvents.all()));
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 7L, null)), described(SystemEvents.allForTest()));
     }
 
     @Test
@@ -88,7 +88,7 @@ class RestartServiceTest extends UnitTest {
 
         at(HANDED_OFF, () -> RestartService.requestRestart("main", 42L));
 
-        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 42L, null)), described(SystemEvents.all()));
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 42L, null)), described(SystemEvents.allForTest()));
     }
 
     @Test
@@ -97,7 +97,7 @@ class RestartServiceTest extends UnitTest {
 
         at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
 
-        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.all()));
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.allForTest()));
     }
 
     @Test
@@ -113,7 +113,7 @@ class RestartServiceTest extends UnitTest {
         assertEquals(List.of(recorded(SystemEvents.Kind.RESTORE, null, null, "jclaw-20261112T115900Z.zip"),
                         recorded(SystemEvents.Kind.REPAIR, null, null, null),
                         recorded(SystemEvents.Kind.COMPACT, null, null, null)),
-                described(SystemEvents.all()));
+                described(SystemEvents.allForTest()));
     }
 
     @Test
@@ -122,7 +122,7 @@ class RestartServiceTest extends UnitTest {
 
         RestartService.requestMaintenance("jf351-no-such-subcommand", List.of());
 
-        assertEquals(List.of(), SystemEvents.all());
+        assertEquals(List.of(), SystemEvents.allForTest());
     }
 
     @Test
@@ -133,7 +133,7 @@ class RestartServiceTest extends UnitTest {
         assertThrows(IllegalStateException.class,
                 () -> at(HANDED_OFF.plusSeconds(1), () -> RestartService.requestRestart("main", 42L)));
 
-        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.all()),
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.allForTest()),
                 "the restart under way was the operator's");
     }
 

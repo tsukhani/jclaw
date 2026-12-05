@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.CurrentTimeInjector;
 import agents.QueueDrainOrchestrator;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
@@ -27,6 +28,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.InboundRecoverySweep;
+import services.NotificationBus;
 import services.RestartService;
 import services.SystemEvents;
 import services.Tx;
@@ -48,7 +50,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -80,6 +84,8 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime()).plusMillis(1);
 
     private final AtomicInteger llmCalls = new AtomicInteger();
+    /** Each model call's request body, in the order the calls arrived. */
+    private final List<String> llmRequests = new CopyOnWriteArrayList<>();
     /** When set, each model call opens {@link #modelReached} and answers once this opens. */
     private volatile CountDownLatch modelHeld;
     private final CountDownLatch modelReached = new CountDownLatch(1);
@@ -97,6 +103,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         Files.deleteIfExists(RestartService.statusFile());
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
+            llmRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             llmCalls.incrementAndGet();
             var held = modelHeld;
             if (held != null) {
@@ -310,18 +317,27 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(other);
         var restart = askedFrom(agent, web.id);
         restartFinished();
+        var updated = new CopyOnWriteArrayList<Map<String, Object>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_UPDATED.equals(type) && web.id.equals(data.get("conversationId"))) {
+                updated.add(data);
+            }
+        });
 
         List<Sent> sent;
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            sweepAfter(restart);
+            // As the boot job does, outside the class's transaction: the stream is told once the notice commits.
+            SeparateTx.run(() -> sweepAfter(restart));
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
+            unsubscribe.run();
         }
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(web));
+        assertEquals(List.of(Map.of("conversationId", web.id)), updated, "open tabs re-read the conversation");
         assertEquals(List.of(new Sent(peer, TelegramStreamingRecoveryJob.INTERRUPT_NOTE),
                 new Sent(peer, ownerNotice(agent, SUCCEEDED))), sent);
         assertEquals(List.of(new Row("user", "summarize my inbox"),
@@ -347,6 +363,54 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
                 new Row("user", "first"), new Row("assistant", "noted"),
                 new Row("user", "second"), new Row("assistant", "noted")), rows(web));
         assertEquals(List.of(), pendingTexts(web));
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED)),
+                new Row("user", "first")), conversationSent(llmRequests.getFirst()),
+                "the agent sees the notice before the prompt that waited, so it can confirm the restart");
+    }
+
+    @Test
+    void aPromptSentWhileTheAskerWaitsForTheResultRunsAfterTheNoticeAndAStopFindsNothingToStop() throws Exception {
+        var agent = persistAgent();
+        var web = persistConversation(agent, "web", "admin");
+        appendUserRow(web, "restart JClaw");
+        commit();
+        backdate(web);
+        var restart = askedFrom(agent, web.id);
+        // jclaw.sh records the result only once this JClaw answers, so the boot finds it still running.
+        writeRestartStatus("running");
+
+        SeparateTx.run(() -> sweepAfter(restart));
+        assertTrue(ConversationQueue.isBusy(web.id), "held for its notice");
+        assertFalse(ConversationQueue.tryAcquire(web.id, channelMessage(agent, web, "are you back?")),
+                "queued behind the notice");
+        commit();
+        assertEquals(ConversationQueue.OperatorStop.IDLE, ConversationQueue.stopOperatorTurn(web.id, "web"),
+                "no turn runs, so the operator's Stop has nothing to stop");
+        assertEquals(List.of(new Row("user", "restart JClaw")), rows(web));
+
+        restartFinished();
+        awaitIdle(web);
+
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED)),
+                new Row("user", "are you back?"), new Row("assistant", "noted")), rows(web));
+        assertEquals(List.of(), pendingTexts(web));
+    }
+
+    @Test
+    void anAskerATurnAlreadyHoldsIsNotHeldAgainAndItsTurnKeepsIt() {
+        var agent = persistAgent();
+        var web = persistConversation(agent, "web", "admin");
+        hold(agent, web);
+        long turnGeneration = ConversationQueue.currentGeneration(web.id);
+
+        assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.holdForNotice(web.id));
+        var events = EventLogger.captureForTest(
+                () -> assertNull(InboundRecoverySweep.holdAsker(web.id, cutoff(), PREVIOUS_PROCESS)));
+        assertEquals(List.of("Boot recovery: conversation " + web.id
+                        + ", which asked for the restart, is busy, so it gets no restart notice"),
+                events.stream().filter(e -> e.category().equals("queue")).map(EventLogger.Captured::message).toList());
+        assertEquals(turnGeneration, ConversationQueue.currentGeneration(web.id));
+        assertTrue(ConversationQueue.isBusy(web.id));
     }
 
     @Test
@@ -528,10 +592,31 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
 
     /** What jclaw.sh records once the restarted JClaw answers. */
     private static void restartFinished() throws IOException {
+        writeRestartStatus("done");
+    }
+
+    private static void writeRestartStatus(String state) throws IOException {
         Files.createDirectories(RestartService.statusFile().getParent());
         Files.writeString(RestartService.statusFile(), """
-                {"startedAt":%d,"state":"done","finishedAt":%d,"phases":[]}""".formatted(
-                PREVIOUS_PROCESS.getEpochSecond(), BACK_AT.getEpochSecond()));
+                {"startedAt":%d,"state":"%s","finishedAt":%d,"phases":[]}""".formatted(
+                PREVIOUS_PROCESS.getEpochSecond(), state, "done".equals(state) ? BACK_AT.getEpochSecond() : 0));
+    }
+
+    /**
+     * The conversation a model request carried, as role and text: without the system prompt, and without the trailing
+     * date and time block each request ends with, which changes with every request.
+     */
+    private static List<Row> conversationSent(String requestBody) {
+        var rows = new ArrayList<Row>();
+        for (var element : JsonParser.parseString(requestBody).getAsJsonObject().getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            var role = message.get("role").getAsString();
+            var content = message.get("content").getAsString();
+            if (!"system".equals(role) && !content.strip().startsWith(CurrentTimeInjector.HEADING)) {
+                rows.add(new Row(role, content));
+            }
+        }
+        return rows;
     }
 
     /** The boot sweep after {@code restart}, at {@link #BACK_AT}. */

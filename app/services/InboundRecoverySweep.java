@@ -54,7 +54,14 @@ public final class InboundRecoverySweep {
     private record Stored(Long conversationId, ConversationQueue.QueuedMessage message) {}
 
     /** A Telegram streaming placeholder the restart cut off, left for the asker's notice to be edited into. */
-    public record Placeholder(String botToken, String chatId, int messageId) {}
+    public record Placeholder(String botToken, String chatId, int messageId) {
+
+        /** Without the bot token, which a log of this record, or of a {@link HeldAsker} holding it, would print. */
+        @Override
+        public String toString() {
+            return "Placeholder[chatId=" + chatId + ", messageId=" + messageId + "]";
+        }
+    }
 
     /**
      * The conversation that asked for the restart, held by the boot until its notice is sent (JF-351).

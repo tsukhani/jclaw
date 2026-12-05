@@ -63,6 +63,7 @@ public class NotificationBus {
     public static final String BUS_CONVERSATION_COMPACTION = "conversation.compaction";
     /** JClaw is back after a hand-off that stopped it, and its notice went out (JF-351). Payload carries {@code kind}
      *  (restart, upgrade, restore, repair or compact), {@code requestedBy}, {@code conversationId} when a turn asked,
+     *  {@code detail} when the hand-off names what it acts on (a restore's backup, an upgrade's target version),
      *  {@code occurredAt}, {@code downAt}, {@code backAt} (ISO instants), {@code outcome} (succeeded, failed,
      *  unrecorded or pending), {@code result} and {@code notice}, the text the operator's direct messages carry. */
     public static final String BUS_SYSTEM_BACK = "system.back";

@@ -356,13 +356,27 @@ public final class UpgradeService {
             }
         }
 
-        var plan = plan(target);
+        return handOff(plan(target));
+    }
 
+    /**
+     * {@link #requestUpgrade}'s hand-off once its guards passed: record the upgrade for the next boot to report, then
+     * spawn the helper, forgetting the record when the spawn fails, since JClaw then stays up.
+     *
+     * @throws IllegalStateException in test mode without {@link #spawnerForTest}
+     * @throws IOException if the helper process cannot be started
+     */
+    public static Plan handOff(Plan plan) throws IOException {
+        var spawner = spawnerForTest;
+        if (spawner == null && Play.runningInTestMode()) {
+            // A test that forgot the stub would launch the real upgrade against this checkout.
+            throw new IllegalStateException("Refusing to spawn the upgrade helper in test mode without spawnerForTest");
+        }
         // Before the helper is spawned: the JVM it stops runs nothing after.
         var event = SystemEvents.record(SystemEvents.Kind.UPGRADE, null, null, plan.targetVersion());
         try {
-            if (spawnerForTest != null) {
-                spawnerForTest.accept(plan);
+            if (spawner != null) {
+                spawner.accept(plan);
                 return plan;
             }
             EventLogger.warn(CATEGORY, "Upgrading on operator request — handing off to jclaw.sh",

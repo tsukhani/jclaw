@@ -58,10 +58,14 @@ public final class SystemEventDelivery {
     public record Result(Outcome outcome, String text) {}
 
     private record Dm(String channelType, String peerId, Agent agent, @Nullable Channel channel,
-                      @Nullable String slackToken) {}
+                      @Nullable String slackToken) {
 
-    /** One of the operator's direct messages a notice goes to: on {@code channelType}, to {@code peerId}, by an agent. */
-    public record OwnerDm(String channelType, String peerId, String agentName) {}
+        /** Without the bot token, which a log of this record would otherwise print. */
+        @Override
+        public String toString() {
+            return "Dm[" + channelType + " " + peerId + " by " + agent.name + "]";
+        }
+    }
 
     private SystemEventDelivery() {}
 
@@ -88,15 +92,18 @@ public final class SystemEventDelivery {
      * Deliver {@code event}'s notice once, and end {@code asker}'s hold after it: at once when its result is known,
      * else on a thread of its own once jclaw.sh records it.
      *
-     * @param asker the conversation that asked, held for the notice; null when no conversation is told
+     * @param asker        the conversation that asked, held for the notice; null when no conversation is told
+     * @param lastDbWrite  the previous run's last database write ({@link InboundRecoverySweep#previousRunStopped}),
+     *                     which stands in for when it stopped after a hard stop that stamped no event; null for none
      */
-    public static void deliver(SystemEvent event, @Nullable HeldAsker asker) {
+    public static void deliver(SystemEvent event, @Nullable HeldAsker asker, @Nullable Instant lastDbWrite) {
         var back = AppClock.now();
         var stoppedAt = event.stoppedAt();
-        if (stoppedAt != null && stoppedAt.isAfter(event.occurredAt().plus(STALE_AFTER))) {
+        var ranUntil = stoppedAt != null ? stoppedAt : lastDbWrite;
+        if (ranUntil != null && ranUntil.isAfter(event.occurredAt().plus(STALE_AFTER))) {
             SystemEvents.markDelivered(event.id(), back);
             EventLogger.info(CATEGORY, "The %s recorded at %s did not stop JClaw, which ran until %s, so nobody is told JClaw is back"
-                    .formatted(event.kind().subcommand(), event.occurredAt(), stoppedAt));
+                    .formatted(event.kind().subcommand(), event.occurredAt(), ranUntil));
             release(asker, false);
             return;
         }
@@ -106,8 +113,15 @@ public final class SystemEventDelivery {
             return;
         }
         // A platform thread: it sleeps between polls, which a virtual thread must not do on a timed wait (JDK-8373224).
-        Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("system-event-notice")
-                .start(() -> deliverNow(event, asker, awaitResult(event, back), back));
+        Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("system-event-notice").start(() -> {
+            var awaited = awaitResult(event, back);
+            // The notice reads and writes the database, and an H2 read on an interrupted thread closes its file.
+            if (Thread.interrupted()) {
+                EventLogger.info(CATEGORY, "The wait for the %s's result was interrupted, so its notice goes without it"
+                        .formatted(event.kind().subcommand()));
+            }
+            deliverNow(event, asker, awaited, back);
+        });
     }
 
     private static Result awaitResult(SystemEvent event, Instant back) {
@@ -116,7 +130,7 @@ public final class SystemEventDelivery {
                 Thread.sleep(POLL);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-                break;
+                return new Result(Outcome.PENDING, "Its result was not recorded yet.");
             }
             var result = resultOf(event, back);
             if (result.outcome() != Outcome.PENDING) return result;
@@ -139,7 +153,7 @@ public final class SystemEventDelivery {
             int sent = tellOwners(dmNotice, toldAsker);
             EventLogger.info(CATEGORY, "Told the operator JClaw is back after the %s on %d direct message(s)"
                     .formatted(event.kind().subcommand(), sent));
-            NotificationBus.publish(NotificationBus.BUS_SYSTEM_BACK, payload(event, result, back, dmNotice));
+            NotificationBus.publishDetached(NotificationBus.BUS_SYSTEM_BACK, payload(event, result, back, dmNotice));
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "The notice that JClaw is back after the %s was not completed"
                     .formatted(event.kind().subcommand()), e.toString());
@@ -267,7 +281,8 @@ public final class SystemEventDelivery {
         List<Dm> targets = Tx.run(SystemEventDelivery::ownerDms);
         int sent = 0;
         for (var dm : targets) {
-            if (isToldAsker(dm, toldAsker)) continue;
+            if (toldAsker != null
+                    && isToldAsker(dm.channelType(), dm.peerId(), dm.agent().id, dm.slackToken(), toldAsker)) continue;
             Runnable undelivered = () -> EventLogger.warn(CATEGORY, dm.agent().name, dm.channelType(),
                     "The notice that JClaw is back was not delivered to the operator's direct message");
             try {
@@ -295,12 +310,6 @@ public final class SystemEventDelivery {
         return sent;
     }
 
-    /** Where the operator is told JClaw is back: the owner of each enabled binding that names one. */
-    public static List<OwnerDm> ownerDirectMessages() {
-        return Tx.run(() -> ownerDms().stream().map(dm -> new OwnerDm(dm.channelType(), dm.peerId(), dm.agent().name))
-                .toList());
-    }
-
     private static List<Dm> ownerDms() {
         var dms = new ArrayList<Dm>();
         for (var binding : TelegramBinding.findAllEnabled()) {
@@ -323,17 +332,23 @@ public final class SystemEventDelivery {
         return dms;
     }
 
-    /** Whether {@code dm} is the conversation the asker's notice already reached. */
-    private static boolean isToldAsker(Dm dm, InboundRecoverySweep.@Nullable Told told) {
-        if (told == null || told.peerId() == null || !dm.channelType().equals(told.channelType())
-                || !Objects.equals(dm.agent().id, told.agentId())) return false;
+    /**
+     * Whether the owner's direct message on {@code channelType}, to {@code ownerPeer} by the agent {@code agentId}, is
+     * the conversation the asker's notice already reached, so the owner is not told twice.
+     *
+     * @param slackToken the binding's bot token on Slack, which opens the owner's DM; null elsewhere
+     */
+    public static boolean isToldAsker(String channelType, String ownerPeer, @Nullable Long agentId,
+                                      @Nullable String slackToken, InboundRecoverySweep.Told told) {
         var peer = told.peerId();
-        var slackToken = dm.slackToken();
+        if (peer == null || !channelType.equals(told.channelType()) || !Objects.equals(agentId, told.agentId())) {
+            return false;
+        }
         if (slackToken != null) {
             // A Slack conversation is keyed by its D-channel, which the owner's user id opens.
-            return peer.startsWith("D") && peer.equals(SlackWebApi.resolveChannelId(slackToken, dm.peerId()));
+            return peer.startsWith("D") && peer.equals(SlackWebApi.resolveChannelId(slackToken, ownerPeer));
         }
-        return digitsBeforeAt(peer).equals(digitsBeforeAt(dm.peerId())) && !peer.endsWith("@g.us");
+        return digitsBeforeAt(peer).equals(digitsBeforeAt(ownerPeer)) && !peer.endsWith("@g.us");
     }
 
     private static String digitsBeforeAt(String peer) {
@@ -350,6 +365,7 @@ public final class SystemEventDelivery {
         data.put("kind", event.kind().subcommand());
         data.put("requestedBy", event.requester());
         if (event.conversationId() != null) data.put("conversationId", event.conversationId());
+        if (event.detail() != null) data.put("detail", event.detail());
         data.put("occurredAt", event.occurredAt().toString());
         data.put("downAt", event.wentDownAt().toString());
         data.put("backAt", back.toString());

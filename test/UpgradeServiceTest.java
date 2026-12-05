@@ -1,10 +1,13 @@
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
+import services.SystemEvents;
 import services.UpgradeService;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,10 +19,16 @@ import java.util.List;
  */
 class UpgradeServiceTest extends UnitTest {
 
+    @BeforeEach
+    void noEvents() throws IOException {
+        Files.deleteIfExists(SystemEvents.file());
+    }
+
     @AfterEach
-    void clearSeams() {
+    void clearSeams() throws IOException {
         UpgradeService.spawnerForTest = null;
         UpgradeService.latestVersionForTest = null;
+        Files.deleteIfExists(SystemEvents.file());
     }
 
     @Test
@@ -122,6 +131,48 @@ class UpgradeServiceTest extends UnitTest {
         // time it worked that out.
         assertThrows(IllegalStateException.class, () -> UpgradeService.requestUpgrade(null));
         assertTrue(spawned.isEmpty(), "nothing may be spawned when the install is unsupported");
+        assertEquals(List.of(), SystemEvents.allForTest(), "a refused upgrade leaves no boot anything to report");
+    }
+
+    @Test
+    void anUpgradeRecordsItsEventForTheNextBootBeforeTheHelperIsSpawned() throws IOException {
+        var seenAtSpawn = new ArrayList<List<String>>();
+        UpgradeService.spawnerForTest = plan -> seenAtSpawn.add(described(SystemEvents.allForTest()));
+
+        var plan = UpgradeService.handOff(UpgradeService.plan("1.0.40"));
+
+        assertEquals("1.0.40", plan.targetVersion());
+        var recorded = List.of("upgrade asked by null in conversation null for 1.0.40, undelivered");
+        assertEquals(List.of(recorded), seenAtSpawn, "recorded before the helper, since the JVM it stops runs nothing after");
+        assertEquals(recorded, described(SystemEvents.allForTest()));
+    }
+
+    @Test
+    void anUpgradeWhoseHelperCannotStartForgetsItsEvent() {
+        UpgradeService.spawnerForTest = _ -> {
+            throw new IllegalStateException("no such file: jclaw.sh");
+        };
+
+        var thrown = assertThrows(IllegalStateException.class,
+                () -> UpgradeService.handOff(UpgradeService.plan("1.0.40")));
+
+        assertEquals("no such file: jclaw.sh", thrown.getMessage());
+        assertEquals(List.of(), SystemEvents.allForTest(), "JClaw stays up, so no boot reports it");
+    }
+
+    @Test
+    void anUpgradeHandOffWithoutTheStubIsRefusedInTestModeAndRecordsNothing() {
+        var thrown = assertThrows(IllegalStateException.class,
+                () -> UpgradeService.handOff(UpgradeService.plan("1.0.40")));
+
+        assertEquals("Refusing to spawn the upgrade helper in test mode without spawnerForTest", thrown.getMessage());
+        assertEquals(List.of(), SystemEvents.allForTest());
+    }
+
+    private static List<String> described(List<SystemEvents.SystemEvent> events) {
+        return events.stream().map(e -> "%s asked by %s in conversation %s for %s, %s".formatted(e.kind().subcommand(),
+                e.agent(), e.conversationId(), e.detail(), e.deliveredAt() == null ? "undelivered" : "delivered"))
+                .toList();
     }
 
     @Test

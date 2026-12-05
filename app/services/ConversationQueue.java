@@ -648,7 +648,7 @@ public class ConversationQueue {
         long held;
         synchronized (state) {
             if (state.processing) return NOT_ACQUIRED;
-            state.lastActivityMs = System.currentTimeMillis();
+            // Unstamped: evictIdle never takes a processing state, and the drain that ends the hold stamps it.
             state.processing = true;
             state.holds = 1;
             state.ownerCancel = null;

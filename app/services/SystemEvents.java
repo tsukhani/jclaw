@@ -189,8 +189,8 @@ public final class SystemEvents {
         }
     }
 
-    /** Every event kept, oldest first. */
-    public static synchronized List<SystemEvent> all() {
+    /** Every event kept, oldest first: what a test reads back, since only a boot's claim reads the file in production. */
+    public static synchronized List<SystemEvent> allForTest() {
         return readOrEmpty();
     }
 

@@ -2,7 +2,11 @@ import channels.ChannelTransport;
 import channels.SlackChannel;
 import channels.SlackChannel.DeliveryOutcome;
 import channels.SlackChannel.DeliverySender;
+import channels.SlackWebApi;
+import channels.SlackWebApi.ChannelResolution;
+import channels.SlackWebApi.DmOpener;
 import channels.TelegramChannel;
+import channels.WhatsAppCobaltRunner;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
@@ -20,12 +24,13 @@ import play.test.Fixtures;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.InboundRecoverySweep;
+import services.InboundRecoverySweep.Told;
 import services.NotificationBus;
 import services.RestartService;
 import services.SystemEventDelivery;
 import services.SystemEventDelivery.Outcome;
-import services.SystemEventDelivery.OwnerDm;
 import services.SystemEventDelivery.Result;
 import services.SystemEvents;
 import services.SystemEvents.Kind;
@@ -43,10 +48,10 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -65,11 +70,16 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
 
     private record Sent(String chatId, String text) {}
 
+    private static final String UNDELIVERED = "The notice that JClaw is back was not delivered to the operator's direct message";
+
     private static final Field SENDER_FIELD;
+    private static final Field DM_OPENER_FIELD;
     static {
         try {
             SENDER_FIELD = SlackChannel.class.getDeclaredField("deliverySender");
             SENDER_FIELD.setAccessible(true);
+            DM_OPENER_FIELD = SlackWebApi.class.getDeclaredField("dmOpener");
+            DM_OPENER_FIELD.setAccessible(true);
         } catch (NoSuchFieldException e) {
             throw new IllegalStateException(e);
         }
@@ -196,24 +206,90 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
     // --- where it goes ---
 
     @Test
-    void theOperatorIsToldOnlyInTheOwnerDirectMessageOfEachEnabledBindingThatNamesOne() {
-        var telegramOwner = agent("tg-owner");
-        bindTelegram(telegramOwner, "351-tg-owner", "111", true);
-        bindTelegram(agent("tg-disabled"), "351-tg-disabled", "333", false);
-        var slackOwner = agent("slack-owner");
-        bindSlack(slackOwner, "xoxb-351-owner", "U444");
+    void theOperatorIsToldOnlyInTheOwnerDirectMessageOfEachEnabledBindingThatNamesOne() throws Exception {
+        var token = "351-tg-" + UUID.randomUUID();
+        var disabledToken = "351-tg-disabled-" + UUID.randomUUID();
+        bindTelegram(agent("tg-owner"), token, "111", true);
+        bindTelegram(agent("tg-disabled"), disabledToken, "333", false);
+        bindSlack(agent("slack-owner"), "xoxb-351-owner", "U444");
         bindSlack(agent("slack-no-owner"), "xoxb-351-no-owner", null);
         var whatsAppOwner = agent("wa-owner");
-        bindWhatsApp(whatsAppOwner, WhatsAppTransport.WHATSAPP_WEB, "+60 12-345 6789", null);
-        // The paired account is the agent's own number, and a Cloud API default target may be a customer.
-        bindWhatsApp(agent("wa-paired-only"), WhatsAppTransport.WHATSAPP_WEB, null, null);
-        bindWhatsApp(agent("wa-cloud"), WhatsAppTransport.CLOUD_API, null, "60999000111");
+        var pairedOnly = agent("wa-paired-only");
+        var cloud = agent("wa-cloud");
+        var whatsAppBindings = List.of(
+                bindWhatsApp(whatsAppOwner, WhatsAppTransport.WHATSAPP_WEB, "+60 12-345 6789", null),
+                // The paired account is the agent's own number, and a Cloud API default target may be a customer.
+                bindWhatsApp(pairedOnly, WhatsAppTransport.WHATSAPP_WEB, null, null),
+                bindWhatsApp(cloud, WhatsAppTransport.CLOUD_API, null, "60999000111"));
+        var whatsAppAgents = Set.of(whatsAppOwner.name, pairedOnly.name, cloud.name);
+        var restart = recordAt(HANDED_OFF, Kind.RESTART, null, null);
 
-        assertEquals(List.of(new OwnerDm("slack", "U444", slackOwner.name),
-                        new OwnerDm("telegram", "111", telegramOwner.name),
-                        new OwnerDm("whatsapp", "60123456789@s.whatsapp.net", whatsAppOwner.name)),
-                SystemEventDelivery.ownerDirectMessages().stream()
-                        .sorted(Comparator.comparing(OwnerDm::channelType)).toList());
+        List<Sent> sent;
+        List<EventLogger.Captured> whatsAppUndelivered;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            TelegramChannel.installForTest(disabledToken, telegram.telegramUrl());
+            whatsAppUndelivered = EventLogger.captureMatchingForTest(
+                    e -> e.agentId() != null && whatsAppAgents.contains(e.agentId()) && e.category().equals("restart"),
+                    seen -> {
+                        deliverAt(BACK, restart, null, null);
+                        assertEquals(List.of(), List.copyOf(seen), "held until the WhatsApp Web session logs in");
+                        // No socket stands behind the session, so the owner's send runs and is reported undelivered.
+                        whatsAppBindings.forEach(binding -> WhatsAppCobaltRunner.sessionConnected(binding.id));
+                        awaitAtLeastOne(seen);
+                    });
+            sent = sentMessages(telegram);
+        } finally {
+            TelegramChannel.clearForTest(token);
+            TelegramChannel.clearForTest(disabledToken);
+        }
+
+        var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
+                + "08:00:30 (Asia/Kuala_Lumpur). No result was recorded for it.";
+        assertEquals(List.of(new Sent("111", notice)), sent);
+        assertEquals(List.of("xoxb-351-owner -> U444: " + notice), slackSent);
+        assertEquals(List.of("WARN whatsapp " + whatsAppOwner.name + " " + UNDELIVERED),
+                whatsAppUndelivered.stream().map(e -> e.level() + " " + e.channel() + " " + e.agentId() + " "
+                        + e.message()).toList());
+    }
+
+    @Test
+    void theOwnersDirectMessageIsSkippedOnlyWhereTheAskerWasAlreadyTold() throws Exception {
+        long agentId = 7L;
+        var telegramAsker = new Told("telegram", "111", agentId);
+        assertTrue(SystemEventDelivery.isToldAsker("telegram", "111", agentId, null, telegramAsker));
+        assertFalse(SystemEventDelivery.isToldAsker("telegram", "111", 8L, null, telegramAsker), "another agent's bot");
+        assertFalse(SystemEventDelivery.isToldAsker("telegram", "222", agentId, null, telegramAsker), "another chat");
+        assertFalse(SystemEventDelivery.isToldAsker("telegram", "111", agentId, null, new Told("web", "111", agentId)));
+        assertFalse(SystemEventDelivery.isToldAsker("telegram", "111", agentId, null, new Told("telegram", null, agentId)));
+
+        var ownerJid = "60123456789@s.whatsapp.net";
+        assertTrue(SystemEventDelivery.isToldAsker("whatsapp", ownerJid, agentId, null,
+                new Told("whatsapp", ownerJid, agentId)));
+        assertFalse(SystemEventDelivery.isToldAsker("whatsapp", ownerJid, agentId, null,
+                new Told("whatsapp", "60123456789@g.us", agentId)), "a group is never the owner's DM");
+        assertFalse(SystemEventDelivery.isToldAsker("whatsapp", ownerJid, agentId, null,
+                new Told("whatsapp", "60123456780@s.whatsapp.net", agentId)));
+
+        var original = DM_OPENER_FIELD.get(null);
+        var opened = new CopyOnWriteArrayList<String>();
+        try {
+            // The DM channel Slack opens for the owner's user id; tokens are fresh because resolution is cached.
+            DM_OPENER_FIELD.set(null, (DmOpener) (botToken, userId) -> {
+                opened.add(userId);
+                return new ChannelResolution("D0OWNERDM", null);
+            });
+            assertTrue(SystemEventDelivery.isToldAsker("slack", "U0OWNER44", agentId, "xoxb-351-" + UUID.randomUUID(),
+                    new Told("slack", "D0OWNERDM", agentId)));
+            assertFalse(SystemEventDelivery.isToldAsker("slack", "U0OWNER44", agentId, "xoxb-351-" + UUID.randomUUID(),
+                    new Told("slack", "D0OTHERDM", agentId)), "another user's DM");
+            assertFalse(SystemEventDelivery.isToldAsker("slack", "U0OWNER44", agentId, "xoxb-351-" + UUID.randomUUID(),
+                    new Told("slack", "C0CHANNEL", agentId)), "a channel is never the owner's DM");
+        } finally {
+            DM_OPENER_FIELD.set(null, original);
+        }
+        assertEquals(List.of("U0OWNER44", "U0OWNER44"), opened, "a channel asker opens no DM to compare with");
     }
 
     @Test
@@ -238,7 +314,7 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            deliverAt(BACK, restart, null);
+            deliverAt(BACK, restart, null, null);
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -261,7 +337,7 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         expected.put("result", SUCCEEDED);
         expected.put("notice", notice);
         assertEquals(List.of(expected), published);
-        assertEquals(BACK, SystemEvents.all().getFirst().deliveredAt());
+        assertEquals(BACK, SystemEvents.allForTest().getFirst().deliveredAt());
     }
 
     @Test
@@ -276,8 +352,8 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            deliverAt(BACK, restart, null);
-            deliverAt(BACK.plusSeconds(60), restart, null);
+            deliverAt(BACK, restart, null, null);
+            deliverAt(BACK.plusSeconds(60), restart, null, null);
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -298,15 +374,15 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         SystemEvents.markStopped(HANDED_OFF.plus(Duration.ofHours(1)).plusSeconds(1), HANDED_OFF);
         recordAt(later, Kind.RESTART, null, null);
         SystemEvents.markStopped(later.plus(Duration.ofHours(1)), later);
-        var stale = SystemEvents.all().get(0);
-        var lastChance = SystemEvents.all().get(1);
+        var stale = SystemEvents.allForTest().get(0);
+        var lastChance = SystemEvents.allForTest().get(1);
 
         List<Sent> sent;
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            deliverAt(HANDED_OFF.plus(Duration.ofHours(2)), stale, null);
-            deliverAt(later.plus(Duration.ofHours(1)).plusSeconds(30), lastChance, null);
+            deliverAt(HANDED_OFF.plus(Duration.ofHours(2)), stale, null, null);
+            deliverAt(later.plus(Duration.ofHours(1)).plusSeconds(30), lastChance, null, null);
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -314,8 +390,65 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
 
         assertEquals(List.of(new Sent("111", "JClaw is back after the restart you asked for. It went down at "
                 + "09:10:00 and was back at 09:10:30 (Asia/Kuala_Lumpur). No result was recorded for it.")), sent);
-        assertEquals(List.of(true, true), SystemEvents.all().stream().map(e -> e.deliveredAt() != null).toList(),
+        assertEquals(List.of(true, true), SystemEvents.allForTest().stream().map(e -> e.deliveredAt() != null).toList(),
                 "the stale one is marked too, so no later boot tells it");
+    }
+
+    @Test
+    void afterAHardStopAHandOffTheDatabaseOutlivedByOverAnHourTellsNobodyAndOneWithinTheHourIsTold() throws Exception {
+        var telegramAgent = agent("tg");
+        var token = "351-tg-" + UUID.randomUUID();
+        bindTelegram(telegramAgent, token, "111", true);
+        var later = HANDED_OFF.plus(Duration.ofMinutes(10));
+        // Neither was stamped by a shutdown: a helper that failed left JClaw up, and a kill or power loss ended it.
+        var stale = recordAt(HANDED_OFF, Kind.RESTART, null, null);
+        var lastChance = recordAt(later, Kind.RESTART, null, null);
+
+        List<Sent> sent;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            deliverAt(HANDED_OFF.plus(Duration.ofHours(2)), stale, null,
+                    HANDED_OFF.plus(Duration.ofHours(1)).plusMillis(1));
+            deliverAt(later.plus(Duration.ofHours(1)).plusSeconds(30), lastChance, null, later.plus(Duration.ofHours(1)));
+            sent = sentMessages(telegram);
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+
+        assertEquals(List.of(new Sent("111", "JClaw is back after the restart you asked for. It went down at "
+                + "08:10:00 and was back at 09:10:30 (Asia/Kuala_Lumpur). No result was recorded for it.")), sent);
+        assertEquals(List.of(true, true), SystemEvents.allForTest().stream().map(e -> e.deliveredAt() != null).toList(),
+                "the stale one is marked too, so no later boot tells it");
+    }
+
+    @Test
+    void anUpgradesEventOnTheBusCarriesTheVersionItWentTo() throws Exception {
+        var upgrade = recordAt(HANDED_OFF, Kind.UPGRADE, null, null, "1.0.40");
+        writeUpgradeStatus("done", "Upgraded to 1.0.40.", "2030-01-01T00:00:01Z");
+        var published = new CopyOnWriteArrayList<Map<String, Object>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_SYSTEM_BACK.equals(type)) published.add(data);
+        });
+
+        try {
+            deliverAt(BACK, upgrade, null, null);
+        } finally {
+            unsubscribe.run();
+        }
+
+        var expected = new LinkedHashMap<String, Object>();
+        expected.put("kind", "upgrade");
+        expected.put("requestedBy", "the operator");
+        expected.put("detail", "1.0.40");
+        expected.put("occurredAt", "2030-01-01T00:00:00Z");
+        expected.put("downAt", "2030-01-01T00:00:00Z");
+        expected.put("backAt", "2030-01-01T00:00:30Z");
+        expected.put("outcome", "succeeded");
+        expected.put("result", "Upgraded to 1.0.40.");
+        expected.put("notice", "JClaw is back after the upgrade you asked for. It went down at 08:00:00 and was back "
+                + "at 08:00:30 (Asia/Kuala_Lumpur). Upgraded to 1.0.40.");
+        assertEquals(List.of(expected), published);
     }
 
     @Test
@@ -328,7 +461,7 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
 
         assertEquals(newest.id(), told == null ? null : told.id());
         assertEquals(List.of(first.id() + " delivered", newest.id() + " pending", second.id() + " delivered"),
-                SystemEvents.all().stream().map(e -> e.id() + (e.deliveredAt() == null ? " pending" : " delivered"))
+                SystemEvents.allForTest().stream().map(e -> e.id() + (e.deliveredAt() == null ? " pending" : " delivered"))
                         .toList());
         assertNull(SystemEventDelivery.newest(List.of()));
     }
@@ -346,7 +479,7 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         var held = new InboundRecoverySweep.HeldAsker(web.id, generation, HANDED_OFF.minus(Duration.ofHours(1)),
                 HANDED_OFF.plusSeconds(10), null);
 
-        deliverAt(BACK, restart, held);
+        deliverAt(BACK, restart, held, null);
 
         assertTrue(ConversationQueue.isBusy(web.id), "the asker is held until its notice is sent");
         assertEquals(List.of("restart JClaw"), contents(web));
@@ -365,9 +498,14 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
     }
 
     private static SystemEvent recordAt(Instant at, Kind kind, @Nullable String agent, @Nullable Long conversationId) {
+        return recordAt(at, kind, agent, conversationId, null);
+    }
+
+    private static SystemEvent recordAt(Instant at, Kind kind, @Nullable String agent, @Nullable Long conversationId,
+                                        @Nullable String detail) {
         try {
             var event = AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC),
-                    () -> SystemEvents.record(kind, agent, conversationId, null));
+                    () -> SystemEvents.record(kind, agent, conversationId, detail));
             assertNotNull(event);
             return event;
         } catch (Exception e) {
@@ -375,12 +513,28 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         }
     }
 
-    private static void deliverAt(Instant back, SystemEvent event, InboundRecoverySweep.@Nullable HeldAsker asker)
-            throws Exception {
-        AppClock.callWith(Clock.fixed(back, ZoneOffset.UTC), () -> {
-            SystemEventDelivery.deliver(event, asker);
-            return null;
-        });
+    private static void deliverAt(Instant back, SystemEvent event, InboundRecoverySweep.@Nullable HeldAsker asker,
+                                  @Nullable Instant lastDbWrite) {
+        try {
+            AppClock.callWith(Clock.fixed(back, ZoneOffset.UTC), () -> {
+                SystemEventDelivery.deliver(event, asker, lastDbWrite);
+                return null;
+            });
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void awaitAtLeastOne(List<EventLogger.Captured> seen) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        try {
+            while (seen.isEmpty() && System.nanoTime() < deadline) Thread.sleep(20);
+            // A second send, which only a regression makes, starts beside the first.
+            Thread.sleep(300);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     private Agent agent(String label) {
@@ -420,8 +574,8 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         binding.save();
     }
 
-    private static void bindWhatsApp(Agent agent, WhatsAppTransport transport, @Nullable String ownerNumber,
-                                     @Nullable String defaultTarget) {
+    private static WhatsAppBinding bindWhatsApp(Agent agent, WhatsAppTransport transport, @Nullable String ownerNumber,
+                                                @Nullable String defaultTarget) {
         var binding = new WhatsAppBinding();
         binding.agent = agent;
         binding.transport = transport;
@@ -430,6 +584,7 @@ class SystemEventDeliveryTest extends TransactionalUnitTest {
         binding.defaultTarget = defaultTarget;
         binding.enabled = true;
         binding.save();
+        return binding;
     }
 
     private static List<String> contents(Conversation conversation) {

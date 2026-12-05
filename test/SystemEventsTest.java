@@ -1,3 +1,5 @@
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import jobs.ShutdownJob;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,7 +49,7 @@ class SystemEventsTest extends UnitTest {
 
         assertEquals(List.of(new SystemEvent(recorded.id(), Kind.RESTORE, HANDED_OFF, "main", 42L,
                         "jclaw-20291231T235900Z.zip", HANDED_OFF.plusSeconds(2), BOOT, HANDED_OFF.plusSeconds(30))),
-                SystemEvents.all());
+                SystemEvents.allForTest());
     }
 
     @Test
@@ -81,7 +83,7 @@ class SystemEventsTest extends UnitTest {
         assertTrue(SystemEvents.markDelivered(event.id(), HANDED_OFF.plusSeconds(30)));
         assertFalse(SystemEvents.markDelivered(event.id(), HANDED_OFF.plusSeconds(40)), "it was told already");
         assertFalse(SystemEvents.markDelivered("no-such-event", HANDED_OFF.plusSeconds(40)));
-        assertEquals(HANDED_OFF.plusSeconds(30), SystemEvents.all().getFirst().deliveredAt());
+        assertEquals(HANDED_OFF.plusSeconds(30), SystemEvents.allForTest().getFirst().deliveredAt());
     }
 
     @Test
@@ -96,7 +98,17 @@ class SystemEventsTest extends UnitTest {
 
         assertEquals(List.of(earlierRun.id() + " stopped null", taken.id() + " stopped null",
                         thisRun.id() + " stopped " + runStarted.plusSeconds(7)),
-                SystemEvents.all().stream().map(e -> e.id() + " stopped " + e.stoppedAt()).toList());
+                SystemEvents.allForTest().stream().map(e -> e.id() + " stopped " + e.stoppedAt()).toList());
+    }
+
+    @Test
+    void jclawsShutdownStampsWhenItStopped() {
+        var doJob = new ClassFileImporter().importClasses(ShutdownJob.class).get(ShutdownJob.class).getMethod("doJob");
+
+        // Without it a notice says JClaw went down when the hand-off was asked for, and a stale event reads as fresh.
+        assertEquals(List.of("markStopping"), doJob.getMethodReferencesFromSelf().stream()
+                .filter(ref -> ref.getTargetOwner().isEquivalentTo(SystemEvents.class))
+                .map(ref -> ref.getTarget().getName()).toList());
     }
 
     @Test
@@ -106,7 +118,7 @@ class SystemEventsTest extends UnitTest {
 
         SystemEvents.forget(failed.id());
 
-        assertEquals(List.of(kept.id()), ids(SystemEvents.all()));
+        assertEquals(List.of(kept.id()), ids(SystemEvents.allForTest()));
     }
 
     @Test
@@ -141,7 +153,7 @@ class SystemEventsTest extends UnitTest {
 
         var event = recordAt(HANDED_OFF, Kind.RESTART, null, null, null);
 
-        assertEquals(List.of(event.id()), ids(SystemEvents.all()));
+        assertEquals(List.of(event.id()), ids(SystemEvents.allForTest()));
     }
 
     @Test
@@ -151,14 +163,14 @@ class SystemEventsTest extends UnitTest {
                 .toList();
         var twentyFirst = recordAt(HANDED_OFF.plus(Duration.ofMinutes(20)), Kind.RESTART, null, null, null);
 
-        assertEquals(21, SystemEvents.all().size(), "none is delivered, so none is dropped");
+        assertEquals(21, SystemEvents.allForTest().size(), "none is delivered, so none is dropped");
 
         SystemEvents.markDelivered(events.get(3).id(), HANDED_OFF);
         SystemEvents.markDelivered(events.get(1).id(), HANDED_OFF);
         SystemEvents.markDelivered(events.get(5).id(), HANDED_OFF);
         var twentySecond = recordAt(HANDED_OFF.plus(Duration.ofMinutes(21)), Kind.RESTART, null, null, null);
 
-        var kept = ids(SystemEvents.all());
+        var kept = ids(SystemEvents.allForTest());
         assertEquals(20, kept.size());
         assertFalse(kept.contains(events.get(1).id()));
         assertFalse(kept.contains(events.get(3).id()));

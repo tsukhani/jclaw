@@ -152,7 +152,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertTrue(spawned.getFirst().command().contains("restart"));
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
                 spawned.getFirst().command().subList(1, 3));
-        assertEquals(List.of("restart by the operator in no conversation"), described(SystemEvents.all()),
+        assertEquals(List.of("restart by the operator in no conversation"), described(SystemEvents.allForTest()),
                 "the next boot tells the operator's direct messages alone");
     }
 
@@ -337,7 +337,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var body = json(resp);
         assertEquals(expectedNote(body.get("mode").getAsString()), body.get("note").getAsString());
         assertEquals(List.of("restart by agent main in conversation " + main.conversationId()),
-                described(SystemEvents.all()), "the next boot tells the conversation that asked");
+                described(SystemEvents.allForTest()), "the next boot tells the conversation that asked");
     }
 
     @Test

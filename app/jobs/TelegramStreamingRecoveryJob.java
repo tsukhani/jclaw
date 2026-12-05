@@ -103,7 +103,7 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
         } finally {
             // Last, so the asker's restored messages are in its queue, behind the notice, before the hold ends.
             if (event != null) {
-                SystemEventDelivery.deliver(event, held);
+                SystemEventDelivery.deliver(event, held, stoppedAt);
             } else if (held != null) {
                 ConversationQueue.handOn(held.conversationId(), held.generation());
             }
