@@ -14,8 +14,11 @@ import java.net.UnixDomainSocketAddress;
 import java.nio.channels.SocketChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
 
@@ -111,6 +114,25 @@ public final class OwnAttachListener {
             if (made) Files.deleteIfExists(trigger);
         }
         throw new IOException("no attach listener answered at %s within %d s of SIGQUIT".formatted(socket, wait.toSeconds()));
+    }
+
+    /**
+     * Sets the access and modification times of the socket at {@code socket} to {@code now}, so systemd-tmpfiles, which
+     * ages {@code /tmp} by them, keeps it (JF-686): its live-socket check reads {@code /proc/net/unix}, which lists the
+     * socket under the name HotSpot bound before its rename, and nothing else touches its times. Removing it would
+     * detach every running fence's bind. Anything else at the path, a link included, is left alone. Linux only: the JDK
+     * on macOS opens a file to set its times, which a socket refuses.
+     *
+     * @return whether a socket was there and its times were set
+     */
+    public static boolean keepFresh(Path socket, FileTime now) throws IOException {
+        try {
+            if (UnixFileType.of(socket) != UnixFileType.SOCKET) return false;
+        } catch (NoSuchFileException _) {
+            return false;
+        }
+        Files.getFileAttributeView(socket, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).setTimes(now, now, null);
+        return true;
     }
 
     /**

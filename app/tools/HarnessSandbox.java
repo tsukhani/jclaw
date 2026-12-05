@@ -604,8 +604,8 @@ public final class HarnessSandbox {
      * Wrap the Main Agent's {@code exec} when {@link #SHELL_SANDBOX_KEY} does not confine it (JF-325). The command
      * keeps everything it had, network, home folder and paths outside the workspace included, except JClaw's own
      * files ({@link MainFence}) and, on Linux, the services that run as JClaw's own user
-     * ({@link #mainFenceServiceMounts}). It fails closed: where no sandbox starts the run is refused, never launched
-     * unfenced.
+     * ({@link #mainFenceServiceMounts}) and a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails closed: where
+     * no sandbox starts the run is refused, never launched unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
@@ -641,7 +641,8 @@ public final class HarnessSandbox {
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
-            return mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT, services);
+            return withSignalFilter(mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT, services),
+                    onJclawPath(BWRAP), mainFenceSignalFilter());
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
         out.addAll(argv);
@@ -813,6 +814,41 @@ public final class HarnessSandbox {
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
         return inOwnUserNamespace(out);
+    }
+
+    /**
+     * {@code bwrapArgv} loading the seccomp program in {@code filter} ({@link MainFenceSignalFilter}), public so a test
+     * can pin it. bwrap reads a program only from an open descriptor, which a JVM cannot hand its child, so a shell
+     * opens the file and becomes {@code bwrap}, named by its path since the shell would look a bare name up in the
+     * {@code PATH} the model sets for the command. The model sets the rest of that environment too, and bash, which is
+     * {@code /bin/sh} on Fedora and RHEL, runs a command hidden in {@code PS4} once {@code SHELLOPTS} turns tracing on:
+     * {@code -p} has it ignore {@code SHELLOPTS} and the functions in the environment (measured: without it the
+     * command ran, outside the fence). bwrap closes the descriptor before the command starts.
+     */
+    public static List<String> withSignalFilter(List<String> bwrapArgv, Path bwrap, Path filter) {
+        var out = new ArrayList<String>(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", filter.toString(),
+                bwrap.toString(), "--seccomp", "9"));
+        out.addAll(bwrapArgv.subList(1, bwrapArgv.size()));
+        return List.copyOf(out);
+    }
+
+    /** {@link MainFenceSignalFilter#current()} for the fence, which fails closed without it. */
+    private static Path mainFenceSignalFilter() {
+        try {
+            return MainFenceSignalFilter.current();
+        } catch (IOException | IllegalArgumentException e) {
+            throw new SandboxUnavailableException("the fence cannot load its signal filter: " + e.getMessage());
+        }
+    }
+
+    /** Where {@code binary} is on JClaw's own {@code PATH}, the one a {@link ProcessBuilder} searches. */
+    private static Path onJclawPath(String binary) {
+        for (var dir : Objects.requireNonNullElse(System.getenv("PATH"), "").split(File.pathSeparator)) {
+            if (dir.isEmpty()) continue;
+            var candidate = Path.of(dir, binary);
+            if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toAbsolutePath();
+        }
+        throw new SandboxUnavailableException("'%s' is not on JClaw's PATH".formatted(binary));
     }
 
     /**

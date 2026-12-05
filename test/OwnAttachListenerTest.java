@@ -1,3 +1,4 @@
+import jobs.OwnAttachSocketFreshnessJob;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -7,6 +8,7 @@ import play.Play;
 import play.test.UnitTest;
 import services.OwnAttachListener;
 import services.OwnAttachListener.Probe;
+import utils.AppClock;
 import utils.UnixFileType;
 
 import java.io.IOException;
@@ -15,8 +17,15 @@ import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -141,6 +150,66 @@ class OwnAttachListenerTest extends UnitTest {
         var link = Files.createSymbolicLink(scratch.resolve("link.sock"), scratch.resolve("gone.sock"));
         var thrown = assertThrows(IOException.class, () -> OwnAttachListener.probe(link));
         assertEquals(link + " cannot be probed: No such file or directory", thrown.getMessage());
+    }
+
+    private static final FileTime LONG_AGO = FileTime.from(Instant.parse("2026-01-01T00:00:00Z"));
+    private static final Instant NOW = Instant.parse("2026-12-05T10:00:00Z");
+
+    private static void age(Path path) throws IOException {
+        Files.getFileAttributeView(path, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                .setTimes(LONG_AGO, LONG_AGO, null);
+    }
+
+    private static List<FileTime> times(Path path) throws IOException {
+        var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        return List.of(attributes.lastModifiedTime(), attributes.lastAccessTime());
+    }
+
+    /** JF-686: a temp cleaner that ages {@code /tmp} by these times keeps a socket the fence covers. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void keepingASocketFreshSetsBothItsTimesAndLeavesItListening() throws IOException {
+        var path = scratch.resolve("s.sock");
+        try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(path));
+            age(path);
+
+            assertTrue(OwnAttachListener.keepFresh(path, FileTime.from(NOW)));
+
+            assertEquals(List.of(FileTime.from(NOW), FileTime.from(NOW)), times(path));
+            assertEquals(Probe.ANSWERS, OwnAttachListener.probe(path));
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onlyASocketIsKeptFreshNeverAFileNorWhatALinkNames() throws IOException {
+        assertFalse(OwnAttachListener.keepFresh(scratch.resolve("absent.sock"), FileTime.from(NOW)));
+
+        var file = Files.writeString(scratch.resolve("plain"), "");
+        age(file);
+        assertFalse(OwnAttachListener.keepFresh(file, FileTime.from(NOW)));
+        assertEquals(List.of(LONG_AGO, LONG_AGO), times(file));
+
+        var target = scratch.resolve("target.sock");
+        leaveStaleSocket(target);
+        age(target);
+        var link = Files.createSymbolicLink(scratch.resolve("link.sock"), target);
+        assertFalse(OwnAttachListener.keepFresh(link, FileTime.from(NOW)));
+        assertEquals(List.of(LONG_AGO, LONG_AGO), times(target));
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void theHourlyJobKeepsJclawsOwnSocketFresh() throws Exception {
+        var own = OwnAttachListener.own();
+        assertEquals(OwnAttachListener.socket(ProcessHandle.current().pid()), own);
+        age(own);
+
+        AppClock.runWith(Clock.fixed(NOW, ZoneOffset.UTC), () -> new OwnAttachSocketFreshnessJob().doJob());
+
+        assertEquals(List.of(FileTime.from(NOW), FileTime.from(NOW)), times(own));
+        assertEquals(Probe.ANSWERS, OwnAttachListener.probe(own));
     }
 
     @Test

@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -820,6 +821,74 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
         var control = run(main(), "head -c 0 " + environ);
         assertEquals(0, control.get("exitCode").getAsInt(), "unfenced it reads, or the refusal proves nothing: " + control);
+    }
+
+    private static final String SIGNAL_PROBE = """
+            import ctypes, errno, fcntl, os, platform, signal, sys
+            pid, other = int(sys.argv[1]), int(sys.argv[2])
+            libc = ctypes.CDLL(None, use_errno=True)
+            def raw(result):
+                if result < 0:
+                    raise OSError(ctypes.get_errno(), "")
+            def attempt(name, call):
+                try:
+                    call()
+                    print(name + "=ok")
+                except OSError as e:
+                    print(name + "=" + errno.errorcode[e.errno])
+            tkill = {"x86_64": 200, "aarch64": 130}[platform.machine()]
+            read, _ = os.pipe()
+            F_SETSIG = 10
+            attempt("kill", lambda: os.kill(pid, signal.SIGQUIT))
+            attempt("tkill", lambda: raw(libc.syscall(tkill, pid, signal.SIGQUIT)))
+            attempt("tgkill", lambda: raw(libc.tgkill(pid, pid, signal.SIGQUIT)))
+            attempt("pidfd", lambda: signal.pidfd_send_signal(os.pidfd_open(pid), signal.SIGQUIT))
+            attempt("io-signal-quit", lambda: fcntl.fcntl(read, F_SETSIG, signal.SIGQUIT))
+            attempt("io-signal-term", lambda: fcntl.fcntl(read, F_SETSIG, signal.SIGTERM))
+            attempt("typed-input", lambda: fcntl.ioctl(read, 0x5412, b"x"))
+            attempt("kill-other", lambda: os.kill(other, signal.SIGQUIT))
+            """;
+
+    /**
+     * JF-686: the fence's seccomp filter on this kernel, one syscall for each check it makes. A SIGQUIT at JClaw's
+     * pid by kill, tkill, tgkill or a pidfd is refused, as are SIGQUIT as a descriptor's I/O signal and typed terminal
+     * input, while another I/O signal and a SIGQUIT to another process go through. Unfenced, each goes through or
+     * fails for its own reason: a pipe is no terminal. The SIGQUITs the control sends this JVM print thread dumps.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks() throws Exception {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/python3")), "no python3 to make the raw syscalls with");
+        ConfigService.set("shell.allowlist", "python3");
+        var script = Files.createTempFile("jclaw-jf686-", ".py");
+        try {
+            Files.writeString(script, SIGNAL_PROBE);
+            var pid = ProcessHandle.current().pid();
+            var other = new ProcessBuilder("/bin/sleep", "120").start();
+
+            var fenced = run(main(), "python3 %s %d %d".formatted(script, pid, other.pid()));
+            assertEquals(List.of("kill=EPERM", "tkill=EPERM", "tgkill=EPERM", "pidfd=EPERM", "io-signal-quit=EPERM",
+                    "io-signal-term=ok", "typed-input=EPERM", "kill-other=ok"), fenced.get("output").getAsString().lines().toList(),
+                    fenced.toString());
+            assertTrue(other.waitFor(10, TimeUnit.SECONDS), "the other process got its SIGQUIT");
+            assertEquals(131, other.exitValue());
+
+            var unfencedOther = new ProcessBuilder("/bin/sleep", "120").start();
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+            try {
+                var control = run(main(), "python3 %s %d %d".formatted(script, pid, unfencedOther.pid()));
+                assertEquals(List.of("kill=ok", "tkill=ok", "tgkill=ok", "pidfd=ok", "io-signal-quit=ok",
+                        "io-signal-term=ok", "typed-input=ENOTTY", "kill-other=ok"),
+                        control.get("output").getAsString().lines().toList(),
+                        "unfenced, each call must go through or the refusals prove nothing: " + control);
+            } finally {
+                HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+                unfencedOther.destroyForcibly();
+            }
+        } finally {
+            Files.deleteIfExists(script);
+        }
     }
 
     /** A JVM with no attach listener has no socket to cover, and bwrap would leave an empty file where one goes. */

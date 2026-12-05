@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -333,6 +334,68 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var other = run(main(), attachTo(startJvm()));
         assertEquals(0, exit(other), "any other JVM still answers the fenced shell: " + other);
         assertTrue(lines(other).contains(VM_VERSION_LINE), other.toString());
+    }
+
+    /**
+     * JF-686, the route measured in the dev image: something outside removes JClaw's socket while a fenced command
+     * still runs, which detaches the fence's bind from it, and the command writes the trigger file in the shared
+     * {@code /tmp} and sends SIGQUIT, on which HotSpot would bind a new socket in its reach. The fence's signal filter
+     * refuses the SIGQUIT and the one jcmd sends, so no listener starts. Unfenced, the same command restarts the
+     * listener and attaches.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFencedCommandCannotRestartJclawsListenerOnceItsSocketIsRemovedOutside() throws Exception {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
+        ConfigService.set("shell.allowlist", "touch");
+        var pid = ProcessHandle.current().pid();
+        var socket = OwnAttachListener.socket(pid);
+        var trigger = Path.of("/tmp/.attach_pid" + pid);
+        sockets.add(trigger);
+        var ready = scratch.resolve("fence-up");
+        var command = ("touch %1$s; n=0; while test -e %2$s && test $n -lt 300; do sleep 0.1; n=$((n+1)); done;"
+                + " test -e %2$s; echo present=$?; touch %3$s; kill -QUIT %4$d; echo quit=$?; %5$s %4$d VM.version;"
+                + " echo jcmd=$?").formatted(ready, socket, trigger, pid, JCMD);
+
+        var fenced = runWhileRemoving(command, ready, socket);
+        assertEquals(List.of("present=1", "quit=1", "jcmd=1"), statuses(fenced), fenced.toString());
+        assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
+        assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
+
+        Files.deleteIfExists(trigger);
+        Files.delete(ready);
+        assertEquals(socket, OwnAttachListener.own());
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            var control = runWhileRemoving(command, ready, socket);
+            assertEquals(List.of("present=1", "quit=0", "jcmd=0"), statuses(control),
+                    "unfenced, the same route must attach or the refusal proves nothing: " + control);
+            assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+    }
+
+    /** Runs {@code command} as main, removing {@code socket} outside once the command has touched {@code ready}. */
+    private JsonObject runWhileRemoving(String command, Path ready, Path socket) throws InterruptedException {
+        var failure = new AtomicReference<Exception>();
+        var remover = Thread.ofPlatform().start(() -> {
+            try {
+                for (int i = 0; i < 400 && !Files.exists(ready); i++) Thread.sleep(50);
+                Files.delete(socket);
+            } catch (Exception e) {
+                failure.set(e);
+            }
+        });
+        var result = run(main(), command);
+        remover.join(30_000);
+        assertNull(failure.get(), "the socket must have been there to remove");
+        return result;
+    }
+
+    private static List<String> statuses(JsonObject result) {
+        return lines(result).stream().filter(l -> l.matches("[a-z]+=\\d+")).toList();
     }
 
     /**

@@ -1,4 +1,6 @@
 Method <tools.DiarizeAudioTool.voiceRefsDir()> calls method <java.nio.file.Path.of(java.lang.String, [Ljava.lang.String;)> in (DiarizeAudioTool.java:471)
+Method <tools.HarnessSandbox.onJclawPath(java.lang.String)> calls method <java.nio.file.Path.of(java.lang.String, [Ljava.lang.String;)> in (HarnessSandbox.java:793)
+Method <tools.MainFenceSignalFilter.current()> calls method <java.nio.file.Path.of(java.lang.String, [Ljava.lang.String;)> in (MainFenceSignalFilter.java:114)
 Method <tools.ShellExecTool.commandBasename(java.lang.String)> calls method <java.nio.file.Path.of(java.lang.String, [Ljava.lang.String;)> in (ShellExecTool.java:439)
 Method <tools.ShellExecTool.resolveWorkdir(com.google.gson.JsonObject, java.nio.file.Path, boolean, java.lang.String)> calls method <java.nio.file.Path.of(java.lang.String, [Ljava.lang.String;)> in (ShellExecTool.java:468)
 Method <tools.UserGuideTool.docsDir()> calls method <java.nio.file.Path.of(java.lang.String, [Ljava.lang.String;)> in (UserGuideTool.java:73)

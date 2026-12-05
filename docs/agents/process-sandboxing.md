@@ -156,16 +156,52 @@ new user namespaces standing in for such a host: the readiness probe passed, the
 `ShellExecSandboxTest.onLinuxTheFenceStartsNothingWhereBwrapCannotStartItsUserNamespace` takes that refusal through
 `HarnessSandbox.callWithMainFenceProbeForTest`). The trust folder stays a read-only bind, since `/tmp` is not replaced.
 Measured in the dev image (bubblewrap 0.11.1), as uid 1000 with bwrap as installed and setuid and as root, with those
-tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the run tests skip on the build host. Left open (JF-686): on
-Linux a fenced command still running when anything outside removes the socket, a temp cleaner or the operator, attaches
-to JClaw with nothing more: the unlink detaches the fence's bind, and the command writes `/tmp/.attach_pid<pid>` and
-sends SIGQUIT, on which HotSpot binds a new socket (measured in the dev image: the fenced `jcmd` refused, then after an
-`rm` outside the same command printed the VM version). On both platforms a command started before JClaw restarts can
-reach the new JVM's socket, whose name its sandbox never covered (inferred). A `/tmp` of the fence's own would close
-both, but the fenced command must still attach to every other JVM, and they listen in the host's `/tmp`; a PID namespace
-of its own is declined for the same reason and for `ps` and `kill`, and would not stop JClaw restarting the listener
-itself. A bind over `.java_pid<pid>.tmp`, where HotSpot binds before its rename, would do nothing: HotSpot unlinks that
-path first, which detaches the bind (measured: inside such a fence the path was gone once the listener started).
+tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the run tests skip on the build host.
+
+Removing the socket from outside detaches that bind, and a fenced command still running then wrote
+`/tmp/.attach_pid<pid>`, sent SIGQUIT, on which HotSpot binds a new socket, and attached (measured in the dev image). So
+two narrow fixes keep the socket in place and its listener from restarting (JF-686, the operator's ruling of
+2026-12-05). `jobs.OwnAttachSocketFreshnessJob` sets the socket's access and modification times every hour
+(`OwnAttachListener.keepFresh`): systemd-tmpfiles, which ages `/tmp` by them, 10 days on Fedora and Ubuntu, takes the
+socket for a dead one, since its live-socket check reads `/proc/net/unix`, where the socket keeps the
+`.java_pid<pid>.tmp` name HotSpot bound before its rename (measured with systemd-tmpfiles 259 at a 2 s age: the socket
+was removed, and once refreshed it was kept and `jcmd` still attached). And bwrap loads a seccomp program
+(`tools.MainFenceSignalFilter`) that refuses with EPERM a SIGQUIT sent by `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`
+or `rt_tgsigqueueinfo` to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts the fence in a
+session of its own) or every process, and whatever the target through a pidfd, as a descriptor's I/O signal
+(`F_SETSIG`) or as typed terminal input (`TIOCSTI`), on x86_64 with its x32 and i386 ABIs and on aarch64 with arm's;
+on any other architecture the fence starts nothing. A SIGQUIT to any other process goes through, so the fenced command
+still attaches to every other JVM. bwrap reads the program only from a descriptor, so `/bin/sh -p` opens it from
+`data/`, which the fence hides, and becomes bwrap by its path; without `-p`, bash as `/bin/sh` ran a command the
+model's `PS4` held once its `SHELLOPTS` turned tracing on, outside the fence (measured).
+`SandboxJvmAttachTest.onLinuxAFencedCommandCannotRestartJclawsListenerOnceItsSocketIsRemovedOutside` drives the
+measured route with an unfenced control, `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
+makes one syscall for each check, and `MainFenceSignalFilterTest` runs the program for every ABI on any host. Green in
+the dev image as uid 1000, and in a container of it with systemd, tmux and screen as uid 1000 and as root, with those tests,
+`SandboxSameUserServiceTest`, `McpServerFenceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`; the x86_64
+tables have not run on a kernel.
+
+Left open (JF-686), documented by the same ruling:
+- `kill` takes the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signals the whole process, while
+  the program knows only the pid, and JClaw's threads come and go after it is loaded. Measured in the dev image (Linux
+  7.0.14): inside the filtered fence, with the trigger file written, `kill` of the pid was refused and `kill` of another
+  thread's id started the listener. `rt_sigqueueinfo` takes the same path in the kernel (inferred). So a command that
+  knows this still restarts the listener once the socket is gone.
+- The socket can still go some other way: the operator removes it, or a cleaner ages by birth time alone or by an age
+  under an hour. The listener JClaw's next fenced run (`OwnAttachListener.own()`) or the operator's `jcmd` then starts
+  is in reach of every fenced command still running, signal or none (inferred from the measured route).
+- A command started before JClaw restarts attaches to the new JVM, whose pid its fence never covered. Measured in the
+  dev image (JDK 25.0.5, bubblewrap 0.11.1, uid 1000): a command fenced for JVM A was refused by A, kept running after
+  `kill -9` of A, found JVM B with `pgrep`, wrote B's trigger file and sent SIGQUIT, and its `jcmd` printed B's VM
+  version 88 ms after B was launched, before any of B's own code ran, so nothing JClaw does at boot comes first. On
+  macOS (JDK 27.0.1) the same held under the profile's rule written for A's pid. Only a fence that dies with the
+  JVM that started it would close this, and Main Agent background commands outlive a restart by design (JCLAW-1565).
+
+A `/tmp` of the fence's own would close all three, but the fenced command must still attach to every other JVM, and
+they listen in the host's `/tmp`; a PID namespace of its own is declined for the same reason and for `ps` and `kill`,
+and would not stop JClaw restarting the listener itself. A bind over `.java_pid<pid>.tmp`, where HotSpot binds before
+its rename, would do nothing: HotSpot unlinks that path first, which detaches the bind (measured: inside such a fence
+the path was gone once the listener started).
 
 **Nor can a fenced command have a service that runs as JClaw's own user start a process outside the fence (JF-684).**
 Such a service runs what a client asks with none of the fence's limits, so through it a command read JClaw's hidden
