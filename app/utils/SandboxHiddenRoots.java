@@ -24,6 +24,7 @@ import java.util.List;
 public final class SandboxHiddenRoots {
 
     private static final List<String> STATE_DIRS = List.of("data", "certs", "conf", "logs");
+    private static final List<String> SECRET_STATE_DIRS = List.of("data", "certs", "logs");
 
     private SandboxHiddenRoots() {}
 
@@ -38,13 +39,25 @@ public final class SandboxHiddenRoots {
      * {@link #beneath} sees the default {@code data/backups}.
      */
     public static List<Path> current() {
+        return roots(STATE_DIRS);
+    }
+
+    /**
+     * {@link #current()} without {@code conf/}, which holds no secret: JClaw's secret folders, which a coding run the
+     * operator approved to edit JClaw's own files still may neither read nor write (JF-339).
+     */
+    public static List<Path> secrets() {
+        return roots(SECRET_STATE_DIRS);
+    }
+
+    private static List<Path> roots(List<String> stateDirs) {
         var bases = new ArrayList<Path>();
         bases.add(Play.applicationPath.toPath());
         var cwd = System.getProperty("user.dir", "");
         if (!cwd.isBlank()) bases.add(Path.of(cwd));
         var roots = new LinkedHashSet<Path>();
         for (var base : bases) {
-            for (var dir : STATE_DIRS) roots.add(canonical(base.resolve(dir)));
+            for (var dir : stateDirs) roots.add(canonical(base.resolve(dir)));
         }
         roots.add(canonical(DatabaseService.backupsDir()));
         roots.add(canonical(KeptSkillFiles.root()));

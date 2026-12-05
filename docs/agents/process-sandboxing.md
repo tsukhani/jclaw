@@ -605,6 +605,16 @@ fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the n
 (`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so it is the
 operator's call, not a rule here.
 
+**A coding run the operator approved to edit JClaw's own files is confined whatever `subagent.acp.sandbox` says
+(JF-339).** `subagent_spawn` with `editJclaw=true` starts the harness in the checkout (`Play.applicationPath`), not a
+session folder, so the only thing between it and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`: the whole checkout
+is its write root, and `JclawEditFence.hidden` (`SandboxHiddenRoots.secrets()`: data, certs and logs, the backup
+folder, kept skill files, `.skill-staging`) can be neither read nor written. `conf/` stays writable, as under the
+`MainFence`, since editing JClaw includes its configuration. It fails closed: with no sandbox on the host the approved
+run fails rather than starts unconfined. The fence is worked out again at launch, so the folders the approval prompt
+listed are the ones enforced. `JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the
+same script.
+
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
 connection manager and the Test probe, build its argv through `mcp.McpServerFence.argv`, which calls

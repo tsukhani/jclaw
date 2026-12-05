@@ -474,6 +474,10 @@ POST    /api/subagents/acp-harnesses            ApiAcpHarnessController.add
 DELETE  /api/subagents/acp-harnesses            ApiAcpHarnessController.remove
 GET     /api/subagents/acp-command              ApiAcpHarnessController.commandPreview
 
+# Coding runs waiting for the operator's approval to edit JClaw's own files (JF-339)
+GET     /api/subagents/jclaw-edits              ApiJclawEditsController.pending
+POST    /api/subagents/jclaw-edits/{id}         ApiJclawEditsController.answer
+
 # OS sandbox availability (Settings → Shell Execution, Settings → Coding)
 GET     /api/sandbox                            ApiSandboxController.availability
 

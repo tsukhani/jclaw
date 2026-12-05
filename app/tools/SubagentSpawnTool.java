@@ -150,6 +150,8 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     /** The {@code runtime} value that hands the child to the external coding harness, and what its run row records. */
     public static final String RUNTIME_ACP = "acp";
     static final String ARG_FOLDER = "folder";
+    /** JF-339: {@code true} asks for a coding run that edits JClaw's own files, which waits for the operator. */
+    public static final String ARG_EDIT_JCLAW = "editJclaw";
     static final String FIELD_RUN_ID = "run_id";
     static final String FIELD_CONVERSATION_ID = "conversation_id";
     static final String FIELD_REPLY = "reply";
@@ -398,6 +400,11 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                 "With runtime=\"acp\" only: the name of the folder the coding harness works in. Name an "
                         + "existing folder to continue a project there; a new name creates it. Omit it "
                         + "for a fresh folder named from the task. One folder name, never a path."));
+        props.put(ARG_EDIT_JCLAW, Map.of(SchemaKeys.TYPE, SchemaKeys.BOOLEAN,
+                SchemaKeys.DESCRIPTION,
+                "With runtime=\"acp\", only when the operator asks to change JClaw itself: true runs the harness "
+                        + "in JClaw's own folder, its secret folders excepted, once the operator approves it in the "
+                        + "web chat."));
         return Map.of(
                 SchemaKeys.TYPE, SchemaKeys.OBJECT,
                 SchemaKeys.PROPERTIES, props,
@@ -491,6 +498,11 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // JCLAW-499: validate the runtime (native | acp) before any DB work.
         var acpError = SubagentAcpRunner.acpRuntimeError(args, parentAgent);
         if (acpError != null) return acpError;
+        var editsJclaw = SubagentAcpRunner.asksToEditJclaw(args);
+        if (editsJclaw) {
+            var unasked = JclawEditApprovals.refusalHere(parentAgent);
+            if (unasked != null) return unasked;
+        }
 
         // JCLAW-266: enforce recursion caps before touching the DB. Both checks
         // run inside a Tx so the ancestor walk and the RUNNING-row count see a
@@ -520,6 +532,11 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                     .formatted(parentAgent.name);
         }
         final var parentConvIdFinal = parentConv == null ? null : parentConv.id;
+        // JF-339: asked before any row is written, so a decline, a lapse or Stop leaves nothing behind.
+        if (editsJclaw) {
+            var refused = JclawEditApprovals.ask(parentAgent, parsed.resolvedTask());
+            if (refused != null) return refused;
+        }
 
         var summary = SubagentChildBootstrap.buildInheritSummary(parentAgent, parentConvIdFinal, parsed.resolvedContext());
         // The summary can be a model call: a turn stopped meanwhile starts no child and writes no rows.
@@ -543,7 +560,8 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // JCLAW-499: register the external-harness command for this run when
         // runtime=acp (already validated above); executeChildRun consumes it.
         if (SubagentAcpRunner.isAcpRuntime(args)) {
-            SubagentAcpRunner.ACP_RUNS.put(runId, SubagentAcpRunner.resolveAcpLaunch(args));
+            var launch = SubagentAcpRunner.resolveAcpLaunch(args);
+            SubagentAcpRunner.ACP_RUNS.put(runId, editsJclaw ? launch.approvedToEditJclaw() : launch);
         }
 
         // JCLAW-268: surface inherit-mode summarization failure as a SUBAGENT_ERROR
@@ -705,6 +723,10 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // applied to every child of the fan-out.
         var acpError = SubagentAcpRunner.acpRuntimeError(args, parentAgent);
         if (acpError != null) return acpError;
+        if (SubagentAcpRunner.asksToEditJclaw(args)) {
+            return "Error: '" + ARG_EDIT_JCLAW + "' asks the operator about one coding run, so pass a single 'task', "
+                    + "not 'tasks'.";
+        }
         final var acpLaunch = SubagentAcpRunner.isAcpRuntime(args) ? SubagentAcpRunner.resolveAcpLaunch(args) : null;
 
         var specs = new ArrayList<BatchTaskSpec>();

@@ -8,6 +8,7 @@ import com.agentclientprotocol.sdk.client.transport.AgentParameters;
 import com.agentclientprotocol.sdk.client.transport.StdioAcpClientTransport;
 import com.agentclientprotocol.sdk.spec.AcpSchema;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -32,6 +33,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,8 +74,29 @@ final class SubagentAcpRunner {
     static final ConcurrentHashMap<Long, AcpLaunch> ACP_RUNS = new ConcurrentHashMap<>();
 
     /** What a {@code runtime=acp} spawn resolved at validation time: the operator's harness
-     *  command and, when one applies, the provider/model the harness is pinned to. */
-    record AcpLaunch(List<String> command, @Nullable HarnessModel model, @Nullable String folder) {}
+     *  command, when one applies the provider/model the harness is pinned to, and whether the
+     *  operator approved the run editing JClaw's own files (JF-339). */
+    record AcpLaunch(List<String> command, @Nullable HarnessModel model, @Nullable String folder, boolean jclawEdit) {
+
+        /** This launch once the operator has approved it in the web chat; nothing else sets {@code jclawEdit}. */
+        AcpLaunch approvedToEditJclaw() {
+            return new AcpLaunch(command, model, folder, true);
+        }
+    }
+
+    /**
+     * Where a run's harness works, and the sandbox it starts in: the operator's {@code subagent.acp.sandbox} choice
+     * around its own folder, or, for a run the operator approved to edit JClaw's own files, always
+     * {@link HarnessSandbox#wrapJclawEdit} around the checkout.
+     */
+    private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit) {
+
+        List<String> confine(List<String> argv, HarnessAdapter adapter, Long runId) {
+            return jclawEdit != null
+                    ? HarnessSandbox.wrapJclawEdit(argv, jclawEdit, adapter.sandboxAllowances())
+                    : HarnessSandbox.wrap(argv, dir, adapter, sandboxTrustedOrigin(runId));
+        }
+    }
 
     /** Reply text a run has streamed since its last non-token event. Tokens reach the chat
      *  one by one (Rail A); the monitor and the transcript get the block as one {@code
@@ -189,7 +212,11 @@ final class SubagentAcpRunner {
             // CWD. This ORGANIZES output; it does not confine the process —
             // containment is JCLAW-669/670/671 (channel gating, permission
             // flags, sandboxing). acpAllowed is the security boundary today.
-            var workdir = resolveAcpWorkdir(runId, childAgent, task, launch.folder());
+            // The one run that works in the checkout is one the operator approved
+            // to edit JClaw's own files (JF-339), and wrapJclawEdit always confines it.
+            var place = launch.jclawEdit() ? jclawEditPlace(runId)
+                    : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()), null);
+            var workdir = place.dir();
             recordWorkdir(runId, workdir);
             // Stage 2: if the configured harness speaks real ACP (natively or via
             // a detected adapter) over stdio, drive it over the protocol via the
@@ -207,20 +234,20 @@ final class SubagentAcpRunner {
             }
             var env = model == null ? Map.<String, String>of() : HarnessModelBinding.env(harnessId, model);
             if (acpLaunch != null) {
-                return runAcpSdk(runId, acpLaunch, task, childAgent, workdir, model, env);
+                return runAcpSdk(runId, acpLaunch, task, childAgent, place, model, env);
             }
             var modelArgs = model == null ? List.<String>of() : HarnessModelBinding.wrapperArgs(harnessId, model);
             // JCLAW-660: batch stays one-shot; json/rpc stream the harness output
             // line-by-line through the selected adapter.
             var mode = resolveAcpMode();
             if (SubagentSpawnTool.DEFAULT_ACP_MODE.equals(mode)) {
-                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, workdir, env);
+                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
             }
             var adapter = resolveAdapter();
             if (adapter == null) {
                 // No adapter registered for the configured harness — degrade to the
                 // one-shot batch path rather than fail the run.
-                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, workdir, env);
+                return runAcpBatch(runId, concat(acpCommand, modelArgs), task, place, env);
             }
             // JCLAW-665: rpc mode against a harness that advertises a bidirectional
             // session routes the harness's mid-run permission requests through the
@@ -228,9 +255,9 @@ final class SubagentAcpRunner {
             // capability-gated: any non-bidirectional harness — or json mode — falls
             // back to one-way streaming.
             if ("rpc".equals(mode) && adapter.capabilities().bidirectional()) {
-                return runAcpRpc(runId, acpCommand, task, adapter, childAgent, workdir, modelArgs, env);
+                return runAcpRpc(runId, acpCommand, task, adapter, childAgent, place, modelArgs, env);
             }
-            return runAcpStreaming(acpCommand, task, runId, adapter, workdir, modelArgs, env);
+            return runAcpStreaming(acpCommand, task, runId, adapter, place, modelArgs, env);
         }
         if (inlineMode) {
             // JCLAW-267: inline runs in the parent Conversation (queue owned), with
@@ -270,6 +297,20 @@ final class SubagentAcpRunner {
         }
     }
 
+    /**
+     * JF-339: an approved edit of JClaw's own files works in the checkout itself, so the harness reads the project as
+     * it is, and its transcript opens with what the operator approved it to write.
+     */
+    private static Workplace jclawEditPlace(Long runId) {
+        var fence = HarnessSandbox.JclawEditFence.current();
+        var closed = fence.exceptions().stream().map(Path::toString).toList();
+        // Seq -2: ahead of the model-override and channel-approval steps, where a folder step goes.
+        dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
+                "editing JClaw's own files, as the operator approved: writes " + fence.checkout()
+                        + (closed.isEmpty() ? "" : " except " + String.join(", ", closed)), null), -2);
+        return new Workplace(fence.checkout().toFile(), fence);
+    }
+
     /** JCLAW-666: persist the resolved session directory on the run row so the
      *  operator and the CodingRunMonitor can find the coding artifacts (they
      *  live in the workspace, not in MessageAttachment). Best-effort. */
@@ -299,16 +340,15 @@ final class SubagentAcpRunner {
      * records a FAILED outcome.
      */
     private static AgentRunner.RunResult runAcpBatch(Long runId, List<String> command, String task,
-                                                     File workdir, Map<String, String> env) {
+                                                     Workplace place, Map<String, String> env) {
         Process proc = null;
         try {
             // JCLAW-672: batch mode has no streaming adapter; sandbox with the
             // generic (no HOME allowances) profile when enabled. JCLAW-709: pass
             // the origin trust so the untrusted-only mode can confine this run.
-            var launched = HarnessSandbox.wrap(
-                    command, workdir, new GenericAdapter(), sandboxTrustedOrigin(runId));
+            var launched = place.confine(command, new GenericAdapter(), runId);
             var pb = new ProcessBuilder(launched);
-            pb.directory(workdir);
+            pb.directory(place.dir());
             SubprocessEnv.apply(pb, env);   // JCLAW-779: strip inherited host secrets; the model-override env wins
             proc = pb.start();
             // JCLAW-664: track the live process so SubagentRegistry.kill (and the
@@ -362,16 +402,15 @@ final class SubagentAcpRunner {
      * harness's stderr so the spawn records a FAILED outcome.
      */
     private static AgentRunner.RunResult runAcpStreaming(List<String> command, String task,
-                                                         Long runId, HarnessAdapter adapter, File workdir,
+                                                         Long runId, HarnessAdapter adapter, Workplace place,
                                                          List<String> modelArgs, Map<String, String> env) {
         var argv = concat(SubagentSpawnTool.withPermissionArgs(adapter, adapter.launchArgs(command, task)), modelArgs);
         // The adapter delivers the task on stdin unless it placed it in the argv.
         boolean taskOnStdin = !argv.contains(task);
         Process proc = null;
         try {
-            var pb = new ProcessBuilder(
-                    HarnessSandbox.wrap(argv, workdir, adapter, sandboxTrustedOrigin(runId)));
-            pb.directory(workdir);
+            var pb = new ProcessBuilder(place.confine(argv, adapter, runId));
+            pb.directory(place.dir());
             SubprocessEnv.apply(pb, env);   // JCLAW-779: strip inherited host secrets; the model-override env wins
             proc = pb.start();
             // JCLAW-664: track the live process so SubagentRegistry.kill and the
@@ -423,7 +462,7 @@ final class SubagentAcpRunner {
      * {@link #runAcpStreaming}.
      */
     private static AgentRunner.RunResult runAcpRpc(Long runId, List<String> command, String task,
-                                                   HarnessAdapter adapter, Agent childAgent, File workdir,
+                                                   HarnessAdapter adapter, Agent childAgent, Workplace place,
                                                    List<String> modelArgs, Map<String, String> env) {
         var argv = concat(SubagentSpawnTool.withPermissionArgs(adapter, adapter.launchArgs(command, task)), modelArgs);
         boolean taskOnStdin = !argv.contains(task);
@@ -433,9 +472,8 @@ final class SubagentAcpRunner {
         Process proc = null;
         OutputStream stdin = null;
         try {
-            var pb = new ProcessBuilder(
-                    HarnessSandbox.wrap(argv, workdir, adapter, sandboxTrustedOrigin(runId)));
-            pb.directory(workdir);
+            var pb = new ProcessBuilder(place.confine(argv, adapter, runId));
+            pb.directory(place.dir());
             SubprocessEnv.apply(pb, env);   // JCLAW-779: strip inherited host secrets; the model-override env wins
             proc = pb.start();
             // JCLAW-664: track the live process so the kill / idle-timeout paths can
@@ -486,7 +524,7 @@ final class SubagentAcpRunner {
      * subprocess and unblocking the blocking {@code prompt()}.
      */
     private static AgentRunner.RunResult runAcpSdk(Long runId, String acpCommand, String task,
-                                                   Agent childAgent, File workdir,
+                                                   Agent childAgent, Workplace place,
                                                    @Nullable HarnessModel model, Map<String, String> env) {
         var conversationId = parentConversationId(runId);
         var acc = new ReplyAccumulator();
@@ -500,9 +538,7 @@ final class SubagentAcpRunner {
         var sandboxAdapter = resolveAdapter();
         var launchArgv = concat(List.of(acpCommand.strip().split("\\s+")),
                 model == null ? List.of() : HarnessModelBinding.acpArgs(harnessId, model));
-        var argv = HarnessSandbox.wrap(launchArgv,
-                workdir, sandboxAdapter != null ? sandboxAdapter : new GenericAdapter(),
-                sandboxTrustedOrigin(runId));
+        var argv = place.confine(launchArgv, sandboxAdapter != null ? sandboxAdapter : new GenericAdapter(), runId);
         var params = AgentParameters.builder(argv.getFirst()).args(argv.subList(1, argv.size())).env(env).build();
 
         // JCLAW-779: the SDK's StdioAcpClientTransport spawns the harness with
@@ -542,7 +578,7 @@ final class SubagentAcpRunner {
         SubagentRegistry.registerCloser(runId, client);
         try (client) {
             client.initialize();
-            var session = client.newSession(new AcpSchema.NewSessionRequest(workdir.getAbsolutePath(), List.of()));
+            var session = client.newSession(new AcpSchema.NewSessionRequest(place.dir().getAbsolutePath(), List.of()));
             if (model != null) {
                 var note = selectSessionModel(client, session, model.modelId());
                 synchronized (acc) {
@@ -826,7 +862,16 @@ final class SubagentAcpRunner {
     static @Nullable String acpRuntimeError(JsonObject args, Agent spawningAgent) {
         var runtime = SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_RUNTIME);
         var folder = SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_FOLDER);
+        var editArg = args.get(SubagentSpawnTool.ARG_EDIT_JCLAW);
+        if (editArg != null && !editArg.isJsonNull() && !(editArg instanceof JsonPrimitive p && p.isBoolean())) {
+            return "Error: '" + SubagentSpawnTool.ARG_EDIT_JCLAW + "' must be true or false.";
+        }
+        var editsJclaw = asksToEditJclaw(args);
         if (runtime == null || runtime.isBlank() || "native".equalsIgnoreCase(runtime)) {
+            if (editsJclaw) {
+                return "Error: '" + SubagentSpawnTool.ARG_EDIT_JCLAW
+                        + "' asks for a coding run that edits JClaw's own files, so it needs runtime=\"acp\".";
+            }
             return SubagentSpawnTool.notBlank(folder)
                     ? "Error: 'folder' names a coding run's folder, so it needs runtime=\"acp\"." : null;
         }
@@ -834,6 +879,9 @@ final class SubagentAcpRunner {
             return "Error: 'runtime' must be \"native\" (default) or \"acp\"" + SubagentSpawnTool.GOT_LITERAL + runtime + "').";
         }
         if (folder != null && !folder.isBlank()) {
+            if (editsJclaw) {
+                return "Error: a coding run that edits JClaw's own files works in JClaw's own folder, so leave 'folder' out.";
+            }
             var rejection = CodingRunFolders.nameRejection(folder);
             if (rejection != null) return "Error: " + rejection;
         }
@@ -918,6 +966,11 @@ final class SubagentAcpRunner {
         return SubagentSpawnTool.RUNTIME_ACP.equalsIgnoreCase(SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_RUNTIME));
     }
 
+    /** JF-339: only a JSON {@code true} under {@code editJclaw} asks to edit JClaw's own files; nothing infers it. */
+    static boolean asksToEditJclaw(JsonObject args) {
+        return args.get(SubagentSpawnTool.ARG_EDIT_JCLAW) instanceof JsonPrimitive p && p.isBoolean() && p.getAsBoolean();
+    }
+
     /** Operator-configured ACP harness command, whitespace-split. Empty when unset. */
     static List<String> resolveAcpCommand() {
         var configured = ConfigService.get(SubagentSpawnTool.ACP_COMMAND_KEY);
@@ -932,7 +985,8 @@ final class SubagentAcpRunner {
         var requested = requestedModel(args);
         var modelId = requested.modelId();
         var model = modelId == null || modelId.isBlank() ? null : resolveHarnessModel(requested.provider(), modelId);
-        return new AcpLaunch(resolveAcpCommand(), model, SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_FOLDER));
+        return new AcpLaunch(resolveAcpCommand(), model, SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_FOLDER),
+                false);
     }
 
     /** A model-only override when {@code provider} is blank; otherwise the named JClaw

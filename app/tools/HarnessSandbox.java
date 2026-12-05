@@ -914,6 +914,35 @@ public final class HarnessSandbox {
     }
 
     /**
+     * What a coding run the operator approved to edit JClaw's own files may reach (JF-339), as canonical paths, the
+     * form Seatbelt and bwrap match.
+     *
+     * @param checkout the one folder it writes besides the temp folders and its harness's own state: JClaw's
+     *                 application folder, which on a source install is the checkout
+     * @param hidden   JClaw's secret folders ({@link SandboxHiddenRoots#secrets()}), neither readable nor writable,
+     *                 inside {@code checkout} as well
+     */
+    public record JclawEditFence(Path checkout, List<Path> hidden) {
+
+        /** The fence for this install. */
+        public static JclawEditFence current() {
+            return new JclawEditFence(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()),
+                    SandboxHiddenRoots.secrets());
+        }
+
+        /**
+         * The hidden folders inside {@link #checkout}, outermost only and sorted: the folders there the run may not
+         * write, as the operator is told before approving it.
+         */
+        public List<Path> exceptions() {
+            var inside = hidden.stream().filter(p -> p.startsWith(checkout) && !p.equals(checkout)).distinct().toList();
+            return inside.stream()
+                    .filter(p -> inside.stream().noneMatch(outer -> !outer.equals(p) && p.startsWith(outer)))
+                    .sorted().toList();
+        }
+    }
+
+    /**
      * Removes the {@link #fenceTmuxFolder} of each JClaw no longer running, all but a socket or a pipe in it, where a
      * tmux server that JClaw's fence started may still listen behind that fence's rules: it stays at its path, with the
      * folders leading to it, for the operator to reach, while every later fence refuses it. A link at such a name is
@@ -971,6 +1000,34 @@ public final class HarnessSandbox {
         } catch (IOException | DirectoryIteratorException _) {
             return false;
         }
+    }
+
+    /**
+     * Wrap a coding run the operator approved to edit JClaw's own files (JF-339), confined whatever
+     * {@link #ACP_SANDBOX_KEY} says: the confined coding run's sandbox ({@link #macosProfile}, {@link #linuxArgv})
+     * with {@code fence.checkout()} as its write root and {@code fence.hidden()} as the folders it hides, so it writes
+     * the checkout, the temp folders and {@code allowances}, its harness's own state, and keeps the network its model
+     * needs. It fails closed: where no sandbox starts, nothing may be launched. It honors
+     * {@link #setCustomAgentOverrideForTest} as {@link #wrapMainFence} does.
+     *
+     * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
+     */
+    public static List<String> wrapJclawEdit(List<String> argv, JclawEditFence fence, List<String> allowances) {
+        var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
+        if (override == CustomAgentOverride.PASSTHROUGH) return argv;
+        if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
+        var ready = availability();
+        if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
+        var home = System.getProperty("user.home", "");
+        var checkout = fence.checkout().toFile();
+        if (ready.mechanism().equals(BWRAP)) {
+            return linuxArgv(argv, checkout, withTrustFolder(allowances), home,
+                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), false);
+        }
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p",
+                macosProfile(checkout, allowances, home, fence.hidden(), false) + macTrustFolderReadOnly()));
+        out.addAll(argv);
+        return List.copyOf(out);
     }
 
     /**
@@ -1666,9 +1723,9 @@ public final class HarnessSandbox {
     }
 
     /**
-     * What a test puts in place of the sandbox for {@link #wrapCustomAgentShell}, {@link #wrapMainFence} and
-     * {@link #wrapScript} alone: the binary ({@link #PASSTHROUGH}, the argv unwrapped) or the readiness probe
-     * ({@link #unavailable}).
+     * What a test puts in place of the sandbox for {@link #wrapCustomAgentShell}, {@link #wrapMainFence},
+     * {@link #wrapScript} and {@link #wrapJclawEdit} alone: the binary ({@link #PASSTHROUGH}, the argv unwrapped) or
+     * the readiness probe ({@link #unavailable}).
      */
     public record CustomAgentOverride(boolean passthrough, @Nullable String unavailableReason) {
         public static final CustomAgentOverride NONE = new CustomAgentOverride(false, null);
