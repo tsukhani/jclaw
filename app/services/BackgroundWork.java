@@ -119,7 +119,8 @@ public final class BackgroundWork {
      */
     public static Listing of(Conversation conversation, Instant now, @Nullable Long owner) {
         var since = now.minus(ENDED_WINDOW);
-        // Keyed by item, the ended read last: work that ends between the two reads is listed once, as ended.
+        // Keyed by item, so work that ends between the two reads is listed once; the reads share a persistence context,
+        // so it may still show as running until the read its end announcement triggers.
         var byItem = new LinkedHashMap<String, Entry>();
         Consumer<Entry> add = e -> byItem.put(e.item().kind() + "#" + e.item().id(), e);
         for (var ended : List.of(false, true)) {
@@ -188,9 +189,10 @@ public final class BackgroundWork {
     /** The conversations a task run is background work of; {@link #taskRuns} is the same rule read the other way. */
     static Set<Long> conversationsOf(TaskRun run) {
         var ids = new LinkedHashSet<Long>();
-        if (run.ranFromConversationId != null) ids.add(run.ranFromConversationId);
         var task = run.task;
-        if (task.delivery == null || REMINDER.equals(task.payloadType)) return ids;
+        if (REMINDER.equals(task.payloadType)) return ids;
+        if (run.ranFromConversationId != null) ids.add(run.ranFromConversationId);
+        if (task.delivery == null) return ids;
         var spec = DeliverySpec.parse(task.delivery);
         var target = spec.target();
         if (spec.kind() != DeliverySpec.Kind.CHANNEL || target == null || target.isBlank()) return ids;
@@ -324,8 +326,11 @@ public final class BackgroundWork {
                 : Duration.between(run.startedAt, ended != null ? ended : now).toMillis();
         var outcome = switch (run.status) {
             case FAILED -> oneLine(run.error);
-            // A completed run's summary is its output; a canceled one's says who canceled it, or the limit it hit.
-            case COMPLETED, CANCELLED -> oneLine(run.outputSummary);
+            case COMPLETED -> oneLine(run.outputSummary);
+            // Says who canceled it, or the limit it hit, without the deadline note's "Canceled:", which a row reading
+            // "Timed out" would contradict.
+            case CANCELLED -> status == Status.TIMED_OUT
+                    ? TaskFireDeadline.timeLimit(run.outputSummary) : oneLine(run.outputSummary);
             case RUNNING -> null;
         };
         var agent = run.task.agent;

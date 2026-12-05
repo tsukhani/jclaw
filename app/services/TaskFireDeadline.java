@@ -56,7 +56,7 @@ public final class TaskFireDeadline {
 
     /** Matches what {@link #ceilingNote} and {@link #idleNote} write, and nothing an operator's cancel writes. */
     private static final Pattern TIME_LIMIT_NOTE =
-            Pattern.compile("Canceled: (?:exceeded max run duration of|no activity for) \\d+ seconds");
+            Pattern.compile("Canceled: ((?:exceeded max run duration of|no activity for) \\d+ seconds)");
 
     private static final ScheduledExecutorService SCHEDULER =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -156,7 +156,19 @@ public final class TaskFireDeadline {
      * run ended on a time limit, since {@link models.TaskRun.Status} records it only as canceled.
      */
     public static boolean isTimeLimitNote(@Nullable String summary) {
-        return summary != null && TIME_LIMIT_NOTE.matcher(summary).matches();
+        return timeLimit(summary) != null;
+    }
+
+    /**
+     * The limit a {@link #ceilingNote} or {@link #idleNote} names, without the note's "Canceled:", as in
+     * "Exceeded max run duration of 300 seconds"; null for any other summary.
+     */
+    public static @Nullable String timeLimit(@Nullable String summary) {
+        if (summary == null) return null;
+        var matcher = TIME_LIMIT_NOTE.matcher(summary);
+        if (!matcher.matches()) return null;
+        var limit = matcher.group(1);
+        return Character.toUpperCase(limit.charAt(0)) + limit.substring(1);
     }
 
     /** The close-out note for a fire the watchdog canceled, or null when it did not. */

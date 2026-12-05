@@ -17,6 +17,7 @@ import services.BackgroundWork.Status;
 import services.ConversationService;
 import services.NotificationBus;
 import services.SubagentRegistry;
+import services.TaskExecutor;
 import services.TaskFireDeadline;
 import services.Tx;
 import services.scrape.ScrapeJobService;
@@ -35,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -57,12 +59,14 @@ class BackgroundWorkTest extends UnitTest {
 
     private final List<Agent> agents = new ArrayList<>();
     private final List<CountDownLatch> releases = new ArrayList<>();
+    private final List<Semaphore> gates = new ArrayList<>();
     /** Jobs a crawl thread runs, which must end before their agent is deleted. */
     private final List<Long> liveJobs = new ArrayList<>();
 
     @AfterEach
     void cleanUp() {
         releases.forEach(CountDownLatch::countDown);
+        gates.forEach(gate -> gate.release(Integer.MAX_VALUE / 2));
         for (var id : liveJobs) {
             await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "job " + id + " ends");
         }
@@ -348,13 +352,17 @@ class BackgroundWorkTest extends UnitTest {
         var completedRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 28, null, "All good.\nThree checks ran."));
         var timedOutRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.CANCELLED, 27, null,
                 TaskFireDeadline.ceilingNote(Duration.ofMinutes(5))));
+        var idledOutRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.CANCELLED, 26, null,
+                TaskFireDeadline.idleNote(Duration.ofMinutes(10))));
 
         var listing = listing(chat, EVERYONE);
 
         assertEquals(List.of(), listing.running());
         assertEquals(List.of(
+                // Under "Timed out", the deadline's note names its limit without the "Canceled:" that would contradict it.
+                endedRow(Kind.TASK, idledOutRun, Status.TIMED_OUT, "CANCELLED", 26, "No activity for 600 seconds"),
                 endedRow(Kind.TASK, timedOutRun, Status.TIMED_OUT, "CANCELLED", 27,
-                        "Canceled: exceeded max run duration of 300 seconds"),
+                        "Exceeded max run duration of 300 seconds"),
                 endedRow(Kind.TASK, completedRun, Status.COMPLETED, "COMPLETED", 28, "All good."),
                 endedRow(Kind.TASK, cancelledRun, Status.STOPPED, "CANCELLED", 29, "Canceled by operator"),
                 endedRow(Kind.TASK, failedRun, Status.FAILED, "FAILED", 30, "Connection reset"),
@@ -549,6 +557,7 @@ class BackgroundWorkTest extends UnitTest {
         var heard = listen(Set.of(ranFrom, target, bystander));
         try {
             var run = taskRun(task(agent, "announced", "web:" + target, null), r -> r.ranFromConversationId = ranFrom);
+            // A reminder's fire is listed in no chat, so it is announced to none.
             var reminder = taskRun(task(agent, "nudge", "web:" + target, "reminder"), r -> r.ranFromConversationId = ranFrom);
             var cut = taskRun(task(agent, "cut-off", null, null), r -> r.ranFromConversationId = ranFrom);
 
@@ -562,7 +571,6 @@ class BackgroundWorkTest extends UnitTest {
             assertEquals(List.of(
                     ranFrom + " TASK " + run + " RUNNING",
                     target + " TASK " + run + " RUNNING",
-                    ranFrom + " TASK " + reminder + " RUNNING",
                     ranFrom + " TASK " + run + " COMPLETED",
                     target + " TASK " + run + " COMPLETED",
                     ranFrom + " TASK " + cut + " TIMED_OUT"), heard.events());
@@ -571,11 +579,84 @@ class BackgroundWorkTest extends UnitTest {
         }
     }
 
+    @Test
+    void aTaskFireIsAnnouncedRunningToTheChatItDeliversToAsItStartsThenAsItEnds() {
+        // A provider no test configures: the fire closes on the missing-provider reply, with no model call.
+        var agent = agent("bw-fire-start", "bw-no-provider");
+        var target = chat(agent, "web", null);
+        var task = task(agent, "fired", "web:" + target, null);
+        var heard = listen(Set.of(target));
+        try {
+            var run = TaskExecutor.runTask(Tx.run(() -> (Task) Task.findById(task)));
+
+            assertNotNull(run);
+            assertEquals(List.of(target + " TASK " + run.id + " RUNNING", target + " TASK " + run.id + " COMPLETED"),
+                    heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
+    void aScrapeJobNoCrawlHoldsIsAnnouncedPausedThenStopped() {
+        var agent = agent("bw-scrape-idle");
+        var chat = chat(agent, "web", null);
+        // RUNNING with no crawl in this process, as a restart leaves a job: pausing it needs no crawl to wind down.
+        var id = scrapeJob(agent, chat, "https://idle.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.startedAt = NOW.minusSeconds(5);
+        });
+        var heard = listen(Set.of(chat));
+        try {
+            assertEquals(ScrapeJobService.PauseResult.PAUSED, ScrapeJobService.pause(id));
+            assertEquals(ScrapeJobService.CancelResult.CANCELLED, ScrapeJobService.cancel(id));
+
+            assertEquals(List.of(chat + " SCRAPE " + id + " PAUSED", chat + " SCRAPE " + id + " STOPPED"), heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
+    void aScrapeJobsPauseAtTheEndOfItsCrawlAndItsResumeAreAnnounced() throws Exception {
+        var agent = agent("bw-scrape-resume");
+        var chat = chat(agent, "web", null);
+        var heard = listen(Set.of(chat));
+        try {
+            var crawl = new GatedCrawl();
+            var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, chat, request("https://gated.test/"), false,
+                    crawl, (a, c, n, o) -> {}).id);
+            liveJobs.add(id);
+            assertTrue(crawl.started.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS));
+            await(() -> heard.events().size() == 2, "the job is announced waiting, then running");
+
+            assertEquals(ScrapeJobService.PauseResult.PAUSING, ScrapeJobService.pause(id));
+            crawl.go.release();
+            await(() -> heard.events().size() == 3, "the job is announced paused once its crawl winds down");
+            assertEquals(ScrapeJobService.ResumeResult.RESUMED, ScrapeJobService.resume(id));
+            assertTrue(crawl.started.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS));
+            await(() -> heard.events().size() == 5, "the job is announced waiting, then running again");
+
+            assertEquals(List.of(
+                    chat + " SCRAPE " + id + " WAITING",
+                    chat + " SCRAPE " + id + " RUNNING",
+                    chat + " SCRAPE " + id + " PAUSED",
+                    chat + " SCRAPE " + id + " WAITING",
+                    chat + " SCRAPE " + id + " RUNNING"), heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
     // ==================== fixtures ====================
 
     private Agent agent(String prefix) {
+        return agent(prefix, "openrouter");
+    }
+
+    private Agent agent(String prefix, String provider) {
         var name = prefix + "-" + (System.nanoTime() % 1_000_000_000L);
-        var agent = Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        var agent = Tx.run(() -> AgentService.create(name, provider, "gpt-4.1"));
         agents.add(agent);
         return agent;
     }
@@ -723,6 +804,27 @@ class BackgroundWorkTest extends UnitTest {
             started.countDown();
             try {
                 if (!release.await(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never released the crawl");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);
+        }
+    }
+
+    /** Holds each crawl until the test lets one go; a crawl let go has read nothing. */
+    private final class GatedCrawl implements ScrapeJobService.Crawler {
+        final Semaphore started = new Semaphore(0);
+        final Semaphore go = new Semaphore(0);
+
+        GatedCrawl() {
+            gates.add(go);
+        }
+
+        @Override
+        public WebScrapeTool.JobCrawl crawl(ScrapeJobRequest request, CrawlListener listener, CrawlListener.Resume resume) {
+            started.release();
+            try {
+                if (!go.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never let the crawl go");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

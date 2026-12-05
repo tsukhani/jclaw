@@ -16,6 +16,7 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.BackgroundWork;
 import services.ConversationService;
+import services.NotificationBus;
 import services.Tx;
 import services.scrape.ScrapeJobService;
 import tools.WebScrapeTool;
@@ -27,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -150,6 +152,30 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
                 "SUBAGENT#" + subagent + " research (" + helper.name + ") STOPPED/KILLED outcome=Stopped from the chat stopping=false",
                 "SCRAPE#" + scrape + " https://held.test/ (" + agent.name + ") STOPPED/CANCELLED outcome=stopped on request stopping=false"),
                 rows(afterCancel.getAsJsonArray("ended")));
+    }
+
+    @Test
+    void theOperatorsCancelOfATaskRunIsAnnouncedToItsChatAsStoppedAndARefusedOneIsNot() {
+        var agent = agent("bwapi-cancel");
+        var chat = Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "web", null).id);
+        var run = Tx.run(() -> runningTaskRun(task(agent, "nightly-digest"), chat, AppClock.now()).id);
+        var heard = new CopyOnWriteArrayList<String>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BACKGROUND_WORK.equals(type) && chat.equals(data.get("conversationId"))) {
+                heard.add(data.get("kind") + " " + data.get("id") + " " + data.get("status"));
+            }
+        });
+        try {
+            assertIsOk(POST("/api/task-runs/" + run + "/cancel", "application/json", "{}"));
+            await(() -> !heard.isEmpty(), "the cancel is announced");
+            // Play's bare badRequest() for a run that is no longer running, which the panel reads as having ended.
+            assertEquals(400, POST("/api/task-runs/" + run + "/cancel", "application/json", "{}").status.intValue());
+            NotificationBus.awaitDetachedForTest();
+
+            assertEquals(List.of("TASK " + run + " STOPPED"), List.copyOf(heard));
+        } finally {
+            unsubscribe.run();
+        }
     }
 
     @Test
