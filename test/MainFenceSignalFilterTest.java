@@ -173,61 +173,89 @@ class MainFenceSignalFilterTest extends UnitTest {
     }
 
     /**
-     * bwrap takes the program only as a descriptor, so a shell opens it and becomes bwrap, named by its path and run
-     * with {@code -p}: the model sets the command's environment, and bash as {@code /bin/sh} runs a command hidden in
-     * {@code PS4} once {@code SHELLOPTS} turns tracing on, unless {@code -p}.
+     * bwrap takes the program only as a descriptor, so a shell opens it and becomes bwrap, named by its path. The shell
+     * gets no option: busybox ash, {@code /bin/sh} on Alpine, refuses {@code -p} and exits 2.
      */
     @Test
-    void aShellThatIgnoresTheModelsShellOptionsOpensTheProgramForBwrap() {
-        var env = Map.of("PATH", "/usr/bin", "SHELLOPTS", "xtrace");
-        assertEquals(new HarnessSandbox.FencedStart(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"",
-                        "/srv/jclaw/data/main-fence-signals-4242.bpf", "/usr/bin/bwrap", "--seccomp", "9", "--unshare-user",
-                        "--dev-bind", "/", "/", "true"), env),
+    void aShellWithNoOptionOpensTheProgramForBwrapByItsPath() {
+        assertEquals(List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", "/srv/jclaw/data/main-fence-signals-4242.bpf",
+                        "/usr/bin/bwrap", "--seccomp", "9", "--unshare-user", "--dev-bind", "/", "/", "true"),
                 HarnessSandbox.withSignalFilter(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/", "true"),
-                        Path.of("/usr/bin/bwrap"), Path.of("/srv/jclaw/data/main-fence-signals-4242.bpf"), env, Map.of()));
+                        Path.of("/usr/bin/bwrap"), Path.of("/srv/jclaw/data/main-fence-signals-4242.bpf")));
     }
 
     /**
-     * JF-686: the shell and a bwrap that is not setuid run outside the sandbox, so the model's loader variables never
-     * reach them: they get JClaw's own, and bwrap hands the command the model's, setting what differs and unsetting
-     * what the command was not given. Every other variable, a credential's included, stays out of the argv.
+     * JF-686: the shell and a bwrap that is not setuid run outside the sandbox, so the model's loader variables and a
+     * shell's start variables never reach them: they get JClaw's own, and env, the command's first step inside, sets
+     * every one the command holds, a value it shares with JClaw's included, since a setuid bwrap's loader drops that,
+     * and unsets JClaw's others. Every other variable, a credential's included, stays out of the argv.
      */
     @Test
-    void theModelsLoaderVariablesReachTheCommandThroughBwrapAndNeverTheProcessesOutsideIt() {
+    void theModelsStartVariablesAreSetInsideAndNeverReachTheProcessesOutsideIt() {
         var env = new LinkedHashMap<String, String>();
         env.put("PATH", "/usr/bin");
         env.put("LD_PRELOAD", "/w/evil.so");
         env.put("GCONV_PATH", "/w/gconv");
         env.put("TMPDIR", "/tmp");
+        env.put("SHELLOPTS", "xtrace");
+        env.put("PS4", "$(touch /w/ran)");
+        env.put("BASH_FUNC_exec%%", "() { :; }");
         env.put("MCP_TOKEN", "s3cr3t");
-        var jclaw = Map.of("PATH", "/usr/bin", "TMPDIR", "/tmp", "LD_LIBRARY_PATH", "/opt/lib", "HOME", "/home/op");
+        var jclaw = Map.of("PATH", "/bin", "TMPDIR", "/tmp", "LD_LIBRARY_PATH", "/opt/lib", "ENV", "/etc/jclaw.rc",
+                "HOME", "/home/op");
 
-        var start = HarnessSandbox.withSignalFilter(List.of("bwrap", "--unshare-user", "true"), Path.of("/usr/bin/bwrap"),
-                Path.of("/f.bpf"), env, jclaw);
+        var start = HarnessSandbox.withStartVariablesInside(List.of("/bin/sh", "-c", "echo hi"), env, jclaw);
 
-        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
-                "--setenv", "GCONV_PATH", "/w/gconv", "--unsetenv", "LD_LIBRARY_PATH", "--setenv", "LD_PRELOAD",
-                "/w/evil.so", "--unshare-user", "true"), start.argv());
-        assertEquals(Map.of("PATH", "/usr/bin", "MCP_TOKEN", "s3cr3t", "TMPDIR", "/tmp", "LD_LIBRARY_PATH", "/opt/lib"),
-                start.environment());
+        assertEquals(List.of("/usr/bin/env", "-u", "ENV", "-u", "LD_LIBRARY_PATH", "--", "BASH_FUNC_exec%%=() { :; }",
+                "GCONV_PATH=/w/gconv", "LD_PRELOAD=/w/evil.so", "PS4=$(touch /w/ran)", "SHELLOPTS=xtrace", "TMPDIR=/tmp",
+                "/bin/sh", "-c", "echo hi"), start.argv());
+        assertEquals(Map.of("PATH", "/usr/bin", "MCP_TOKEN", "s3cr3t", "TMPDIR", "/tmp", "LD_LIBRARY_PATH", "/opt/lib",
+                "ENV", "/etc/jclaw.rc"), start.environment());
+    }
+
+    /** Each name bash's {@code -p} ignored, set inside where the model gives one, so no shell outside reads it. */
+    @Test
+    void everyShellStartVariableIsSetInside() {
+        var env = new LinkedHashMap<String, String>();
+        for (var name : List.of("BASHOPTS", "BASH_ENV", "CDPATH", "ENV", "GLOBIGNORE", "PS4", "SHELLOPTS", "BASH_FUNC_f%%")) {
+            env.put(name, "v");
+        }
+        env.put("BASH_FUNC", "not a function");
+        env.put("PS1", "not read by sh -c");
+
+        var start = HarnessSandbox.withStartVariablesInside(List.of("true"), env, Map.of());
+
+        assertEquals(List.of("/usr/bin/env", "--", "BASHOPTS=v", "BASH_ENV=v", "BASH_FUNC_f%%=v", "CDPATH=v", "ENV=v",
+                "GLOBIGNORE=v", "PS4=v", "SHELLOPTS=v", "true"), start.argv());
+        assertEquals(Map.of("BASH_FUNC", "not a function", "PS1", "not read by sh -c"), start.environment());
+    }
+
+    /** A start variable only JClaw holds is unset inside, with nothing set, and the command still starts after env. */
+    @Test
+    void aStartVariableOnlyJclawHoldsIsUnsetInside() {
+        var start = HarnessSandbox.withStartVariablesInside(List.of("true"), Map.of("PATH", "/usr/bin"),
+                Map.of("LD_LIBRARY_PATH", "/opt/lib"));
+        assertEquals(List.of("/usr/bin/env", "-u", "LD_LIBRARY_PATH", "--", "true"), start.argv());
+        assertEquals(Map.of("PATH", "/usr/bin", "LD_LIBRARY_PATH", "/opt/lib"), start.environment());
     }
 
     @Test
-    void aCommandWithNoLoaderVariableGetsNoBwrapOptionForOne() {
-        var start = HarnessSandbox.withSignalFilter(List.of("bwrap", "true"), Path.of("/usr/bin/bwrap"), Path.of("/f.bpf"),
-                Map.of("PATH", "/usr/bin"), Map.of("PATH", "/bin"));
-        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
-                "true"), start.argv());
-        assertEquals(Map.of("PATH", "/usr/bin"), start.environment());
+    void aCommandWithNoStartVariableStartsAsItIs() {
+        var start = HarnessSandbox.withStartVariablesInside(List.of("/bin/sh", "-c", "echo hi"),
+                Map.of("PATH", "/usr/bin", "MCP_TOKEN", "s3cr3t"), Map.of("PATH", "/bin", "HOME", "/home/op"));
+        assertEquals(List.of("/bin/sh", "-c", "echo hi"), start.argv());
+        assertEquals(Map.of("PATH", "/usr/bin", "MCP_TOKEN", "s3cr3t"), start.environment());
+        var empty = HarnessSandbox.withStartVariablesInside(List.of("true"), Map.of(), Map.of());
+        assertEquals(new HarnessSandbox.FencedStart(List.of("true"), Map.of()), empty);
     }
 
     /** bwrap cannot load a seccomp program everywhere, so the fence probes it the way it starts. */
     @Test
     void theFiltersProbeIsTheFencesProbeLoadingTheProgram() {
-        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
+        assertEquals(List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
                         "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "true"),
                 HarnessSandbox.mainFenceFilterProbe(false, Path.of("/usr/bin/bwrap"), Path.of("/f.bpf")));
-        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
+        assertEquals(List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
                         "--unshare-user", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
                         "--tmpfs", "/tmp", "true"),
                 HarnessSandbox.mainFenceFilterProbe(true, Path.of("/usr/bin/bwrap"), Path.of("/f.bpf")));

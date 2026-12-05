@@ -17,6 +17,7 @@ import tools.HarnessSandbox;
 import tools.MainFenceSignalFilter;
 import tools.ShellExecTool;
 import tools.ShellExecTool.Confinement;
+import utils.SubprocessEnv;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
@@ -943,9 +944,9 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
 
     /**
      * JF-686: bash, {@code /bin/sh} on Fedora and RHEL, runs a command in {@code PS4} once {@code SHELLOPTS} turns
-     * tracing on, so the model's pair never runs one outside the fence: the fence's shell runs with {@code -p} and
-     * the command's bash runs inside, where {@code data/} is a folder of its own. Unfenced, the same call creates
-     * the file.
+     * tracing on, so the model's pair never runs one outside the fence: the fence's shell gets JClaw's values, the
+     * pair is set inside, and the command's bash runs there, where {@code data/} is a folder of its own. Unfenced, the
+     * same call creates the file.
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -970,6 +971,26 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         } finally {
             Files.deleteIfExists(marker);
         }
+    }
+
+    /**
+     * JF-686: a setuid bwrap's loader drops every loader variable from bwrap's own environment, so the command gets
+     * one it shares with JClaw, at the same value, only from the fence setting it inside. Skipped where JClaw's
+     * environment holds no loader variable to share; under a bwrap that is not setuid it passes either way.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxALoaderVariableTheCommandSharesWithJclawReachesItThroughASetuidBwrapToo() {
+        assumeWorkingSandbox();
+        var shared = SubprocessEnv.filteredHostEnv().entrySet().stream()
+                .filter(e -> SubprocessEnv.isLoaderVariable(e.getKey()))
+                .min(Map.Entry.comparingByKey());
+        assumeTrue(shared.isPresent(), "JClaw's environment holds no loader variable to share");
+        ConfigService.set("shell.allowlist", "printenv");
+        var fenced = run(main(), "printenv " + shared.get().getKey());
+        assertEquals(0, fenced.get("exitCode").getAsInt(), fenced.toString());
+        assertEquals(List.of(shared.get().getValue()), fenced.get("output").getAsString().lines().toList(),
+                fenced.toString());
     }
 
     /** A path in {@code data/}, which exists so the fence hides it, where only a process outside the fence can write. */

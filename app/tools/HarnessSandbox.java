@@ -42,6 +42,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -616,8 +617,8 @@ public final class HarnessSandbox {
      * no sandbox starts the run is refused, never launched unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
-     * @param environment the command's whole environment, which on Linux the process JClaw starts gets only in part
-     *                    ({@link #withSignalFilter})
+     * @param environment the command's whole environment, which on Linux the processes outside the sandbox get only in
+     *                    part ({@link #withStartVariablesInside})
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment) {
@@ -626,7 +627,7 @@ public final class HarnessSandbox {
 
     /**
      * A process to start behind the Main Agent's fence: its argv, and the whole environment of the process JClaw starts,
-     * which is not the command's own where a step outside the sandbox comes first ({@link #withSignalFilter}).
+     * which is not the command's own where steps outside the sandbox come first ({@link #withStartVariablesInside}).
      */
     public record FencedStart(List<String> argv, Map<String, String> environment) {}
 
@@ -663,8 +664,9 @@ public final class HarnessSandbox {
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
-            return withSignalFilter(mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT, services),
-                    bwrap, filter, environment, SubprocessEnv.filteredHostEnv());
+            var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
+            return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
+                    RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
         out.addAll(argv);
@@ -840,46 +842,75 @@ public final class HarnessSandbox {
     }
 
     /**
-     * {@code bwrapArgv} loading the seccomp program in {@code filter} ({@link MainFenceSignalFilter}), with the
-     * environment its first process gets; public so a test can pin both. bwrap reads a program only from an open
-     * descriptor, which a JVM cannot hand its child, so a shell opens the file and becomes {@code bwrap}, named by its
-     * path since the shell would look a bare name up in the {@code PATH} the model sets for the command.
-     *
-     * <p>That shell, and a bwrap that is not setuid, run outside every sandbox, where the model's
-     * {@linkplain SubprocessEnv#isLoaderVariable loader variables} would load the model's code (measured with
-     * {@code LD_PRELOAD}): there they keep JClaw's own values, and bwrap hands the command its {@code environment}'s
-     * with {@code --setenv} and {@code --unsetenv}, which bubblewrap 0.4.0 has. The rest go through the environment,
-     * not the argv, which every user on the host can read. Of those, bash, {@code /bin/sh} on Fedora and RHEL, runs a
-     * command hidden in {@code PS4} once {@code SHELLOPTS} turns tracing on: {@code -p} has it ignore
-     * {@code SHELLOPTS}, {@code BASHOPTS}, {@code ENV}, {@code BASH_ENV} and the functions in the environment
-     * (measured: without it the command ran, outside the fence). bwrap closes the descriptor before the command starts.
+     * {@code bwrapArgv} loading the seccomp program in {@code filter} ({@link MainFenceSignalFilter}); public so a test
+     * can pin it. bwrap reads a program only from an open descriptor, which a JVM cannot hand its child, so a shell
+     * opens the file and becomes {@code bwrap}, named by its path since the shell would look a bare name up in the
+     * {@code PATH} the model sets for the command. The shell takes no option: busybox ash, {@code /bin/sh} on Alpine,
+     * refuses {@code -p} ("illegal option -p"), so what the model could change there is kept from it by
+     * {@link #withStartVariablesInside} instead. bwrap closes the descriptor before the command starts.
+     */
+    public static List<String> withSignalFilter(List<String> bwrapArgv, Path bwrap, Path filter) {
+        var out = new ArrayList<String>(List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", filter.toString(),
+                bwrap.toString(), "--seccomp", "9"));
+        out.addAll(bwrapArgv.subList(1, bwrapArgv.size()));
+        return List.copyOf(out);
+    }
+
+    /**
+     * The variables bash's {@code -p} has it ignore, beside the functions in {@code BASH_FUNC_*}, and {@code PS4},
+     * whose command substitutions bash runs once {@code SHELLOPTS} turns tracing on (measured: the model's pair ran a
+     * command in bash as {@code /bin/sh}, outside the fence).
+     */
+    private static final Set<String> SHELL_START_VARIABLES = Set.of(
+            "BASHOPTS", "BASH_ENV", "CDPATH", "ENV", "GLOBIGNORE", "PS4", "SHELLOPTS");
+
+    private static final String BASH_FUNCTION_PREFIX = "BASH_FUNC_";
+
+    /** The command's first step inside the fence, coreutils' or busybox's, both of which take {@code -u}. */
+    private static final String INSIDE_ENV = "/usr/bin/env";
+
+    /**
+     * {@code command} as it starts inside the fence, with the environment the processes outside it start with; public
+     * so a test can pin both. The fence's first steps, its shell and a bwrap that is not setuid, run outside every
+     * sandbox, where the model's {@linkplain SubprocessEnv#isLoaderVariable loader variables} would load the model's
+     * code (measured with {@code LD_PRELOAD}) and a {@linkplain #SHELL_START_VARIABLES shell's start variables} would
+     * run it. There each keeps JClaw's own value from {@code jclawEnvironment}, and {@code env} starts the command
+     * with every one of them its {@code environment} holds, and without those of JClaw's it does not. Inside, not with
+     * bwrap's {@code --setenv}: a setuid bwrap's loader drops the loader variables from bwrap's own environment, which
+     * would lose a value the command shares with JClaw (measured), and {@code --setenv} would put the model's
+     * {@code GCONV_PATH} back into the setuid bwrap, from which glibc loads code should bwrap convert a character set
+     * (inferred). Only these names go on the argv, which every user on the host can read; every other variable, a
+     * credential's included, stays in the environment. A command with none of them starts as it is.
      *
      * @param environment      the command's whole environment
-     * @param jclawEnvironment {@link SubprocessEnv#filteredHostEnv()}, whose loader variables are JClaw's own
+     * @param jclawEnvironment {@link SubprocessEnv#filteredHostEnv()}, whose values of these names are JClaw's own
      */
-    public static FencedStart withSignalFilter(List<String> bwrapArgv, Path bwrap, Path filter,
-                                               Map<String, String> environment, Map<String, String> jclawEnvironment) {
+    public static FencedStart withStartVariablesInside(List<String> command, Map<String, String> environment,
+                                                       Map<String, String> jclawEnvironment) {
         var outside = new LinkedHashMap<String, String>();
-        var loaderNames = new TreeSet<String>();
+        var set = new TreeMap<String, String>();
         environment.forEach((name, value) -> {
-            if (SubprocessEnv.isLoaderVariable(name)) loaderNames.add(name);
+            if (setInside(name)) set.put(name, value);
             else outside.put(name, value);
         });
+        var unset = new TreeSet<String>();
         jclawEnvironment.forEach((name, value) -> {
-            if (SubprocessEnv.isLoaderVariable(name)) {
-                loaderNames.add(name);
-                outside.put(name, value);
-            }
+            if (!setInside(name)) return;
+            outside.put(name, value);
+            if (!set.containsKey(name)) unset.add(name);
         });
-        var out = new ArrayList<String>(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", filter.toString(),
-                bwrap.toString(), "--seccomp", "9"));
-        for (var name : loaderNames) {
-            var wanted = environment.get(name);
-            if (wanted == null) out.addAll(List.of("--unsetenv", name));
-            else if (!wanted.equals(outside.get(name))) out.addAll(List.of("--setenv", name, wanted));
-        }
-        out.addAll(bwrapArgv.subList(1, bwrapArgv.size()));
-        return new FencedStart(List.copyOf(out), Collections.unmodifiableMap(outside));
+        if (set.isEmpty() && unset.isEmpty()) return new FencedStart(List.copyOf(command), Collections.unmodifiableMap(outside));
+        var argv = new ArrayList<String>(List.of(INSIDE_ENV));
+        for (var name : unset) argv.addAll(List.of("-u", name));
+        argv.add("--");
+        set.forEach((name, value) -> argv.add(name + "=" + value));
+        argv.addAll(command);
+        return new FencedStart(List.copyOf(argv), Collections.unmodifiableMap(outside));
+    }
+
+    private static boolean setInside(String name) {
+        return SubprocessEnv.isLoaderVariable(name) || SHELL_START_VARIABLES.contains(name)
+                || name.startsWith(BASH_FUNCTION_PREFIX);
     }
 
     /** {@link MainFenceSignalFilter#current()} for the fence, which fails closed without it. */
@@ -1252,7 +1283,7 @@ public final class HarnessSandbox {
 
     /** {@link #mainFenceProbe} loading the signal filter as the fence does. Public so a test can pin it. */
     public static List<String> mainFenceFilterProbe(boolean asRoot, Path bwrap, Path filter) {
-        return withSignalFilter(mainFenceProbe(asRoot), bwrap, filter, Map.of(), Map.of()).argv();
+        return withSignalFilter(mainFenceProbe(asRoot), bwrap, filter);
     }
 
     /** {@link #BWRAP_PROBE} as the Main Agent's fence starts it, in a user namespace of its own. Public so a test can pin it. */

@@ -175,27 +175,39 @@ at all. The program covers x86_64 with its x32 and i386 ABIs and aarch64 with ar
 fence starts nothing, nor where the program's file cannot be written, nor where bwrap cannot load it (a kernel without
 seccomp filters, a container runtime that refuses a nested one), which a probe loading it finds before any command
 starts and names. A SIGQUIT to any other process goes through, so the fenced command still attaches to every other
-JVM. bwrap reads the program only from a descriptor, so `/bin/sh -p` opens it from `data/main-fence-signals-<pid>.bpf`,
-which the fence hides and no other JVM started from the same folder writes, and becomes bwrap by its path.
+JVM. bwrap reads the program only from a descriptor, so `/bin/sh` opens it from `data/main-fence-signals-<pid>.bpf`,
+which the fence hides and no other JVM started from the same folder writes, and becomes bwrap by its path. The shell
+takes no option: busybox ash, `/bin/sh` on Alpine, refuses `-p` ("illegal option -p", exit 2), and with it every
+fenced command and every stdio MCP server would be refused there.
 
 That shell, and a bwrap that is not setuid, run outside every sandbox, so no variable the model sets may change how
-they load: the model's loader variables (`SubprocessEnv.isLoaderVariable`: every `LD_` and `MALLOC_` name and the rest
-glibc 2.43 dropped for a setuid program, measured) keep JClaw's own values there, and bwrap hands the command the
-model's with `--setenv` and `--unsetenv`, which bubblewrap 0.4.0 has. A library named in `exec`'s `env.LD_PRELOAD`, or
-in a stdio MCP server's environment, otherwise ran in the shell with JClaw's reach, under a setuid bwrap too, whose
-loader drops the variable for bwrap itself (measured, below). The other variables go through the environment, not an
-argv every user on the host can read, a credential's included; of those, without `-p`, bash as `/bin/sh` ran a command
-the model's `PS4` held once its `SHELLOPTS` turned tracing on, outside the fence (measured). Every other bwrap JClaw
-starts with the model's environment still takes the loader variables as given (JF-707).
-`SandboxJvmAttachTest.onLinuxAFencedCommandCannotRestartJclawsListenerOnceItsSocketIsRemovedOutside` drives the
-measured route with an unfenced control, `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
+they load or start: the model's loader variables (`SubprocessEnv.isLoaderVariable`: every `LD_` and `MALLOC_` name and
+the rest glibc 2.43 dropped for a setuid program, measured) and a shell's start variables (those bash's `-p` ignores,
+the functions in `BASH_FUNC_*`, and `PS4`) keep JClaw's own values there, and `/usr/bin/env`, the command's first step
+inside the fence, sets every one the command's environment holds and unsets JClaw's others
+(`HarnessSandbox.withStartVariablesInside`). A library named in `exec`'s `env.LD_PRELOAD`, or in a stdio MCP server's
+environment, otherwise ran in the shell with JClaw's reach, under a setuid bwrap too, whose loader drops the variable
+for bwrap itself (measured, below), and bash as `/bin/sh` ran a command the model's `PS4` held once its `SHELLOPTS`
+turned tracing on, outside the fence (measured). Inside, not with bwrap's `--setenv`: a setuid bwrap's loader drops
+the loader variables from its own environment, so a value the command shares with JClaw was lost (measured), and
+`--setenv GCONV_PATH` would put the model's value back into the setuid bwrap, whose C library loads code from there
+when it converts a character set (inferred). Only those names go on an argv every user on the host can read; the
+other variables, a credential's included, go through the environment. Every other bwrap JClaw starts with the model's
+environment still takes the loader variables as given (JF-707).
+`SandboxJvmAttachTest.onLinuxAFencedCommandCannotSigquitJclawsPidOnceItsSocketIsRemovedOutside` drives the measured
+route, a `kill` to JClaw's pid, with an unfenced control, `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
 makes one syscall for each check, `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheFence`,
-`onLinuxTheModelsShellOptionsRunNothingOutsideTheFence`, `onLinuxTheFenceStartsNothingWithoutItsSignalFilter` and
+`onLinuxTheModelsShellOptionsRunNothingOutsideTheFence`, `onLinuxALoaderVariableTheCommandSharesWithJclawReachesItThroughASetuidBwrapToo`,
+`onLinuxTheFenceStartsNothingWithoutItsSignalFilter` and
 `McpServerFenceTest.onLinuxAFencedServersPreloadedLibraryLoadsOnlyInsideTheFence` drive the environment and each
-refusal, and `MainFenceSignalFilterTest` runs the program for every ABI on any host. Green in the dev image as uid
-1000 with bwrap as installed, with it setuid and with bash as `/bin/sh`, with those tests, `SandboxJvmAttachTest`,
-`SandboxSameUserServiceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`; each refusal's test failed with its
-check taken out, the preload tests under the setuid bwrap. The x86_64 tables have not run on a kernel.
+refusal, and `MainFenceSignalFilterTest` pins the argv and runs the program for every ABI on any host. Green in the
+dev image (bubblewrap 0.11.1) as uid 1000 with dash, busybox ash and bash as `/bin/sh`, the last with bwrap setuid, with
+those tests, `SandboxJvmAttachTest`, `SandboxSameUserServiceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`.
+Each refusal's test failed with its check taken out, the preload tests under the setuid bwrap; with `-p`, busybox ash as
+`/bin/sh` refused every fenced start, and with a variable passed on only where its value differed from JClaw's, a setuid
+bwrap lost the one the command shared with JClaw. On Alpine 3.22 (busybox ash, bubblewrap 0.12.0) the fence's first
+steps, run by hand, loaded the program, set and unset the variables inside, and refused a SIGQUIT to the pid the program
+names while one to another process went through. The x86_64 tables have not run on a kernel.
 
 Left open (JF-686), documented by the same ruling:
 - `kill` takes the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signals the whole process, while

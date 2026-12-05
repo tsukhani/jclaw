@@ -340,13 +340,14 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     /**
      * JF-686, the route measured in the dev image: something outside removes JClaw's socket while a fenced command
      * still runs, which detaches the fence's bind from it, and the command writes the trigger file in the shared
-     * {@code /tmp} and sends SIGQUIT, on which HotSpot would bind a new socket in its reach. The fence's signal filter
-     * refuses the SIGQUIT and the one jcmd sends, so no listener starts. Unfenced, the same command restarts the
-     * listener and attaches.
+     * {@code /tmp} and sends SIGQUIT to JClaw's pid, on which HotSpot would bind a new socket in its reach. The
+     * fence's signal filter refuses that SIGQUIT and the one jcmd sends, so no listener starts. Unfenced, the same
+     * command restarts the listener and attaches. Only the pid is covered: the same {@code kill} to another of JClaw's
+     * thread ids still restarts the listener (JF-706).
      */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void onLinuxAFencedCommandCannotRestartJclawsListenerOnceItsSocketIsRemovedOutside() throws Exception {
+    void onLinuxAFencedCommandCannotSigquitJclawsPidOnceItsSocketIsRemovedOutside() throws Exception {
         assumeWorkingSandbox();
         assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
         ConfigService.set("shell.allowlist", "touch");
