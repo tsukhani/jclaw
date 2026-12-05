@@ -131,6 +131,7 @@ const SLOTS: readonly ChatShellSlot[] = ['rail', 'outline']
 export const toggleId = (slot: ChatShellSlot) => `chat-${slot}-toggle`
 export const overlayTitleId = (slot: ChatShellSlot) => `chat-${slot}-title-overlay`
 const overlayPanelId = (slot: ChatShellSlot) => `chat-${slot}-panel-overlay`
+const dockedPanelId = (slot: ChatShellSlot) => `chat-${slot}-panel`
 const dockedTitleId = (slot: ChatShellSlot) => `chat-${slot}-title`
 
 // Private-mode localStorage throws on access.
@@ -233,10 +234,11 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     }
     for (const slot of next) if (!before.includes(slot)) fresh[slot] = !settling.value
     arrival.value = next
-    if (settling.value && next.length && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
+    if (settling.value && reported.size && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
   }
   // Flushed before render, so the reports of one tick land together and follow SLOTS too. A report of no content
-  // counts as well: it releases a slot held for it.
+  // counts as well: it opens the load window, so an outline that crosses its threshold later is a newcomer, and it
+  // releases a slot held for it.
   watch(() => SLOTS.map(s => [wants(s), reported.has(s)]), arrange, { immediate: true })
   if (getCurrentScope()) onScopeDispose(() => clearTimeout(settleTimer))
   const tooShort = computed(() => hostHeight.value + cardsHeight.value < OVERLAY_HOST_MIN)
@@ -303,6 +305,16 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     shutOverlay(docked)
     if (!focusInside) return
     nextTick(() => focusFirst(docked ? [dockedTitleId(open)] : backFrom(open, back)))
+  }
+
+  // A docked or slim slot that leaves by itself (its content went, the window narrowed or widened) would drop the focus
+  // inside it to <body> (WCAG 2.4.3). Runs before render, while the slot is still in the DOM to ask.
+  for (const slot of SLOTS) {
+    watch(() => (slot === 'outline' ? outline : rail).value.mode, (mode, was) => {
+      if (was !== 'docked' && was !== 'slim') return
+      if (!document.getElementById(dockedPanelId(slot))?.contains(document.activeElement)) return
+      nextTick(() => focusFirst([mode === 'docked' ? dockedTitleId(slot) : null, toggleId(slot), composer]))
+    })
   }
 
   // An open overlay closes when its slot docks after all, loses its place, or the window leaves it no room.

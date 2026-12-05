@@ -94,7 +94,8 @@ function onExpand() {
 }
 
 const HEADER_ROW = 'flex items-center gap-2 h-[49px] shrink-0 px-3 border-b border-neutral-300 dark:border-neutral-700'
-const TITLE = 'flex-1 min-w-0 text-[13px] font-semibold leading-5 text-fg-strong rounded-sm focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong'
+// Tailwind v4's focus:outline-none sets --tw-outline-style to none, which outline-2 reads: outline-solid puts it back.
+const TITLE = 'flex-1 min-w-0 text-[13px] font-semibold leading-5 text-fg-strong rounded-sm focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong'
 const CLOSE = 'inline-flex items-center justify-center w-7 h-7 shrink-0 rounded-full border border-border text-fg-muted hover:text-fg-strong hover:border-fg-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong'
 const OVERLAY = 'absolute inset-y-0 z-20 flex flex-col min-h-0 bg-surface-elevated shadow-md dark:shadow-[0_4px_16px_#0000004d]'
 const SLIDE_IN = 'transition-transform duration-200 ease-[cubic-bezier(0.05,0.7,0.1,1)] motion-reduce:transition-none'

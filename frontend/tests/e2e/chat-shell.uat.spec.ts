@@ -170,7 +170,7 @@ async function prepare(page: Page) {
   await serveChat(page)
 }
 
-type Report = 'outline' | 'rail' | 'rail-reachable'
+type Report = 'outline' | 'outline-none' | 'rail' | 'rail-reachable' | 'rail-emptied'
 
 /** Reports in one call land in one tick: one load, which the frame orders rail first. */
 async function report(page: Page, ...what: Report[]) {
@@ -178,6 +178,7 @@ async function report(page: Page, ...what: Report[]) {
     const shell = (window as unknown as { e2eChatShell: () => ShellApi }).e2eChatShell()
     for (const w of what) {
       if (w === 'outline') shell.setAvailable('outline', true, 'e2e')
+      if (w === 'outline-none') shell.setAvailable('outline', false, 'e2e')
       if (w === 'rail') {
         shell.setAvailable('rail', true, 'queue')
         shell.setBadge('queue', 2, '2 waiting')
@@ -185,6 +186,12 @@ async function report(page: Page, ...what: Report[]) {
         shell.setBadge('background', 3, '3 running')
       }
       if (w === 'rail-reachable') shell.setReachable('rail', true, 'queue')
+      if (w === 'rail-emptied') {
+        shell.setAvailable('rail', false, 'queue')
+        shell.setBadge('queue', 0, '')
+        shell.setAvailable('rail', false, 'background')
+        shell.setBadge('background', 0, '')
+      }
     }
   }, what)
 }
@@ -346,6 +353,57 @@ test.describe('UAT-27 Chat side-panel frame', () => {
     await page.keyboard.press('Escape')
     await expect(overlay(page, 'outline')).toHaveCount(0)
     await expect(toggle(page, 'outline')).toBeFocused()
+  })
+
+  test('an overlay\'s heading, focused from the keyboard, paints its 2 px focus ring', async ({ page }) => {
+    await openChat(page, { width: 1024, height: 768 }, 'rail', 'outline')
+    await toggle(page, 'outline').press('Enter')
+    const heading = page.locator('#chat-outline-title-overlay')
+    await expect(heading).toBeFocused()
+
+    expect(await heading.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return { focusVisible: el.matches(':focus-visible'), outline: `${style.outlineStyle} ${style.outlineWidth}` }
+    })).toEqual({ focusVisible: true, outline: 'solid 2px' })
+  })
+
+  test('focus inside the docked rail moves to its toggle when the rail empties by itself (WCAG 2.4.3)', async ({ page }) => {
+    await openChat(page, { width: 1440, height: 900 }, 'rail-reachable', 'rail')
+    await expect(docked(page, 'rail')).toBeVisible()
+    await page.locator('#chat-rail-title').focus()
+
+    await report(page, 'rail-emptied')
+
+    await expect(docked(page, 'rail')).toHaveCount(0)
+    await expect(toggle(page, 'rail')).toBeFocused()
+    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity')
+  })
+
+  test('focus inside the docked outline moves to its toggle as narrower windows slim it and then leave it no room', async ({ page }) => {
+    await openChat(page, { width: 1440, height: 900 }, 'rail', 'outline')
+    await expect(docked(page, 'outline')).toBeVisible()
+    await page.locator('#chat-outline-title').focus()
+
+    // W 960 leaves 192 px beside the 288 px rail: the slim column's room, not the outline's.
+    await page.setViewportSize({ width: 1200, height: 900 })
+    await expect.poll(async () => (await box(docked(page, 'outline'))).width).toBe(48)
+    await expect(toggle(page, 'outline')).toBeFocused()
+
+    await page.locator('#chat-outline-expand').focus()
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await expect(docked(page, 'outline')).toHaveCount(0)
+    await expect(toggle(page, 'outline')).toBeFocused()
+  })
+
+  test('an outline that crosses its threshold after a short conversation loaded gets the newcomer dot', async ({ page }) => {
+    await openChat(page, { width: 390, height: 844 }, 'rail-reachable', 'outline-none')
+    // The load window closes 1 s after the first report, a report of nothing included.
+    await page.waitForTimeout(1200)
+
+    await report(page, 'outline')
+
+    await expect(page.locator('[data-testid="chat-outline-dot"]')).toBeVisible()
+    await expect(toggle(page, 'outline')).toHaveAttribute('aria-label', 'Show outline, updated')
   })
 
   test('at 1024 with the nav collapsed the outline slims to 48 beside the 288 rail, and Expand opens it (§10.3)', async ({ page }) => {

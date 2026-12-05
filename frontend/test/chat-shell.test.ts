@@ -71,9 +71,17 @@ async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFram
         transcript: () => h('div', { 'data-testid': 'transcript', 'tabindex': -1 }, 'messages'),
         dock: () => h('button', { 'data-testid': 'card', 'type': 'button' }, 'checklist'),
         composer: () => h('textarea', { 'data-testid': 'composer', 'aria-label': 'Message input' }),
-        outline: ({ mode }: { mode: string }) => h('p', { 'data-testid': 'outline-content' }, `outline ${mode}`),
+        outline: ({ mode }: { mode: string }) => [
+          h('p', { 'data-testid': 'outline-content' }, `outline ${mode}`),
+          h('button', { 'data-testid': 'outline-action', 'type': 'button' }, 'Go to prompt'),
+        ],
         outlineSlim: () => h('p', { 'data-testid': 'outline-slim-content' }, 'marks'),
-        rail: ({ mode }: { mode: 'docked' | 'overlay' }) => h(ChatRail, { mode }, { queue: () => h('p', { 'data-testid': 'rail-content' }, `rail ${mode}`) }),
+        rail: ({ mode }: { mode: 'docked' | 'overlay' }) => h(ChatRail, { mode }, {
+          queue: () => [
+            h('p', { 'data-testid': 'rail-content' }, `rail ${mode}`),
+            h('button', { 'data-testid': 'rail-action', 'type': 'button' }, 'Cancel'),
+          ],
+        }),
       })
     },
   })
@@ -295,6 +303,44 @@ describe('createChatShell: the load order', () => {
     expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
   })
 
+  it('opens the load window at a report of nothing, so an outline crossing its threshold once it closed docks at once', async () => {
+    const shell = shellAt(784)
+    shell.setAvailable('outline', false)
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
+
+    shell.setAvailable('outline', true)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+  })
+
+  it('counts an outline crossing its threshold inside the window a report of nothing opened as part of the load: no dot', async () => {
+    const shell = shellAt(390)
+    shell.setReachable('rail', true, 'queue')
+    shell.setAvailable('outline', false)
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS - 1)
+
+    shell.setAvailable('outline', true)
+    await nextTick()
+
+    expect(shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false, dot: false })
+  })
+
+  it('marks an outline crossing its threshold once the window a report of nothing opened has closed as a newcomer', async () => {
+    const shell = shellAt(390)
+    shell.setReachable('rail', true, 'queue')
+    shell.setAvailable('outline', false)
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
+
+    shell.setAvailable('outline', true)
+    await nextTick()
+
+    expect(shell.outline.value).toMatchObject({ reachable: true, mode: 'overlay', shown: false, dot: true })
+  })
+
   it('starts a new load on reset, so the next conversation\'s rail goes first again', async () => {
     const shell = shellAt(784)
     shell.setAvailable('outline', true)
@@ -498,6 +544,21 @@ describe('ChatShell', () => {
 
     expect(wrapper.find('[data-testid="chat-outline-dot"]').exists()).toBe(false)
     expect(wrapper.find('#chat-outline-toggle').attributes('aria-label')).toBe('Show outline')
+  })
+
+  it('marks an outline that crosses its threshold after a short conversation loaded with the newcomer dot', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 }, report: (s) => {
+      s.setReachable('rail', true, 'queue')
+      s.setAvailable('outline', false)
+    } })
+    await settled()
+    expect(wrapper.find('#chat-outline-toggle').exists()).toBe(false)
+
+    shell.setAvailable('outline', true)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="chat-outline-dot"]').exists()).toBe(true)
+    expect(wrapper.find('#chat-outline-toggle').attributes('aria-label')).toBe('Show outline, updated')
   })
 
   it('keeps focus on the toggle of a docked slot it hides and shows again, and remembers the close', async () => {
@@ -942,6 +1003,84 @@ describe('ChatShell', () => {
     await flushPromises()
     expect(wrapper.find('#chat-rail-panel').exists()).toBe(false)
     expect(wrapper.find('#chat-rail-toggle').exists()).toBe(false)
+  })
+
+  it('moves focus to the rail toggle when the docked rail empties with focus inside it, as Cancel on its last item does', async () => {
+    const { wrapper, shell } = await mountFrame({ report: (s) => {
+      s.setReachable('rail', true, 'queue')
+      s.setAvailable('rail', true, 'queue')
+    } })
+    ;(wrapper.find('#chat-rail-panel [data-testid="rail-action"]').element as HTMLElement).focus()
+
+    shell.setAvailable('rail', false, 'queue')
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-panel').exists()).toBe(false)
+    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity')
+    expect(active()).toBe('chat-rail-toggle')
+  })
+
+  it('moves focus to the message box when a docked slot leaves with its toggle and focus inside it', async () => {
+    const { wrapper, shell } = await mountFrame({ report: s => s.setAvailable('rail', true, 'queue') })
+    ;(wrapper.find('#chat-rail-panel [data-testid="rail-action"]').element as HTMLElement).focus()
+
+    shell.setAvailable('rail', false, 'queue')
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-toggle').exists()).toBe(false)
+    expect(active()).toBe('composer')
+  })
+
+  it('moves focus to the outline toggle when the window narrows and the docked outline goes slim', async () => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+    ;(wrapper.find('#chat-outline-panel [data-testid="outline-action"]').element as HTMLElement).focus()
+
+    await resize({ width: 968 })
+
+    expect(wrapper.find('nav#chat-outline-panel').classes()).toContain('w-12')
+    expect(active()).toBe('chat-outline-toggle')
+  })
+
+  it('moves focus to the outline toggle when the window narrows and the docked outline goes behind it', async () => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+    ;(wrapper.find('#chat-outline-title').element as HTMLElement).focus()
+
+    await resize({ width: 784 })
+
+    expect(wrapper.find('#chat-outline-panel').exists()).toBe(false)
+    expect(wrapper.find('#chat-outline-toggle').attributes('aria-expanded')).toBe('false')
+    expect(active()).toBe('chat-outline-toggle')
+  })
+
+  it('moves focus from the slim column\'s Expand to the outline toggle when the window narrows past the slim column', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 968 }, report: reportBoth('rail') })
+    ;(wrapper.find('#chat-outline-expand').element as HTMLElement).focus()
+
+    // 32 px are left beside the 288 px rail, too few for the slim column.
+    await resize({ width: 800 })
+
+    expect(wrapper.find('#chat-outline-panel').exists()).toBe(false)
+    expect(active()).toBe('chat-outline-toggle')
+  })
+
+  it('moves focus from the slim column to the docked outline\'s heading when the window widens and it docks', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 968 }, report: reportBoth('rail') })
+    ;(wrapper.find('#chat-outline-expand').element as HTMLElement).focus()
+
+    await resize({ width: 1200 })
+
+    expect(wrapper.find('nav#chat-outline-panel').classes()).toContain('w-64')
+    expect(active()).toBe('chat-outline-title')
+  })
+
+  it('leaves focus where it is when a docked slot it is not in leaves by itself', async () => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+    ;(wrapper.find('[data-testid="composer"]').element as HTMLElement).focus()
+
+    await resize({ width: 784 })
+
+    expect(wrapper.find('#chat-outline-panel').exists()).toBe(false)
+    expect(active()).toBe('composer')
   })
 
   it('gives a tooltip from a docked slot that slot as its boundary, and one from outside every slot the host', async () => {
