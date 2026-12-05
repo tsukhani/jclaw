@@ -3,7 +3,7 @@ name: ui-ux-pro-max
 description: >-
   UI/UX design intelligence for web and mobile. Includes 67 styles, 161 color palettes, 57 font pairings, 161 product types, 99 UX guidelines, and 25 chart types across 16 stacks (React, Next.js, Vue, Svelte, SwiftUI, React Native, Flutter, Tailwind, shadcn/ui, Angular, Laravel, and more). Actions: plan, build, create, design, implement, review, fix, improve, optimize, enhance, refactor, and check UI/UX code. Projects: website, landing page, dashboard, admin panel, e-commerce, SaaS, portfolio, blog, and mobile app. Elements: button, modal, navbar, sidebar, card, table, form, and chart. Styles: glassmorphism, claymorphism, minimalism, brutalism, neumorphism, bento grid, dark mode, responsive, skeuomorphism, and flat design. Topics: color systems, accessibility, animation, layout, typography, font pairing, spacing, interaction states, shadow, and gradient.
 metadata:
-  version: "1.0.3"
+  version: "1.0.4"
   author: nextlevelbuilder/ui-ux-pro-max-skill
   jclaw-icon: "🎨"
   jclaw-tools: exec filesystem
@@ -78,7 +78,7 @@ Extract from the user's request:
 **Always start with `--design-system`** to get comprehensive AI-powered recommendations:
 
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "<product_type> <industry> <keywords>" --design-system [-p "Project Name"]
+python3 skills/ui-ux-pro-max/tools/search.py "<product_type> <industry> <keywords>" --design-system [-p "Project Name"]
 ```
 
 This command:
@@ -89,12 +89,12 @@ This command:
 
 **Example:**
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "beauty spa wellness service" --design-system -p "Serenity Spa"
+python3 skills/ui-ux-pro-max/tools/search.py "beauty spa wellness service" --design-system -p "Serenity Spa"
 ```
 
 **Markdown output (for documentation):**
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "fintech crypto" --design-system -f markdown
+python3 skills/ui-ux-pro-max/tools/search.py "fintech crypto" --design-system -f markdown
 ```
 
 ### Step 2b: Persist Design System (Master + Overrides Pattern)
@@ -102,7 +102,7 @@ python3 skills/ui-ux-pro-max/scripts/search.py "fintech crypto" --design-system 
 To save the design system for hierarchical retrieval across sessions:
 
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "<query>" --design-system --persist -p "Project Name"
+python3 skills/ui-ux-pro-max/tools/search.py "<query>" --design-system --persist -p "Project Name"
 ```
 
 This creates:
@@ -111,7 +111,7 @@ This creates:
 
 **With page-specific override:**
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "<query>" --design-system --persist -p "Project Name" --page "dashboard"
+python3 skills/ui-ux-pro-max/tools/search.py "<query>" --design-system --persist -p "Project Name" --page "dashboard"
 ```
 
 **How hierarchical retrieval works:**
@@ -124,7 +124,7 @@ python3 skills/ui-ux-pro-max/scripts/search.py "<query>" --design-system --persi
 After getting the design system, use domain searches for additional details:
 
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "<keyword>" --domain <domain> [-n <max_results>]
+python3 skills/ui-ux-pro-max/tools/search.py "<keyword>" --domain <domain> [-n <max_results>]
 ```
 
 | Need | Domain | Example |
@@ -146,7 +146,7 @@ python3 skills/ui-ux-pro-max/scripts/search.py "<keyword>" --domain <domain> [-n
 Get implementation-specific best practices for your stack:
 
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "<keyword>" --stack <stack>
+python3 skills/ui-ux-pro-max/tools/search.py "<keyword>" --stack <stack>
 ```
 
 Available stacks: `react`, `nextjs`, `vue`, `svelte`, `astro`, `swiftui`, `react-native`, `flutter`, `nuxtjs`, `nuxt-ui`, `html-tailwind`, `shadcn`, `jetpack-compose`, `threejs`, `angular`, `laravel`
@@ -252,18 +252,18 @@ Before delivering UI code, verify:
 
 ### Step 2: Generate Design System
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "SaaS B2B modern professional" --design-system -p "MySaaS"
+python3 skills/ui-ux-pro-max/tools/search.py "SaaS B2B modern professional" --design-system -p "MySaaS"
 ```
 
 ### Step 3: Supplement
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "conversion optimization" --domain landing
-python3 skills/ui-ux-pro-max/scripts/search.py "form validation loading" --domain ux
+python3 skills/ui-ux-pro-max/tools/search.py "conversion optimization" --domain landing
+python3 skills/ui-ux-pro-max/tools/search.py "form validation loading" --domain ux
 ```
 
 ### Step 4: Stack Guidelines
 ```bash
-python3 skills/ui-ux-pro-max/scripts/search.py "responsive layout" --stack html-tailwind
+python3 skills/ui-ux-pro-max/tools/search.py "responsive layout" --stack html-tailwind
 ```
 
 **Then:** Synthesize the design system + detailed searches and implement the design.

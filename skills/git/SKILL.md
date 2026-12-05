@@ -1,7 +1,7 @@
 ---
 name: git
 description: Git commits, branches, rebases, merges, conflict resolution, history recovery, team workflows, and safe day-to-day version control.
-version: 1.0.0
+version: 1.0.1
 author: clawhub.ai/git
 tools: [exec]
 commands: []
@@ -16,12 +16,12 @@ Use when the task involves Git repositories, branches, commits, merges, rebases,
 
 | Topic | File |
 |-------|------|
-| Essential commands | `commands.md` |
-| Advanced operations | `advanced.md` |
-| Branch strategies | `branching.md` |
-| Conflict resolution | `conflicts.md` |
-| History and recovery | `history.md` |
-| Team workflows | `collaboration.md` |
+| Essential commands | `references/commands.md` |
+| Advanced operations | `references/advanced.md` |
+| Branch strategies | `references/branching.md` |
+| Conflict resolution | `references/conflicts.md` |
+| History and recovery | `references/history.md` |
+| Team workflows | `references/collaboration.md` |
 
 ## Core Rules
 

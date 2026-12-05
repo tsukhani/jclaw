@@ -2,9 +2,9 @@
 name: frontend-design
 description: >-
   Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults.
-license: Complete terms in LICENSE.txt
+license: Complete terms in references/LICENSE.txt
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   author: anthropics/skills
   jclaw-icon: "🎨"
   jclaw-tools: filesystem

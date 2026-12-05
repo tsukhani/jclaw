@@ -3,7 +3,7 @@ name: research-paper-writer-pro
 description: >-
   Drafts research papers and typesets them in one house style — A4 single-column LaTeX article in Palatino with author–year APA references, numbered propositions and equations, booktabs tables and matplotlib figures — then compiles them to PDF and checks the result.
 metadata:
-  version: "1.0.1"
+  version: "1.0.2"
   author: clawhub.ai/earthwalking/research-paper-writer-pro
   jclaw-icon: "📝"
   jclaw-tools: exec filesystem web_fetch
@@ -29,7 +29,7 @@ Every paper this skill emits has this appearance. Do not deviate unless the oper
 - **Citations.** Author–year in text, `\citep{a, b}` → (Grieco, 1988; Jervis, 1978), `\citet{a}` → Jervis (1978). Reference list in APA (apacite through BibTeX), alphabetical, hanging indent, DOIs and URLs as navy links in the text face.
 - **Links.** One navy for internal references, citations and URLs (`RGB 0,0,112`); nothing boxed.
 
-The template that encodes all of this is `templates/paper.tex`. Copy it; never rebuild the preamble by hand.
+The template that encodes all of this is `references/templates/paper.tex`. Copy it; never rebuild the preamble by hand.
 
 ## Inputs to collect before drafting
 
@@ -44,7 +44,7 @@ Ask for what is missing; do not invent it.
 
 ## Workflow
 
-1. **Project layout.** Create `<slug>/` with `paper.tex` (copied from `templates/paper.tex`), `references.bib`, `figures/`, `figures.py` (copied), and one script per figure (`fig1.py`, …). Set `\shorttitle`, `\shortauthor`, the title block, and the abstract placeholders first.
+1. **Project layout.** Create `<slug>/` with `paper.tex` (copied from `references/templates/paper.tex`), `references.bib`, `figures/`, `figures.py` (copied), and one script per figure (`fig1.py`, …). Set `\shorttitle`, `\shortauthor`, the title block, and the abstract placeholders first.
 2. **Outline.** Write the section plan from the genre blueprint below, with one line per section stating what it establishes. Get the author's agreement before drafting long sections.
 3. **References first.** Fill `references.bib` from the verified sources, in standard BibTeX fields (`journal`, `year`, `@misc` with `url` and `note`); wrap book titles and proper nouns in double braces so APA's sentence case leaves them alone. Cite keys as you write; a `\citep` to a key not in the file is a build error, which is the point.
 4. **Draft section by section** in the file, in the paper's order. Introduce every symbol and number every result. Cross-reference only by label.
@@ -105,7 +105,7 @@ Abstracts are one paragraph: 200–300 words for the conceptual genre, 150–250
 
 ## Figures
 
-`templates/figures.py` fixes the style. Each figure is its own script that imports it:
+`references/templates/figures.py` fixes the style. Each figure is its own script that imports it:
 
 ```python
 from figures import house_style, save, PALETTE, panel_title
@@ -142,7 +142,7 @@ MIT-0. Generated claims, statistics and references need review against authorita
 
 ## Files in this skill
 
-- `templates/paper.tex` — the house-style template with placeholder sections.
-- `templates/references.bib` — three verified sample entries showing article, book and online forms.
-- `templates/figures.py` — the matplotlib style, palette and `save` helper.
-- `templates/fig_example.py` — a worked single-panel figure (log–log bounds, four series) to copy for new figure scripts.
+- `references/templates/paper.tex` — the house-style template with placeholder sections.
+- `references/templates/references.bib` — three verified sample entries showing article, book and online forms.
+- `references/templates/figures.py` — the matplotlib style, palette and `save` helper.
+- `references/templates/fig_example.py` — a worked single-panel figure (log–log bounds, four series) to copy for new figure scripts.

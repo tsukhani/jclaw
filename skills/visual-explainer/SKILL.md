@@ -3,7 +3,7 @@ name: visual-explainer
 description: >-
   Generate rich HTML pages or slide decks for diagrams, diff reviews, plan audits, data tables, and project recaps
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   author: Tarun Sukhani
   jclaw-icon: "🖼️"
   jclaw-tools: filesystem

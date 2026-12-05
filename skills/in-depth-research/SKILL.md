@@ -3,7 +3,7 @@ name: in-depth-research
 description: >-
   Conduct exhaustive multi-source investigation with methodology tracking, source evaluation, and iterative depth.
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   author: clawhub.ai/ivangdavila/in-depth-research
   jclaw-icon: "🔬"
   jclaw-tools: web_search web_fetch filesystem checklist
@@ -33,7 +33,7 @@ Reframe vague questions into specific, answerable queries.
 
 ### 2. Search
 
-Multi-vector approach (see `methodology.md`):
+Multi-vector approach (see `references/methodology.md`):
 - Start broad, then narrow
 - Multiple search engines/sources
 - Follow citation trails
@@ -44,7 +44,7 @@ Track every source. Nothing unattributed.
 
 ### 3. Evaluate
 
-For each source (see `sources.md`):
+For each source (see `references/sources.md`):
 - Authority: Who wrote this? What credentials?
 - Recency: When? Still valid?
 - Evidence: Claims backed by data?
@@ -81,7 +81,7 @@ Research trail matters:
 
 ### 7. Deliver
 
-Format per user needs (see `output-formats.md`):
+Format per user needs (see `references/output-formats.md`):
 - Executive: BLUF + key findings + confidence
 - Academic: Full methodology + citations
 - Working doc: All findings for further work
@@ -127,4 +127,4 @@ Confirm depth before starting. Adjust if findings warrant.
 
 ---
 
-*References: `methodology.md`, `sources.md`, `output-formats.md`*
+*References: `references/methodology.md`, `references/sources.md`, `references/output-formats.md`*
