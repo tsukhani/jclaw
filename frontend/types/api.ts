@@ -476,7 +476,6 @@ export interface ChatQuote {
   text: string
 }
 
-/** A single message within a conversation. */
 /** One of the operator's prompts, as `GET /api/conversations/{id}/outline` lists it (ConversationOutline.Prompt). */
 export interface OutlinePrompt {
   /** The USER row's message id, the jump's target. */
@@ -488,7 +487,7 @@ export interface OutlinePrompt {
   receivedAt: string | null
   /** Its first line as plain text; empty for a prompt of attachments only. */
   line: string
-  /** Its words without a quoted reply's quote, cut at 600 characters. */
+  /** Its words without a quoted reply's quote, as plain text with their line breaks, cut at 600 characters. */
   text: string
   attachments: string[]
 }
@@ -502,6 +501,7 @@ export interface ConversationOutline {
   prompts: OutlinePrompt[]
 }
 
+/** A single message within a conversation. */
 export interface Message {
   /** Server-assigned id. Absent on optimistic/streaming placeholders until the backend persists the row. */
   id?: number

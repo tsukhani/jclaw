@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // M1-40 to M1-52 (JF-232): the conversation's outline. An APG tree, flat with aria-level, one tab stop: ↑/↓, Home and
 // End move, → on Latest enters its prompts, ← on a prompt goes back to Latest, Enter or Space jumps. Every prompt sits
-// under Latest until topic headings come (JF-691). A prompt's preview is a reka tooltip on hover and focus, and its
-// full text and time are also its accessible description.
+// under Latest until topic headings come (JF-691). A prompt's preview is a reka tooltip on hover and keyboard focus, and
+// its full text and time are also its accessible description.
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { ArrowDownIcon, ArrowUpIcon, PaperClipIcon } from '@heroicons/vue/24/outline'
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka-ui'
@@ -62,25 +62,55 @@ function previewText(prompt: OutlinePrompt): string {
     : ''
   return [prompt.text, files].filter(Boolean).join('\n\n')
 }
+// A part that ends a sentence already takes no period of its own, which would read "the renewal.. Fri".
+function sentences(parts: string[]): string {
+  return parts.filter(Boolean).reduce((out, part) => (out ? `${out}${/[.!?…:]$/.test(out) ? ' ' : '. '}${part}` : part), '')
+}
 function description(prompt: OutlinePrompt): string {
   const words = prompt.text && prompt.text !== prompt.line ? prompt.text : ''
   const files = prompt.attachments.length ? prompt.attachments.join(', ') : ''
-  return [words, files, fullTime(sentAt(prompt), zone.value), queuedUntil(prompt, zone.value)].filter(Boolean).join('. ')
+  return sentences([words, files, fullTime(sentAt(prompt), zone.value), queuedUntil(prompt, zone.value)])
 }
 
 const active = ref('latest')
 const tabKey = computed(() => rows.value.some(r => r.key === active.value) ? active.value : 'latest')
 const focused = ref<string | null>(null)
-const hovered = ref<string | null>(null)
-const tipHidden = ref(false)
-const tipKey = computed(() => tipHidden.value ? null : hovered.value ?? focused.value)
+
+// The preview that shows, and what opened it. reka opens one on hover, keeps it while the pointer crosses onto it, and
+// closes it on a press, on Escape and on any scroll around its row. Focus lands on the li, outside reka's trigger, so
+// focus opens one here, and only blur, Escape or a press close it: arrowing down the list scrolls the column.
+const tip = ref<{ key: string, by: 'focus' | 'hover' } | null>(null)
+const tipKey = computed(() => tip.value?.key ?? null)
+function onTipOpen(key: string, open: boolean) {
+  if (open) {
+    if (tip.value?.key !== key) tip.value = { key, by: 'hover' }
+  }
+  else if (tip.value?.key === key && tip.value.by === 'hover') {
+    tip.value = null
+  }
+}
+// A press focuses its row too, and a tap or a click jumps: neither opens the preview (F19). A tap focuses its row only
+// after its pointerup, so a press lasts until its click, or until a cancelled touch or a key ends it.
+let pressing = false
+const PRESS_ENDS = ['click', 'pointercancel', 'keydown']
+function onPress() {
+  pressing = true
+  const end = () => {
+    pressing = false
+    for (const type of PRESS_ENDS) window.removeEventListener(type, end, true)
+  }
+  for (const type of PRESS_ENDS) window.addEventListener(type, end, true)
+  tip.value = null
+}
 
 // The tab stop follows the prompt in view while the reader is elsewhere, so Tab lands where they are reading, and the
-// outline's own column scrolls to keep that line in sight.
-watch(() => props.currentId, (id) => {
-  if (focused.value) return
-  active.value = id == null ? 'latest' : `p-${id}`
+// outline's own column scrolls to keep that line in sight. Focus leaving the tree catches it up with a jump made from it.
+function followView() {
+  active.value = props.currentId == null ? 'latest' : `p-${props.currentId}`
   void nextTick(() => keepInView(tabKey.value))
+}
+watch(() => props.currentId, () => {
+  if (!focused.value) followView()
 }, { immediate: true })
 
 function keepInView(key: string) {
@@ -117,13 +147,17 @@ watch(tipKey, place, { immediate: true, flush: 'post' })
 
 function focusKey(key: string) {
   active.value = key
-  tipHidden.value = false
   void nextTick(() => document.getElementById(idFor(key))?.focus())
 }
 function onFocus(key: string) {
   focused.value = key
   active.value = key
-  tipHidden.value = false
+  if (!pressing && key !== 'latest') tip.value = { key, by: 'focus' }
+}
+function onBlur(key: string) {
+  focused.value = null
+  if (tip.value?.key === key && tip.value.by === 'focus') tip.value = null
+  followView()
 }
 
 function activate(row: Row) {
@@ -166,8 +200,8 @@ function onKey(e: KeyboardEvent) {
       break
     case 'Escape':
       // Only while a preview shows: otherwise Escape is the overlay's, which closes it.
-      if (tipKey.value) {
-        tipHidden.value = true
+      if (tip.value) {
+        tip.value = null
         e.stopPropagation()
       }
       return
@@ -269,8 +303,9 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
           v-for="r in rows"
           :key="r.key"
         >
-          <!-- M1-47 Latest. It cannot fold, so it carries no aria-expanded and no chevron; the spacer keeps its node
-               where a topic's sits beside its chevron. -->
+          <!-- M1-47 Latest. Its prompts follow it, so it is an expanded parent (APG gives one aria-expanded though it
+               cannot fold); with nothing to fold it has no chevron, and the spacer keeps its node where a topic's sits
+               beside its chevron. -->
           <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus, vuejs-accessibility/role-has-required-aria-props -- the tree's keydown handles every item's keys; :tabindex roves; a navigation tree marks aria-current, not aria-selected (APG) -->
           <li
             v-if="!r.prompt"
@@ -280,11 +315,12 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             aria-level="1"
             :aria-posinset="r.pos"
             :aria-setsize="r.size"
+            :aria-expanded="prompts.length ? 'true' : undefined"
             :aria-current="hasCurrent ? 'location' : undefined"
             :tabindex="tabKey === r.key ? 0 : -1"
             :class="itemClass"
             @focus="onFocus(r.key)"
-            @blur="focused = null"
+            @blur="onBlur(r.key)"
             @click="activate(r)"
           >
             <div :class="[rowBase, 'min-h-7 py-1', hasCurrent ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.08]' : 'hover:bg-muted']">
@@ -346,14 +382,14 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             :tabindex="tabKey === r.key ? 0 : -1"
             :class="itemClass"
             @focus="onFocus(r.key)"
-            @blur="focused = null"
-            @mouseenter="hovered = r.key; tipHidden = false"
-            @mouseleave="hovered = null"
+            @blur="onBlur(r.key)"
+            @pointerdown="onPress"
             @click="activate(r)"
           >
             <TooltipRoot
               :open="tipKey === r.key"
               :delay-duration="100"
+              @update:open="(open: boolean) => onTipOpen(r.key, open)"
             >
               <TooltipTrigger as-child>
                 <div :class="[rowBase, 'h-6 items-center hover:bg-muted pointer-coarse:h-auto pointer-coarse:min-h-8 pointer-coarse:py-1 pointer-coarse:items-start']">
@@ -367,8 +403,8 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                       :class="isCurrent(r.prompt) ? 'h-0.5 bg-emerald-600 dark:bg-emerald-500 rounded-full' : 'h-px bg-neutral-300 dark:bg-neutral-700'"
                     />
                   </span>
-                  <!-- On a coarse pointer a tap jumps, so nothing opens the preview: the line wraps to two lines and the
-                       time carries its day, which the meta line otherwise states once (F19). -->
+                  <!-- On a coarse pointer a tap jumps and opens no preview: the line wraps to two lines and the time
+                       carries its day, which the meta line otherwise states once (F19). -->
                   <span
                     data-testid="chat-outline-prompt-line"
                     class="ml-1 flex-1 min-w-0 truncate text-xs pointer-coarse:whitespace-normal pointer-coarse:line-clamp-2 pointer-coarse:leading-4"

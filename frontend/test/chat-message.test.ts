@@ -59,6 +59,13 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(c.text()).toContain('howdy there')
   })
 
+  it('marks a prompt\'s row with its message id, which the outline finds it by (JF-232)', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 4217, role: 'user', content: 'Rotate the token' })) })
+    const rows = c.findAll('[data-message-id]')
+    expect(rows.map(r => r.attributes('data-message-id'))).toEqual(['4217'])
+    expect(rows[0]!.text()).toContain('Rotate the token')
+  })
+
   it('renders an assistant message\'s markdown body', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ role: 'assistant', content: '# Big Heading' })) })
     const body = c.find('.prose-chat')

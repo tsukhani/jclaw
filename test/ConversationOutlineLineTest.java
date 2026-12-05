@@ -66,6 +66,38 @@ class ConversationOutlineLineTest extends UnitTest {
     }
 
     @Test
+    void anEmojiTheLineCapWouldSplitIsLeftOutWhole() {
+        assertEquals("a".repeat(199) + "…", ConversationOutline.line("a".repeat(199) + "😀"));
+    }
+
+    @Test
+    void thePreviewKeepsTheLinesWithTheirMarkdownTakenOff() {
+        assertEquals("Fix the nginx location\n\n- [ ] Rotate the token\n  location /hook {\n\nDone",
+                ConversationOutline.preview(
+                        "## Fix the **nginx** location\n\n\n- [ ] Rotate the *token*\n```nginx\n  location /hook {   \n```\n---\nDone"));
+    }
+
+    @Test
+    void thePreviewDropsBlankLinesAtItsEnds() {
+        assertEquals("Why does the Telegram webhook 404?\nIt started after the renewal.",
+                ConversationOutline.preview("\n> Why does the **Telegram** webhook 404?\nIt started after the renewal.\n\n"));
+        assertEquals("", ConversationOutline.preview(""));
+        assertEquals("", ConversationOutline.preview("```\n```\n---"));
+    }
+
+    @Test
+    void aPreviewAtTheCapIsKeptWholeAndOneOverIsCut() {
+        assertEquals("a".repeat(600), ConversationOutline.preview("a".repeat(600)));
+        assertEquals("a".repeat(600) + "…", ConversationOutline.preview("a".repeat(601)));
+    }
+
+    @Test
+    void anEmojiThePreviewCapWouldSplitIsLeftOutWhole() {
+        assertEquals("a".repeat(598) + "😀", ConversationOutline.preview("a".repeat(598) + "😀"));
+        assertEquals("a".repeat(599) + "…", ConversationOutline.preview("a".repeat(599) + "😀b"));
+    }
+
+    @Test
     void aRepliesWordsLeaveItsQuoteOut() {
         var block = QuotedReply.webBlock("assistant", "The webhook answers 404.\nSince 1:58 am.");
 

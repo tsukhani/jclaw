@@ -8,7 +8,6 @@ import play.db.jpa.JPA;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +29,8 @@ public final class ConversationOutline {
     private static final Pattern RULE = Pattern.compile("^([-*_]\\s*){3,}$");
     private static final Pattern LEAD = Pattern.compile(
             "^(?:>\\s?)*(?:#{1,6}\\s+)?(?:(?:[-*+]|\\d{1,9}[.)])\\s+)?(?:\\[[ xX]]\\s+)?");
+    // The preview shows a prompt's lines as lines, so a list keeps its markers.
+    private static final Pattern PREVIEW_LEAD = Pattern.compile("^(?:>\\s?)*(?:#{1,6}\\s+)?");
     private static final Pattern IMAGE = Pattern.compile("!\\[([^\\]]*)]\\([^)]*\\)");
     private static final Pattern LINK = Pattern.compile("\\[([^\\]]+)]\\([^)]*\\)");
     private static final Pattern AUTOLINK = Pattern.compile("<(https?://[^>\\s]+)>");
@@ -47,7 +48,7 @@ public final class ConversationOutline {
      * @param row         its 1-based position among every row of the conversation
      * @param receivedAt  when it arrived, for a prompt that waited in the queue; null for one saved as it arrived
      * @param line        its first line as plain text ({@link #line}); empty for a prompt of attachments only
-     * @param text        its words without a quoted reply's quote, cut at {@value #PREVIEW_CHARS} characters
+     * @param text        its words without a quoted reply's quote, as {@link #preview} shows them
      * @param attachments the names of its files, in the order attached
      */
     public record Prompt(long id, int row, String createdAt, @Nullable String receivedAt, String line, String text,
@@ -66,27 +67,47 @@ public final class ConversationOutline {
      */
     public static Outline of(Conversation conversation) {
         var em = JPA.em();
-        List<Long> ids = em.createQuery("SELECT m.id FROM Message m WHERE m.conversation = :c ORDER BY m.id", Long.class)
+        // One statement for every row, so a row a running turn commits meanwhile cannot shift or lose a prompt's row.
+        List<Object[]> all = em.createQuery("SELECT m.id, m.role, m.messageKind, m.subagentRunId, m.createdAt,"
+                        + " m.receivedAt FROM Message m WHERE m.conversation = :c ORDER BY m.id", Object[].class)
                 .setParameter("c", conversation)
                 .getResultList();
-        List<Object[]> users = em.createQuery("SELECT m.id, m.content, m.createdAt, m.receivedAt FROM Message m"
-                        + " WHERE m.conversation = :c AND m.role = :role AND m.messageKind IS NULL"
-                        + " AND m.subagentRunId IS NULL ORDER BY m.id", Object[].class)
-                .setParameter("c", conversation)
-                .setParameter("role", MessageRole.USER.value)
-                .getResultList();
-        var files = attachmentNames(users.stream().map(u -> (Long) u[0]).toList());
-        var prompts = new ArrayList<Prompt>(users.size());
-        for (var u : users) {
-            long id = (Long) u[0];
-            var names = files.getOrDefault(id, List.of());
-            var words = words((String) u[1]);
-            if (words.isEmpty() && names.isEmpty()) continue;
-            var receivedAt = (Instant) u[3];
-            prompts.add(new Prompt(id, Collections.binarySearch(ids, id) + 1, u[2].toString(),
-                    receivedAt == null ? null : receivedAt.toString(), line(words), cap(words, PREVIEW_CHARS), names));
+        var userRows = new ArrayList<Object[]>();
+        var rows = new ArrayList<Integer>();
+        for (int i = 0; i < all.size(); i++) {
+            var r = all.get(i);
+            if (!MessageRole.USER.value.equals(r[1]) || r[2] != null || r[3] != null) continue;
+            userRows.add(r);
+            rows.add(i + 1);
         }
-        return new Outline(ids.size(), TimezoneResolver.appZone().getId(), prompts);
+        var ids = userRows.stream().map(u -> (Long) u[0]).toList();
+        var contents = contents(ids);
+        var files = attachmentNames(ids);
+        var prompts = new ArrayList<Prompt>(userRows.size());
+        for (int i = 0; i < userRows.size(); i++) {
+            var u = userRows.get(i);
+            long id = (Long) u[0];
+            // Deleted since the rows were read.
+            if (!contents.containsKey(id)) continue;
+            var names = files.getOrDefault(id, List.of());
+            var words = words(contents.get(id));
+            if (words.isEmpty() && names.isEmpty()) continue;
+            var receivedAt = (Instant) u[5];
+            prompts.add(new Prompt(id, rows.get(i), u[4].toString(),
+                    receivedAt == null ? null : receivedAt.toString(), line(words), preview(words), names));
+        }
+        return new Outline(all.size(), TimezoneResolver.appZone().getId(), prompts);
+    }
+
+    private static Map<Long, @Nullable String> contents(List<Long> messageIds) {
+        if (messageIds.isEmpty()) return Map.of();
+        List<Object[]> rows = JPA.em().createQuery("SELECT m.id, m.content FROM Message m WHERE m.id IN :ids",
+                        Object[].class)
+                .setParameter("ids", messageIds)
+                .getResultList();
+        var out = new HashMap<Long, @Nullable String>();
+        for (var r : rows) out.put((Long) r[0], (String) r[1]);
+        return out;
     }
 
     private static Map<Long, List<String>> attachmentNames(List<Long> messageIds) {
@@ -132,9 +153,37 @@ public final class ConversationOutline {
         return code == null ? "" : cap(SPACE.matcher(code).replaceAll(" "), LINE_CHARS);
     }
 
+    /**
+     * A prompt's words as its preview and its accessible description show them (M1-45): each line of prose with its
+     * Markdown taken off as the line's is, though a list keeps its markers, the code inside a fence as written without
+     * the fences, and at most one blank line between paragraphs, cut at {@value #PREVIEW_CHARS} characters.
+     */
+    public static String preview(String words) {
+        var lines = new ArrayList<String>();
+        boolean fenced = false;
+        for (var raw : words.split("\n", -1)) {
+            var trimmed = raw.strip();
+            if (FENCE.matcher(trimmed).lookingAt()) {
+                fenced = !fenced;
+                continue;
+            }
+            String shown;
+            if (fenced) shown = raw.stripTrailing();
+            else if (RULE.matcher(trimmed).matches()) shown = "";
+            else shown = inline(PREVIEW_LEAD.matcher(trimmed).replaceFirst(""));
+            if (shown.isEmpty() && (lines.isEmpty() || lines.getLast().isEmpty())) continue;
+            lines.add(shown);
+        }
+        while (!lines.isEmpty() && lines.getLast().isEmpty()) lines.removeLast();
+        return cap(String.join("\n", lines), PREVIEW_CHARS);
+    }
+
     private static String plain(String line) {
         if (RULE.matcher(line).matches()) return "";
-        var s = LEAD.matcher(line).replaceFirst("");
+        return inline(LEAD.matcher(line).replaceFirst(""));
+    }
+
+    private static String inline(String s) {
         s = IMAGE.matcher(s).replaceAll("$1");
         s = LINK.matcher(s).replaceAll("$1");
         s = AUTOLINK.matcher(s).replaceAll("$1");

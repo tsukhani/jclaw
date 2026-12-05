@@ -26,21 +26,22 @@ const count = computed(() => props.outline?.prompts.length ?? 0)
 const current = computed(() => props.currentId != null)
 const label = computed(() => `${LATEST_LABEL}, rows 1 to ${rows.value}${props.running ? ', reply in progress' : ''}`)
 
-const hovered = ref(false)
-const focused = ref(false)
-const hidden = ref(false)
-const tipOpen = computed(() => !hidden.value && (hovered.value || focused.value))
+// reka opens the preview on hover and keyboard focus, keeps it while the pointer crosses onto it, and closes it on
+// blur, a press and Escape.
+const tipOpen = ref(false)
 
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Enter' || e.key === ' ') emit('start')
   else if (e.key === 'ArrowRight') shell?.expandSlim(MARK_ID)
   else if (e.key === 'Escape' && tipOpen.value) {
-    hidden.value = true
+    tipOpen.value = false
     e.stopPropagation()
   }
   else return
   e.preventDefault()
 }
+// Tailwind v4's outline-none sets --tw-outline-style to none, which outline-2 reads: outline-solid puts the ring back.
+const MARK = 'flex w-6 h-6 items-center justify-center rounded-md cursor-pointer outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
 const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
 </script>
 
@@ -81,7 +82,7 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
       >
         <li role="none">
           <TooltipRoot
-            :open="tipOpen"
+            v-model:open="tipOpen"
             :delay-duration="100"
           >
             <TooltipTrigger as-child>
@@ -96,12 +97,7 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
                 :aria-current="current ? 'location' : undefined"
                 :aria-label="label"
                 tabindex="0"
-                :class="['flex w-6 h-6 items-center justify-center rounded-md cursor-pointer outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong',
-                         current ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.12]' : 'hover:bg-muted']"
-                @focus="focused = true; hidden = false"
-                @blur="focused = false"
-                @mouseenter="hovered = true; hidden = false"
-                @mouseleave="hovered = false"
+                :class="[MARK, current ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.12]' : 'hover:bg-muted']"
                 @click="emit('start')"
               >
                 <ChatOutlineLatestNode

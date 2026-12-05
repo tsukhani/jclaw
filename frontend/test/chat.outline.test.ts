@@ -1,0 +1,181 @@
+import { describe, it, expect, vi, afterEach, afterAll, beforeEach } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import Chat from '~/pages/chat.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import { OUTLINE_SHOWN_KEY } from '~/composables/useChatOutline'
+import type { ChatShellFrame } from '~/composables/useChatShell'
+import type { ConversationOutline, Message } from '~/types/api'
+import { serveConversation } from './conversation-endpoint'
+import { fakeConversationStreams } from './conversation-stream'
+
+/**
+ * JF-232 on the chat page itself: the outline lists the open conversation's prompts, and a jump finds its row by the
+ * message id ChatMessage marks it with, wraps it in the page's highlight and says where it went in the page's live
+ * region.
+ */
+
+enableAutoUnmount(afterEach)
+afterAll(() => {
+  for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
+})
+
+const ID = 5
+/** A short conversation: two exchanges, an outline of two prompts. */
+const SHORT = 6
+const SHORT_ROWS: Message[] = [
+  { id: 101, role: 'user', content: 'Short question', createdAt: '2024-12-06T01:00:00Z' },
+  { id: 102, role: 'assistant', content: 'Short answer', createdAt: '2024-12-06T01:01:00Z' },
+  { id: 103, role: 'user', content: 'One more', createdAt: '2024-12-06T01:02:00Z' },
+  { id: 104, role: 'assistant', content: 'Done', createdAt: '2024-12-06T01:03:00Z' },
+]
+/** Holds SHORT's rows back while set. */
+let shortRows: Promise<void> | null = null
+/** 20 exchanges: odd ids are the operator's prompts, even ids the replies, a minute apart in 2024. */
+const ROWS: Array<Message & { id: number }> = Array.from({ length: 40 }, (_, i) => {
+  const id = i + 1
+  const createdAt = new Date(Date.UTC(2024, 11, 5, 1, id)).toISOString()
+  return id % 2
+    ? { id, role: 'user', content: `Prompt ${id} about the webhook`, createdAt }
+    : { id, role: 'assistant', content: `Answer ${id}`, createdAt }
+})
+const OUTLINE: ConversationOutline = {
+  rows: ROWS.length,
+  timezone: 'UTC',
+  prompts: ROWS.filter(r => r.role === 'user').map(r => ({
+    id: r.id, row: r.id, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!, attachments: [],
+  })),
+}
+
+// jsdom lays nothing out: every row is ROW_PX tall, stacked in a scroller VIEW_PX tall and COLUMN_PX wide.
+const ROW_PX = 100
+const VIEW_PX = 400
+const COLUMN_PX = 600
+
+function rect(top: number, left: number, width: number, height: number): DOMRect {
+  return { top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON: () => ({}) } as DOMRect
+}
+
+function layOut(scroller: HTMLElement) {
+  let top = 0
+  const rows = () => [...scroller.querySelectorAll<HTMLElement>('[data-message-id]')]
+  Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => VIEW_PX })
+  Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => Math.max(rows().length * ROW_PX, VIEW_PX) })
+  Object.defineProperty(scroller, 'scrollTop', {
+    configurable: true,
+    get: () => top,
+    set: (v: number) => {
+      top = Math.max(0, Math.min(v, scroller.scrollHeight - VIEW_PX))
+    },
+  })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this === scroller) return rect(0, 0, COLUMN_PX, VIEW_PX)
+    const i = rows().indexOf(this)
+    return i < 0 ? rect(0, 0, 0, 0) : rect(i * ROW_PX - scroller.scrollTop, 0, COLUMN_PX, ROW_PX)
+  })
+}
+
+beforeEach(() => {
+  fakeConversationStreams()
+  clearNuxtData()
+  localStorage.clear()
+  registerEndpoint('/api/agents', () => [
+    { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+      enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+  ])
+  registerEndpoint('/api/config', () => ({
+    entries: [
+      { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
+      { key: 'provider.ollama-cloud.models', value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
+    ],
+  }))
+  registerEndpoint('/api/conversations', () => [ID, SHORT].map(id => ({ id, agentId: 1, channelType: 'web', compactionCount: 0 })))
+  for (const id of [ID, SHORT]) {
+    registerEndpoint(`/api/conversations/${id}/queue`, () => ({ busy: false, queueSize: 0 }))
+    registerEndpoint(`/api/conversations/${id}/compactions`, () => [])
+  }
+  registerEndpoint(`/api/conversations/${ID}/outline`, () => OUTLINE)
+  shortRows = null
+  registerEndpoint(`/api/conversations/${SHORT}/messages`, async () => {
+    if (shortRows) await shortRows
+    return structuredClone(SHORT_ROWS)
+  })
+  registerEndpoint(`/api/conversations/${SHORT}/usage`, () => [])
+  registerEndpoint(`/api/conversations/${SHORT}/outline`, () => ({
+    rows: 4,
+    timezone: 'UTC',
+    prompts: [101, 103].map(id => ({ id, row: id - 100, createdAt: SHORT_ROWS[id - 101]!.createdAt, receivedAt: null,
+      line: SHORT_ROWS[id - 101]!.content!, text: SHORT_ROWS[id - 101]!.content!, attachments: [] })),
+  }))
+  registerEndpoint('/api/subagent-runs', () => [])
+  registerEndpoint('/api/mcp-servers/elicitations', () => [])
+  serveConversation(ID, ROWS)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.clear()
+})
+
+const load = (component: VueWrapper, id: number) => (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(id)
+
+async function openConversation(): Promise<VueWrapper> {
+  const component = await mountSuspended(Chat, { attachTo: document.body })
+  await flushPromises()
+  // The frame is given the width a 1440 px window measures, where the outline docks.
+  const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+  shell.width.value = 1200
+  shell.hostHeight.value = 600
+  await load(component, ID)
+  await flushPromises()
+  layOut(component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement)
+  return component
+}
+
+describe('Chat page — the outline (JF-232)', () => {
+  it('lists the open conversation\'s prompts beside it once it holds 20', async () => {
+    const component = await openConversation()
+
+    const lines = component.findAll('#chat-outline-panel [data-testid="chat-outline-prompt-line"]').map(l => l.text())
+    expect(lines).toEqual(OUTLINE.prompts.map(p => p.line))
+  })
+
+  it('jumps to a prompt\'s row on a click, wraps that row in the highlight and says where it went', async () => {
+    const component = await openConversation()
+
+    await component.get('#chat-outline-panel [data-testid="chat-outline-prompt"][data-prompt-id="21"]').trigger('click')
+    await flushPromises()
+
+    // Row 21 is the 21st row down: the view puts it 24 px down, and the highlight wraps it 8 px above and below and
+    // 12 px past each side of the column.
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(20 * ROW_PX - 24)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
+      .toEqual([`${20 * ROW_PX - 8}px`, '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
+    expect(highlight.getAttribute('aria-hidden')).toBe('true')
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 5 Dec 2024')
+    expect(component.get('#chat-outline-panel [data-prompt-id="21"]').attributes('aria-current')).toBe('location')
+  })
+
+  it('shows no outline for a short conversation opened next, though its outline answers while the last one\'s rows show', async () => {
+    const component = await openConversation()
+    expect(component.find('#chat-outline-panel').exists()).toBe(true)
+
+    let release!: () => void
+    shortRows = new Promise(resolve => (release = resolve))
+    const opening = load(component, SHORT)
+    await flushPromises()
+    // The long conversation's 40 rows, ten screens, are still on screen.
+    expect(component.findAll('[data-testid="chat-messages-scroll"] [data-message-id]')).toHaveLength(40)
+
+    release()
+    await opening
+    await flushPromises()
+    expect(component.findAll('[data-testid="chat-messages-scroll"] [data-message-id]').map(r => r.attributes('data-message-id')))
+      .toEqual(['101', '102', '103', '104'])
+    expect(component.find('#chat-outline-panel').exists()).toBe(false)
+    expect(component.find('#chat-outline-toggle').exists()).toBe(false)
+    expect(JSON.parse(localStorage.getItem(OUTLINE_SHOWN_KEY)!)).toEqual([ID])
+  })
+})

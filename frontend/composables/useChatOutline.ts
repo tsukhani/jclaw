@@ -15,8 +15,8 @@ export const OUTLINE_SHOWN_KEY = 'jclaw-chat-outline-shown'
 const SHOWN_KEPT = 200
 /** The frame keys reports by source; the outline has one. */
 const SOURCE = 'outline'
-/** Room above a jump's target, so it does not sit flush against the transcript's top edge. */
-const JUMP_GAP_PX = 16
+/** Room above a jump's target, so its M1-52 highlight starts 16 px below the transcript's top edge, as the mockup's. */
+const JUMP_GAP_PX = 24
 /** M1-52: the highlight holds this long, then fades over FADE_MS; under reduced motion it holds HOLD_STILL_MS. */
 export const HOLD_MS = 500
 export const FADE_MS = 1500
@@ -32,6 +32,11 @@ export interface JumpHighlight {
 
 export interface UseChatOutlineDeps {
   conversationId: Readonly<Ref<number | null>>
+  /**
+   * The conversation whose rows the page shows: the last one's stay on screen until a newly opened one's first page
+   * answers, and they must not count toward its threshold or its prompt in view.
+   */
+  rowsOf: Readonly<Ref<number | null>>
   messages: Readonly<Ref<Message[]>>
   messagesEl: Readonly<Ref<HTMLElement | null>>
   hasOlderMessages: Readonly<Ref<boolean>>
@@ -73,7 +78,7 @@ const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedi
  * the reader is at, and the jumps. It reports to the side-panel frame and never moves focus.
  */
 export function useChatOutline(deps: UseChatOutlineDeps) {
-  const { conversationId, messages, messagesEl, shell } = deps
+  const { conversationId, rowsOf, messages, messagesEl, shell } = deps
   const outline = shallowRef<ConversationOutline | null>(null)
   const loaded = ref(false)
   const failed = ref(false)
@@ -81,6 +86,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   const remembered = ref(false)
   const currentId = ref<number | null>(null)
   const highlight = ref<JumpHighlight | null>(null)
+  let highlighted: HTMLElement | null = null
+  const ownRows = () => conversationId.value != null && rowsOf.value === conversationId.value
 
   const prompts = computed(() => outline.value?.prompts ?? [])
   const shown = computed(() => remembered.value || prompts.value.length >= OUTLINE_PROMPTS || tall.value)
@@ -120,6 +127,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     tall.value = false
     currentId.value = null
     highlight.value = null
+    highlighted = null
     seen = null
     newest = 0
     remembered.value = id != null && readShown().includes(id)
@@ -141,6 +149,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   // rows a conversation opens with, which its own load covers.
   const isPrompt = (m: Message) => m.role === 'user' && typeof m.id === 'number' && !m.messageKind && m.subagentRunId == null
   watch(() => messages.value.filter(isPrompt).map(m => m.id as number), (ids) => {
+    if (!ownRows()) return
     const before = seen
     seen = new Set(ids)
     const added = ids.some(id => id > newest)
@@ -152,12 +161,13 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   // D41's three screens, of the rows the page holds: older rows not yet loaded only add to it.
   function measure() {
     const el = messagesEl.value
-    if (!el || el.clientHeight <= 0) return
+    if (!el || el.clientHeight <= 0 || !ownRows()) return
     if (el.scrollHeight >= OUTLINE_SCREENS * el.clientHeight) tall.value = true
   }
-  watch(messages, () => nextTick(() => {
+  watch([messages, rowsOf], () => nextTick(() => {
     measure()
     spy()
+    keepHighlight()
   }))
 
   /**
@@ -165,6 +175,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
    * very bottom, the last one in view. Rows above every loaded prompt answer the prompt before the first loaded row.
    */
   function spy() {
+    if (!ownRows()) return
     const el = messagesEl.value
     const list = prompts.value
     if (!el || !list.length) {
@@ -207,7 +218,10 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (!el) return
     el.addEventListener('scroll', onScroll, { passive: true })
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => measure())
+      resizeObserver = new ResizeObserver(() => {
+        measure()
+        keepHighlight()
+      })
       resizeObserver.observe(el)
       if (el.firstElementChild) resizeObserver.observe(el.firstElementChild)
     }
@@ -253,22 +267,47 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     return { top: inner.top - outer.top + scroller.scrollTop, left: inner.left - outer.left + scroller.scrollLeft, width: inner.width, height: inner.height }
   }
 
-  function flash(row: HTMLElement) {
+  // M1-52 wraps the whole row across the column, as the mockup's -mx-3 px-3 py-2 does.
+  function wrap(row: HTMLElement, fading: boolean): JumpHighlight | null {
     const scroller = messagesEl.value
-    if (!scroller) return
-    clearTimeout(highlightTimer)
-    // M1-52 wraps the whole row across the column, as the mockup's -mx-3 px-3 py-2 does.
+    if (!scroller) return null
     const at = offsetIn(scroller, row)
     const padX = 12
     const padY = 8
-    highlight.value = { top: at.top - padY, left: at.left - padX, width: at.width + 2 * padX, height: at.height + 2 * padY, fading: false }
+    return { top: at.top - padY, left: at.left - padX, width: at.width + 2 * padX, height: at.height + 2 * padY, fading }
+  }
+
+  // The highlight sits in content coordinates, so rows that load or grow above its row would leave it behind.
+  function keepHighlight() {
+    const current = highlight.value
+    if (!current || !highlighted) return
+    const next = messagesEl.value?.contains(highlighted) ? wrap(highlighted, current.fading) : null
+    if (!next) {
+      clear()
+      return
+    }
+    if (next.top !== current.top || next.left !== current.left || next.width !== current.width || next.height !== current.height) {
+      highlight.value = next
+    }
+  }
+
+  function clear() {
+    clearTimeout(highlightTimer)
+    highlight.value = null
+    highlighted = null
+  }
+
+  function flash(row: HTMLElement) {
+    clearTimeout(highlightTimer)
+    highlight.value = wrap(row, false)
+    highlighted = highlight.value ? row : null
     if (prefersReducedMotion()) {
-      highlightTimer = setTimeout(() => (highlight.value = null), HOLD_STILL_MS)
+      highlightTimer = setTimeout(clear, HOLD_STILL_MS)
       return
     }
     highlightTimer = setTimeout(() => {
       if (highlight.value) highlight.value = { ...highlight.value, fading: true }
-      highlightTimer = setTimeout(() => (highlight.value = null), FADE_MS)
+      highlightTimer = setTimeout(clear, FADE_MS)
     }, HOLD_MS)
   }
 
@@ -284,11 +323,12 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     const token = ++jumps
     const current = () => token === jumps
     await loadOlderUntil(() => rowFor(prompt.id) != null, current)
-    // A target within a screen of the top would load older rows under a moving view, so they load first.
+    // A view put within a screen of the top would load older rows under itself (useChatScroll's pullOlderNearTop), so
+    // they load first, until the view the reveal puts it in sits clear of that band.
     await loadOlderUntil(() => {
       const row = rowFor(prompt.id)
       const scroller = messagesEl.value
-      return !row || !scroller || offsetIn(scroller, row).top > scroller.clientHeight
+      return !row || !scroller || offsetIn(scroller, row).top - JUMP_GAP_PX > scroller.clientHeight
     }, current)
     const row = rowFor(prompt.id)
     const scroller = messagesEl.value

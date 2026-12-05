@@ -10,11 +10,15 @@ import { createChatShell, type ChatShellFrame } from '~/composables/useChatShell
 import type { Agent, ConversationOutline, Message } from '~/types/api'
 
 const ID = 7
+/** A second, short conversation, opened after the long one. */
+const SHORT = 8
 const AGENTS = [{ id: 1, name: 'main', isMain: true }] as unknown as Agent[]
 
 // The server's side: the conversation's rows, answered as the messages and outline endpoints answer them.
 interface Server { rows: Message[], outlineCalls: number, outlineStatus: number, gate: Promise<void> | null }
 let server: Server
+/** SHORT's rows, and a hold on its first page of rows. */
+let short: { rows: Message[], rowsGate: Promise<void> | null }
 
 /** `prompts` exchanges: odd ids are the operator's prompts, even ids the replies, a minute apart in 2024. */
 function exchanges(prompts: number): Message[] {
@@ -75,6 +79,15 @@ beforeEach(() => {
     return older.slice(-Number(q.limit))
   })
   registerEndpoint(`/api/conversations/${ID}/usage`, () => [])
+  short = { rows: exchanges(2).map(m => ({ ...m, id: m.id! + 1000 })), rowsGate: null }
+  registerEndpoint(`/api/conversations/${SHORT}/messages`, async (event) => {
+    if (short.rowsGate) await short.rowsGate
+    const q = getQuery(event)
+    const older = q.before == null ? short.rows : short.rows.filter(r => r.id! < Number(q.before))
+    return older.slice(-Number(q.limit))
+  })
+  registerEndpoint(`/api/conversations/${SHORT}/usage`, () => [])
+  registerEndpoint(`/api/conversations/${SHORT}/outline`, () => outlineOf(short.rows))
   registerEndpoint(`/api/conversations/${ID}/outline`, async (event) => {
     server.outlineCalls++
     if (server.gate) await server.gate
@@ -119,11 +132,21 @@ async function mountChat(open = true) {
   const laid = new WeakSet<Element>()
   await mountSuspended(defineComponent({
     setup() {
-      conv = useChatConversation({ agents: ref(AGENTS), selectedAgentId: ref<number | null>(null), hooks: {} })
+      // As the chat page's followedConvoId: set once a conversation's rows have loaded, cleared before the next load.
+      const rowsOf = ref<number | null>(null)
+      conv = useChatConversation({
+        agents: ref(AGENTS),
+        selectedAgentId: ref<number | null>(null),
+        hooks: {
+          beforeLoad: () => (rowsOf.value = null),
+          afterLoad: () => (rowsOf.value = conv.selectedConvoId.value),
+        },
+      })
       scroll = useChatScroll(ref(false), ref(''), conv.loadOlderMessages)
       shell = createChatShell({ settleMs: 0 })
       outline = useChatOutline({
         conversationId: conv.selectedConvoId,
+        rowsOf,
         messages: conv.messages,
         messagesEl: scroll.messagesEl,
         hasOlderMessages: conv.hasOlderMessages,
@@ -152,8 +175,8 @@ async function mountChat(open = true) {
   return { conv, scroll, outline, shell, announced }
 }
 
-async function openConversation(conv: UseChatConversation) {
-  await conv.loadConversation(ID)
+async function openConversation(conv: UseChatConversation, id = ID) {
+  await conv.loadConversation(id)
   await settle()
 }
 
@@ -245,6 +268,48 @@ describe('useChatOutline: when the outline shows (M1 D41)', () => {
     expect(shell.outline.value.reachable).toBe(true)
   })
 
+  it('stays away for a short conversation opened after a long one, though its outline answers before its rows', async () => {
+    server.rows = exchanges(172)
+    const { conv, outline, shell } = await mountChat()
+    expect(outline.shown.value).toBe(true)
+
+    let release!: () => void
+    short.rowsGate = new Promise(resolve => (release = resolve))
+    const opening = conv.loadConversation(SHORT)
+    await settle()
+    // The long conversation's rows are still on screen, under the short one's outline.
+    expect(outline.prompts.value.map(p => p.id)).toEqual([1001, 1003])
+    expect(outline.shown.value).toBe(false)
+
+    release()
+    await opening
+    await settle()
+    expect(conv.messages.value.map(m => m.id)).toEqual([1001, 1002, 1003, 1004])
+    expect(outline.shown.value).toBe(false)
+    expect(shell.outline.value.reachable).toBe(false)
+    expect(JSON.parse(localStorage.getItem(OUTLINE_SHOWN_KEY)!)).toEqual([ID])
+  })
+
+  it('marks no prompt of a newly opened conversation while the last one\'s rows are still on screen', async () => {
+    server.rows = exchanges(172)
+    const { conv, scroll, outline } = await mountChat()
+    await scrollTo(scroll, 1000)
+    expect(outline.currentId.value).toBe(257)
+
+    let release!: () => void
+    short.rowsGate = new Promise(resolve => (release = resolve))
+    const opening = conv.loadConversation(SHORT)
+    await settle()
+    await scrollTo(scroll, 1100)
+    expect(outline.currentId.value).toBeNull()
+
+    release()
+    await opening
+    await settle()
+    await scrollTo(scroll, 0)
+    expect(outline.currentId.value).toBe(1003)
+  })
+
   it('keeps no slot for an outline that failed to load, even one that showed before', async () => {
     server.rows = exchanges(20)
     server.outlineStatus = 500
@@ -330,13 +395,48 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     // of the top, where older rows would load under it.
     expect(conv.messages.value[0]!.id).toBe(47)
     const at = (151 - 47) * 100
-    expect(scroll.messagesEl.value!.scrollTop).toBe(at - 16)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(at - 24)
     expect(scroll.scrolledAway.value).toBe(true)
     expect(outline.currentId.value).toBe(151)
     // M1-52 wraps the whole row as the mockup does (-mx-3 px-3 py-2): 12 px past each side of the column, 8 px above and below.
     expect(outline.highlight.value).toEqual({ top: at - 8, left: -12, width: 624, height: 116, fading: false })
     expect(announced).toEqual(['', 'Showing: Prompt 151 about the webhook, 5 Dec 2024'])
     expect(server.outlineCalls).toBe(1)
+  })
+
+  it('puts a target a screen clear of the older-row band, so the scroll its reveal fires loads nothing under it', async () => {
+    // jsdom has no ResizeObserver, and useChatScroll listens for scrolls only beside one.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    layout.rowPx = 101
+    server.rows = exchanges(172)
+    const { conv, scroll, outline } = await mountChat()
+
+    await outline.jump(outline.prompts.value.find(p => p.id === 151)!)
+    await settle()
+    const first = conv.messages.value[0]!.id!
+    const el = scroll.messagesEl.value!
+    el.dispatchEvent(new Event('scroll'))
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(first)
+    const at = (151 - first) * 101
+    expect(el.scrollTop).toBe(at - 24)
+    expect(el.scrollTop).toBeGreaterThan(400)
+    expect(outline.highlight.value!.top).toBe(at - 8)
+  })
+
+  it('keeps the highlight on its row when older rows load above it', async () => {
+    server.rows = exchanges(172)
+    const { conv, scroll, outline } = await mountChat()
+    await outline.jump(outline.prompts.value.find(p => p.id === 151)!)
+    await settle()
+    expect(conv.messages.value[0]!.id).toBe(47)
+
+    await conv.loadOlderMessages(scroll.keepViewport)
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(1)
+    expect(outline.highlight.value).toEqual({ top: 150 * 100 - 8, left: -12, width: 624, height: 116, fading: false })
   })
 
   it('holds the highlight, fades it, then takes it away', async () => {

@@ -395,6 +395,7 @@ const {
   jumpToEnd,
 } = useChatOutline({
   conversationId: selectedConvoId,
+  rowsOf: followedConvoId,
   messages,
   messagesEl,
   hasOlderMessages,

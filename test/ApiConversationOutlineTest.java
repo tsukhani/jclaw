@@ -86,7 +86,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         var ids = seeded.messageIds();
         assertEquals(List.of(
                 prompt(ids.get(0), 1, 0, "Why does the Telegram webhook 404?",
-                        "Why does the **Telegram** webhook 404?\nIt started after the renewal.", List.of()),
+                        "Why does the Telegram webhook 404?\nIt started after the renewal.", List.of()),
                 prompt(ids.get(3), 4, 3, "Then rotate the token", "Then rotate the token", List.of()),
                 prompt(ids.get(6), 7, 6, "", "", List.of("incident-timeline.png", "guest-faq-notes.md"))),
                 objects(outline.getAsJsonArray("prompts")));
