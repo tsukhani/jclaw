@@ -145,17 +145,24 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
     }
 
     @Test
-    void onTheTurnPathATurnThatQueuedCountsOnceItDrains() {
-        var r = run(LoadTestRunner.Path.TURN, (_, _) -> FakeChatRoutes.Turn.queued(50, FakeChatRoutes.INIT,
-                FakeChatRoutes.COMPLETE));
+    void onTheTurnPathATurnThatQueuedCountsOnceItDrainsAndIsTimedToItsOwnEnd() {
+        // Each start queues behind a turn that streams a token and ends; the drained turn then runs for 50 ms.
+        var r = run(LoadTestRunner.Path.TURN, (_, _) -> FakeChatRoutes.Turn.queued(1,
+                List.of(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE), 50,
+                FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE));
 
         assertEquals(6, r.successCount(), r::toString);
         assertEquals(0, r.errorCount(), r::toString);
         assertEquals(6, r.queuedCount(), r::toString);
+        assertTrue(r.minPerRequestMs() >= 50, r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 0),
-                () -> "a drained turn shows no token frame: " + r.turnBuckets());
+                () -> "a drained turn shows no token frame of its own: " + r.turnBuckets());
         assertEquals(0, r.clientTtftMeanMs(), r::toString);
+        var byConversation = requestsByConversation();
+        var ids = List.copyOf(byConversation.keySet());
+        assertEquals(turnsOnTheTurnPath(ids.get(0), 3), byConversation.get(ids.get(0)));
+        assertEquals(turnsOnTheTurnPath(ids.get(1), 3), byConversation.get(ids.get(1)));
     }
 
     @Test

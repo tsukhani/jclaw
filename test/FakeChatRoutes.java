@@ -38,58 +38,70 @@ import java.util.regex.Pattern;
  * <p>A started turn with frames holds its conversation until just before its last frame, so a client that reads that
  * frame finds the conversation idle, unless {@link Turn#heldAfterEnd} keeps it busy after the frame, as the server's
  * chat-turn path does. A start that comes while a turn holds the conversation is answered {@code queued}, and its
- * frames go out once that turn lets go.
+ * frames go out once that turn lets go. A scripted {@link Turn#queued} turn's stream carries the frames that end the
+ * turns in line before it first, as the server's does.
  */
 final class FakeChatRoutes implements Interceptor {
 
     /**
      * What the {@code n}th turn started in a conversation gets: its answer, the frames its conversation's stream then
-     * carries, after {@code framesAfterMs}, and whether the stream closes after them.
+     * carries ({@code ahead} at once, then its own {@code frames} after {@code framesAfterMs}), and whether the stream
+     * closes after them.
      */
-    record Turn(int code, String answer, List<String> frames, long framesAfterMs, boolean closeStream,
-                boolean noAnswer, long heldAfterEndMs) {
+    record Turn(int code, String answer, List<String> ahead, List<String> frames, long framesAfterMs,
+                boolean closeStream, boolean noAnswer, long heldAfterEndMs) {
 
         static Turn started(String... frames) {
-            return new Turn(200, STARTED, List.of(frames), 0, false, false, 0);
+            return new Turn(200, STARTED, List.of(), List.of(frames), 0, false, false, 0);
         }
 
-        static Turn queued(long drainsAfterMs, String... frames) {
-            return new Turn(200, QUEUED, List.of(frames), drainsAfterMs, false, false, 0);
+        /**
+         * Answered {@code queued} at {@code position}: {@code ahead}, the rest of the frames of the turns in line before
+         * it, each up to its terminal frame, go out at once, and its own {@code frames} once it drains.
+         */
+        static Turn queued(int position, List<String> ahead, long drainsAfterMs, String... frames) {
+            return new Turn(200, "{\"status\":\"queued\",\"position\":" + position + "}", List.copyOf(ahead),
+                    List.of(frames), drainsAfterMs, false, false, 0);
         }
 
         static Turn answered(int code, String answer) {
-            return new Turn(code, answer, List.of(), 0, false, false, 0);
+            return new Turn(code, answer, List.of(), List.of(), 0, false, false, 0);
         }
 
         /** Refused with {@code code} after the turn began on the stream, whose frames go out after the answer. */
         static Turn refusedAfterBeginning(int code, long framesAfterMs, String... frames) {
-            return new Turn(code, "{\"error\":\"internal_error\"}", List.of(frames), framesAfterMs, false, false, 0);
+            return new Turn(code, "{\"error\":\"internal_error\"}", List.of(), List.of(frames), framesAfterMs, false,
+                    false, 0);
         }
 
         static Turn unanswered() {
-            return new Turn(0, "", List.of(), 0, false, true, 0);
+            return new Turn(0, "", List.of(), List.of(), 0, false, true, 0);
         }
 
         Turn after(long ms) {
-            return new Turn(code, answer, frames, ms, closeStream, noAnswer, heldAfterEndMs);
+            return new Turn(code, answer, ahead, frames, ms, closeStream, noAnswer, heldAfterEndMs);
         }
 
         Turn thenClose() {
-            return new Turn(code, answer, frames, framesAfterMs, true, noAnswer, heldAfterEndMs);
+            return new Turn(code, answer, ahead, frames, framesAfterMs, true, noAnswer, heldAfterEndMs);
         }
 
         Turn heldAfterEnd(long ms) {
-            return new Turn(code, answer, frames, framesAfterMs, closeStream, noAnswer, ms);
+            return new Turn(code, answer, ahead, frames, framesAfterMs, closeStream, noAnswer, ms);
         }
     }
 
     static final String INIT = "{\"type\":\"init\",\"conversationId\":0}";
-    static final String INIT_TURN_41 = "{\"type\":\"init\",\"conversationId\":0,\"turn\":41}";
     static final String FIRST_TOKEN = "{\"timestamp\":\"2026-12-05T00:00:00Z\",\"type\":\"token\",\"content\":\"hi\"}";
     static final String TOKEN = "{\"type\":\"token\",\"content\":\" there\"}";
     static final String COMPLETE = "{\"type\":\"complete\",\"content\":\"hi there\"}";
     static final String ERROR = "{\"type\":\"error\",\"content\":\"The provider refused the request.\"}";
     static final String STOPPED = "{\"type\":\"stopped\"}";
+
+    /** The {@code init} of the turn whose id is {@code turn}, which a stop names. */
+    static String initOf(long turn) {
+        return "{\"type\":\"init\",\"conversationId\":0,\"turn\":" + turn + "}";
+    }
 
     private static final String STARTED = "{\"status\":\"started\"}";
     private static final String QUEUED = "{\"status\":\"queued\",\"position\":1}";
@@ -237,7 +249,7 @@ final class FakeChatRoutes implements Interceptor {
         if (turn.noAnswer()) throw new IOException("no answer");
         var pipe = streams.get(conversation);
         var answer = turn.answer();
-        if (pipe != null && !turn.frames().isEmpty()) {
+        if (pipe != null && (!turn.ahead().isEmpty() || !turn.frames().isEmpty())) {
             boolean waits = heldOutside.contains(conversation) || !busy.add(conversation);
             if (waits && STARTED.equals(answer)) {
                 startsWhileBusy.incrementAndGet();
@@ -253,13 +265,13 @@ final class FakeChatRoutes implements Interceptor {
             if (waits) {
                 while (heldOutside.contains(conversation) || !busy.add(conversation)) Thread.sleep(1);
             }
-            if (turn.framesAfterMs() > 0) Thread.sleep(turn.framesAfterMs());
             BufferedSink sink = Okio.buffer(pipe.sink());
+            for (var frame : turn.ahead()) send(sink, frame);
+            if (turn.framesAfterMs() > 0) Thread.sleep(turn.framesAfterMs());
             var frames = turn.frames();
             for (int i = 0; i < frames.size(); i++) {
                 if (i == frames.size() - 1 && turn.heldAfterEndMs() == 0) busy.remove(conversation);
-                sink.writeUtf8("id: " + ids.incrementAndGet() + "\ndata: " + frames.get(i) + "\n\n");
-                sink.flush();
+                send(sink, frames.get(i));
             }
             if (turn.heldAfterEndMs() > 0) Thread.sleep(turn.heldAfterEndMs());
             if (turn.closeStream()) sink.close();
@@ -268,6 +280,11 @@ final class FakeChatRoutes implements Interceptor {
         } finally {
             busy.remove(conversation);
         }
+    }
+
+    private void send(BufferedSink sink, String frame) throws IOException {
+        sink.writeUtf8("id: " + ids.incrementAndGet() + "\ndata: " + frame + "\n\n");
+        sink.flush();
     }
 
     private static JsonObject bodyOf(okhttp3.Request request) throws IOException {

@@ -24,12 +24,17 @@ import java.util.concurrent.TimeUnit;
  * One simulated client on the chat page's path (JF-211): it subscribes to its conversation's stream
  * ({@code GET /api/conversations/{id}/stream}) before its first turn, starts each turn with {@code POST /api/chat/turn},
  * and reads the turn from the stream, its TTFT at the first {@code token} frame and its end at the terminal frame
- * ({@code complete}, {@code error} or {@code stopped}). A turn that queued is read when it drains.
+ * ({@code complete}, {@code error} or {@code stopped}).
  *
- * <p>Each turn starts once its conversation is idle ({@link #awaitIdle}), outside its timed window: the server publishes
- * a turn's terminal frame before it releases the conversation, so a start sent the moment that frame arrives can queue
- * behind the turn it follows, which no person typing the next message does. A turn whose conversation is not seen idle
- * fails unstarted, since a start answered {@code queued} would read the frames of whatever holds the conversation.
+ * <p>A start answered {@code queued} at {@code position} n is read when it drains. The server publishes a turn's terminal
+ * frame before it hands the conversation on, so the drained turn's own frames, its {@code init} first, whose turn id a
+ * stop names, are those after the terminal frames of the n turns in line before it; the frames before are skipped,
+ * tokens included.
+ *
+ * <p>Each turn starts once its conversation is idle ({@link #awaitIdle}), outside its timed window: since that terminal
+ * frame comes before the release, a start sent the moment it arrives can queue behind the turn it follows, which no
+ * person typing the next message does. A turn whose conversation is not seen idle fails unstarted rather than wait in
+ * line behind whatever holds the conversation, which may never let go.
  *
  * <p>A turn whose end the client cannot see (its deadline passed, the stream closed, or the start got no answer) is
  * stopped, and a turn whose start was refused may have begun on the stream before the refusal: either way the
@@ -44,8 +49,8 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
      * @param completed  whether it ended in {@code complete}, or the start answered a command
      * @param queued     whether the start was answered {@code queued}: the turn waited behind another and ran on the
      *                   sync path when it drained, which streams no tokens
-     * @param ttftMs     from the start's send to the first {@code token} frame; -1 when none came
-     * @param durationMs from the start's send to the terminal frame, or to the failure
+     * @param ttftMs     from the start's send to the turn's own first {@code token} frame; -1 when none came
+     * @param durationMs from the start's send to the turn's own terminal frame, or to the failure
      */
     public record Outcome(boolean completed, boolean queued, long ttftMs, long durationMs) {
 
@@ -65,6 +70,12 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
     private enum Kind { INIT, TOKEN, COMPLETE, ENDED, CLOSED, DEADLINE }
 
     private enum QueueState { IDLE, BUSY, UNREADABLE }
+
+    /** A start's {@code status}, empty for a refusal, and a {@code queued} one's place in line. */
+    private record Answer(String status, int position) {
+
+        static final Answer REFUSED = new Answer("", 0);
+    }
 
     /**
      * {@code turn} names the turn a deadline belongs to, so one that fired as its turn ended is not the next one's;
@@ -134,21 +145,16 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         Runnable expire = () -> events.add(new Event(Kind.DEADLINE, System.nanoTime(), turn, null));
         var deadline = deadlines.schedule(expire, turnTimeout.toNanos(), TimeUnit.NANOSECONDS);
         try {
-            String status;
+            Answer answer;
             try {
-                status = start(body);
+                answer = start(body);
             } catch (IOException _) {
                 lose(null);
                 return Outcome.failed(-1, msSince(t0, System.nanoTime()));
             }
-            return switch (status) {
-                case "started" -> read(events, turn, t0, false);
-                case "queued" -> {
-                    var outcome = read(events, turn, t0, true);
-                    // It may have ended on the frames of the turn it queued behind, its own still to come here.
-                    closeSubscription();
-                    yield outcome;
-                }
+            return switch (answer.status()) {
+                case "started" -> read(events, turn, t0, 0);
+                case "queued" -> read(events, turn, t0, answer.position());
                 case "command" -> new Outcome(true, false, -1, msSince(t0, System.nanoTime()));
                 default -> {
                     // A 500 can come after the turn began on the stream, its frames on their way to this subscription.
@@ -161,8 +167,12 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         }
     }
 
-    private Outcome read(LinkedBlockingQueue<Event> events, Object turn, long t0, boolean queued) {
+    /** Read the turn from {@code events}, its own frames being those after the terminal frames of {@code ahead} turns. */
+    private Outcome read(LinkedBlockingQueue<Event> events, Object turn, long t0, int ahead) {
+        boolean queued = ahead > 0;
+        int stillAhead = ahead;
         long ttftMs = -1;
+        // Its own turn's only, so a stop never names the turn ahead, which may have handed the conversation on.
         @Nullable Long turnId = null;
         while (true) {
             Event event;
@@ -173,16 +183,20 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
                 lose(turnId);
                 return new Outcome(false, queued, ttftMs, msSince(t0, System.nanoTime()));
             }
+            boolean own = stillAhead == 0;
             switch (event.kind()) {
-                case INIT -> turnId = event.turnId();
+                case INIT -> {
+                    if (own) turnId = event.turnId();
+                }
                 case TOKEN -> {
-                    if (ttftMs < 0) ttftMs = msSince(t0, event.atNanos());
+                    if (own && ttftMs < 0) ttftMs = msSince(t0, event.atNanos());
                 }
-                case COMPLETE -> {
-                    return new Outcome(true, queued, ttftMs, msSince(t0, event.atNanos()));
-                }
-                case ENDED -> {
-                    return new Outcome(false, queued, ttftMs, msSince(t0, event.atNanos()));
+                case COMPLETE, ENDED -> {
+                    if (!own) {
+                        stillAhead--;
+                    } else {
+                        return new Outcome(event.kind() == Kind.COMPLETE, queued, ttftMs, msSince(t0, event.atNanos()));
+                    }
                 }
                 case CLOSED -> {
                     lose(turnId);
@@ -198,18 +212,21 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         }
     }
 
-    /** The start's {@code status}; an empty one for a refusal. Throws when no answer came. */
-    private String start(String body) throws IOException {
+    /** The start's answer. Throws when no answer came. */
+    private Answer start(String body) throws IOException {
         var call = http.newCall(request("/api/chat/turn").post(RequestBody.create(body, JSON)).build());
         call.timeout().timeout(turnTimeout.toNanos(), TimeUnit.NANOSECONDS);
         try (var response = call.execute()) {
             var text = response.body().string();
-            if (response.code() != 200) return "";
+            if (response.code() != 200) return Answer.REFUSED;
             try {
                 var answer = JsonParser.parseString(text).getAsJsonObject();
-                return answer.has("status") ? answer.get("status").getAsString() : "";
+                if (!answer.has("status")) return Answer.REFUSED;
+                // Behind at least the turn holding the conversation, whatever the answer says.
+                int position = answer.has("position") ? answer.get("position").getAsInt() : 1;
+                return new Answer(answer.get("status").getAsString(), Math.max(1, position));
             } catch (RuntimeException _) {
-                return "";
+                return Answer.REFUSED;
             }
         }
     }

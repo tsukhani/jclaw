@@ -82,35 +82,106 @@ class LoadTestTurnClientTest extends UnitTest {
         }
     }
 
+    /** The rest of a turn that began before the start and holds the conversation: it streams, then ends. */
+    private static final List<String> TURN_41_ENDING = List.of(FakeChatRoutes.initOf(41), FakeChatRoutes.FIRST_TOKEN,
+            FakeChatRoutes.COMPLETE);
+
     @Test
-    void aTurnThatQueuedIsReadWhenItDrains() {
+    void aTurnThatQueuedIsReadFromItsOwnFramesWhenItDrains() {
         // A drained turn runs on the sync path, which sends its init and its end but no tokens.
-        var turn = FakeChatRoutes.Turn.queued(300, FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE);
+        var turn = FakeChatRoutes.Turn.queued(1, TURN_41_ENDING, 300, FakeChatRoutes.initOf(42),
+                FakeChatRoutes.COMPLETE);
         try (var client = client((_, _) -> turn, Duration.ofSeconds(10))) {
             var outcome = client.runTurn(BODY);
 
             assertTrue(outcome.completed(), outcome::toString);
             assertTrue(outcome.queued(), outcome::toString);
-            assertEquals(-1, outcome.ttftMs(), outcome::toString);
-            assertTrue(outcome.durationMs() >= 300, outcome::toString);
+            assertEquals(-1, outcome.ttftMs(), () -> "the token was the turn ahead's: " + outcome);
+            assertTrue(outcome.durationMs() >= 300 && outcome.durationMs() < 10_000, outcome::toString);
             assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }
     }
 
     @Test
     void aTurnThatQueuedLeavesNoneOfItsFramesForTheNextTurn() {
-        // Its read ends at the complete frame of the turn it queued behind, before its own init and complete arrive.
         try (var client = client((_, n) -> n == 0
-                ? FakeChatRoutes.Turn.queued(100, FakeChatRoutes.COMPLETE, FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE)
-                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE)
-                        .after(150), Duration.ofSeconds(10))) {
+                ? FakeChatRoutes.Turn.queued(1, TURN_41_ENDING, 200, FakeChatRoutes.initOf(42), FakeChatRoutes.COMPLETE)
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.initOf(43), FakeChatRoutes.FIRST_TOKEN,
+                        FakeChatRoutes.COMPLETE).after(150), Duration.ofSeconds(10))) {
             var queued = client.runTurn(BODY);
             var next = client.runTurn(BODY);
 
+            assertTrue(queued.completed(), queued::toString);
             assertTrue(queued.queued(), queued::toString);
+            assertEquals(-1, queued.ttftMs(), () -> "the token was the turn ahead's: " + queued);
+            assertTrue(queued.durationMs() >= 200 && queued.durationMs() < 10_000, queued::toString);
             assertTrue(next.completed(), next::toString);
+            assertFalse(next.queued(), next::toString);
             assertTrue(next.ttftMs() >= 150 && next.ttftMs() <= next.durationMs(), next::toString);
-            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START), sent());
+        }
+    }
+
+    @Test
+    void aTurnQueuedSecondInLineIsReadOnceBothTurnsAheadOfItHaveEnded() {
+        var ahead = new ArrayList<>(TURN_41_ENDING);
+        ahead.addAll(List.of(FakeChatRoutes.initOf(42), FakeChatRoutes.TOKEN, FakeChatRoutes.ERROR));
+        var turn = FakeChatRoutes.Turn.queued(2, ahead, 200, FakeChatRoutes.initOf(43), FakeChatRoutes.COMPLETE);
+        try (var client = client((_, _) -> turn, Duration.ofSeconds(10))) {
+            var outcome = client.runTurn(BODY);
+
+            assertTrue(outcome.completed(), () -> "the error ended the turn ahead of it: " + outcome);
+            assertTrue(outcome.queued(), outcome::toString);
+            assertEquals(-1, outcome.ttftMs(), outcome::toString);
+            assertTrue(outcome.durationMs() >= 200 && outcome.durationMs() < 10_000, outcome::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aQueuedTurnThatFailsBeforeItsInitFailsAtItsOwnErrorFrame() {
+        var turn = FakeChatRoutes.Turn.queued(1, TURN_41_ENDING, 200, FakeChatRoutes.ERROR);
+        try (var client = client((_, _) -> turn, Duration.ofSeconds(10))) {
+            var outcome = client.runTurn(BODY);
+
+            assertFalse(outcome.completed(), outcome::toString);
+            assertTrue(outcome.queued(), outcome::toString);
+            assertEquals(-1, outcome.ttftMs(), outcome::toString);
+            assertTrue(outcome.durationMs() >= 200 && outcome.durationMs() < 10_000, () -> "not its deadline: " + outcome);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aQueuedTurnPastItsDeadlineBeforeItDrainsStopsWhatHoldsTheConversationNotByTheTurnAheadsId() {
+        // Not turn 41's id: the queued turn may hold the conversation by the time the stop lands, and would run on.
+        var turn = FakeChatRoutes.Turn.queued(1, List.of(FakeChatRoutes.initOf(41), FakeChatRoutes.FIRST_TOKEN), 0);
+        try (var client = client((_, n) -> n == 0 ? turn
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofMillis(300))) {
+            var timedOut = client.runTurn(BODY);
+            var next = client.runTurn(BODY);
+
+            assertFalse(timedOut.completed(), timedOut::toString);
+            assertTrue(timedOut.queued(), timedOut::toString);
+            assertEquals(-1, timedOut.ttftMs(), () -> "the token was the turn ahead's: " + timedOut);
+            assertTrue(timedOut.durationMs() >= 300, timedOut::toString);
+            assertTrue(next.completed(), next::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP, IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aQueuedTurnPastItsDeadlineAfterItsInitIsStoppedByItsOwnTurn() {
+        var turn = FakeChatRoutes.Turn.queued(1, TURN_41_ENDING, 0, FakeChatRoutes.initOf(42));
+        try (var client = client((_, n) -> n == 0 ? turn
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofMillis(300))) {
+            var timedOut = client.runTurn(BODY);
+            var next = client.runTurn(BODY);
+
+            assertFalse(timedOut.completed(), timedOut::toString);
+            assertTrue(timedOut.queued(), timedOut::toString);
+            assertTrue(next.completed(), next::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP + " turn 42", IDLE, SUBSCRIBE, START), sent());
         }
     }
 
@@ -264,7 +335,7 @@ class LoadTestTurnClientTest extends UnitTest {
 
     @Test
     void aTurnPastItsDeadlineAfterItsInitIsStoppedByTheTurnItsInitNamed() {
-        try (var client = client((_, n) -> n == 0 ? FakeChatRoutes.Turn.started(FakeChatRoutes.INIT_TURN_41)
+        try (var client = client((_, n) -> n == 0 ? FakeChatRoutes.Turn.started(FakeChatRoutes.initOf(41))
                 : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofMillis(300))) {
             var timedOut = client.runTurn(BODY);
             var next = client.runTurn(BODY);
