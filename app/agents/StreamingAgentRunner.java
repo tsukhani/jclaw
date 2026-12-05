@@ -185,12 +185,13 @@ final class StreamingAgentRunner {
         var terminal = new TurnTerminal(!turn.reader());
         var trace = LatencyTrace.forTurn(channelType, turn.acceptedAtNs());
         trace.mark(LatencyTrace.PROLOGUE_REQUEST_PARSED);
-        var broadcast = turn.ownership() instanceof TurnOwnership.Inline
+        boolean inline = turn.ownership() instanceof TurnOwnership.Inline;
+        var broadcast = inline
                 ? TurnBroadcast.joining(turn.conversationId())
                 : TurnBroadcast.forStreamedTurn(isCancelled, turn.tab());
         var tracedCb = wrapCallbacksWithTrace(turn.cb(), trace, conversationIdRef, generationRef, queueReleased,
-                isCancelled, agent, broadcast, channelType, sinkRef, terminal);
-        StreamedCall.run(turn.reader(), () -> {
+                isCancelled, agent, broadcast, !inline, channelType, sinkRef, terminal);
+        StreamedCall.run(turn.reader(), isCancelled, () -> {
             // JCLAW-882: bind the turn to its thread so every provider
             // dispatch on it — round 1, each tool-loop continuation, the empty-
             // continuation retry, any prologue compaction call — counts against
@@ -212,6 +213,11 @@ final class StreamingAgentRunner {
                 streamRoutedLlmLoop(agent, conversation, channelType, turn.userMessage(), turn.attachments(),
                         isCancelled, tracedCb, trace, Objects.requireNonNull(sinkRef[0]), terminal);
 
+            } catch (RunCancelledException kill) {
+                // A subagent or task kill at a round's checkpoint ends the turn stopped, as the sync engine's broadcast
+                // ends a killed turn; the outcome carries the kill to the run's caller.
+                terminal.killedBy(kill);
+                tracedCb.onCancel().run();
             } catch (Exception e) {
                 if (e instanceof InterruptedException) Thread.currentThread().interrupt();
                 EventLogger.error("llm", agent.name, channelType,
@@ -270,6 +276,7 @@ final class StreamingAgentRunner {
         private volatile boolean truncated;
         private volatile @Nullable List<Long> yieldedRunIds;
         private volatile @Nullable Exception failure;
+        private volatile @Nullable RunCancelledException kill;
         private volatile @Nullable Supplier<@Nullable String> usage;
         private volatile Runnable afterSavedReply = () -> { };
         private final AtomicReference<@Nullable TurnOutcome> outcome = new AtomicReference<>();
@@ -315,6 +322,14 @@ final class StreamingAgentRunner {
         /** The failure whose saved reply the turn completes on. */
         void failing(Exception error) {
             failure = error;
+        }
+
+        void killedBy(RunCancelledException cause) {
+            kill = cause;
+        }
+
+        void stopped(boolean stopNotice) {
+            record(TurnOutcome.stopped(conversationId, stopNotice, kill));
         }
 
         /**
@@ -399,7 +414,9 @@ final class StreamingAgentRunner {
      *
      * <p>Every frame is also published to the conversation's watchers through {@code broadcast}, which the acquire
      * begins, so the queued and not-found paths publish nothing. The terminal goes out before the release: a drained
-     * next turn's frames must not overtake it.
+     * next turn's frames must not overtake it. Without {@code broadcastsDeltas}, as for an inline child, tokens and
+     * reasoning are not: the child's answer is its parent's tool result, not its parent's reply, so the parent's
+     * watchers get its status and tool frames only, as from the sync engine's inline child.
      *
      * <p>A Telegram, Slack or WhatsApp turn a stop ended before its reply was saved ends stopped, whichever terminal it
      * reaches (JF-197b): a stop after the last cancel check reaches the completion with the reply its sink refused, and
@@ -408,13 +425,14 @@ final class StreamingAgentRunner {
      * <p>Each terminal records the turn's {@link TurnOutcome} on {@code terminal} before the caller's handler runs. A turn
      * no reader is attached to saves the sync engine's reply for a failure it would answer, and completes on it.
      */
-    @SuppressWarnings("java:S107") // the trace, the queue slots, the cancel flag, the broadcast, the turn's channel, sink and terminal
+    @SuppressWarnings("java:S107") // the trace, the queue slots, the cancel flag, the broadcast and what it gets, the turn's channel, sink and terminal
     private static AgentRunner.StreamingCallbacks wrapCallbacksWithTrace(AgentRunner.StreamingCallbacks cb, LatencyTrace trace,
                                                               Long[] conversationIdRef,
                                                               long[] generationRef,
                                                               AtomicBoolean queueReleased,
                                                               AtomicBoolean isCancelled,
                                                               Agent agent, TurnBroadcast broadcast,
+                                                              boolean broadcastsDeltas,
                                                               String channelType, ConversationSink[] sinkRef,
                                                               TurnTerminal terminal) {
         var firstTokenSeen = new AtomicBoolean(false);
@@ -424,7 +442,7 @@ final class StreamingAgentRunner {
             QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
         };
         Runnable stopped = () -> {
-            terminal.record(TurnOutcome.stopped(terminal.conversationId()));
+            terminal.stopped(owesStopNotice(isCancelled));
             writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
             broadcast.stopped();
             release.run();
@@ -452,7 +470,7 @@ final class StreamingAgentRunner {
                         trace.mark(LatencyTrace.FIRST_TOKEN);
                     }
                     trace.mark(LatencyTrace.FIRST_SIGNAL);
-                    broadcast.token(token);
+                    if (broadcastsDeltas) broadcast.token(token);
                     cb.onToken().accept(token);
                 },
                 reasoning -> {
@@ -460,7 +478,7 @@ final class StreamingAgentRunner {
                     // prefill clock even though the reader sees nothing yet.
                     trace.mark(LatencyTrace.FIRST_SIGNAL);
                     trace.noteReasoning();
-                    broadcast.reasoning(reasoning);
+                    if (broadcastsDeltas) broadcast.reasoning(reasoning);
                     cb.onReasoning().accept(reasoning);
                 },
                 status -> {
@@ -480,7 +498,7 @@ final class StreamingAgentRunner {
                         }
                         writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
                     }
-                    recordStopIfRefused(sinkRef, terminal);
+                    recordStopIfRefused(sinkRef, isCancelled, terminal);
                     completed.accept(content);
                 },
                 error -> {
@@ -494,7 +512,7 @@ final class StreamingAgentRunner {
                         completed.accept(saved);
                         return;
                     }
-                    recordStopIfRefused(sinkRef, terminal);
+                    recordStopIfRefused(sinkRef, isCancelled, terminal);
                     terminal.record(TurnOutcome.failed(terminal.conversationId(), error, ""));
                     broadcast.error(error);
                     if (!channelTurn) release.run();
@@ -522,7 +540,7 @@ final class StreamingAgentRunner {
         else if (failure instanceof LlmProvider.LlmException) reply = ToolCallLoopRunner.providerErrorReply(failure, sink.conversation());
         else return null;
         var usageJson = terminal.usageJson();
-        if (!sink.commit(() -> sink.appendAssistantMessage(reply, null, usageJson, null, false))) return null;
+        if (!sink.commitReply(() -> sink.appendAssistantMessage(reply, null, usageJson, null, false))) return null;
         terminal.savedReply();
         return reply;
     }
@@ -531,9 +549,15 @@ final class StreamingAgentRunner {
      * A sink that refused a write means the turn lost its conversation, to a stop or, for an inline child, to its
      * parent's stop: its reply is not saved, whatever its callbacks are then told.
      */
-    private static void recordStopIfRefused(ConversationSink[] sinkRef, TurnTerminal terminal) {
+    private static void recordStopIfRefused(ConversationSink[] sinkRef, AtomicBoolean isCancelled,
+                                            TurnTerminal terminal) {
         var sink = sinkRef[0];
-        if (sink != null && sink.refused()) terminal.record(TurnOutcome.stopped(terminal.conversationId()));
+        if (sink != null && sink.refused()) terminal.stopped(owesStopNotice(isCancelled));
+    }
+
+    /** Whether the stop that set {@code isCancelled} had nowhere to send its notice, so the turn's caller sends it. */
+    private static boolean owesStopNotice(AtomicBoolean isCancelled) {
+        return ConversationQueue.channelStop(isCancelled) == ConversationQueue.ChannelStop.NOTICE;
     }
 
     /**
@@ -992,24 +1016,21 @@ final class StreamingAgentRunner {
         // captured mid-chain still reaches buildImagePrefix when the final synthesis happens in round N.
         var turn = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools, primary,
                 fallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(), channelType, sink, overflow);
-        if (ToolCallLoopRunner.isCutOffToolCall(accumulator)) {
-            accumulator = ToolCallLoopRunner.resendCutOffStream(turn, messages, accumulator, 0);
-            if (accumulator == null) {
+        StreamingPostAccumulator post;
+        try {
+            var resent = ToolCallLoopRunner.resendCutOffStream(turn, messages, accumulator, 0);
+            if (resent == null) {
                 CancellationManager.checkCancelled(isCancelled, agent, channelType, cb);
                 return;
             }
-            if (accumulator.error() != null) {
-                cb.onError().accept(accumulator.error());
+            if (resent.error() != null) {
+                cb.onError().accept(resent.error());
                 return;
             }
-        }
-
-        // A second cut-off in the turn (max tokens hit mid-tool-call): the call is not run.
-        StreamingPostAccumulator post;
-        try {
-            post = ToolCallLoopRunner.isCutOffToolCall(accumulator)
-                    ? new StreamingPostAccumulator(cutOffReply(accumulator.content(), agent, channelType, cb), true)
-                    : runPostAccumulatorToolLoop(accumulator, turn, messages);
+            // A second cut-off in the turn (max tokens hit mid-tool-call): the call is not run.
+            post = ToolCallLoopRunner.isCutOffToolCall(resent)
+                    ? new StreamingPostAccumulator(cutOffReply(resent.content(), agent, channelType, cb), true)
+                    : runPostAccumulatorToolLoop(resent, turn, messages);
         } catch (LlmProvider.LlmException continuationFailed) {
             // Told inside the turn's model binding, as round 1's failure is: a no-reader turn's saved error reply then
             // starts its compaction on the model the turn ran on, not on the configured one (a router's is "auto").

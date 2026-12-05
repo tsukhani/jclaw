@@ -15,10 +15,13 @@ import java.util.List;
  *                       it ended on none
  * @param truncated      whether the model's reply was cut off at its output limit
  * @param yieldedRunIds  the subagent runs a yielded turn resumes after
- * @param failure        what ended a {@link Status#FAILED} turn
+ * @param failure        what ended a {@link Status#FAILED} turn, or the subagent or task kill
+ *                       ({@link RunCancelledException}) that ended a {@link Status#STOPPED} one
+ * @param stopNotice     whether the stop that ended a {@link Status#STOPPED} turn owes the person on its channel
+ *                       {@link AgentRunner#STOP_NOTICE}, which the stop had nowhere to send itself (JF-197b)
  */
 public record TurnOutcome(Status status, @Nullable Long conversationId, String reply, boolean truncated,
-                          List<Long> yieldedRunIds, @Nullable Exception failure) {
+                          List<Long> yieldedRunIds, @Nullable Exception failure, boolean stopNotice) {
 
     public enum Status {
         /** The model's reply is saved. */
@@ -28,8 +31,8 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
         /** Another turn holds the conversation, and this message waits in its queue. */
         QUEUED,
         /**
-         * A stop or cancel ended the turn before its reply was saved, or the turn lost its conversation first, as an
-         * inline child does whose parent is stopped.
+         * A stop, a cancel or a kill ended the turn before its reply was saved, or the turn lost its conversation
+         * first, as an inline child does whose parent is stopped.
          */
         STOPPED,
         /** The turn failed. */
@@ -41,22 +44,22 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
     }
 
     static TurnOutcome replied(@Nullable Long conversationId, String reply, boolean truncated) {
-        return new TurnOutcome(Status.REPLIED, conversationId, reply, truncated, List.of(), null);
+        return new TurnOutcome(Status.REPLIED, conversationId, reply, truncated, List.of(), null, false);
     }
 
     static TurnOutcome yielded(@Nullable Long conversationId, List<Long> runIds) {
-        return new TurnOutcome(Status.YIELDED, conversationId, "", false, runIds, null);
+        return new TurnOutcome(Status.YIELDED, conversationId, "", false, runIds, null, false);
     }
 
     static TurnOutcome queued(@Nullable Long conversationId, String notice) {
-        return new TurnOutcome(Status.QUEUED, conversationId, notice, false, List.of(), null);
+        return new TurnOutcome(Status.QUEUED, conversationId, notice, false, List.of(), null, false);
     }
 
-    static TurnOutcome stopped(@Nullable Long conversationId) {
-        return new TurnOutcome(Status.STOPPED, conversationId, "", false, List.of(), null);
+    static TurnOutcome stopped(@Nullable Long conversationId, boolean stopNotice, @Nullable RunCancelledException kill) {
+        return new TurnOutcome(Status.STOPPED, conversationId, "", false, List.of(), kill, stopNotice);
     }
 
     static TurnOutcome failed(@Nullable Long conversationId, Exception failure, String savedReply) {
-        return new TurnOutcome(Status.FAILED, conversationId, savedReply, false, List.of(), failure);
+        return new TurnOutcome(Status.FAILED, conversationId, savedReply, false, List.of(), failure, false);
     }
 }
