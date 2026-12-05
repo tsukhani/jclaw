@@ -349,7 +349,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
 
     <p
       data-testid="chat-background-view-all"
-      class="px-3.5 pt-2 text-xs text-fg-muted"
+      class="px-3.5 pt-1.5 text-xs text-fg-muted"
     >
       View all:
       <NuxtLink
