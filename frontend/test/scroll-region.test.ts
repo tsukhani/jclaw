@@ -4,10 +4,12 @@ import { defineComponent, nextTick, ref } from 'vue'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import { markScrollRegion } from '~/utils/scroll-region'
 
-function box(widths: { scroll: number, client: number }) {
+function box(widths: { scroll: number, client: number }, heights = { scroll: 0, client: 0 }) {
   const el = document.createElement('div')
   Object.defineProperty(el, 'scrollWidth', { configurable: true, get: () => widths.scroll })
   Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => widths.client })
+  Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => heights.scroll })
+  Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => heights.client })
   return el
 }
 
@@ -29,6 +31,40 @@ describe('markScrollRegion', () => {
     const el = box({ scroll: 328, client: 326 })
     markScrollRegion(el, 'Wide table, scrolls sideways')
     expect(marks(el)).toEqual(['0', 'region', 'Wide table, scrolls sideways'])
+  })
+
+  it('makes a capped box taller than its cap a named region, leaving out one a rounding pixel over', () => {
+    for (const scroll of [319, 320]) {
+      const el = box({ scroll: 275, client: 275 }, { scroll, client: 319 })
+      markScrollRegion(el, 'Reasoning, scrolls up and down', 'xy')
+      expect(marks(el), `scrollHeight ${scroll}`).toEqual([null, null, null])
+    }
+    for (const scroll of [321, 2031]) {
+      const el = box({ scroll: 275, client: 275 }, { scroll, client: 319 })
+      markScrollRegion(el, 'Reasoning, scrolls up and down', 'xy')
+      expect(marks(el), `scrollHeight ${scroll}`).toEqual(['0', 'region', 'Reasoning, scrolls up and down'])
+    }
+  })
+
+  it('makes a capped box wider than its column a named region too', () => {
+    const el = box({ scroll: 416, client: 275 }, { scroll: 180, client: 180 })
+    markScrollRegion(el, 'Reasoning, scrolls up and down', 'xy')
+    expect(marks(el)).toEqual(['0', 'region', 'Reasoning, scrolls up and down'])
+  })
+
+  it('leaves out of the tab order a sideways box that fits its width but overruns its height, as a math reply does', () => {
+    const el = box({ scroll: 277, client: 277 }, { scroll: 148, client: 142 })
+    markScrollRegion(el, 'Reply content, scrolls sideways')
+    expect(marks(el)).toEqual([null, null, null])
+  })
+
+  it('takes the region away once a capped box grows tall enough to hold its content', () => {
+    const heights = { scroll: 2031, client: 319 }
+    const el = box({ scroll: 275, client: 275 }, heights)
+    markScrollRegion(el, 'Reasoning, scrolls up and down', 'xy')
+    heights.client = 2031
+    markScrollRegion(el, 'Reasoning, scrolls up and down', 'xy')
+    expect(marks(el)).toEqual([null, null, null])
   })
 
   it('takes the region away once the column grows to fit it', () => {

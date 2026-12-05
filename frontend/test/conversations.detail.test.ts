@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountSuspended, registerEndpoint, mockNuxtImport } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import ConversationDetail from '~/pages/conversations/[id].vue'
 import { visualEnabled } from '~/utils/visual/spec'
+import { regionMarks, stubScrollBoxes, type BoxSize } from './scroll-box'
 
 /**
  * The conversation detail page: the aggregated usage header, the mid-conversation
@@ -455,5 +456,65 @@ describe('Conversation detail page', () => {
 
     clickSpy.mockRestore()
     vi.unstubAllGlobals()
+  })
+})
+
+describe('Conversation detail reply wider than its box (JF-694)', () => {
+  const LABEL = 'Reply content, scrolls sideways'
+  const TABLE = '| Step | Owner | Started | Finished | Outcome | Ticket |\n|---|---|---|---|---|---|\n| Pull the log | ops-oncall | 09:02 | 09:14 | rotated | JF-1 |'
+  // At 390 px a reply box is 340 px wide and a six-column table in it 416 px (JF-694's measurement); a reply that
+  // holds no table fits.
+  let wide: Partial<BoxSize>
+  let stub: ReturnType<typeof stubScrollBoxes>
+
+  beforeEach(() => {
+    clearNuxtData()
+    route.hash = ''
+    wide = { scrollWidth: 416, clientWidth: 340 }
+    stub = stubScrollBoxes((el) => {
+      if (el.dataset.testid !== 'message-body-rendered') return undefined
+      return el.querySelector('table') ? wide : { scrollWidth: 340, clientWidth: 340 }
+    })
+  })
+
+  afterEach(() => stub.restore())
+
+  const replies = (c: { findAll: (s: string) => Array<{ element: Element }> }) =>
+    c.findAll('[data-testid="message-body-rendered"]').map(r => regionMarks(r.element))
+
+  it('makes a reply wider than its box a named region the keyboard can reach, and leaves one that fits alone', async () => {
+    setupApi({ messages: [
+      msg({ id: 1, role: 'user', content: 'Show me the run' }),
+      msg({ id: 2, role: 'assistant', content: `Here is the run:\n\n${TABLE}` }),
+      msg({ id: 3, role: 'assistant', content: 'Anything else?' }),
+    ] })
+    const c = await mountPage()
+    expect(replies(c)).toEqual([['0', 'region', LABEL], [null, null, null]])
+  })
+
+  it('adds no tab stop to a reply that overruns its box by a rounding pixel, and one for two pixels', async () => {
+    setupApi({ messages: [msg({ id: 2, role: 'assistant', content: TABLE })] })
+    for (const [scroll, marks] of [[341, [null, null, null]], [342, ['0', 'region', LABEL]]] as const) {
+      wide.scrollWidth = scroll
+      clearNuxtData()
+      const c = await mountPage()
+      expect(replies(c), `${scroll} of 340 px`).toEqual([marks])
+      c.unmount()
+    }
+  })
+
+  it('adds the region when the window narrows past a reply and takes it away when it widens again', async () => {
+    wide = { scrollWidth: 416, clientWidth: 626 }
+    setupApi({ messages: [msg({ id: 2, role: 'assistant', content: TABLE })] })
+    const c = await mountPage()
+    expect(replies(c)).toEqual([[null, null, null]])
+
+    wide.clientWidth = 340
+    stub.resize.fire()
+    expect(replies(c)).toEqual([['0', 'region', LABEL]])
+
+    wide.clientWidth = 626
+    stub.resize.fire()
+    expect(replies(c)).toEqual([[null, null, null]])
   })
 })

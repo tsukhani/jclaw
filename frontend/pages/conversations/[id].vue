@@ -6,13 +6,10 @@ import {
 import type { ConfigResponse, Conversation, ConversationCompaction, Message } from '~/types/api'
 import { fetchConversationMessages } from '~/utils/conversation-messages'
 import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, summaryMarkdown } from '~/utils/summary-markers'
+import ConversationReply from '~/components/ConversationReply.vue'
 import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vue'
 import { computeUsageCostBreakdown } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
-import { renderMarkdown } from '~/utils/chat-markdown'
-import { vStructureViewers } from '~/utils/structure/directive'
-import { vVisualFigures } from '~/utils/visual/directive'
-import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 
 const route = useRoute()
@@ -401,17 +398,11 @@ function exportConversation() {
             </div>
             <!-- Assistant replies render as chat renders them, math included; user and tool rows stay
                  raw, as chat keeps user input out of the HTML path. -->
-            <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify before returning. -->
-            <div
+            <ConversationReply
               v-if="msg.role === 'assistant' && msg.content"
-              v-structure-viewers="conversation?.agentId ?? null"
-              v-visual-figures
-              v-youtube-embeds
-              class="prose-chat bg-muted border border-border px-3 py-2 text-sm text-fg-primary overflow-x-auto"
-              data-testid="message-body-rendered"
-              v-html="renderMarkdown(msg.content, conversation?.agentId ?? null)"
+              :content="msg.content"
+              :agent-id="conversation?.agentId ?? null"
             />
-            <!-- eslint-enable vue/no-v-html -->
             <div
               v-else
               class="bg-muted border border-border px-3 py-2 text-sm text-fg-primary whitespace-pre-wrap break-words"

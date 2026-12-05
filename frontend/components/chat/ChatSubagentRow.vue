@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ExclamationTriangleIcon, UsersIcon } from '@heroicons/vue/24/outline'
+import { ref } from 'vue'
+import { useScrollRegion } from '~/composables/useScrollRegion'
 import { renderMarkdown } from '~/utils/chat-markdown'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
@@ -13,6 +15,9 @@ import type { Message } from '~/types/api'
 // which owns the per-run slice state; the announce payload is immutable once
 // written, so the plain `msg` object prop is enough.
 defineProps<{ msg: Message, agentId: number | null }>()
+
+const reply = ref<HTMLElement | null>(null)
+useScrollRegion(reply, 'Subagent reply, scrolls sideways')
 
 /**
  * JCLAW-270: helpers to read the structured async-spawn announce payload.
@@ -79,9 +84,10 @@ function subagentAnnounceTruncated(m: Message): boolean {
         </div>
         <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify before returning. -->
         <div
+          ref="reply"
           v-visual-figures
           v-youtube-embeds
-          class="prose-chat px-3 py-2 text-sm text-fg-strong overflow-x-auto break-words"
+          class="prose-chat prose-chat-ring-inset px-3 py-2 text-sm text-fg-strong overflow-x-auto break-words"
           v-html="renderMarkdown(subagentAnnounceReply(msg), agentId)"
         />
         <!-- eslint-enable vue/no-v-html -->

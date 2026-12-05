@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { CheckIcon, ChevronDownIcon, ClipboardIcon } from '@heroicons/vue/24/outline'
 import { LightBulbIcon as LightBulbIconSolid } from '@heroicons/vue/24/solid'
+import { onUpdated, ref } from 'vue'
+import { useScrollRegion } from '~/composables/useScrollRegion'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { markScrollRegion } from '~/utils/scroll-region'
 
 // The Unsloth-style reasoning card: a "Thought for Xs" header (lightbulb +
 // chevron) with an in-place Copy button, above the rendered reasoning body.
@@ -22,6 +25,14 @@ defineProps<{
 const emit = defineEmits<{
   (e: 'toggle' | 'copy'): void
 }>()
+
+const BODY_REGION_LABEL = 'Reasoning, scrolls up and down'
+const body = ref<HTMLElement | null>(null)
+useScrollRegion(body, BODY_REGION_LABEL, 'xy')
+// Once streamed reasoning reaches the 320 px cap the body stops resizing, so the observer misses the chunks after it.
+onUpdated(() => {
+  if (body.value) markScrollRegion(body.value, BODY_REGION_LABEL, 'xy')
+})
 </script>
 
 <template>
@@ -66,8 +77,9 @@ const emit = defineEmits<{
     <!-- eslint-disable vue/no-v-html -- streamHtml / renderMarkdown are DOMPurify-sanitised before returning. -->
     <div
       v-if="!collapsed"
+      ref="body"
       data-reasoning-body
-      class="prose-chat px-4 pb-4 pt-3 text-sm text-fg-primary break-words max-h-80 overflow-y-auto border-t border-neutral-200 dark:border-neutral-700"
+      class="prose-chat prose-chat-ring-inset px-4 pb-4 pt-3 text-sm text-fg-primary break-words max-h-80 overflow-y-auto border-t border-neutral-200 dark:border-neutral-700"
       v-html="isStreaming ? streamHtml : renderMarkdown(reasoning, agentId)"
     />
     <!-- eslint-enable vue/no-v-html -->
