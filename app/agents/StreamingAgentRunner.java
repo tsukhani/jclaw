@@ -1086,7 +1086,7 @@ final class StreamingAgentRunner {
 
     /**
      * JCLAW-1222: hand a routed turn to the router's next-best model when round 1 failed before the user
-     * saw anything — no content, reasoning or tool call — and a fallback on another provider exists.
+     * saw anything — no visible or thinking delta — and a fallback on another provider exists.
      * Once anything has streamed the failure stands, for the reason JCLAW-1182 gives: a second model
      * cannot silently take over an answer already on screen. Returns the promoted provider, or null.
      */
@@ -1095,10 +1095,7 @@ final class StreamingAgentRunner {
                                                                Agent agent, Conversation conversation,
                                                                String channelType,
                                                                AgentRunner.StreamingCallbacks cb) {
-        if (!(accumulator.error() instanceof LlmProvider.LlmException failure)) return null;
-        if (!accumulator.content().isEmpty() || !accumulator.toolCalls().isEmpty() || accumulator.reasoningChars() > 0) {
-            return null;
-        }
+        if (!(accumulator.error() instanceof LlmProvider.LlmException failure) || accumulator.deltaSent()) return null;
         var from = routed.active();
         var to = routed.fallback();
         var provider = to != null ? ProviderRegistry.get(to.provider()) : null;
@@ -1188,7 +1185,7 @@ final class StreamingAgentRunner {
      * nothing has been emitted, so we await the Whisper transcript (the future was registered at send
      * time), rewrite audio→text via {@link VisionAudioAssembler#applyTranscriptsForCapability}, and
      * re-stream once. This is the streaming analog of the {@code ToolCallLoopRunner} sync-path retry,
-     * which interactive voice notes never reached — they just errored. The {@code content.isEmpty()}
+     * which interactive voice notes never reached — they just errored. The {@code deltaSent()}
      * guard is what makes the re-stream safe (a partially-streamed reply can't be un-sent). When no
      * usable transcript results (Whisper failed/timed out) the original 4xx is surfaced unchanged.
      */
@@ -1210,7 +1207,7 @@ final class StreamingAgentRunner {
 
         // Audio rode native (passthrough) and the model rejected the FORMAT before any token streamed:
         // await the transcript and re-stream as text.
-        if (acc.error() != null && supportsAudio && acc.content().isEmpty()
+        if (acc.error() != null && supportsAudio && !acc.deltaSent()
                 && AudioRetryStrategy.isAudioFormatRejection(acc.error())) {
             var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(messages, prepared.audioBearers(), false);
             if (!AudioRetryStrategy.anyTranscriptAvailable(prepared.audioBearers())) {

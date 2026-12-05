@@ -797,6 +797,43 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void anUnreadSynthesisRetryThatBreaksAfterATokenAsksNoFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, ASK, acquire(), new Tab(), false));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, NO_SYNTHESIS, false, List.of(), null,
+                false), watched.outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the fallback would answer again from the top, after the text the watchers already have");
+        assertEquals(List.of("token Partly synthes", "token " + NO_SYNTHESIS, "complete " + NO_SYNTHESIS),
+                watched.textFrames());
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: " + NO_SYNTHESIS),
+                rows(convo.id));
+    }
+
+    @Test
+    void anUnreadSynthesisRetryThatOnlyThoughtStillAsksTheFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), json(thoughtOnly("Still weighing it")),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var outcome = runOnCallerThread(convo, ASK, acquire(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "a retry that answered nothing ended, it did not fail, so the fallback is still asked");
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
+                rows(convo.id));
+    }
+
+    @Test
     void anUnreadSynthesisRetryOnTheFallbackRetriesAServerError() {
         script.addAll(List.of(json(toolCall()), json(reply("")), json(reply("")), status(500, "down"),
                 json(reply("From the fallback."))));
@@ -867,6 +904,56 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Second.", false, List.of(), null, false),
                 second, "a call started on the previous turn's model is a read stream's, which no retry follows");
         assertEquals(5, bodies.size());
+    }
+
+    @Test
+    void anUnreadRoutedTurnWhoseFirstRoundFailsBeforeAnyDeltaIsHandedToTheRoutersNextModel() {
+        routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
+        script.addAll(List.of(status(400, "refused"), json(reply("From the next model."))));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+
+        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the next model.", false, List.of(),
+                null, false), watched.outcome);
+        assertEquals(List.of(MODEL, FALLBACK_MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of("token From the next model.", "complete From the next model."), watched.textFrames());
+        assertEquals(List.of(provider + "/" + MODEL, fallbackProvider + "/" + FALLBACK_MODEL + " failover"),
+                watched.routes());
+        assertEquals(List.of("user: Hi", "assistant: From the next model."), rows(convo.id));
+    }
+
+    @Test
+    void anUnreadRoutedTurnWhoseFirstRoundBreaksAfterATokenIsNotHandedToTheRoutersNextModel() {
+        routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
+        script.addAll(List.of(brokenAfter("The answer is 4"), json(reply("From the next model."))));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+
+        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
+
+        assertFailed(watched.outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.Transport.class,
+                "Transport failure calling " + provider + ": unexpected end of stream");
+        assertEquals(List.of(MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the next model would answer again from the top, after the text the watchers already have");
+        assertEquals(List.of("token The answer is 4", "complete " + PROVIDER_ERROR_REPLY), watched.textFrames());
+        assertEquals(List.of(provider + "/" + MODEL), watched.routes());
+        assertEquals(List.of("user: Hi", "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
+    }
+
+    @Test
+    void anUnreadRoutedTurnWhoseFirstRoundBreaksAfterAThinkingDeltaIsNotHandedToTheRoutersNextModel() {
+        routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
+        script.addAll(List.of(brokenAfterThinking("Weighing the sums"), json(reply("From the next model."))));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+
+        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
+
+        assertFailed(watched.outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.Transport.class,
+                "Transport failure calling " + provider + ": unexpected end of stream");
+        assertEquals(List.of(MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of(provider + "/" + MODEL), watched.routes());
+        assertEquals(List.of("reasoning Weighing the sums", "complete " + PROVIDER_ERROR_REPLY), watched.textFrames());
+        assertEquals(List.of("user: Hi", "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
     }
 
     // --- stops and kills ---
@@ -1218,17 +1305,36 @@ class StreamingTurnEngineTest extends UnitTest {
                     .toList();
         }
 
-        /** Each frame carrying text, as its type and its text. */
+        /** Each frame carrying reply text, as its type and its text; a status frame's content is not reply text. */
         List<String> textFrames() {
             var text = new ArrayList<String>();
             for (var frame : frames) {
                 var json = JsonParser.parseString(frame).getAsJsonObject();
                 var content = json.get("content");
-                if (content != null && content.isJsonPrimitive()) {
-                    text.add(json.get("type").getAsString() + " " + content.getAsString());
+                var type = json.get("type").getAsString();
+                if (!"status".equals(type) && content != null && content.isJsonPrimitive()) {
+                    text.add(type + " " + content.getAsString());
                 }
             }
             return text;
+        }
+
+        /** Each route status frame, as the provider and model it names, and whether it reports a failover. */
+        List<String> routes() {
+            var routes = new ArrayList<String>();
+            for (var frame : frames) {
+                var json = JsonParser.parseString(frame).getAsJsonObject();
+                var content = json.get("content");
+                if (!"status".equals(json.get("type").getAsString()) || content == null || !content.isJsonPrimitive()) {
+                    continue;
+                }
+                var status = JsonParser.parseString(content.getAsString()).getAsJsonObject();
+                if (!status.has("route")) continue;
+                var route = status.getAsJsonObject("route");
+                routes.add(route.get("provider").getAsString() + "/" + route.get("model").getAsString()
+                        + (route.has("failover") && route.get("failover").getAsBoolean() ? " failover" : ""));
+            }
+            return routes;
         }
     }
 
@@ -1529,6 +1635,15 @@ class StreamingTurnEngineTest extends UnitTest {
         }
     }
 
+    /** {@link #routeEveryClassTo(String, String)}, with {@code nextProvider}'s {@code nextModel} next-best. */
+    private static void routeEveryClassTo(String providerName, String model, String nextProvider, String nextModel) {
+        for (var c : TaskClass.values()) {
+            ConfigService.set(RouterPolicy.modelsKey(c),
+                    "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
+                            .formatted(providerName, model, nextProvider, nextModel));
+        }
+    }
+
     private static void seedExchange(Conversation convo, String question, String answer) {
         Tx.run(() -> {
             Conversation managed = Conversation.findById(convo.id);
@@ -1642,8 +1757,17 @@ class StreamingTurnEngineTest extends UnitTest {
 
     /** A streamed reply that sends {@code delta} and then breaks off short of the length it announced. */
     private static Responder brokenAfter(String delta) {
+        return brokenAfter("content", delta);
+    }
+
+    /** {@link #brokenAfter(String)}, the delta thinking rather than visible text. */
+    private static Responder brokenAfterThinking(String delta) {
+        return brokenAfter("reasoning_content", delta);
+    }
+
+    private static Responder brokenAfter(String field, String delta) {
         return exchange -> {
-            var chunk = ("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + delta + "\"}}]}\n\n")
+            var chunk = ("data: {\"choices\":[{\"index\":0,\"delta\":{\"" + field + "\":\"" + delta + "\"}}]}\n\n")
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, chunk.length + 1024L);
@@ -1682,6 +1806,14 @@ class StreamingTurnEngineTest extends UnitTest {
         return """
                 {"choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"%s"}],
                 "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""".formatted(content, finishReason);
+    }
+
+    /** A finished reply that thought and wrote nothing. */
+    private static String thoughtOnly(String reasoning) {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"%s"},
+                "finish_reason":"stop"}],
+                "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""".formatted(reasoning);
     }
 
     private static String toolCall() {

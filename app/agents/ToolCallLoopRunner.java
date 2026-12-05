@@ -1001,8 +1001,7 @@ public final class ToolCallLoopRunner {
      * Once output has reached the reader, a resend would repeat it.
      */
     static LlmProvider.@Nullable LlmException refusedForLength(LlmProvider.StreamAccumulator acc) {
-        if (!acc.content().isEmpty() || !acc.toolCalls().isEmpty() || acc.reasoningChars() > 0) return null;
-        return ContextWindowManager.contextWindowRefusal(acc.error());
+        return acc.deltaSent() ? null : ContextWindowManager.contextWindowRefusal(acc.error());
     }
 
     /**
@@ -1215,7 +1214,8 @@ public final class ToolCallLoopRunner {
     /**
      * The retries shared by both empty shapes and the round-cap closing call: the nudge with
      * reasoning off on the primary (an always-thinking model gets its lowest rung), then the
-     * agent's fallback model when configured. Each attempt counts in the turn's usage.
+     * agent's fallback model when configured, unless the primary's retry failed once its output had
+     * gone out, after which the fallback would answer again. Each attempt counts in the turn's usage.
      */
     private static SynthesisRecovery retrySynthesis(StreamingTurnContext ctx, List<ChatMessage> base,
                                                     @Nullable List<ToolDef> tools, String nudge, String status,
@@ -1239,7 +1239,7 @@ public final class ToolCallLoopRunner {
 
         var last = retry;
         var fallback = ctx.fallback();
-        if (fallback != null) {
+        if (fallback != null && !(retry.error() != null && retry.deltaSent())) {
             EventLogger.warn("llm", ctx.agent().name, null,
                     "Synthesis retry also empty (%s) — retrying on fallback %s"
                             .formatted(describeEmpty(retry), fallback.provider().config().name() + " / " + fallback.modelId()));

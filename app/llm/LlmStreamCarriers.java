@@ -45,6 +45,7 @@ interface LlmStreamCarriers {
         volatile @Nullable String finishReason;
         volatile boolean complete = false;
         volatile @Nullable Exception error;
+        volatile boolean deltaSent;
         volatile boolean reasoningDetected = false;
         volatile int reasoningTokens = 0;
         /**
@@ -215,6 +216,14 @@ interface LlmStreamCarriers {
         public long reasoningEndNanos() { return reasoningEndNanos; }
         public long firstContentNanos() { return firstContentNanos; }
         public String content() { return content; }
+
+        /**
+         * Whether a visible or thinking delta of this call has reached its consumers, after which the call cannot be
+         * asked again from the top, nor handed to another model, without repeating it. Read it rather than
+         * {@link #content()}: content and tool calls are set only once the call completes, so a failed call's are empty
+         * however much it streamed.
+         */
+        public boolean deltaSent() { return deltaSent; }
         public List<ToolCall> toolCalls() { return toolCalls; }
         public @Nullable String finishReason() { return finishReason; }
         public @Nullable Usage usage() { return usage; }

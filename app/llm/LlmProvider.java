@@ -929,6 +929,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         // reload. Mirrors the frontend's `if (!event.content) return`
         // guard in useChatStream.ts.
         if (delta.content() != null && !delta.content().isEmpty()) {
+            accumulator.deltaSent = true;
             accumulator.noteFirstContentChunk();
             contentBuilder.append(delta.content());
             onToken.accept(delta.content());
@@ -940,6 +941,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         // stream reasoning but omit reasoning_tokens from usage.
         var reasoningText = extractReasoningFromDelta(delta);
         if (reasoningText != null) {
+            if (!reasoningText.isEmpty()) accumulator.deltaSent = true;
             accumulator.reasoningDetected = true;
             accumulator.appendReasoningText(reasoningText);
             if (onReasoning != null) onReasoning.accept(reasoningText);
@@ -1150,8 +1152,9 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * watchers see those deltas, so once one has gone out a failure ends the call, as a read stream's does
      * ({@link #chatStreamAccumulateWithFailover}): a retry or the fallback would answer again from the top, after the
      * text already shown. {@code stop} ends the call from another thread. Blocks until the call settles, and returns the
-     * attempt that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure, which,
-     * like a read stream's, its caller notes ({@link SubscriptionUsage#noteFailure}).
+     * attempt that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure and whether
+     * a delta went out before it ({@link StreamAccumulator#deltaSent}), whose failure, like a read stream's, its caller
+     * notes ({@link SubscriptionUsage#noteFailure}).
      */
     @SuppressWarnings("java:S107") // chatStreamAccumulateWithFailover's call surface plus the stop
     public static StreamAccumulator chatStreamAccumulateUnread(
@@ -1167,7 +1170,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         } catch (LlmException e) {
             if (fallback == null || !fallback.coversFor(primary) || attempts.deltaSent().getAsBoolean()
                     || stop.stopped()) {
-                return failedCall(e);
+                return failedCall(e, attempts);
             }
             SubscriptionUsage.noteFailure(e);
             EventLogger.warn("llm", "Failing over from %s to %s: %s"
@@ -1176,7 +1179,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 return fallback.provider().chatStreamedAccumulate(fallback.modelId(), messages, tools, maxTokens,
                         thinkingMode, channel, false, attempts);
             } catch (LlmException fallbackFailure) {
-                return failedCall(fallbackFailure);
+                return failedCall(fallbackFailure, attempts);
             }
         }
     }
@@ -1244,9 +1247,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
     }
 
-    private static StreamAccumulator failedCall(LlmException failure) {
+    /** The settled call {@code failure} ended, still saying whether {@code attempts} had sent a delta before it. */
+    private static StreamAccumulator failedCall(LlmException failure, Attempts attempts) {
         var failed = new StreamAccumulator();
         failed.error = failure;
+        failed.deltaSent = attempts.deltaSent().getAsBoolean();
         failed.markComplete();
         return failed;
     }
