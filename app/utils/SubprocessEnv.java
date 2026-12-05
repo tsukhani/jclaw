@@ -35,7 +35,25 @@ public final class SubprocessEnv {
             "AWS_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "AZURE_"
     );
 
+    /**
+     * Beside every {@code LD_} and {@code MALLOC_} name, the variables glibc drops when it starts a setuid program:
+     * measured with a setuid {@code env} on glibc 2.43, which also dropped {@code LD_*} names and {@code MALLOC_}
+     * tunables. Each has the loader or the C library load code or read files from where it names.
+     */
+    private static final Set<String> LOADER_NAMES = Set.of(
+            "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "HOSTALIASES", "LOCALDOMAIN", "LOCPATH", "NIS_PATH",
+            "NLSPATH", "RESOLV_HOST_CONF", "RES_OPTIONS", "TMPDIR", "TZDIR");
+
     private SubprocessEnv() {}
+
+    /**
+     * True when {@code name} changes how a program loads or what its C library reads before {@code main} runs, as
+     * {@code LD_PRELOAD} does: a process started outside a sandbox with the model's value of one runs the model's
+     * code with the sandbox's reach. Case matters, as it does to glibc and musl.
+     */
+    public static boolean isLoaderVariable(String name) {
+        return name.startsWith("LD_") || name.startsWith("MALLOC_") || LOADER_NAMES.contains(name);
+    }
 
     /**
      * True when {@code name} names a secret-bearing variable that must be

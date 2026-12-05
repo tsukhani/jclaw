@@ -1066,9 +1066,8 @@ public final class McpConnectionManager {
         var cfg = JsonParser.parseString(server.configJson).getAsJsonObject();
         return switch (server.transport) {
             case STDIO -> {
-                var command = McpServerFence.argv(server, stringList(cfg, "command", "args"));
-                var env = stringMap(cfg, "env");
-                yield new McpStdioTransport(server.name, command, env);
+                var start = McpServerFence.start(server, stringList(cfg, "command", "args"), stringMap(cfg, "env"));
+                yield new McpStdioTransport(server.name, start.argv(), start.environment());
             }
             case HTTP -> {
                 var url = cfg.get("url").getAsString();

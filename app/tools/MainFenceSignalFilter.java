@@ -2,7 +2,6 @@ package tools;
 
 import org.jspecify.annotations.Nullable;
 import play.Play;
-import utils.TestJvm;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -17,17 +16,23 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * The seccomp program bwrap loads into the Main Agent's fence on Linux (JF-686), as the classic BPF its
  * {@code --seccomp} reads. Once the socket the fence covers is removed, a SIGQUIT has HotSpot bind a new one, so the
  * program refuses with EPERM a SIGQUIT to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts
  * the fence in a session of its own) or every process. A SIGQUIT to any other process goes through, so the fenced
- * command still attaches to every other JVM. Through a pidfd, as a descriptor's I/O signal or as typed terminal input
- * the target is named where the program cannot see it, so there a SIGQUIT is refused whoever it targets.
+ * command still attaches to every other JVM. Through a pidfd or as a descriptor's I/O signal the target is named where
+ * the program cannot see it, so there a SIGQUIT is refused whoever it targets. Every {@code TIOCSTI} is refused,
+ * whatever it types: the character, which a terminal turns into a SIGQUIT for its foreground group, sits behind a
+ * pointer the program cannot read.
  *
- * <p>Another thread of JClaw's is not covered: {@code kill} takes any thread's id and signals the whole process
- * (measured on Linux 7.0), and JClaw's threads come and go after the program is loaded.
+ * <p>Another thread of JClaw's is not covered, and JClaw's threads come and go after the program is loaded:
+ * {@code kill} takes any thread's id and signals the whole process (measured on Linux 7.0), and {@code tkill} signals
+ * that thread alone, which for HotSpot's VM Thread, the one that leaves SIGQUIT unblocked, starts the listener too
+ * (inferred from HotSpot's per-thread signal masks, not measured).
  */
 public final class MainFenceSignalFilter {
 
@@ -62,7 +67,7 @@ public final class MainFenceSignalFilter {
         PIDFD,
         /** {@code fcntl(fd, F_SETSIG, sig)}: the signal the descriptor's owner, any process or group, gets. */
         IO_SIGNAL,
-        /** {@code ioctl(fd, TIOCSTI, &c)}: a control character typed into a terminal signals its foreground group. */
+        /** {@code ioctl(fd, TIOCSTI, &c)}, whatever {@code c}: a control character typed in signals the foreground group. */
         TERMINAL_INPUT
     }
 
@@ -100,26 +105,39 @@ public final class MainFenceSignalFilter {
 
     private MainFenceSignalFilter() {}
 
+    /** Where {@link #current} writes and for which architecture, bound only by {@link #callWithSourceForTest}. */
+    private record Source(String osArch, Path dir) {}
+
+    private static final ScopedValue<Source> SOURCE_FOR_TEST = ScopedValue.newInstance();
+
+    private static final String FILE_PREFIX = "main-fence-signals-";
+
+    /** A program file and the copies being written beside it, by the pid whose program each holds. */
+    private static final Pattern OWN_FILE = Pattern.compile(Pattern.quote(FILE_PREFIX) + "(\\d+)\\.bpf(?:\\..+\\.tmp)?");
+
     /**
      * This JVM's program, in a file under {@code data/}, which the fence hides, so no fenced command can put another
-     * in its place for the next one. It is rewritten only when it differs, as after a restart, and through a rename,
-     * so a fence starting meanwhile reads the old program or the new one whole.
+     * in its place for the next one. The file is named by this JVM's pid, so another JVM started from the same folder,
+     * a test JVM or a second JClaw, writes its own, and the one left by a JVM no longer running is removed when this
+     * one is written. It is rewritten only when it differs, and through a rename, so a fence starting meanwhile reads
+     * the old program or the new one whole.
      *
      * @throws IOException              when the file cannot be read or written, or this process's group read
      * @throws IllegalArgumentException when there is no program for this architecture
      */
     public static Path current() throws IOException {
-        var program = compile(System.getProperty("os.arch", ""), ProcessHandle.current().pid(),
-                processGroup(Files.readString(Path.of("/proc/self/stat"))));
-        var dir = Play.applicationPath.toPath().resolve("data");
-        // Each test JVM fences its own pid, so each keeps a file of its own.
-        var file = dir.resolve(Play.runningInTestMode()
-                ? "main-fence-signals-test-" + TestJvm.number() + ".bpf" : "main-fence-signals.bpf");
+        var source = SOURCE_FOR_TEST.isBound() ? SOURCE_FOR_TEST.get()
+                : new Source(System.getProperty("os.arch", ""), Play.applicationPath.toPath().resolve("data"));
+        var abis = abis(source.osArch());
+        var pid = ProcessHandle.current().pid();
+        var program = compile(abis, pid, processGroup(Files.readString(Path.of("/proc/self/stat"))));
+        var file = source.dir().resolve(FILE_PREFIX + pid + ".bpf");
         if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Arrays.equals(Files.readAllBytes(file), program)) {
             return file;
         }
-        Files.createDirectories(dir);
-        var written = Files.createTempFile(dir, file.getFileName() + ".", ".tmp");
+        Files.createDirectories(source.dir());
+        removeLeftovers(source.dir());
+        var written = Files.createTempFile(source.dir(), file.getFileName() + ".", ".tmp");
         try {
             Files.write(written, program);
             Files.move(written, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -129,6 +147,27 @@ public final class MainFenceSignalFilter {
         return file;
     }
 
+    /** Removes the program files, and copies being written, of every pid no process holds now. */
+    private static void removeLeftovers(Path dir) throws IOException {
+        try (var entries = Files.list(dir)) {
+            for (var entry : (Iterable<Path>) entries::iterator) {
+                var matched = OWN_FILE.matcher(entry.getFileName().toString());
+                if (matched.matches() && ProcessHandle.of(Long.parseLong(matched.group(1))).isEmpty()) {
+                    Files.deleteIfExists(entry);
+                }
+            }
+        }
+    }
+
+    /**
+     * Test seam (JF-686): run {@code body} with {@link #current} building the program for {@code osArch} and writing
+     * it under {@code dir} in place of {@code data/}, so a test can take the fence's refusal where there is no program
+     * or no file. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T> T callWithSourceForTest(String osArch, Path dir, Supplier<T> body) {
+        return ScopedValue.where(SOURCE_FOR_TEST, new Source(osArch, dir)).call(body::get);
+    }
+
     /**
      * The program for a fence around JClaw's process {@code pid}, in process group {@code processGroup}, on
      * {@code osArch}: {@code struct sock_filter} entries in the byte order of both supported architectures.
@@ -136,8 +175,16 @@ public final class MainFenceSignalFilter {
      * @throws IllegalArgumentException when there is no syscall table for {@code osArch}
      */
     public static byte[] compile(String osArch, long pid, long processGroup) {
+        return compile(abis(osArch), pid, processGroup);
+    }
+
+    private static List<Abi> abis(String osArch) {
         var abis = ABIS.get(osArch);
         if (abis == null) throw new IllegalArgumentException("no syscall table for the architecture " + osArch);
+        return abis;
+    }
+
+    private static byte[] compile(List<Abi> abis, long pid, long processGroup) {
         var p = new Program();
         for (int i = 0; i < abis.size(); i++) {
             var abi = abis.get(i);

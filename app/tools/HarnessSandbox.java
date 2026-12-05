@@ -33,7 +33,9 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -308,8 +310,14 @@ public final class HarnessSandbox {
      */
     private static volatile @Nullable Boolean mainFencePerms;
 
-    /** The two probes {@link #mainFenceTakesPerms} launches. */
-    private record MainFenceProbes(List<String> withPerms, List<String> plain) {}
+    /** Whether bwrap has loaded the fence's signal filter here; as with {@link #bwrapLaunched}, a failure is probed again. */
+    private static volatile boolean mainFenceFilterLoaded;
+
+    /**
+     * The two probes {@link #mainFenceTakesPerms} launches, and the one {@link #requireMainFenceFilterLoads} does, or
+     * null for the real one.
+     */
+    private record MainFenceProbes(List<String> withPerms, List<String> plain, @Nullable List<String> filtered) {}
 
     /**
      * Bound only by {@link #callWithMainFenceProbeForTest}: no host a test runs on can turn its user namespaces off,
@@ -608,11 +616,19 @@ public final class HarnessSandbox {
      * no sandbox starts the run is refused, never launched unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
+     * @param environment the command's whole environment, which on Linux the process JClaw starts gets only in part
+     *                    ({@link #withSignalFilter})
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
-    public static List<String> wrapMainFence(List<String> argv, File workspaceRoot) {
-        return wrapFenced(argv, workspaceRoot, List.of());
+    public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment) {
+        return wrapFenced(argv, workspaceRoot, List.of(), environment);
     }
+
+    /**
+     * A process to start behind the Main Agent's fence: its argv, and the whole environment of the process JClaw starts,
+     * which is not the command's own where a step outside the sandbox comes first ({@link #withSignalFilter}).
+     */
+    public record FencedStart(List<String> argv, Map<String, String> environment) {}
 
     /**
      * Wrap a stdio MCP server's command in the Main Agent's fence (JF-396): the operator and the Main Agent both add
@@ -620,21 +636,27 @@ public final class HarnessSandbox {
      * the files inside JClaw's hidden folders the operator lets this server read, canonical; they stay read-only. It
      * fails closed as {@link #wrapMainFence} does, and honors {@link #setCustomAgentOverrideForTest} the same way.
      *
+     * @param environment the server's whole environment, as {@link #wrapMainFence} takes it
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
-    public static List<String> wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable) {
-        return wrapFenced(argv, workspaceRoot, readable);
+    public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
+                                            Map<String, String> environment) {
+        return wrapFenced(argv, workspaceRoot, readable, environment);
     }
 
-    private static List<String> wrapFenced(List<String> argv, File workspaceRoot, List<Path> extraReadable) {
+    private static FencedStart wrapFenced(List<String> argv, File workspaceRoot, List<Path> extraReadable,
+                                          Map<String, String> environment) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
-        if (override == CustomAgentOverride.PASSTHROUGH) return argv;
+        if (override == CustomAgentOverride.PASSTHROUGH) return new FencedStart(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var fence = MainFence.current(workspaceRoot).withReadable(extraReadable);
         if (ready.mechanism().equals(BWRAP)) {
+            var bwrap = onJclawPath(BWRAP, System.getenv("PATH"));
+            var filter = mainFenceSignalFilter();
             var perms = mainFenceTakesPerms();
+            requireMainFenceFilterLoads(bwrap, filter);
             var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
@@ -642,11 +664,12 @@ public final class HarnessSandbox {
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             return withSignalFilter(mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT, services),
-                    onJclawPath(BWRAP), mainFenceSignalFilter());
+                    bwrap, filter, environment, SubprocessEnv.filteredHostEnv());
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
         out.addAll(argv);
-        return List.copyOf(out);
+        // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
+        return new FencedStart(List.copyOf(out), Map.copyOf(environment));
     }
 
     /**
@@ -817,19 +840,46 @@ public final class HarnessSandbox {
     }
 
     /**
-     * {@code bwrapArgv} loading the seccomp program in {@code filter} ({@link MainFenceSignalFilter}), public so a test
-     * can pin it. bwrap reads a program only from an open descriptor, which a JVM cannot hand its child, so a shell
-     * opens the file and becomes {@code bwrap}, named by its path since the shell would look a bare name up in the
-     * {@code PATH} the model sets for the command. The model sets the rest of that environment too, and bash, which is
-     * {@code /bin/sh} on Fedora and RHEL, runs a command hidden in {@code PS4} once {@code SHELLOPTS} turns tracing on:
-     * {@code -p} has it ignore {@code SHELLOPTS} and the functions in the environment (measured: without it the
-     * command ran, outside the fence). bwrap closes the descriptor before the command starts.
+     * {@code bwrapArgv} loading the seccomp program in {@code filter} ({@link MainFenceSignalFilter}), with the
+     * environment its first process gets; public so a test can pin both. bwrap reads a program only from an open
+     * descriptor, which a JVM cannot hand its child, so a shell opens the file and becomes {@code bwrap}, named by its
+     * path since the shell would look a bare name up in the {@code PATH} the model sets for the command.
+     *
+     * <p>That shell, and a bwrap that is not setuid, run outside every sandbox, where the model's
+     * {@linkplain SubprocessEnv#isLoaderVariable loader variables} would load the model's code (measured with
+     * {@code LD_PRELOAD}): there they keep JClaw's own values, and bwrap hands the command its {@code environment}'s
+     * with {@code --setenv} and {@code --unsetenv}, which bubblewrap 0.4.0 has. The rest go through the environment,
+     * not the argv, which every user on the host can read. Of those, bash, {@code /bin/sh} on Fedora and RHEL, runs a
+     * command hidden in {@code PS4} once {@code SHELLOPTS} turns tracing on: {@code -p} has it ignore
+     * {@code SHELLOPTS}, {@code BASHOPTS}, {@code ENV}, {@code BASH_ENV} and the functions in the environment
+     * (measured: without it the command ran, outside the fence). bwrap closes the descriptor before the command starts.
+     *
+     * @param environment      the command's whole environment
+     * @param jclawEnvironment {@link SubprocessEnv#filteredHostEnv()}, whose loader variables are JClaw's own
      */
-    public static List<String> withSignalFilter(List<String> bwrapArgv, Path bwrap, Path filter) {
+    public static FencedStart withSignalFilter(List<String> bwrapArgv, Path bwrap, Path filter,
+                                               Map<String, String> environment, Map<String, String> jclawEnvironment) {
+        var outside = new LinkedHashMap<String, String>();
+        var loaderNames = new TreeSet<String>();
+        environment.forEach((name, value) -> {
+            if (SubprocessEnv.isLoaderVariable(name)) loaderNames.add(name);
+            else outside.put(name, value);
+        });
+        jclawEnvironment.forEach((name, value) -> {
+            if (SubprocessEnv.isLoaderVariable(name)) {
+                loaderNames.add(name);
+                outside.put(name, value);
+            }
+        });
         var out = new ArrayList<String>(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", filter.toString(),
                 bwrap.toString(), "--seccomp", "9"));
+        for (var name : loaderNames) {
+            var wanted = environment.get(name);
+            if (wanted == null) out.addAll(List.of("--unsetenv", name));
+            else if (!wanted.equals(outside.get(name))) out.addAll(List.of("--setenv", name, wanted));
+        }
         out.addAll(bwrapArgv.subList(1, bwrapArgv.size()));
-        return List.copyOf(out);
+        return new FencedStart(List.copyOf(out), Collections.unmodifiableMap(outside));
     }
 
     /** {@link MainFenceSignalFilter#current()} for the fence, which fails closed without it. */
@@ -841,9 +891,14 @@ public final class HarnessSandbox {
         }
     }
 
-    /** Where {@code binary} is on JClaw's own {@code PATH}, the one a {@link ProcessBuilder} searches. */
-    private static Path onJclawPath(String binary) {
-        for (var dir : Objects.requireNonNullElse(System.getenv("PATH"), "").split(File.pathSeparator)) {
+    /**
+     * Where {@code binary} is on {@code path}, JClaw's own {@code PATH}, the one a {@link ProcessBuilder} searches;
+     * public so a test can pin it on any host.
+     *
+     * @throws SandboxUnavailableException when no folder on it holds an executable file of that name
+     */
+    public static Path onJclawPath(String binary, @Nullable String path) {
+        for (var dir : Objects.requireNonNullElse(path, "").split(File.pathSeparator)) {
             if (dir.isEmpty()) continue;
             var candidate = Path.of(dir, binary);
             if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toAbsolutePath();
@@ -1144,25 +1199,60 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Test seam (JF-345): run {@code body} with {@code probe} launched in place of both {@link #mainFencePermsProbe}
-     * and {@link #mainFenceProbe}, every time and with nothing kept, so the refusal a host with user namespaces turned
-     * off gets can be taken on demand. Bound on this thread only, which is the thread {@code ShellExecTool.execute}
-     * and an MCP server's start wrap on. {@code CapabilityRulesTest} fails the build if anything in {@code app/}
-     * calls it.
+     * Test seam (JF-345): run {@code body} with {@code probe} launched in place of {@link #mainFencePermsProbe},
+     * {@link #mainFenceProbe} and {@link #mainFenceFilterProbe}, every time and with nothing kept, so the refusal a
+     * host with user namespaces turned off gets can be taken on demand. Bound on this thread only, which is the
+     * thread {@code ShellExecTool.execute} and an MCP server's start wrap on. {@code CapabilityRulesTest} fails the
+     * build if anything in {@code app/} calls it.
      */
     public static <T> T callWithMainFenceProbeForTest(List<String> probe, Supplier<T> body) {
-        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST, new MainFenceProbes(List.copyOf(probe), List.copyOf(probe)))
-                .call(body::get);
+        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST,
+                new MainFenceProbes(List.copyOf(probe), List.copyOf(probe), List.copyOf(probe))).call(body::get);
     }
 
     /**
      * Test seam (JF-684): as {@link #callWithMainFenceProbeForTest(List, Supplier)}, with {@code withPerms} launched in
      * place of {@link #mainFencePermsProbe} and {@code plain} in place of {@link #mainFenceProbe}, so the fence a
-     * bwrap older than {@code --perms} gets can be taken on any bwrap.
+     * bwrap older than {@code --perms} gets can be taken on any bwrap. The filter's probe runs for real.
      */
     public static <T> T callWithMainFenceProbeForTest(List<String> withPerms, List<String> plain, Supplier<T> body) {
-        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST, new MainFenceProbes(List.copyOf(withPerms), List.copyOf(plain)))
-                .call(body::get);
+        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST,
+                new MainFenceProbes(List.copyOf(withPerms), List.copyOf(plain), null)).call(body::get);
+    }
+
+    /**
+     * Test seam (JF-686): as {@link #callWithMainFenceProbeForTest(List, List, Supplier)}, with {@code filtered}
+     * launched in place of {@link #mainFenceFilterProbe}, so the refusal a host whose bwrap cannot load a seccomp
+     * program gets can be taken on any bwrap.
+     */
+    public static <T> T callWithMainFenceProbeForTest(List<String> withPerms, List<String> plain, List<String> filtered,
+                                                      Supplier<T> body) {
+        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST,
+                new MainFenceProbes(List.copyOf(withPerms), List.copyOf(plain), List.copyOf(filtered))).call(body::get);
+    }
+
+    /**
+     * Refuses the fence where bwrap cannot load its signal filter, as a kernel without seccomp filters or a container
+     * runtime that refuses a nested one does: the probes of {@link #mainFenceTakesPerms} load none, and every fenced
+     * command would fail on bwrap's own error instead.
+     *
+     * @throws SandboxUnavailableException naming bwrap's first line
+     */
+    private static void requireMainFenceFilterLoads(Path bwrap, Path filter) {
+        var forTest = MAIN_FENCE_PROBES_FOR_TEST.isBound() ? MAIN_FENCE_PROBES_FOR_TEST.get().filtered() : null;
+        if (forTest == null && mainFenceFilterLoaded) return;
+        var probe = ExecutableProbeSupport.probeCapturing(
+                forTest == null ? mainFenceFilterProbe(RUNS_AS_ROOT, bwrap, filter) : forTest, "");
+        if (!probe.available()) {
+            throw new SandboxUnavailableException(
+                    "'%s' cannot load the Main Agent's signal filter: %s".formatted(BWRAP, failureLine(probe)));
+        }
+        if (forTest == null) mainFenceFilterLoaded = true;
+    }
+
+    /** {@link #mainFenceProbe} loading the signal filter as the fence does. Public so a test can pin it. */
+    public static List<String> mainFenceFilterProbe(boolean asRoot, Path bwrap, Path filter) {
+        return withSignalFilter(mainFenceProbe(asRoot), bwrap, filter, Map.of(), Map.of()).argv();
     }
 
     /** {@link #BWRAP_PROBE} as the Main Agent's fence starts it, in a user namespace of its own. Public so a test can pin it. */

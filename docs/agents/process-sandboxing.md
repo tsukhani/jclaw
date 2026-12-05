@@ -168,25 +168,45 @@ socket for a dead one, since its live-socket check reads `/proc/net/unix`, where
 was removed, and once refreshed it was kept and `jcmd` still attached). And bwrap loads a seccomp program
 (`tools.MainFenceSignalFilter`) that refuses with EPERM a SIGQUIT sent by `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`
 or `rt_tgsigqueueinfo` to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts the fence in a
-session of its own) or every process, and whatever the target through a pidfd, as a descriptor's I/O signal
-(`F_SETSIG`) or as typed terminal input (`TIOCSTI`), on x86_64 with its x32 and i386 ABIs and on aarch64 with arm's;
-on any other architecture the fence starts nothing. A SIGQUIT to any other process goes through, so the fenced command
-still attaches to every other JVM. bwrap reads the program only from a descriptor, so `/bin/sh -p` opens it from
-`data/`, which the fence hides, and becomes bwrap by its path; without `-p`, bash as `/bin/sh` ran a command the
-model's `PS4` held once its `SHELLOPTS` turned tracing on, outside the fence (measured).
+session of its own) or every process, and whatever the target through a pidfd or as a descriptor's I/O signal
+(`F_SETSIG`). It refuses every `TIOCSTI`, whatever it types: the character, which a terminal turns into a SIGQUIT for
+its foreground group, sits behind a pointer the program cannot read, so a fenced command cannot type into a terminal
+at all. The program covers x86_64 with its x32 and i386 ABIs and aarch64 with arm's; on any other architecture the
+fence starts nothing, nor where the program's file cannot be written, nor where bwrap cannot load it (a kernel without
+seccomp filters, a container runtime that refuses a nested one), which a probe loading it finds before any command
+starts and names. A SIGQUIT to any other process goes through, so the fenced command still attaches to every other
+JVM. bwrap reads the program only from a descriptor, so `/bin/sh -p` opens it from `data/main-fence-signals-<pid>.bpf`,
+which the fence hides and no other JVM started from the same folder writes, and becomes bwrap by its path.
+
+That shell, and a bwrap that is not setuid, run outside every sandbox, so no variable the model sets may change how
+they load: the model's loader variables (`SubprocessEnv.isLoaderVariable`: every `LD_` and `MALLOC_` name and the rest
+glibc 2.43 dropped for a setuid program, measured) keep JClaw's own values there, and bwrap hands the command the
+model's with `--setenv` and `--unsetenv`, which bubblewrap 0.4.0 has. A library named in `exec`'s `env.LD_PRELOAD`, or
+in a stdio MCP server's environment, otherwise ran in the shell with JClaw's reach, under a setuid bwrap too, whose
+loader drops the variable for bwrap itself (measured, below). The other variables go through the environment, not an
+argv every user on the host can read, a credential's included; of those, without `-p`, bash as `/bin/sh` ran a command
+the model's `PS4` held once its `SHELLOPTS` turned tracing on, outside the fence (measured). Every other bwrap JClaw
+starts with the model's environment still takes the loader variables as given (JF-707).
 `SandboxJvmAttachTest.onLinuxAFencedCommandCannotRestartJclawsListenerOnceItsSocketIsRemovedOutside` drives the
 measured route with an unfenced control, `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
-makes one syscall for each check, and `MainFenceSignalFilterTest` runs the program for every ABI on any host. Green in
-the dev image as uid 1000, and in a container of it with systemd, tmux and screen as uid 1000 and as root, with those tests,
-`SandboxSameUserServiceTest`, `McpServerFenceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`; the x86_64
-tables have not run on a kernel.
+makes one syscall for each check, `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheFence`,
+`onLinuxTheModelsShellOptionsRunNothingOutsideTheFence`, `onLinuxTheFenceStartsNothingWithoutItsSignalFilter` and
+`McpServerFenceTest.onLinuxAFencedServersPreloadedLibraryLoadsOnlyInsideTheFence` drive the environment and each
+refusal, and `MainFenceSignalFilterTest` runs the program for every ABI on any host. Green in the dev image as uid
+1000 with bwrap as installed, with it setuid and with bash as `/bin/sh`, with those tests, `SandboxJvmAttachTest`,
+`SandboxSameUserServiceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`; each refusal's test failed with its
+check taken out, the preload tests under the setuid bwrap. The x86_64 tables have not run on a kernel.
 
 Left open (JF-686), documented by the same ruling:
 - `kill` takes the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signals the whole process, while
   the program knows only the pid, and JClaw's threads come and go after it is loaded. Measured in the dev image (Linux
   7.0.14): inside the filtered fence, with the trigger file written, `kill` of the pid was refused and `kill` of another
-  thread's id started the listener. `rt_sigqueueinfo` takes the same path in the kernel (inferred). So a command that
-  knows this still restarts the listener once the socket is gone.
+  thread's id started the listener. `rt_sigqueueinfo` takes the same path in the kernel (inferred). `tkill` with
+  another thread's id signals that thread alone, which for HotSpot's VM Thread, the one thread HotSpot leaves SIGQUIT
+  unblocked in, for the JVM's whole life, starts the listener too (inferred from HotSpot's per-thread signal masks, not
+  measured): the program checks `tkill` against the pid alone. So a command that knows this still restarts the
+  listener once the socket is gone, and the filter alone does not close the route JF-686's fourth criterion names
+  (JF-706).
 - The socket can still go some other way: the operator removes it, or a cleaner ages by birth time alone or by an age
   under an hour. The listener JClaw's next fenced run (`OwnAttachListener.own()`) or the operator's `jcmd` then starts
   is in reach of every fenced command still running, signal or none (inferred from the measured route).

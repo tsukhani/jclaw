@@ -5,12 +5,14 @@ import org.jspecify.annotations.Nullable;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import utils.SandboxHiddenRoots;
+import utils.SubprocessEnv;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Every stdio MCP server starts behind the Main Agent's fence (JF-396): JClaw's own folders hidden, its program files
@@ -28,15 +30,18 @@ public final class McpServerFence {
     private McpServerFence() {}
 
     /**
-     * {@code argv} as the server's process is started: behind the fence with the server's read list, unless the
-     * operator runs it without the fence.
+     * The server's process as it is started: behind the fence with the server's read list, unless the operator runs it
+     * without the fence. {@code env} is the server's configured environment; the start's environment goes over the
+     * filtered host environment the transport begins with ({@link SubprocessEnv#apply(ProcessBuilder, Map)}).
      *
      * @throws HarnessSandbox.SandboxUnavailableException when no sandbox can start here; the server is then not started
      */
-    public static List<String> argv(McpServer server, List<String> argv) {
-        if (server.runUnfenced) return argv;
+    public static HarnessSandbox.FencedStart start(McpServer server, List<String> argv, Map<String, String> env) {
+        if (server.runUnfenced) return new HarnessSandbox.FencedStart(argv, env);
+        var whole = SubprocessEnv.filteredHostEnv();
+        whole.putAll(env);
         try {
-            return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server));
+            return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server), whole);
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"

@@ -14,6 +14,7 @@ import services.ConfigService;
 import services.OwnAttachListener;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
+import tools.MainFenceSignalFilter;
 import tools.ShellExecTool;
 import tools.ShellExecTool.Confinement;
 import utils.ToolErrorTemplates;
@@ -26,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -89,8 +91,17 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     }
 
     private JsonObject run(Agent who, String command) {
+        return run(who, command, Map.of());
+    }
+
+    private JsonObject run(Agent who, String command, Map<String, String> env) {
         var args = new JsonObject();
         args.addProperty("command", command);
+        if (!env.isEmpty()) {
+            var vars = new JsonObject();
+            env.forEach(vars::addProperty);
+            args.add("env", vars);
+        }
         return JsonParser.parseString(tool.execute(args.toString(), who)).getAsJsonObject();
     }
 
@@ -866,13 +877,16 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             Files.writeString(script, SIGNAL_PROBE);
             var pid = ProcessHandle.current().pid();
             var other = new ProcessBuilder("/bin/sleep", "120").start();
-
-            var fenced = run(main(), "python3 %s %d %d".formatted(script, pid, other.pid()));
-            assertEquals(List.of("kill=EPERM", "tkill=EPERM", "tgkill=EPERM", "pidfd=EPERM", "io-signal-quit=EPERM",
-                    "io-signal-term=ok", "typed-input=EPERM", "kill-other=ok"), fenced.get("output").getAsString().lines().toList(),
-                    fenced.toString());
-            assertTrue(other.waitFor(10, TimeUnit.SECONDS), "the other process got its SIGQUIT");
-            assertEquals(131, other.exitValue());
+            try {
+                var fenced = run(main(), "python3 %s %d %d".formatted(script, pid, other.pid()));
+                assertEquals(List.of("kill=EPERM", "tkill=EPERM", "tgkill=EPERM", "pidfd=EPERM", "io-signal-quit=EPERM",
+                        "io-signal-term=ok", "typed-input=EPERM", "kill-other=ok"),
+                        fenced.get("output").getAsString().lines().toList(), fenced.toString());
+                assertTrue(other.waitFor(10, TimeUnit.SECONDS), "the other process got its SIGQUIT");
+                assertEquals(131, other.exitValue());
+            } finally {
+                other.destroyForcibly();
+            }
 
             var unfencedOther = new ProcessBuilder("/bin/sleep", "120").start();
             HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
@@ -888,6 +902,133 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             }
         } finally {
             Files.deleteIfExists(script);
+        }
+    }
+
+    /**
+     * JF-686: the fence's first steps, its shell and a bwrap that is not setuid, run outside every sandbox, so a
+     * library the model names in {@code env.LD_PRELOAD} loads only inside it. The library creates a file in
+     * {@code data/}, which the fence hides: fenced, the file never appears on the host, and the command still gets the
+     * variable; unfenced, the same call creates it.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheFence() throws Exception {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "printenv");
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        Files.createDirectories(workspace);
+        var marker = hiddenMarker("preload");
+        var library = MarkingLibrary.build(workspace, marker);
+        var env = Map.of("LD_PRELOAD", library.toString());
+        try {
+            var fenced = run(main(), "printenv LD_PRELOAD", env);
+            assertEquals(List.of(library.toString()), fenced.get("output").getAsString().lines().toList(), fenced.toString());
+            assertFalse(Files.exists(marker), "the library ran outside the fence: " + fenced);
+
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+            try {
+                var control = run(main(), "printenv LD_PRELOAD", env);
+                assertEquals(List.of(library.toString()), control.get("output").getAsString().lines().toList(),
+                        control.toString());
+                assertTrue(Files.exists(marker), "unfenced the library marks, or its absence proves nothing: " + control);
+            } finally {
+                HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+            }
+        } finally {
+            Files.deleteIfExists(library);
+            Files.deleteIfExists(marker);
+        }
+    }
+
+    /**
+     * JF-686: bash, {@code /bin/sh} on Fedora and RHEL, runs a command in {@code PS4} once {@code SHELLOPTS} turns
+     * tracing on, so the model's pair never runs one outside the fence: the fence's shell runs with {@code -p} and
+     * the command's bash runs inside, where {@code data/} is a folder of its own. Unfenced, the same call creates
+     * the file.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheModelsShellOptionsRunNothingOutsideTheFence() throws IOException {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(Path.of("/bin/bash")), "no bash to read SHELLOPTS");
+        ConfigService.set("shell.allowlist", "bash");
+        var marker = hiddenMarker("ps4");
+        var env = Map.of("SHELLOPTS", "xtrace", "PS4", "$(touch %s)".formatted(marker));
+        try {
+            var fenced = run(main(), "bash -c :", env);
+            assertEquals(0, fenced.get("exitCode").getAsInt(), fenced.toString());
+            assertFalse(Files.exists(marker), "PS4 ran outside the fence: " + fenced);
+
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+            try {
+                var control = run(main(), "bash -c :", env);
+                assertTrue(Files.exists(marker), "unfenced PS4 runs, or its absence proves nothing: " + control);
+            } finally {
+                HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+            }
+        } finally {
+            Files.deleteIfExists(marker);
+        }
+    }
+
+    /** A path in {@code data/}, which exists so the fence hides it, where only a process outside the fence can write. */
+    private static Path hiddenMarker(String what) throws IOException {
+        var data = Files.createDirectories(Play.applicationPath.toPath().toRealPath().resolve("data"));
+        return data.resolve("jf686-%s-%s".formatted(what, UUID.randomUUID().toString().substring(0, 8)));
+    }
+
+    /**
+     * JF-686: the fence starts nothing without its signal filter: where this architecture has no program, where the
+     * program's file cannot be written, and where bwrap cannot load one, each refusal named, and with the filter
+     * the same command runs. The stand-in prints what bwrap prints when the kernel refuses the program.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFenceStartsNothingWithoutItsSignalFilter() throws IOException {
+        assumeWorkingSandbox();
+        var marker = "jf686-filter-" + UUID.randomUUID().toString().substring(0, 8);
+        var command = "echo x > " + marker;
+        var args = new JsonObject();
+        args.addProperty("command", command);
+        var written = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(marker);
+        var arch = System.getProperty("os.arch");
+        var notAFolder = Files.createTempFile("jf686-", ".txt");
+        var root = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        try {
+            var noTable = "the fence cannot load its signal filter: no syscall table for the architecture riscv64";
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable(command, noTable)),
+                    MainFenceSignalFilter.callWithSourceForTest("riscv64", notAFolder.getParent(),
+                            () -> tool.execute(args.toString(), main())));
+            var thrown = MainFenceSignalFilter.callWithSourceForTest("riscv64", notAFolder.getParent(),
+                    () -> assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                            () -> HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of())));
+            assertEquals(noTable, thrown.getMessage());
+
+            var under = notAFolder.resolve("data");
+            thrown = MainFenceSignalFilter.callWithSourceForTest(arch, under,
+                    () -> assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                            () -> HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of())));
+            assertEquals("the fence cannot load its signal filter: %s: Not a directory".formatted(under), thrown.getMessage());
+
+            var noSeccomp = List.of("/bin/sh", "-c", "echo 'bwrap: prctl(PR_SET_SECCOMP): Invalid argument'; exit 1");
+            var refused = "'bwrap' cannot load the Main Agent's signal filter: bwrap: prctl(PR_SET_SECCOMP): Invalid argument";
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable(command, refused)),
+                    HarnessSandbox.callWithMainFenceProbeForTest(HarnessSandbox.mainFencePermsProbe(root),
+                            HarnessSandbox.mainFenceProbe(root), noSeccomp, () -> tool.execute(args.toString(), main())));
+            var mcp = HarnessSandbox.callWithMainFenceProbeForTest(HarnessSandbox.mainFencePermsProbe(root),
+                    HarnessSandbox.mainFenceProbe(root), noSeccomp, () -> assertThrows(
+                            HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMcpServer(
+                                    List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), Map.of())));
+            assertEquals(refused, mcp.getMessage());
+            assertFalse(Files.exists(written), "nothing ran");
+
+            var ran = run(main(), command);
+            assertEquals(0, ran.get("exitCode").getAsInt(), ran.toString());
+            assertEquals("x\n", Files.readString(written));
+        } finally {
+            Files.deleteIfExists(written);
+            Files.delete(notAFolder);
         }
     }
 
@@ -937,7 +1078,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                     HarnessSandbox.callWithMainFenceProbeForTest(refused, () -> tool.execute(args.toString(), main())));
             var mcp = HarnessSandbox.callWithMainFenceProbeForTest(refused, () -> assertThrows(
                     HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMcpServer(
-                            List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of())));
+                            List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), Map.of())));
             assertEquals(reason, mcp.getMessage());
             assertFalse(Files.exists(written), "nothing ran");
 
@@ -975,7 +1116,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable("echo x > " + marker,
                     reason)), tool.execute(args.toString(), main()));
             var mcp = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
-                    () -> HarnessSandbox.wrapMcpServer(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of()));
+                    () -> HarnessSandbox.wrapMcpServer(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), Map.of()));
             assertEquals(reason, mcp.getMessage());
         } finally {
             Files.setPosixFilePermissions(socket, mode);

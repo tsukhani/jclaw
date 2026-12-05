@@ -3,19 +3,24 @@ import models.McpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
 import services.KeptSkillFiles;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import utils.SandboxHiddenRoots;
+import utils.SubprocessEnv;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -153,14 +158,15 @@ class McpServerFenceTest extends UnitTest {
     void aServerTheOperatorRunsUnfencedStartsAsItIs() {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.unavailable("no sandbox (test)"));
         var argv = List.of("npx", "-y", "chrome-devtools-mcp");
-        assertEquals(argv, McpServerFence.argv(server("chrome-devtools", true), argv));
+        var env = Map.of("LD_LIBRARY_PATH", "/opt/chrome/lib", "DEBUG", "1");
+        assertEquals(new HarnessSandbox.FencedStart(argv, env), McpServerFence.start(server("chrome-devtools", true), argv, env));
     }
 
     @Test
     void whereNoSandboxStartsAFencedServerDoesNotStart() {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.unavailable("no sandbox (test)"));
         var thrown = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
-                () -> McpServerFence.argv(server("peekaboo", false), List.of("npx", "-y", "@steipete/peekaboo")));
+                () -> McpServerFence.start(server("peekaboo", false), List.of("npx", "-y", "@steipete/peekaboo"), Map.of()));
         assertEquals("The fence every STDIO server starts behind cannot start here: no sandbox (test). JClaw starts this"
                 + " server only behind it, unless the operator switches Run without the fence on for it.", thrown.getMessage());
     }
@@ -216,6 +222,44 @@ class McpServerFenceTest extends UnitTest {
         assertEquals("refused", reads(keyFile(), McpServerFence.readableFor(server("keyed", false, keyFile().toString()))));
     }
 
+    /**
+     * JF-686: a server's configured {@code LD_PRELOAD}, which the Main Agent may set, loads only inside the fence: the
+     * library creates a file in a folder the fence hides, which appears only for a server run unfenced, and the server
+     * still gets the variable.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFencedServersPreloadedLibraryLoadsOnlyInsideTheFence() throws Exception {
+        var availability = HarnessSandbox.availability();
+        assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
+        var dir = Files.createTempDirectory("jf686-mcp-");
+        var marker = folder.resolve("preloaded");
+        try {
+            var library = MarkingLibrary.build(dir, marker);
+            var env = Map.of("LD_PRELOAD", library.toString());
+            var command = List.of("/bin/sh", "-c", "printenv LD_PRELOAD");
+
+            assertEquals(library.toString(), started(McpServerFence.start(server("preload", false), command, env)));
+            assertFalse(Files.exists(marker), "the library ran outside the fence");
+            assertEquals(library.toString(), started(McpServerFence.start(server("preload", true), command, env)));
+            assertTrue(Files.exists(marker), "unfenced the library marks, or its absence proves nothing");
+        } finally {
+            try (var walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    /** What {@code start} prints, started as {@code McpStdioTransport} starts a server. */
+    private static String started(HarnessSandbox.FencedStart start) throws Exception {
+        var builder = new ProcessBuilder(new ArrayList<>(start.argv())).redirectErrorStream(true);
+        SubprocessEnv.apply(builder, start.environment());
+        var process = builder.start();
+        var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        assertEquals(0, process.waitFor(), out);
+        return out;
+    }
+
     /** Whether {@code file} reads under the fence with {@code readable} opened; its content is never printed. */
     private static String reads(Path file, List<Path> readable) throws Exception {
         return reads(file, readable, "fenced", true);
@@ -223,9 +267,12 @@ class McpServerFenceTest extends UnitTest {
 
     private static String reads(Path file, List<Path> readable, String label, boolean fenced) throws Exception {
         var command = List.of("/bin/sh", "-c", "cat \"$0\" > /dev/null 2>&1 && echo read || echo refused", file.toString());
-        var argv = fenced ? HarnessSandbox.wrapMcpServer(command, WorkspaceFiles.workspaceRoot().toFile(), readable)
-                : command;
-        var process = new ProcessBuilder(new ArrayList<>(argv)).redirectErrorStream(true).start();
+        var start = fenced ? HarnessSandbox.wrapMcpServer(command, WorkspaceFiles.workspaceRoot().toFile(), readable,
+                SubprocessEnv.filteredHostEnv()) : new HarnessSandbox.FencedStart(command, SubprocessEnv.filteredHostEnv());
+        var builder = new ProcessBuilder(new ArrayList<>(start.argv())).redirectErrorStream(true);
+        builder.environment().clear();
+        builder.environment().putAll(start.environment());
+        var process = builder.start();
         var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertEquals(0, process.waitFor(), label + ": " + out);
         return out;

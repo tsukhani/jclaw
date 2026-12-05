@@ -599,7 +599,8 @@ public final class McpServerService {
                 var argv = new ArrayList<String>();
                 argv.add(cfg.command());
                 argv.addAll(cfg.args());
-                yield new McpStdioTransport(row.name, McpServerFence.argv(row, argv), cfg.env());
+                var start = McpServerFence.start(row, argv, cfg.env());
+                yield new McpStdioTransport(row.name, start.argv(), start.environment());
             }
             case HTTP -> new McpStreamableHttpTransport(row.name, URI.create(cfg.url()), cfg.headers());
         };

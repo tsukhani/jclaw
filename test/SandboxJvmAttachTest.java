@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -377,21 +378,32 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         }
     }
 
-    /** Runs {@code command} as main, removing {@code socket} outside once the command has touched {@code ready}. */
+    /**
+     * Runs {@code command} as main, removing {@code socket} outside once the command has touched {@code ready}. The
+     * remover and the run's end each claim the removal, so a run that failed or never asked for it leaves the socket
+     * to the next test in this JVM.
+     */
     private JsonObject runWhileRemoving(String command, Path ready, Path socket) throws InterruptedException {
         var failure = new AtomicReference<Exception>();
+        var claimed = new AtomicBoolean();
         var remover = Thread.ofPlatform().start(() -> {
             try {
-                for (int i = 0; i < 400 && !Files.exists(ready); i++) Thread.sleep(50);
-                Files.delete(socket);
+                for (int i = 0; i < 400 && !claimed.get() && !Files.exists(ready); i++) Thread.sleep(50);
+                if (Files.exists(ready) && claimed.compareAndSet(false, true)) Files.delete(socket);
             } catch (Exception e) {
                 failure.set(e);
             }
         });
-        var result = run(main(), command);
-        remover.join(30_000);
-        assertNull(failure.get(), "the socket must have been there to remove");
-        return result;
+        try {
+            var result = run(main(), command);
+            assertFalse(claimed.compareAndSet(false, true), "the command never asked for the socket's removal: " + result);
+            remover.join();
+            assertNull(failure.get(), "the socket must have been there to remove");
+            return result;
+        } finally {
+            claimed.set(true);
+            remover.join();
+        }
     }
 
     private static List<String> statuses(JsonObject result) {

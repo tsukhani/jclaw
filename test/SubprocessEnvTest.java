@@ -4,6 +4,7 @@ import play.test.UnitTest;
 import utils.SubprocessEnv;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +38,25 @@ class SubprocessEnvTest extends UnitTest {
         assertFalse(SubprocessEnv.isSensitive("LANG"));
         assertFalse(SubprocessEnv.isSensitive("SHELL"));
         assertFalse(SubprocessEnv.isSensitive("USER"));
+    }
+
+    /** JF-686: every name glibc 2.43 dropped for a setuid program, measured, and every LD_ and MALLOC_ name. */
+    @Test
+    void theVariablesThatChangeHowAProgramLoadsAreLoaderVariables() {
+        for (var name : List.of("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG_OUTPUT", "LD_PROFILE",
+                "LD_ORIGIN_PATH", "LD_BIND_NOW", "LD_", "MALLOC_ARENA_MAX", "MALLOC_CHECK_", "GCONV_PATH", "GETCONF_DIR",
+                "GLIBC_TUNABLES", "HOSTALIASES", "LOCALDOMAIN", "LOCPATH", "NIS_PATH", "NLSPATH", "RESOLV_HOST_CONF",
+                "RES_OPTIONS", "TMPDIR", "TZDIR")) {
+            assertTrue(SubprocessEnv.isLoaderVariable(name), name);
+        }
+    }
+
+    @Test
+    void anOrdinaryOrDifferentlyCasedNameIsNoLoaderVariable() {
+        for (var name : List.of("PATH", "HOME", "LANG", "TZ", "SHELLOPTS", "PS4", "ld_preload", "Ld_PRELOAD",
+                "XLD_PRELOAD", "LD", "OLD_PWD", "TMPDIR_X", "MALLOC", "GCONV_PATHS", "")) {
+            assertFalse(SubprocessEnv.isLoaderVariable(name), name);
+        }
     }
 
     @Test

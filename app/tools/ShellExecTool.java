@@ -821,7 +821,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
                 ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile()) : null;
         List<String> argv;
         if (custom != null) argv = custom.argv();
-        else if (confinement == Confinement.FENCE) argv = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile());
+        else if (confinement == Confinement.FENCE) argv = shell;
         else argv = HarnessSandbox.wrap(shell, workspace.toFile(), List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, trustedOrigin);
         var pb = new ProcessBuilder(argv);
         pb.directory(workdir.toFile());
@@ -838,6 +838,14 @@ public class ShellExecTool implements ToolRegistry.Tool {
             pb.environment().putAll(custom.env());
         }
         pb.environment().put(OUTPUT_ENV, output.toString());
+        if (confinement == Confinement.FENCE) {
+            // Wrapped last: the process the fence starts gets only part of the command's environment.
+            var fenced = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile(),
+                    Map.copyOf(pb.environment()));
+            pb.command(fenced.argv());
+            pb.environment().clear();
+            pb.environment().putAll(fenced.environment());
+        }
         return pb.start();
     }
 

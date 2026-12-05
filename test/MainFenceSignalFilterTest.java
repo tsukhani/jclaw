@@ -5,14 +5,21 @@ import play.Play;
 import play.test.UnitTest;
 import tools.HarnessSandbox;
 import tools.MainFenceSignalFilter;
-import utils.TestJvm;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * JF-686: the seccomp program the Main Agent's fence loads on Linux, run here by a classic BPF evaluator on every
@@ -172,34 +179,177 @@ class MainFenceSignalFilterTest extends UnitTest {
      */
     @Test
     void aShellThatIgnoresTheModelsShellOptionsOpensTheProgramForBwrap() {
-        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/srv/jclaw/data/main-fence-signals.bpf",
-                        "/usr/bin/bwrap", "--seccomp", "9", "--unshare-user", "--dev-bind", "/", "/", "true"),
+        var env = Map.of("PATH", "/usr/bin", "SHELLOPTS", "xtrace");
+        assertEquals(new HarnessSandbox.FencedStart(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"",
+                        "/srv/jclaw/data/main-fence-signals-4242.bpf", "/usr/bin/bwrap", "--seccomp", "9", "--unshare-user",
+                        "--dev-bind", "/", "/", "true"), env),
                 HarnessSandbox.withSignalFilter(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/", "true"),
-                        Path.of("/usr/bin/bwrap"), Path.of("/srv/jclaw/data/main-fence-signals.bpf")));
+                        Path.of("/usr/bin/bwrap"), Path.of("/srv/jclaw/data/main-fence-signals-4242.bpf"), env, Map.of()));
     }
 
-    /** Each test JVM fences its own pid, so each writes a file of its own, and rewrites it only when it differs. */
+    /**
+     * JF-686: the shell and a bwrap that is not setuid run outside the sandbox, so the model's loader variables never
+     * reach them: they get JClaw's own, and bwrap hands the command the model's, setting what differs and unsetting
+     * what the command was not given. Every other variable, a credential's included, stays out of the argv.
+     */
+    @Test
+    void theModelsLoaderVariablesReachTheCommandThroughBwrapAndNeverTheProcessesOutsideIt() {
+        var env = new LinkedHashMap<String, String>();
+        env.put("PATH", "/usr/bin");
+        env.put("LD_PRELOAD", "/w/evil.so");
+        env.put("GCONV_PATH", "/w/gconv");
+        env.put("TMPDIR", "/tmp");
+        env.put("MCP_TOKEN", "s3cr3t");
+        var jclaw = Map.of("PATH", "/usr/bin", "TMPDIR", "/tmp", "LD_LIBRARY_PATH", "/opt/lib", "HOME", "/home/op");
+
+        var start = HarnessSandbox.withSignalFilter(List.of("bwrap", "--unshare-user", "true"), Path.of("/usr/bin/bwrap"),
+                Path.of("/f.bpf"), env, jclaw);
+
+        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
+                "--setenv", "GCONV_PATH", "/w/gconv", "--unsetenv", "LD_LIBRARY_PATH", "--setenv", "LD_PRELOAD",
+                "/w/evil.so", "--unshare-user", "true"), start.argv());
+        assertEquals(Map.of("PATH", "/usr/bin", "MCP_TOKEN", "s3cr3t", "TMPDIR", "/tmp", "LD_LIBRARY_PATH", "/opt/lib"),
+                start.environment());
+    }
+
+    @Test
+    void aCommandWithNoLoaderVariableGetsNoBwrapOptionForOne() {
+        var start = HarnessSandbox.withSignalFilter(List.of("bwrap", "true"), Path.of("/usr/bin/bwrap"), Path.of("/f.bpf"),
+                Map.of("PATH", "/usr/bin"), Map.of("PATH", "/bin"));
+        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
+                "true"), start.argv());
+        assertEquals(Map.of("PATH", "/usr/bin"), start.environment());
+    }
+
+    /** bwrap cannot load a seccomp program everywhere, so the fence probes it the way it starts. */
+    @Test
+    void theFiltersProbeIsTheFencesProbeLoadingTheProgram() {
+        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
+                        "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "true"),
+                HarnessSandbox.mainFenceFilterProbe(false, Path.of("/usr/bin/bwrap"), Path.of("/f.bpf")));
+        assertEquals(List.of("/bin/sh", "-p", "-c", "exec \"$@\" 9<\"$0\"", "/f.bpf", "/usr/bin/bwrap", "--seccomp", "9",
+                        "--unshare-user", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                        "--tmpfs", "/tmp", "true"),
+                HarnessSandbox.mainFenceFilterProbe(true, Path.of("/usr/bin/bwrap"), Path.of("/f.bpf")));
+    }
+
+    /** The first executable file of that name on JClaw's PATH, which a ProcessBuilder would start. */
+    @Test
+    void bwrapIsFoundOnJclawsPathAsAProcessBuilderFindsIt() throws IOException {
+        var root = Files.createTempDirectory("jf686-path-");
+        try {
+            var empty = Files.createDirectory(root.resolve("empty"));
+            var notExecutable = Files.createDirectory(root.resolve("plain"));
+            Files.writeString(notExecutable.resolve("bwrap"), "");
+            var aFolder = Files.createDirectories(root.resolve("folder").resolve("bwrap"));
+            var found = Files.createDirectory(root.resolve("bin"));
+            Files.writeString(found.resolve("bwrap"), "");
+            Files.setPosixFilePermissions(found.resolve("bwrap"), PosixFilePermissions.fromString("rwxr-xr-x"));
+            var later = Files.createDirectory(root.resolve("later"));
+            Files.writeString(later.resolve("bwrap"), "");
+            Files.setPosixFilePermissions(later.resolve("bwrap"), PosixFilePermissions.fromString("rwxr-xr-x"));
+
+            assertEquals(found.resolve("bwrap"), HarnessSandbox.onJclawPath("bwrap",
+                    String.join(":", "", empty.toString(), notExecutable.toString(), aFolder.getParent().toString(),
+                            found.toString(), later.toString())));
+            assertEquals(later.resolve("bwrap"), HarnessSandbox.onJclawPath("bwrap", later.toString()));
+        } finally {
+            try (var walk = Files.walk(root)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    @Test
+    void aBwrapMissingFromJclawsPathStartsNoFence() throws IOException {
+        var empty = Files.createTempDirectory("jf686-path-");
+        try {
+            for (var path : Arrays.asList(empty.toString(), "", null)) {
+                var thrown = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                        () -> HarnessSandbox.onJclawPath("bwrap", path));
+                assertEquals("'bwrap' is not on JClaw's PATH", thrown.getMessage(), String.valueOf(path));
+            }
+        } finally {
+            Files.delete(empty);
+        }
+    }
+
+    /** Checked before anything is read or written, so on any host. */
+    @Test
+    void anArchitectureWithNoTableWritesNoProgram() throws IOException {
+        var dir = Files.createTempDirectory("jf686-filter-");
+        try {
+            var thrown = MainFenceSignalFilter.callWithSourceForTest("riscv64", dir,
+                    () -> assertThrows(IllegalArgumentException.class, MainFenceSignalFilter::current));
+            assertEquals("no syscall table for the architecture riscv64", thrown.getMessage());
+            try (var left = Files.list(dir)) {
+                assertEquals(List.of(), left.toList());
+            }
+        } finally {
+            Files.delete(dir);
+        }
+    }
+
+    /**
+     * The file is named by the JVM's pid, so another JVM from the same folder never writes this one's, and is
+     * rewritten only when it differs. A file or copy a JVM no longer running left is removed; a live one's is kept.
+     */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void thisJvmsProgramIsWrittenUnderDataAndRewrittenOnlyWhenItDiffers() throws IOException {
-        var expected = MainFenceSignalFilter.compile(System.getProperty("os.arch"), ProcessHandle.current().pid(),
+    void thisJvmsProgramIsWrittenUnderItsPidAndALeftoverOfAnEndedJvmIsRemoved() throws Exception {
+        var pid = ProcessHandle.current().pid();
+        var expected = MainFenceSignalFilter.compile(System.getProperty("os.arch"), pid,
                 MainFenceSignalFilter.processGroup(Files.readString(Path.of("/proc/self/stat"))));
+        var dir = Files.createTempDirectory("jf686-filter-");
+        var ended = new ProcessBuilder("/bin/true").start();
+        ended.waitFor();
+        var running = new ProcessBuilder("/bin/sleep", "60").start();
+        try {
+            var endedFile = Files.writeString(dir.resolve("main-fence-signals-" + ended.pid() + ".bpf"), "old");
+            var endedCopy = Files.writeString(dir.resolve("main-fence-signals-" + ended.pid() + ".bpf.123.tmp"), "old");
+            var runningFile = Files.writeString(dir.resolve("main-fence-signals-" + running.pid() + ".bpf"), "other");
+            var unrelated = Files.writeString(dir.resolve("main-fence-signals-x.bpf"), "kept");
 
-        var file = MainFenceSignalFilter.current();
+            var file = MainFenceSignalFilter.callWithSourceForTest(System.getProperty("os.arch"), dir,
+                    () -> current());
 
-        assertEquals(Play.applicationPath.toPath().resolve("data").resolve("main-fence-signals-test-" + TestJvm.number()
-                + ".bpf"), file);
-        assertArrayEquals(expected, Files.readAllBytes(file));
-        var inode = Files.getAttribute(file, "unix:ino");
-        assertEquals(file, MainFenceSignalFilter.current());
-        assertEquals(inode, Files.getAttribute(file, "unix:ino"), "the same program is not written again");
+            assertEquals(dir.resolve("main-fence-signals-" + pid + ".bpf"), file);
+            assertArrayEquals(expected, Files.readAllBytes(file));
+            assertFalse(Files.exists(endedFile));
+            assertFalse(Files.exists(endedCopy));
+            assertEquals("other", Files.readString(runningFile));
+            assertEquals("kept", Files.readString(unrelated));
+            var inode = Files.getAttribute(file, "unix:ino");
+            assertEquals(file, MainFenceSignalFilter.callWithSourceForTest(System.getProperty("os.arch"), dir, () -> current()));
+            assertEquals(inode, Files.getAttribute(file, "unix:ino"), "the same program is not written again");
 
-        Files.write(file, new byte[] {1, 2, 3});
-        assertEquals(file, MainFenceSignalFilter.current());
-        assertArrayEquals(expected, Files.readAllBytes(file));
-        try (var left = Files.list(file.getParent())) {
-            assertEquals(List.of(), left.filter(p -> p.getFileName().toString().startsWith(file.getFileName() + ".")).toList(),
-                    "no copy is left behind");
+            Files.write(file, new byte[] {1, 2, 3});
+            assertEquals(file, MainFenceSignalFilter.callWithSourceForTest(System.getProperty("os.arch"), dir, () -> current()));
+            assertArrayEquals(expected, Files.readAllBytes(file));
+            try (var left = Files.list(dir)) {
+                assertEquals(Set.of(file, runningFile, unrelated), left.collect(Collectors.toSet()), "no copy is left behind");
+            }
+        } finally {
+            running.destroyForcibly().waitFor();
+            try (var walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    /** Production's source: data/ under the application, which the fence hides. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void outsideATestBindingTheProgramIsUnderData() throws IOException {
+        assertEquals(Play.applicationPath.toPath().resolve("data").resolve("main-fence-signals-"
+                + ProcessHandle.current().pid() + ".bpf"), MainFenceSignalFilter.current());
+    }
+
+    private static Path current() {
+        try {
+            return MainFenceSignalFilter.current();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 

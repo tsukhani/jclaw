@@ -288,7 +288,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                     "echo 'bwrap: Creating new namespace failed: Operation not permitted'; exit 1");
             var refused = HarnessSandbox.callWithMainFenceProbeForTest(refusesPerms, noUserNamespace, () -> assertThrows(
                     HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMainFence(List.of("true"),
-                            WorkspaceFiles.workspaceRoot().toFile())));
+                            WorkspaceFiles.workspaceRoot().toFile(), Map.of())));
             assertEquals("'bwrap' cannot start the Main Agent's user namespace: "
                     + "bwrap: Creating new namespace failed: Operation not permitted", refused.getMessage());
         } finally {
