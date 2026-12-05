@@ -218,8 +218,11 @@ class HarnessSandboxTest extends UnitTest {
                     int at = SandboxHiddenRoots.current().contains(own) ? -1 : indexOfPair(asMains, "--tmpfs", own.toString());
                     if (at >= 0) asMains.subList(at, at + 2).clear();
                 }
+                // Once any class in this JVM starts the secrets proxy its trust folder stays, and both wraps bind it.
+                var trust = services.secrets.SecretProxy.trustFolder();
+                var trustBind = trust == null ? List.<String>of() : List.of(SandboxHiddenRoots.canonical(trust).toString());
                 assertEquals(HarnessSandbox.inOwnUserNamespace(
-                        HarnessSandbox.linuxArgv(argv, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY)), asMains,
+                        HarnessSandbox.linuxArgv(argv, root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY)), asMains,
                         "network=" + network);
             }
         } finally {
