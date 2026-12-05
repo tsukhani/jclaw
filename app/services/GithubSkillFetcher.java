@@ -153,12 +153,13 @@ public final class GithubSkillFetcher {
         return path.equals(SKILL_MD) || path.endsWith("/" + SKILL_MD);
     }
 
+    /**
+     * A skill at the repository's root is the whole repository (JF-410): its references, license and other folders
+     * are part of it, and {@link SkillVaultConverter} sorts them into tools/ and references/ and leaves out what is
+     * repository clutter, such as .github/.
+     */
     private static boolean underPrefix(String path, String prefix) {
-        if (prefix.isEmpty()) {
-            // Skill at repo root: take SKILL.md + the two convention subtrees only,
-            // so we don't drag the whole repo (README, .github, src, ...) in.
-            return path.equals(SKILL_MD) || path.startsWith("tools/") || path.startsWith("credentials/");
-        }
+        if (prefix.isEmpty()) return true;
         return path.equals(prefix + "/" + SKILL_MD) || path.startsWith(prefix + "/");
     }
 

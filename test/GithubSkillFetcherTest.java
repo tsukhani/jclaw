@@ -15,7 +15,7 @@ import java.util.Comparator;
 /**
  * Behavior coverage for {@link GithubSkillFetcher}: default-branch resolution,
  * recursive-tree parsing, skill-directory location (basename match vs sole
- * SKILL.md fallback vs ambiguity), root-level convention filtering,
+ * SKILL.md fallback vs ambiguity), a root skill's whole repository,
  * path-containment of staged writes, per-file failure tolerance, HTTP error
  * mapping, and the optional token header.
  *
@@ -165,24 +165,25 @@ class GithubSkillFetcherTest extends UnitTest {
     // ==================== root-level skill filtering ====================
 
     @Test
-    void rootLevelSkillTakesOnlyConventionSubtrees() throws Exception {
+    void aRootSkillTakesEveryFileOfItsRepositoryForTheConverterToSort() throws Exception {
         server.enqueue(json(200, "{}"));
         server.enqueue(json(200, treeOf(
-                "SKILL.md", "tools/run.sh", "credentials/key.txt", "README.md", "src/Main.java")));
+                "SKILL.md", "references/guide.md", "LICENSE", ".github/workflows/ci.yml", "credentials/key.txt")));
         server.enqueue(raw(200, "root doc"));
-        server.enqueue(raw(200, "run"));
+        server.enqueue(raw(200, "guide"));
+        server.enqueue(raw(200, "MIT License"));
+        server.enqueue(raw(200, "on: push"));
         server.enqueue(raw(200, "key"));
 
         var result = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
 
         assertTrue(result.ok(), result.message());
-        assertEquals(3, result.fileCount(), "SKILL.md + tools/ + credentials/ only");
+        assertEquals(5, result.fileCount());
         assertEquals("root doc", Files.readString(stagedDir.resolve("SKILL.md")));
-        assertEquals("run", Files.readString(stagedDir.resolve("tools/run.sh")));
+        assertEquals("guide", Files.readString(stagedDir.resolve("references/guide.md")));
+        assertEquals("MIT License", Files.readString(stagedDir.resolve("LICENSE")));
+        assertEquals("on: push", Files.readString(stagedDir.resolve(".github/workflows/ci.yml")));
         assertEquals("key", Files.readString(stagedDir.resolve("credentials/key.txt")));
-        assertFalse(Files.exists(stagedDir.resolve("README.md")), "repo README must not be dragged in");
-        assertFalse(Files.exists(stagedDir.resolve("src")), "repo sources must not be dragged in");
-        assertEquals(5, server.getRequestCount(), "README/src must never even be requested");
     }
 
     // ==================== containment ====================
