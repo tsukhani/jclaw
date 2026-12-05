@@ -198,7 +198,7 @@ describe('By the way (JF-213)', () => {
     expect(entries(component).map(e => text(e as unknown as VueWrapper, '[data-testid="chat-btw-answer"]'))).toEqual(['Fourteen.', 'Nine.'])
     expect(text(component, '[data-testid="chat-rail-section-btw-count"]')).toBe('2')
     expect(text(component, '[data-testid="chat-btw-cap"]'))
-      .toBe('Keeps the last 5, for a day after they were last opened or asked. Type /btw and a question to ask another.')
+      .toBe('Keeps the last 5, for a day after the last question. Type /btw and a question to ask another.')
   })
 
   it('keeps the rail away while the conversation has no thread', async () => {
@@ -208,6 +208,30 @@ describe('By the way (JF-213)', () => {
     expect(section(component).exists()).toBe(false)
     expect(component.find('#chat-rail-panel').exists()).toBe(false)
     expect(component.find('#chat-rail-toggle').exists()).toBe(false)
+  })
+
+  it('sends a /btw typed with a no-break space with a plain one, which the server reads as a side question', async () => {
+    const { bodies, held } = holdTurns()
+    const component = await openChat()
+
+    await send(component, `/btw\u00A0${ASKED}`)
+
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    expect(bodies).toEqual([{ agentId: 1, conversationId: CONVO, message: `/btw ${ASKED}` }])
+    expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['pending'])
+  })
+
+  it('drops the pending entry, with no error and no Retry, when the server runs the message as a turn', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+
+    held[0]!({ status: 'started', conversationId: CONVO })
+
+    await vi.waitFor(() => expect(entries(component)).toHaveLength(0))
+    expect(section(component).exists()).toBe(false)
+    expect(component.find('[data-testid="chat-btw-retry"]').exists()).toBe(false)
   })
 
   it('lays out a failed /btw in the failed-turn template\'s parts, and Retry asks it again', async () => {

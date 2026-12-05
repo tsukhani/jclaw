@@ -542,11 +542,11 @@ describe('Settings page — Chat side questions', () => {
     refusal = 'chat.btw.threadLimit must be a whole number of exchanges from 1 to 50.'
 
     await saveTyped(component, '0')
-    expect(row(component).find('[role="alert"]').text()).toContain(refusal)
+    expect(row(component).find('[role="alert"]').text()).toBe(refusal)
     await row(component).find('input').setValue('51')
     await row(component).find('button[title="Save"]').trigger('click')
     await flushPromises()
-    expect(row(component).find('[role="alert"]').text()).toContain(refusal)
+    expect(row(component).find('[role="alert"]').text()).toBe(refusal)
     expect(posted).toEqual([])
   })
 })

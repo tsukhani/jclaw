@@ -123,9 +123,8 @@ class ApiSideThreadTest extends FunctionalTest {
             expected.addAll(List.of("assistant ", "tool " + NOOP_RESULT));
             assertEquals(expected, wire(turnRequests.get(1)));
             assertEquals("user What comes next?", first.get(first.size() - 2), "the clock follows it");
-            var transcript = transcript(chat.conversationId());
-            assertEquals(List.of("user What comes next?", "assistant " + HeldModel.REPLY),
-                    List.of(transcript.getFirst(), transcript.getLast()));
+            assertEquals(List.of("user What comes next?", "assistant ", "tool " + NOOP_RESULT,
+                    "assistant " + HeldModel.REPLY), transcript(chat.conversationId()));
         }
     }
 
@@ -404,7 +403,7 @@ class ApiSideThreadTest extends FunctionalTest {
     private static List<String> transcript(long conversationId) {
         return Tx.run(() -> {
             List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            return rows.stream().map(m -> m.role + " " + m.content).toList();
+            return rows.stream().map(m -> m.role + " " + (m.content == null ? "" : m.content)).toList();
         });
     }
 }

@@ -148,6 +148,11 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     })
     // Another conversation opened meanwhile: an answer is in that one's thread, and its next read shows it there.
     if (selectedConvoId.value !== conversationId) return
+    if (answer && answer.status !== 'command') {
+      // The server read no side question and runs it as a message, which the transcript's stream shows.
+      settle(key, null)
+      return
+    }
     const failure = failureOf(answer, post.errorDetails.value)
     if (answer?.btw) {
       // A Dismiss while it was asked took its entry away; the server kept the answer, so it shows as every tab shows it.
@@ -170,7 +175,9 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   function askSide(text: string): boolean {
     const question = sideQuestionOf(text)
     if (question == null || selectedConvoId.value == null || selectedAgentId.value == null) return false
-    void ask(text.trim(), question)
+    // Sent with a plain space: a no-break space (Option+Space) passes `\s` here, and the server, splitting on
+    // Character.isWhitespace, would read the whole text as a message and start a turn.
+    void ask(`/btw ${question}`, question)
     return true
   }
 

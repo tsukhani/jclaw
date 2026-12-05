@@ -1,4 +1,3 @@
-import com.github.benmanes.caffeine.cache.Ticker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -10,25 +9,30 @@ import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 /**
  * JF-213: the in-memory store of each conversation's {@code /btw} thread — kept oldest first, cut to the configured
- * limit from the oldest end, dropped with its conversation and after a day unused.
+ * limit from the oldest end, dropped with its conversation, a day after its last question, and past 500 threads.
  */
 class SideThreadsTest extends UnitTest {
 
     private final long conversation = ThreadLocalRandom.current().nextLong(1L << 40, 1L << 50);
     private final long other = conversation + 1;
 
+    private static final Instant ASKED = Instant.parse("2026-12-05T07:35:20Z");
+
     @AfterEach
     void tearDown() {
         SideThreads.forget(List.of(conversation, other));
+        SideThreads.forget(LongStream.rangeClosed(1, SideThreads.MAX_THREADS + 1).map(i -> other + i).boxed().toList());
         SideThreads.setTickerForTest(null);
         Tx.run(() -> ConfigService.delete(SideThreads.LIMIT_KEY));
     }
@@ -40,8 +44,8 @@ class SideThreadsTest extends UnitTest {
 
     @Test
     void aThreadKeepsItsExchangesOldestFirstEachWithItsOwnId() {
-        var first = SideThreads.add(conversation, "What does step two do?", "It moves the data.");
-        var second = SideThreads.add(conversation, "When does it run?", "After the backup.");
+        var first = ask(conversation, "What does step two do?", "It moves the data.");
+        var second = ask(conversation, "When does it run?", "After the backup.");
 
         assertEquals(List.of(first, second), SideThreads.of(conversation));
         assertEquals("What does step two do?", first.question());
@@ -50,9 +54,19 @@ class SideThreadsTest extends UnitTest {
     }
 
     @Test
+    void anExchangeKeepsTheTimeItsQuestionWasAskedNotTheTimeItWasAdded() {
+        var askedBeforeTheModelAnswered = Instant.parse("2026-12-05T07:30:00Z");
+
+        var exchange = SideThreads.add(conversation, "Which file?", "app/Foo.java", askedBeforeTheModelAnswered);
+
+        assertEquals(askedBeforeTheModelAnswered, exchange.askedAt());
+        assertEquals(List.of(exchange), SideThreads.of(conversation));
+    }
+
+    @Test
     void eachConversationHasAThreadOfItsOwn() {
-        var mine = SideThreads.add(conversation, "Mine?", "Yes.");
-        var theirs = SideThreads.add(other, "Theirs?", "Also yes.");
+        var mine = ask(conversation, "Mine?", "Yes.");
+        var theirs = ask(other, "Theirs?", "Also yes.");
 
         assertEquals(List.of(mine), SideThreads.of(conversation));
         assertEquals(List.of(theirs), SideThreads.of(other));
@@ -60,8 +74,8 @@ class SideThreadsTest extends UnitTest {
 
     @Test
     void forgettingAConversationDropsOnlyItsThread() {
-        SideThreads.add(conversation, "Mine?", "Yes.");
-        var theirs = SideThreads.add(other, "Theirs?", "Also yes.");
+        ask(conversation, "Mine?", "Yes.");
+        var theirs = ask(other, "Theirs?", "Also yes.");
 
         SideThreads.forget(List.of(conversation));
 
@@ -72,8 +86,8 @@ class SideThreadsTest extends UnitTest {
     @Test
     void eachExchangeAddedTellsTheOpenChatPagesWhichConversationChanged() {
         var heard = listen(() -> {
-            SideThreads.add(conversation, "Mine?", "Yes.");
-            SideThreads.add(other, "Theirs?", "Also yes.");
+            ask(conversation, "Mine?", "Yes.");
+            ask(other, "Theirs?", "Also yes.");
         });
 
         assertEquals(List.of(conversation, other), heard);
@@ -81,7 +95,7 @@ class SideThreadsTest extends UnitTest {
 
     @Test
     void forgettingTellsTheOpenChatPagesOnlyOfTheThreadsItDropped() {
-        SideThreads.add(conversation, "Mine?", "Yes.");
+        ask(conversation, "Mine?", "Yes.");
 
         var heard = listen(() -> SideThreads.forget(List.of(conversation, other)));
 
@@ -107,7 +121,7 @@ class SideThreadsTest extends UnitTest {
     void aThreadKeepsTheConfiguredNumberOfExchangesDroppingTheOldest(String limit, int asked, int kept,
                                                                      int firstKept) {
         if (limit != null) Tx.run(() -> ConfigService.set(SideThreads.LIMIT_KEY, limit));
-        IntStream.rangeClosed(1, asked).forEach(i -> SideThreads.add(conversation, "q" + i, "a" + i));
+        IntStream.rangeClosed(1, asked).forEach(i -> ask(conversation, "q" + i, "a" + i));
 
         assertEquals(IntStream.rangeClosed(firstKept, asked).mapToObj(i -> "q" + i).toList(),
                 SideThreads.of(conversation).stream().map(SideThreads.Exchange::question).toList());
@@ -116,9 +130,21 @@ class SideThreadsTest extends UnitTest {
 
     @Test
     void aLoweredLimitShortensWhatAThreadAlreadyHolds() {
-        IntStream.rangeClosed(1, 5).forEach(i -> SideThreads.add(conversation, "q" + i, "a" + i));
+        IntStream.rangeClosed(1, 5).forEach(i -> ask(conversation, "q" + i, "a" + i));
 
         Tx.run(() -> ConfigService.set(SideThreads.LIMIT_KEY, "2"));
+
+        assertEquals(List.of("q4", "q5"),
+                SideThreads.of(conversation).stream().map(SideThreads.Exchange::question).toList());
+    }
+
+    @Test
+    void exchangesALoweredLimitDroppedStayGoneWhenTheLimitIsRaisedAgain() {
+        IntStream.rangeClosed(1, 5).forEach(i -> ask(conversation, "q" + i, "a" + i));
+        Tx.run(() -> ConfigService.set(SideThreads.LIMIT_KEY, "2"));
+        SideThreads.of(conversation);
+
+        Tx.run(() -> ConfigService.set(SideThreads.LIMIT_KEY, "20"));
 
         assertEquals(List.of("q4", "q5"),
                 SideThreads.of(conversation).stream().map(SideThreads.Exchange::question).toList());
@@ -156,19 +182,49 @@ class SideThreadsTest extends UnitTest {
     }
 
     @Test
-    void aThreadUnusedForADayIsDroppedAndEachReadOrWriteRestartsTheDay() {
+    void aThreadEndsADayAfterItsLastExchangeHoweverOftenItIsRead() {
         var now = new AtomicLong(System.nanoTime());
-        Ticker clock = now::get;
-        SideThreads.setTickerForTest(clock);
+        SideThreads.setTickerForTest(now::get);
         long day = SideThreads.IDLE.toNanos();
-        var asked = SideThreads.add(conversation, "Still there?", "Yes.");
+        var asked = ask(conversation, "Still there?", "Yes.");
 
         now.addAndGet(day - 1);
         assertEquals(List.of(asked), SideThreads.of(conversation), "a nanosecond short of a day, it stays");
+        now.addAndGet(1);
+        assertEquals(List.of(), SideThreads.of(conversation), "a day after the question, the read did not keep it");
+    }
+
+    @Test
+    void aNewExchangeStartsTheDayAgain() {
+        var now = new AtomicLong(System.nanoTime());
+        SideThreads.setTickerForTest(now::get);
+        long day = SideThreads.IDLE.toNanos();
+        var first = ask(conversation, "Still there?", "Yes.");
         now.addAndGet(day - 1);
-        assertEquals(List.of(asked), SideThreads.of(conversation), "the read a day ago started the day again");
-        now.addAndGet(day);
-        assertEquals(List.of(), SideThreads.of(conversation), "a whole day unused, it is gone");
+        var second = ask(conversation, "And now?", "Still yes.");
+
+        now.addAndGet(day - 1);
+        assertEquals(List.of(first, second), SideThreads.of(conversation), "a nanosecond short of a day since the last");
+        now.addAndGet(1);
+        assertEquals(List.of(), SideThreads.of(conversation), "a day since the last question");
+    }
+
+    @Test
+    void pastFiveHundredThreadsTheLeastRecentlyUsedIsDropped() {
+        var held = LongStream.rangeClosed(1, SideThreads.MAX_THREADS)
+                .mapToObj(i -> ask(other + i, "q" + i, "a" + i)).toList();
+        assertEquals(List.of(held.getFirst()), SideThreads.of(other + 1), "all 500 are kept; reading the first uses it");
+
+        var newest = ask(other + SideThreads.MAX_THREADS + 1, "q501", "a501");
+
+        assertEquals(List.of(), SideThreads.of(other + 2), "the second was the least recently used");
+        assertEquals(List.of(held.getFirst()), SideThreads.of(other + 1));
+        assertEquals(List.of(held.get(2)), SideThreads.of(other + 3));
+        assertEquals(List.of(newest), SideThreads.of(other + SideThreads.MAX_THREADS + 1));
+    }
+
+    private static SideThreads.Exchange ask(long conversationId, String question, String answer) {
+        return SideThreads.add(conversationId, question, answer, ASKED);
     }
 
     /** The conversations {@code action} told the chat pages about, in order; other classes' events are left out. */

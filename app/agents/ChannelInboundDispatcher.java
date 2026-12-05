@@ -196,7 +196,9 @@ final class ChannelInboundDispatcher {
             // and the checkpoint belongs to the turn /btw runs beside (JF-213).
             var sideSink = cmd == Commands.Command.BTW ? sinkFactory.apply(null) : null;
             // Not beside a running turn, whose sink shows the cue already: Slack keeps one status line per thread,
-            // and the side answer's seal would clear the turn's.
+            // and the side answer's seal would clear the turn's. Read once and per conversation, so a turn started
+            // during the call loses its cue at this seal, and a /btw in another thread of a busy DM shows none; only
+            // the cue is affected, never the turn or the answer.
             if (sideSink != null && (current == null || !ConversationQueue.isBusy(current.id))) {
                 sideSink.startTypingHeartbeat();
             }

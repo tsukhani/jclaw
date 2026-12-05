@@ -222,7 +222,7 @@ const now = () => Date.now()
       data-testid="chat-btw-cap"
       class="mx-3 mt-3 pt-2 border-t border-neutral-200 dark:border-neutral-700/70 text-xs text-fg-muted"
     >
-      Keeps the last {{ limit }}, for a day after they were last opened or asked. Type
+      Keeps the last {{ limit }}, for a day after the last question. Type
       <kbd class="font-mono text-fg-primary">/btw</kbd> and a question to ask another.
     </p>
   </ChatRailSection>

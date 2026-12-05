@@ -17,6 +17,7 @@ import services.ModelOverrideResolver;
 import services.SessionCompactor;
 import services.SideThreads;
 import services.Tx;
+import utils.AppClock;
 import utils.ChannelErrorTemplates;
 import utils.ErrorRendering;
 import utils.ErrorTemplate;
@@ -79,6 +80,7 @@ public final class SideQuestion {
 
     /** Answer {@code question} about the conversation {@code conversationId}; the caller has checked the sender. */
     public static Outcome ask(Agent agent, Long conversationId, String question, String channelType) {
+        var askedAt = AppClock.now();
         var conversation = Tx.run(() -> ConversationService.findById(conversationId));
         var turn = conversation != null ? CompactionGate.nextTurnRequest(agent, conversationId) : null;
         if (conversation == null || turn == null) return new Unanswered(GONE);
@@ -119,7 +121,7 @@ public final class SideQuestion {
 
         var answer = answerText(response, turn.tools().stream().map(t -> t.function().name()).toList());
         if (answer == null) return new Unanswered(EMPTY);
-        return new Answered(SideThreads.add(conversationId, question, answer));
+        return new Answered(SideThreads.add(conversationId, question, answer, askedAt));
     }
 
     /**
