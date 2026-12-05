@@ -265,9 +265,11 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
     v-show="!runSlice || !runSlice?.collapsed"
     :msg="msg"
   />
+  <!-- data-message-id: the outline's scroll-spy and jump find a row by it. -->
   <div
     v-else
     v-show="!runSlice || !runSlice?.collapsed"
+    :data-message-id="msg.id"
     :class="msg.role === 'user' ? 'flex justify-end' : 'flex justify-start'"
   >
     <div

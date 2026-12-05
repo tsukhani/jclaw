@@ -8,6 +8,7 @@ import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
+import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import play.db.jpa.Model;
 import utils.AppClock;
@@ -64,6 +65,13 @@ public class PendingInbound extends Model {
     /** Rows from before {@code cutoff}, oldest first, so a conversation's messages re-queue in arrival order. */
     public static List<PendingInbound> createdBefore(Instant cutoff) {
         return PendingInbound.find("createdAt < ?1 ORDER BY id", cutoff).fetch();
+    }
+
+    /** When the first of these rows arrived; null when there are none, or none is left. */
+    public static @Nullable Instant earliestArrival(Collection<Long> ids) {
+        if (ids.isEmpty()) return null;
+        return JPA.em().createQuery("SELECT MIN(p.createdAt) FROM PendingInbound p WHERE p.id IN :ids", Instant.class)
+                .setParameter("ids", ids).getSingleResult();
     }
 
     public static void deleteByIds(Collection<Long> ids) {

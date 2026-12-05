@@ -477,6 +477,31 @@ export interface ChatQuote {
 }
 
 /** A single message within a conversation. */
+/** One of the operator's prompts, as `GET /api/conversations/{id}/outline` lists it (ConversationOutline.Prompt). */
+export interface OutlinePrompt {
+  /** The USER row's message id, the jump's target. */
+  id: number
+  /** Its 1-based position among every row of the conversation. */
+  row: number
+  createdAt: string
+  /** When it arrived, for a prompt that waited in the queue; `createdAt` is then when it ran. */
+  receivedAt: string | null
+  /** Its first line as plain text; empty for a prompt of attachments only. */
+  line: string
+  /** Its words without a quoted reply's quote, cut at 600 characters. */
+  text: string
+  attachments: string[]
+}
+
+/** `GET /api/conversations/{id}/outline` (ConversationOutline.Outline). */
+export interface ConversationOutline {
+  /** Every row of the conversation. */
+  rows: number
+  /** The zone Settings shows times in. */
+  timezone: string
+  prompts: OutlinePrompt[]
+}
+
 export interface Message {
   /** Server-assigned id. Absent on optimistic/streaming placeholders until the backend persists the row. */
   id?: number

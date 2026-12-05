@@ -345,6 +345,13 @@ public class ConversationService {
     public static Message appendMessage(Conversation conversation, MessageRole role, @Nullable String content,
                                          @Nullable String toolCalls, @Nullable String toolResults, @Nullable String usageJson,
                                          @Nullable String reasoning) {
+        return appendMessage(conversation, role, content, toolCalls, toolResults, usageJson, reasoning, null);
+    }
+
+    private static Message appendMessage(Conversation conversation, MessageRole role, @Nullable String content,
+                                          @Nullable String toolCalls, @Nullable String toolResults,
+                                          @Nullable String usageJson, @Nullable String reasoning,
+                                          @Nullable Instant receivedAt) {
         var msg = new Message();
         msg.conversation = conversation;
         msg.role = role.value;
@@ -353,6 +360,7 @@ public class ConversationService {
         msg.toolResults = toolResults;
         msg.usageJson = usageJson;
         msg.reasoning = reasoning;
+        msg.receivedAt = receivedAt;
         // JCLAW-267: stamp the inline-subagent-run marker on every message
         // persisted during an inline-mode child run so the chat UI can fold
         // the nested-turn trace into a collapsible block. ThreadLocal is null
@@ -401,7 +409,18 @@ public class ConversationService {
      */
     public static Message appendUserMessage(Conversation conversation, String content,
                                              @Nullable List<AttachmentService.Input> attachments) {
-        var msg = appendMessage(conversation, MessageRole.USER, content, null, null, null);
+        return appendUserMessage(conversation, content, attachments, null);
+    }
+
+    /**
+     * {@link #appendUserMessage(Conversation, String, List)} for a message that waited in the queue.
+     *
+     * @param receivedAt when it arrived, which the chat's outline shows as its time; null for one saved as it arrived
+     */
+    public static Message appendUserMessage(Conversation conversation, String content,
+                                             @Nullable List<AttachmentService.Input> attachments,
+                                             @Nullable Instant receivedAt) {
+        var msg = appendMessage(conversation, MessageRole.USER, content, null, null, null, null, receivedAt);
         if (attachments != null && !attachments.isEmpty()) {
             for (var input : attachments) {
                 var att = AttachmentService.finalizeAttachment(conversation.agent, msg, input);

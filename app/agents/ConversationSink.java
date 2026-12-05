@@ -228,7 +228,7 @@ public class ConversationSink implements AgentExecutionSink {
             warnSkipped("user");
             return;
         }
-        ConversationService.appendUserMessage(managed, content, attachments);
+        ConversationService.appendUserMessage(managed, content, attachments, PendingInbound.earliestArrival(pendingIds));
         PendingInbound.deleteByIds(pendingIds);
     }
 

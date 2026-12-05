@@ -66,6 +66,9 @@ import ScrollJumpButton, { SCROLL_JUMP_CLEARANCE } from '~/components/ScrollJump
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
 import ChatRail from '~/components/chat/shell/ChatRail.vue'
+import ChatOutline from '~/components/chat/outline/ChatOutline.vue'
+import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
+import { useChatOutline } from '~/composables/useChatOutline'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
@@ -223,7 +226,7 @@ const chatInput = ref<HTMLTextAreaElement | null>(null)
 const streamReasoning = ref('')
 // Autoscroll coordination (viewport el + scrollToBottom + reasoning-body pin)
 // lives in useChatScroll; it reads the stream state it reacts to as args.
-const { messagesEl, scrollToBottom, keepViewport, appendFollowing, followToBottom, scrolledAway } = useChatScroll(streaming, streamReasoning, loadOlderMessages)
+const { messagesEl, scrollToBottom, keepViewport, appendFollowing, followToBottom, scrolledAway, revealAt } = useChatScroll(streaming, streamReasoning, loadOlderMessages)
 
 // A press never focuses the button (mousedown.prevent), so a reader typing keeps their caret. A keyboard user who
 // pressed it moves to the message box, where a reader at the newest message types next, as the button unmounts:
@@ -377,6 +380,35 @@ watch(selectedConvoId, () => {
 // the one they were opened in. Sync, so the reset lands before any panel reports for the new id: a deep link opens the
 // conversation during setup, ahead of a panel's immediate report, and a queued reset then wiped that report for good.
 watch(selectedConvoId, () => chatShell.reset(), { flush: 'sync' })
+
+// The outline (JF-232). Made after the reset above: a watcher runs in the order it was made, so the outline's report
+// for the conversation that opened lands after the frame forgot the last one's.
+const outlineAnnouncement = ref('')
+const {
+  outline: outlineData,
+  shown: outlineShown,
+  loading: outlineLoading,
+  currentId: outlineCurrentId,
+  highlight: outlineHighlight,
+  jump: jumpToPrompt,
+  jumpToStart,
+  jumpToEnd,
+} = useChatOutline({
+  conversationId: selectedConvoId,
+  messages,
+  messagesEl,
+  hasOlderMessages,
+  loadingOlder,
+  loadOlderMessages,
+  keepViewport,
+  revealAt,
+  scrollToBottom,
+  announce: (text) => {
+    outlineAnnouncement.value = text
+  },
+  shell: chatShell,
+})
+const outlineRunning = computed(() => streaming.value || backgroundBusy.value)
 
 const {
   chips: subagentChips,
@@ -977,6 +1009,14 @@ function exportConversation() {
     >
       {{ progressAnnouncement }}
     </p>
+    <p
+      data-testid="chat-outline-announcer"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+    >
+      {{ outlineAnnouncement }}
+    </p>
     <!-- The empty state's hero carries the visible h1; an open conversation keeps the page's heading for screen readers. -->
     <h1
       v-if="!isEmptyChat"
@@ -1193,6 +1233,7 @@ function exportConversation() {
         -->
         <div
           v-if="!isEmptyChat"
+          id="chat-transcript"
           ref="messagesEl"
           data-testid="chat-messages-scroll"
           tabindex="-1"
@@ -1387,6 +1428,16 @@ function exportConversation() {
               </div>
             </div>
           </div>
+          <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below. -->
+          <div
+            v-if="outlineHighlight"
+            data-testid="chat-jump-highlight"
+            aria-hidden="true"
+            class="pointer-events-none absolute rounded-2xl bg-emerald-500/10 ring-1 ring-emerald-600/50 dark:ring-emerald-500/50
+                   transition-opacity duration-[1500ms] ease-out motion-reduce:transition-none"
+            :class="outlineHighlight.fading ? 'opacity-0' : 'opacity-100'"
+            :style="{ top: `${outlineHighlight.top}px`, left: `${outlineHighlight.left}px`, width: `${outlineHighlight.width}px`, height: `${outlineHighlight.height}px` }"
+          />
           <!--
           Shown only while the reader has scrolled up, at the list's visible bottom above whatever is docked under the
           list. It stays after the content column: useChatScroll observes the list's first child.
@@ -1947,6 +1998,29 @@ function exportConversation() {
           class="shrink-0 basis-0"
           :style="{ flexGrow: isEmptyChat ? 1 : 0 }"
           aria-hidden="true"
+        />
+      </template>
+      <template #outline="{ mode }">
+        <ChatOutline
+          v-if="outlineShown"
+          :mode="mode"
+          :outline="outlineData"
+          :loading="outlineLoading"
+          :current-id="outlineCurrentId"
+          :running="outlineRunning"
+          @jump="jumpToPrompt"
+          @start="jumpToStart"
+          @end="jumpToEnd"
+        />
+      </template>
+      <template #outlineSlim>
+        <ChatOutlineSlim
+          v-if="outlineShown"
+          :outline="outlineData"
+          :current-id="outlineCurrentId"
+          :running="outlineRunning"
+          @start="jumpToStart"
+          @end="jumpToEnd"
         />
       </template>
       <template #rail="{ mode }">

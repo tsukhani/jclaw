@@ -27,6 +27,11 @@ export interface UseChatScroll {
   followToBottom: () => void
   /** True while the reader has scrolled up, away from following: the page's Jump to latest button shows then. */
   scrolledAway: Readonly<Ref<boolean>>
+  /**
+   * Puts the view at `top` for the reader, as the outline's jump does (M1 D38): it is their own input, so the view stops
+   * following and Jump to latest shows, unless `top` is the bottom.
+   */
+  revealAt: (top: number) => void
 }
 
 export function useChatScroll(
@@ -236,6 +241,15 @@ export function useChatScroll(
     }
   })
 
+  function revealAt(top: number) {
+    const el = messagesEl.value
+    if (!el) return
+    forgetReaderInput()
+    setScrollTop(el, top)
+    readerAbove.value = !atBottom(el)
+    pinnedToBottom = !readerAbove.value
+  }
+
   // Read before the append: the content observer re-reads it as false once the new rows grow the content.
   function appendFollowing(append: () => void) {
     const follow = pinnedToBottom
@@ -261,5 +275,5 @@ export function useChatScroll(
     unlisten()
   })
 
-  return { messagesEl, scrollToBottom, keepViewport, appendFollowing, followToBottom, scrolledAway: readonly(readerAbove) }
+  return { messagesEl, scrollToBottom, keepViewport, appendFollowing, followToBottom, scrolledAway: readonly(readerAbove), revealAt }
 }

@@ -1071,6 +1071,58 @@ describe('useChatScroll', () => {
     expect(api.scrolledAway.value).toBe(false)
   })
 
+  it('stops following once the outline reveals a row above the bottom, through its own scroll event and a turn\'s growth', async () => {
+    const resize = stubResizeObserver()
+    const { api, streaming } = mountScroll()
+    const box = { top: 800, height: 1000, client: 200 }
+    const el = clampingViewport(box)
+    api.messagesEl.value = el
+    await nextTick()
+    streaming.value = true
+
+    api.revealAt(300)
+    el.dispatchEvent(new Event('scroll'))
+    expect(box.top).toBe(300)
+    expect(api.scrolledAway.value).toBe(true)
+
+    box.height = 1400
+    resize.fire([el.firstElementChild!])
+    api.followToBottom()
+    flushRaf()
+    expect(box.top).toBe(300)
+    expect(api.scrolledAway.value).toBe(true)
+
+    api.scrollToBottom()
+    flushRaf()
+    expect(box.top).toBe(1200)
+    expect(api.scrolledAway.value).toBe(false)
+  })
+
+  it('keeps following when the outline reveals a row that sits at the bottom', async () => {
+    const resize = stubResizeObserver()
+    const { api, streaming } = mountScroll()
+    const box = { top: 0, height: 1000, client: 200 }
+    const el = clampingViewport(box)
+    api.messagesEl.value = el
+    await nextTick()
+    streaming.value = true
+
+    // 790 is 10 px short of the last position the view reaches, inside the slack that still counts as the bottom.
+    api.revealAt(790)
+    el.dispatchEvent(new Event('scroll'))
+    expect(api.scrolledAway.value).toBe(false)
+
+    box.height = 1400
+    resize.fire([el.firstElementChild!])
+    expect(box.top).toBe(1200)
+  })
+
+  it('does nothing when the outline reveals a row with no list mounted', () => {
+    const { api } = mountScroll()
+    api.revealAt(300)
+    expect(api.scrolledAway.value).toBe(false)
+  })
+
   it('sets scrolledAway on a nudge inside the slack but not on a move up no input caused, and clears it at the very bottom', async () => {
     stubResizeObserver()
     const { api } = mountScroll()

@@ -1,0 +1,333 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { flushPromises } from '@vue/test-utils'
+import { defineComponent, h, nextTick, provide, ref } from 'vue'
+import { TooltipProvider } from 'reka-ui'
+import ChatOutline from '~/components/chat/outline/ChatOutline.vue'
+import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
+import { CHAT_SHELL, createChatShell, type ChatShellFrame } from '~/composables/useChatShell'
+import type { ConversationOutline, OutlinePrompt } from '~/types/api'
+
+// Noon on Sat 5 Dec 2026, UTC: the outline's "today".
+const NOW = new Date('2026-12-05T12:00:00Z')
+
+const PROMPTS: OutlinePrompt[] = [
+  { id: 1, row: 1, createdAt: '2026-12-04T09:12:00Z', receivedAt: null, line: 'Why does the Telegram webhook 404?', text: 'Why does the **Telegram** webhook 404?\nIt started after the renewal.', attachments: [] },
+  { id: 5, row: 5, createdAt: '2026-12-04T15:42:00Z', receivedAt: null, line: 'ok', text: 'ok', attachments: [] },
+  { id: 9, row: 9, createdAt: '2026-12-05T09:46:00Z', receivedAt: '2026-12-05T09:44:00Z', line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
+  { id: 11, row: 11, createdAt: '2026-12-05T10:02:00Z', receivedAt: null, line: '', text: '', attachments: ['incident-timeline.png', 'guest-faq-notes.md'] },
+]
+const OUTLINE: ConversationOutline = { rows: 161, timezone: 'UTC', prompts: PROMPTS }
+
+const mounted: Array<{ unmount: () => void }> = []
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+})
+
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  document.body.innerHTML = ''
+})
+
+type OutlineProps = { outline?: ConversationOutline | null, loading?: boolean, currentId?: number | null, running?: boolean, mode?: 'docked' | 'overlay' }
+
+/** The outline in its slot, as the chat page renders it, with the frame's state above it. */
+async function mountOutline(initial: OutlineProps = {}, shell: ChatShellFrame = createChatShell({ settleMs: 0 })) {
+  const props = ref<OutlineProps>({ outline: OUTLINE, ...initial })
+  const events = { jump: [] as number[], start: 0, end: 0 }
+  const wrapper = await mountSuspended(defineComponent({
+    setup() {
+      provide(CHAT_SHELL, shell)
+      return () => h(TooltipProvider, { delayDuration: 0 }, () => h(ChatOutline, {
+        ...props.value,
+        outline: props.value.outline ?? null,
+        onJump: (p: OutlinePrompt) => events.jump.push(p.id),
+        onStart: () => events.start++,
+        onEnd: () => events.end++,
+      }))
+    },
+  }), { attachTo: document.body })
+  mounted.push(wrapper)
+  return { wrapper, props, events, shell }
+}
+
+const tree = () => document.querySelector<HTMLElement>('[role="tree"]')!
+const latest = () => document.querySelector<HTMLElement>('[data-testid="chat-outline-latest"]')!
+const promptItem = (id: number) => document.querySelector<HTMLElement>(`[data-testid="chat-outline-prompt"][data-prompt-id="${id}"]`)!
+const text = (el: Element | null) => el?.textContent?.replaceAll(/\s+/g, ' ').trim() ?? ''
+/** What a screen reader reads: without what is aria-hidden. */
+function spoken(el: Element | null) {
+  const copy = el?.cloneNode(true) as Element | undefined
+  copy?.querySelectorAll('[aria-hidden="true"]').forEach(n => n.remove())
+  return text(copy ?? null)
+}
+/** What shows: without the screen-reader-only words. */
+function shown(el: Element | null) {
+  const copy = el?.cloneNode(true) as Element | undefined
+  copy?.querySelectorAll('.sr-only').forEach(n => n.remove())
+  return text(copy ?? null)
+}
+/** A tooltip's own paragraphs: reka also renders a hidden copy for its role="tooltip". */
+const tip = (el: Element | null) => [...el?.querySelectorAll('p') ?? []].filter(p => !p.closest('[role="tooltip"]')).map(text).join(' ')
+const meta = () => document.querySelector('[data-testid="chat-outline-latest-meta"]')
+
+async function key(name: string, target: HTMLElement = document.activeElement as HTMLElement) {
+  const e = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })
+  target.dispatchEvent(e)
+  await flushPromises()
+  await nextTick()
+  return e
+}
+
+describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
+  it('lists every prompt under Latest with its line and its time, the day only where it moved on', async () => {
+    await mountOutline({ currentId: 5 })
+
+    expect(text(latest().querySelector('.text-\\[13px\\]'))).toBe('Latest (not yet summarized)')
+    expect(shown(meta())).toBe('4–5 Dec · 1–161')
+    expect(spoken(meta())).toBe('4–5 Dec · rows 1 to 161')
+    const rows = [...document.querySelectorAll('[data-testid="chat-outline-prompt"]')].map(li => ({
+      line: text(li.querySelector('[data-testid="chat-outline-prompt-line"]')),
+      time: text(li.querySelector('[data-testid="chat-outline-prompt-time"] .pointer-coarse\\:hidden')),
+      touch: text(li.querySelector('[data-testid="chat-outline-prompt-time"] .pointer-coarse\\:inline')),
+      datetime: li.querySelector('time')!.getAttribute('datetime'),
+    }))
+    expect(rows).toEqual([
+      { line: 'Why does the Telegram webhook 404?', time: '9:12 am', touch: '4 Dec, 9:12 am', datetime: '2026-12-04T09:12:00+00:00' },
+      { line: 'ok', time: '3:42 pm', touch: '4 Dec, 3:42 pm', datetime: '2026-12-04T15:42:00+00:00' },
+      { line: 'Rotate the token', time: '5 Dec, 9:44 am', touch: '5 Dec, 9:44 am', datetime: '2026-12-05T09:44:00+00:00' },
+      { line: '2 attachments', time: '5 Dec, 10:02 am', touch: '5 Dec, 10:02 am', datetime: '2026-12-05T10:02:00+00:00' },
+    ])
+    expect(promptItem(11).querySelector('[data-testid="chat-outline-prompt-line"] svg')).not.toBeNull()
+    expect(promptItem(1).querySelector('[data-testid="chat-outline-prompt-line"] svg')).toBeNull()
+  })
+
+  it('states no day on Latest when every prompt is today', async () => {
+    await mountOutline({ outline: { ...OUTLINE, prompts: PROMPTS.slice(2) } })
+    expect(shown(meta())).toBe('1–161')
+  })
+
+  it('makes a flat tree: Latest at level 1, the prompts at level 2 with their places, the one in view current', async () => {
+    await mountOutline({ currentId: 9 })
+
+    expect(tree().getAttribute('aria-label')).toBe('Topics and prompts')
+    expect([latest().getAttribute('aria-level'), latest().getAttribute('aria-posinset'), latest().getAttribute('aria-setsize')]).toEqual(['1', '1', '1'])
+    expect(latest().hasAttribute('aria-expanded')).toBe(false)
+    expect(latest().getAttribute('aria-current')).toBe('location')
+    const items = PROMPTS.map(p => promptItem(p.id))
+    expect(items.map(li => [li.getAttribute('aria-level'), li.getAttribute('aria-posinset'), li.getAttribute('aria-setsize')]))
+      .toEqual([['2', '1', '4'], ['2', '2', '4'], ['2', '3', '4'], ['2', '4', '4']])
+    expect(items.map(li => li.getAttribute('aria-current'))).toEqual([null, null, 'location', null])
+  })
+
+  it('describes each prompt by its whole words, its files and its full time, and a queued one by when it ran', async () => {
+    await mountOutline()
+    const description = (id: number) => text(document.getElementById(promptItem(id).getAttribute('aria-describedby')!))
+
+    expect(description(1)).toBe('Why does the **Telegram** webhook 404? It started after the renewal.. Fri 4 Dec 2026 · 9:12 am')
+    expect(description(5)).toBe('Fri 4 Dec 2026 · 3:42 pm')
+    expect(description(9)).toBe('Sat 5 Dec 2026 · 9:44 am. Queued until 9:46 am')
+    expect(description(11)).toBe('incident-timeline.png, guest-faq-notes.md. Sat 5 Dec 2026 · 10:02 am')
+  })
+
+  it('leaves Latest untinted and marks no prompt when none is in view', async () => {
+    await mountOutline({ outline: { ...OUTLINE, rows: 0, prompts: [] } })
+    expect(latest().getAttribute('aria-current')).toBeNull()
+    expect(shown(meta())).toBe('')
+    expect(document.querySelectorAll('[data-testid="chat-outline-prompt"]')).toHaveLength(0)
+  })
+
+  it('shows a still skeleton while loading, and the running mark while a reply streams', async () => {
+    const { props } = await mountOutline({ outline: null, loading: true })
+    const skeleton = document.querySelector('[data-testid="chat-outline-loading"]')!
+    expect(skeleton.getAttribute('aria-busy')).toBe('true')
+    expect(text(skeleton)).toBe('Loading the outline…')
+    expect(document.querySelector('[role="tree"]')).toBeNull()
+
+    props.value = { outline: OUTLINE, running: true }
+    await nextTick()
+    expect(text(latest())).toContain('Reply in progress')
+    props.value = { outline: OUTLINE, running: false }
+    await nextTick()
+    expect(text(latest())).not.toContain('Reply in progress')
+  })
+})
+
+describe('ChatOutline: keys and jumps (APG tree, D38)', () => {
+  it('holds one tab stop that moves with the arrows, Home and End', async () => {
+    await mountOutline()
+    const stops = () => [...document.querySelectorAll('[role="treeitem"]')].filter(el => el.getAttribute('tabindex') === '0')
+    expect(stops()).toEqual([latest()])
+
+    latest().focus()
+    await key('ArrowRight')
+    expect(document.activeElement).toBe(promptItem(1))
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(promptItem(5))
+    await key('End')
+    expect(document.activeElement).toBe(promptItem(11))
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(promptItem(11))
+    await key('ArrowLeft')
+    expect(document.activeElement).toBe(latest())
+    await key('ArrowUp')
+    expect(document.activeElement).toBe(latest())
+    await key('ArrowLeft')
+    expect(document.activeElement).toBe(latest())
+    await key('Home')
+    expect(document.activeElement).toBe(latest())
+    expect(stops()).toEqual([latest()])
+  })
+
+  it('jumps on Enter, Space and a click, and Latest, Beginning and End go to the conversation\'s ends', async () => {
+    const { events } = await mountOutline()
+    promptItem(5).focus()
+    await key('Enter')
+    await key(' ')
+    promptItem(9).click()
+    expect(events.jump).toEqual([5, 5, 9])
+    expect(document.activeElement).toBe(promptItem(5))
+
+    latest().focus()
+    await key('Enter')
+    document.querySelector<HTMLElement>('[data-testid="chat-outline-beginning"]')!.click()
+    document.querySelector<HTMLElement>('[data-testid="chat-outline-end"]')!.click()
+    expect(events.start).toBe(2)
+    expect(events.end).toBe(1)
+  })
+
+  it('moves its tab stop to the prompt in view while focus is elsewhere, and leaves it while focus is in the tree', async () => {
+    const { props } = await mountOutline({ currentId: 1 })
+    expect(promptItem(1).getAttribute('tabindex')).toBe('0')
+
+    props.value = { ...props.value, currentId: 9 }
+    await nextTick()
+    expect(promptItem(9).getAttribute('tabindex')).toBe('0')
+    expect(promptItem(1).getAttribute('tabindex')).toBe('-1')
+
+    promptItem(9).focus()
+    await key('ArrowUp')
+    props.value = { ...props.value, currentId: 11 }
+    await nextTick()
+    expect(promptItem(5).getAttribute('tabindex')).toBe('0')
+    expect(document.activeElement).toBe(promptItem(5))
+  })
+
+  it('falls back to Latest for its tab stop once the prompt holding it is deleted', async () => {
+    const { props } = await mountOutline({ currentId: 5 })
+    props.value = { ...props.value, outline: { ...OUTLINE, prompts: PROMPTS.filter(p => p.id !== 5) } }
+    await nextTick()
+    expect(latest().getAttribute('tabindex')).toBe('0')
+  })
+})
+
+describe('ChatOutline: the preview (M1-45, F17, D40)', () => {
+  const preview = () => document.querySelector('[data-testid="chat-outline-preview"]')
+
+  it('shows the whole prompt, its full time and its row on focus, and Escape hides it without leaving the tree', async () => {
+    const outer = vi.fn()
+    document.addEventListener('keydown', outer)
+    await mountOutline()
+    promptItem(1).focus()
+    await flushPromises()
+    expect(tip(preview())).toBe('Why does the **Telegram** webhook 404? It started after the renewal. Fri 4 Dec 2026 · 9:12 am · row 1')
+
+    const hide = await key('Escape')
+    expect(preview()).toBeNull()
+    expect(outer).not.toHaveBeenCalled()
+    expect(hide.defaultPrevented).toBe(false)
+
+    await key('Escape')
+    expect(outer).toHaveBeenCalledTimes(1)
+    document.removeEventListener('keydown', outer)
+  })
+
+  it('names the files of an attachments-only prompt, and a queued prompt\'s time in the queue', async () => {
+    await mountOutline()
+    promptItem(11).focus()
+    await flushPromises()
+    expect(tip(preview())).toBe('2 attachments: incident-timeline.png, guest-faq-notes.md Sat 5 Dec 2026 · 10:02 am · row 11')
+
+    promptItem(9).focus()
+    await flushPromises()
+    expect(tip(preview())).toBe('Rotate the token Sat 5 Dec 2026 · 9:44 am · row 9 Queued until 9:46 am')
+  })
+
+  it('opens right of a row beside the host, above one level with the composer, and below one under 736 px', async () => {
+    const shell = createChatShell({ settleMs: 0 })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    shell.host.value = host
+    shell.width.value = 1440
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const bottom = this === host ? 600 : this.parentElement?.dataset.promptId === '11' ? 650 : 100
+      return { top: bottom - 24, bottom, left: 0, right: 256, width: 256, height: 24, x: 0, y: bottom - 24, toJSON: () => ({}) } as DOMRect
+    })
+    await mountOutline({}, shell)
+    const side = () => preview()?.getAttribute('data-side-rule')
+
+    promptItem(1).focus()
+    await flushPromises()
+    expect(side()).toBe('right')
+    promptItem(11).focus()
+    await flushPromises()
+    expect(side()).toBe('top')
+
+    shell.width.value = 735
+    promptItem(1).focus()
+    await flushPromises()
+    expect(side()).toBe('bottom')
+  })
+})
+
+describe('ChatOutlineSlim (M1-74)', () => {
+  async function mountSlim(initial: { currentId?: number | null, running?: boolean } = {}) {
+    const shell = createChatShell({ settleMs: 0 })
+    const expand = vi.spyOn(shell, 'expandSlim')
+    const events = { start: 0, end: 0 }
+    const wrapper = await mountSuspended(defineComponent({
+      setup() {
+        provide(CHAT_SHELL, shell)
+        return () => h(TooltipProvider, { delayDuration: 0 }, () => h(ChatOutlineSlim, {
+          outline: OUTLINE,
+          ...initial,
+          onStart: () => events.start++,
+          onEnd: () => events.end++,
+        }))
+      },
+    }), { attachTo: document.body })
+    mounted.push(wrapper)
+    return { events, expand }
+  }
+  const mark = () => document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-mark"]')!
+
+  it('names Latest\'s mark by its rows and a running reply, and its edges by their rows', async () => {
+    await mountSlim({ currentId: 9, running: true })
+    expect(mark().getAttribute('aria-label')).toBe('Latest (not yet summarized), rows 1 to 161, reply in progress')
+    expect(mark().getAttribute('aria-current')).toBe('location')
+    expect(document.querySelector('[data-testid="chat-outline-slim-beginning"]')!.getAttribute('aria-label')).toBe('Beginning, row 1')
+    expect(document.querySelector('[data-testid="chat-outline-slim-end"]')!.getAttribute('aria-label')).toBe('End, row 161')
+  })
+
+  it('previews Latest on focus, jumps on Enter and a click, and opens the full outline on Right', async () => {
+    const { events, expand } = await mountSlim()
+    expect(mark().getAttribute('aria-current')).toBeNull()
+    mark().focus()
+    await flushPromises()
+    expect(tip(document.querySelector('[data-testid="chat-outline-slim-preview"]'))).toBe('Latest (not yet summarized) Rows 1–161 · 4 prompts')
+
+    await key('Enter')
+    mark().click()
+    expect(events.start).toBe(2)
+    await key('ArrowRight')
+    expect(expand).toHaveBeenCalledWith('chat-ol-slim-latest')
+
+    document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-beginning"]')!.click()
+    document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-end"]')!.click()
+    expect(events).toEqual({ start: 3, end: 1 })
+  })
+})

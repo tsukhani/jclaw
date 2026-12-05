@@ -148,6 +148,13 @@ public class Message extends Model {
     public Instant createdAt;
 
     /**
+     * When a user message that waited in the queue arrived, its {@link PendingInbound} row's time: {@link #createdAt}
+     * is when its turn ran and saved it. Null for a message saved as it arrived.
+     */
+    @Column(name = "received_at")
+    public Instant receivedAt;
+
+    /**
      * Files attached to this message (JCLAW-25). Populated on user turns that
      * arrived with uploads; {@code null}/empty for assistant and tool rows and
      * for user turns without attachments. Cascade deletes the rows and the

@@ -26,6 +26,7 @@ import play.mvc.Controller;
 import play.mvc.SseStream;
 import play.mvc.With;
 import services.AttachmentService;
+import services.ConversationOutline;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
@@ -686,6 +687,17 @@ public class ApiConversationsController extends Controller {
         List<SessionCompaction> rows = SessionCompaction.find(
                 "conversation = ?1 ORDER BY compactedAt ASC, id ASC", conversation).fetch();
         renderJSON(gson.toJson(rows.stream().map(s -> compactionView(s, conversation)).toList()));
+    }
+
+    /** GET /api/conversations/{id}/outline — the operator's prompts, for the chat's outline beside the conversation. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConversationOutline.Outline.class)))
+    @Operation(summary = "Outline a conversation: how many rows it holds, and each of the operator's prompts with its "
+            + "row, when it was sent and its first line")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the chat's outline beside the conversation; an agent reads the rows themselves from /messages")
+    public static void getOutline(Long id) {
+        Conversation conversation = requireConversation(id);
+        renderJSON(gson.toJson(ConversationOutline.of(conversation)));
     }
 
     private static CompactionView compactionView(SessionCompaction s, Conversation conversation) {
