@@ -259,6 +259,10 @@ sudo dnf install bubblewrap
 sudo pacman -S bubblewrap
 ```
 
+Use bubblewrap 0.5.0 or later (`bwrap --version`). Rocky Linux, RHEL and AlmaLinux 8 ship 0.4.0. It works,
+with one difference: a Main Agent command cannot start a tmux or screen session of its own, because 0.4.0 cannot
+give the folders those programs use the permissions they need. JClaw logs this once, in the `tool` category.
+
 ### Check the sandbox on Linux
 
 Run this as the account JClaw runs as. It is the check JClaw makes before it runs a command:

@@ -188,17 +188,29 @@ command's own tmux and runtime folder, and that the network, the home folder and
 `ShellExecSandboxTest.theMainAgentsFenceEmptiesTheFoldersOfTheServicesRunningAsJclawsUser` pins the mounts. Green in
 that container with `ShellExecSandboxTest`, `McpServerFenceTest`, `SandboxJvmAttachTest`, `SandboxSignalTest` and
 `SandboxLocalServiceTest`, as uid 1000 and as root, and as uid 1000 with `HarnessSandboxTest` and
-`OwnAttachListenerTest`; the run tests skip on the build host. `--perms` before `--tmpfs` also ran on bubblewrap
-0.6.1 (Ubuntu 22.04) and 0.6.3 (Rocky Linux 9).
+`OwnAttachListenerTest`; the run tests skip on the build host. The modes need `--perms`, which bubblewrap 0.5.0 added;
+it also ran on 0.6.1 (Ubuntu 22.04) and 0.6.3 (Rocky Linux 9). Rocky Linux, RHEL and AlmaLinux 8 ship 0.4.0, which
+refuses it ("bwrap: Unknown option --perms", measured on Rocky 8), so `HarnessSandbox.mainFenceTakesPerms` launches
+the fence's probe with `--perms` first (`mainFencePermsProbe`), and where only the one without it starts, the same
+folders are emptied with no mode: bwrap makes each 755 (measured on 0.4.0), the services outside stay out of reach, the
+command's own tmux and screen refuse their folder, and JClaw logs that once
+(`SandboxSameUserServiceTest.onLinuxABwrapWithoutPermsStillEmptiesTheServicesFolders`, through
+`callWithMainFenceProbeForTest`). Refusing such a bwrap instead would refuse every Main Agent command and stdio MCP
+server there, though everything else in the fence runs on it. The folders are found by JClaw's uid, so where `UnixSystem` cannot read it
+the fence starts nothing (`existingServiceFolders`).
 
-Left open, inferred, not measured: a server listening where these mounts do not reach, at a path of its own choosing
-(`tmux -S`, a `TMUX_TMPDIR` outside `/run/user`, a screen built with another folder), on an abstract socket (a
-session bus `dbus-launch` started: the fence shares the network namespace, and only that namespace bounds one), or on a
-TCP port, such as an `sshd` that takes the operator's key, which the fence leaves readable in `~/.ssh`; a service of
-another user that admits JClaw's, such as Docker's socket for a member of its group; and a command still running when
-tmux's folder is removed outside, which then finds a server made in the new one. The home folder stays writable, so a
-command can also leave something a program of the operator's runs later, outside the fence, such as a shell's
-startup file.
+Left open (JF-701), inferred, not measured: a server listening where these mounts do not reach, at a path of its own
+choosing (`tmux -S`, a `TMUX_TMPDIR` outside `/run/user`, a `SCREENDIR` or screen's `~/.screen`, a session bus
+`dbus-launch` put in `/tmp/dbus-*`), on an abstract socket (a session bus started with `unix:abstract=`: the fence
+shares the network namespace, and only that namespace bounds one), or on a TCP port, such as an `sshd` that takes the
+operator's key, which the fence leaves readable in `~/.ssh`; the X display of the operator's desktop session, where
+Xorg run without root, or Xwayland, runs as the user and listens at `/tmp/.X11-unix/X<n>`, in the `/tmp` the fence
+keeps, and on an abstract socket, so with `~/.Xauthority` readable a command could type into the operator's terminal
+(`xdotool`) and so run a command outside the fence (hiding `/tmp/.X11-unix` alone would leave the abstract socket,
+while the Wayland socket is under `/run/user` and so hidden); a service of another user that admits JClaw's, such as
+Docker's socket for a member of its group; and a command still running when tmux's folder is removed outside, which
+then finds a server made in the new one. The home folder stays writable, so a command can also leave something a
+program of the operator's runs later, outside the fence, such as a shell's startup file.
 
 On macOS the same kind of route is open, measured on 27.2 with a profile of the fence's shape (`(allow default)` and
 the deny of a stand-in hidden folder) and the same call outside as the control: a screen session started outside ran

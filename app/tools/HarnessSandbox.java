@@ -202,6 +202,11 @@ public final class HarnessSandbox {
      */
     private static final List<String> LINUX_SAME_USER_SERVICE_DIRS = List.of(LINUX_USER_RUNTIME, LINUX_SCREEN_SOCKETS);
 
+    private static final String LINUX_TMP = "/tmp";
+
+    private static final String UID_UNKNOWN = "JClaw's own uid cannot be read here, so the fence cannot find the folders"
+            + " of the services that run as JClaw's user";
+
     private static final String RESOLV_CONF = "/etc/resolv.conf";
 
     /** Secret paths a coding run never needs to read (relative to $HOME). */
@@ -240,11 +245,20 @@ public final class HarnessSandbox {
     /** Only a success is kept: a host whose namespaces are fixed later is re-probed rather than refused for the JVM's life. */
     private static volatile boolean bwrapLaunched;
 
-    /** Whether {@link #mainFenceProbe} launched here; as with {@link #bwrapLaunched}, a failure is probed again. */
-    private static volatile boolean mainFenceUserNamespaceLaunched;
+    /**
+     * Whether this bwrap takes {@code --perms}, once {@link #mainFenceTakesPerms} has launched the fence's user
+     * namespace here; as with {@link #bwrapLaunched}, a failure is probed again.
+     */
+    private static volatile @Nullable Boolean mainFencePerms;
 
-    /** Bound only by {@link #callWithMainFenceProbeForTest}: no host a test runs on can turn its user namespaces off. */
-    private static final ScopedValue<List<String>> MAIN_FENCE_PROBE_FOR_TEST = ScopedValue.newInstance();
+    /** The two probes {@link #mainFenceTakesPerms} launches. */
+    private record MainFenceProbes(List<String> withPerms, List<String> plain) {}
+
+    /**
+     * Bound only by {@link #callWithMainFenceProbeForTest}: no host a test runs on can turn its user namespaces off,
+     * nor run a bwrap older than {@code --perms}.
+     */
+    private static final ScopedValue<MainFenceProbes> MAIN_FENCE_PROBES_FOR_TEST = ScopedValue.newInstance();
 
     /** Which PID namespace a custom agent's run gets here, once a launch has shown it; a failure is probed again. */
     private static volatile @Nullable LinuxPids customAgentPids;
@@ -260,7 +274,11 @@ public final class HarnessSandbox {
         return List.copyOf(out);
     }
 
-    /** JClaw's uid, or -1 off Linux: bwrap is Linux-only, so no other OS asks; {@code UnixSystem} reads it without touching a path. */
+    /**
+     * JClaw's uid, or -1 off Linux or where {@code UnixSystem} fails: bwrap is Linux-only, so no other OS asks;
+     * {@code UnixSystem} reads it without touching a path. The fence refuses to start on -1
+     * ({@link #existingServiceFolders}).
+     */
     private static long detectUid() {
         if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")) return -1;
         try {
@@ -559,16 +577,13 @@ public final class HarnessSandbox {
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var fence = MainFence.current(workspaceRoot).withReadable(extraReadable);
         if (ready.mechanism().equals(BWRAP)) {
-            var userNamespace = mainFenceUserNamespaceFailure();
-            if (userNamespace != null) {
-                throw new SandboxUnavailableException(
-                        "'%s' cannot start the Main Agent's user namespace: %s".formatted(BWRAP, userNamespace));
-            }
+            var perms = mainFenceTakesPerms();
+            var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
-            var services = mainFenceServiceMounts(UID, existingServiceFolders(UID),
-                    RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null);
+            var services = mainFenceServiceMounts(UID, existing,
+                    RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             return mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT, services);
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
@@ -759,37 +774,49 @@ public final class HarnessSandbox {
      * @param existing    which of {@link #LINUX_SAME_USER_SERVICE_DIRS} and {@link #tmuxFolder} are directories here:
      *                    a tmpfs needs its mount point, and bwrap would make a missing one, readable to all
      * @param rootRuntime {@link #linuxOwnRuntime} when JClaw runs as root, else null
+     * @param perms       whether this bwrap takes {@code --perms} ({@link #mainFenceTakesPerms}); without it each folder
+     *                    is still emptied, at bwrap's 0755, where the command's own tmux and screen refuse it
      */
-    public static List<String> mainFenceServiceMounts(long uid, Set<String> existing, @Nullable List<String> rootRuntime) {
+    public static List<String> mainFenceServiceMounts(long uid, Set<String> existing, @Nullable List<String> rootRuntime,
+                                                      boolean perms) {
         var out = new ArrayList<String>();
         if (rootRuntime != null) {
             out.addAll(rootRuntime);
         } else {
             if (existing.contains(LINUX_USER_RUNTIME)) {
-                out.addAll(List.of("--tmpfs", LINUX_USER_RUNTIME, "--perms", "0700", "--dir", LINUX_USER_RUNTIME + "/" + uid));
+                out.addAll(List.of("--tmpfs", LINUX_USER_RUNTIME));
+                out.addAll(withMode(perms, "0700", "--dir", LINUX_USER_RUNTIME + "/" + uid));
             }
-            if (existing.contains(LINUX_SCREEN_SOCKETS)) out.addAll(List.of("--perms", "1777", "--tmpfs", LINUX_SCREEN_SOCKETS));
+            if (existing.contains(LINUX_SCREEN_SOCKETS)) out.addAll(withMode(perms, "1777", "--tmpfs", LINUX_SCREEN_SOCKETS));
         }
         var tmux = tmuxFolder(uid);
-        if (existing.contains(tmux)) out.addAll(List.of("--perms", "0700", "--tmpfs", tmux));
+        if (existing.contains(tmux)) out.addAll(withMode(perms, "0700", "--tmpfs", tmux));
         return List.copyOf(out);
+    }
+
+    private static List<String> withMode(boolean perms, String mode, String mount, String path) {
+        return perms ? List.of("--perms", mode, mount, path) : List.of(mount, path);
     }
 
     /** Where tmux keeps its servers' sockets when {@code TMUX_TMPDIR} is unset; it refuses the folder unless private. */
     private static String tmuxFolder(long uid) {
-        return "/tmp/tmux-" + uid;
+        return LINUX_TMP + "/tmux-" + uid;
     }
 
     /**
-     * Which service folders {@link #mainFenceServiceMounts} covers here. tmux's folder is made first when missing,
-     * private as tmux makes it: bwrap would make it readable to all in the host's {@code /tmp}, where tmux then refuses
-     * it, and a server the operator started while a command ran would listen where the fence's mount is not.
+     * Which service folders {@link #mainFenceServiceMounts} covers here, public so a test can aim it at a {@code tmp}
+     * of its own in place of {@code /tmp}. tmux's folder is made first when missing, private as tmux makes it: bwrap
+     * would make it readable to all in the host's {@code /tmp}, where tmux then refuses it, and a server the operator
+     * started while a command ran would listen where the fence's mount is not. One already there is left as it is.
+     *
+     * @throws SandboxUnavailableException when {@code uid} is unknown (negative): the folders are found by it, and
+     *         under a wrong one the operator's would stay in reach
      */
-    private static Set<String> existingServiceFolders(long uid) {
-        var tmux = tmuxFolder(uid);
-        var tmuxPath = Objects.requireNonNull(SandboxHiddenRoots.lexical(tmux));
+    public static Set<String> existingServiceFolders(long uid, Path tmp) {
+        if (uid < 0) throw new SandboxUnavailableException(UID_UNKNOWN);
+        var tmux = tmp.resolve("tmux-" + uid);
         try {
-            Files.createDirectory(tmuxPath, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Files.createDirectory(tmux, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         } catch (IOException _) {
             // Already there, or /tmp refuses it, in which case no tmux server can listen there either.
         }
@@ -797,7 +824,7 @@ public final class HarnessSandbox {
         for (var dir : LINUX_SAME_USER_SERVICE_DIRS) {
             if (Files.isDirectory(Objects.requireNonNull(SandboxHiddenRoots.lexical(dir)), LinkOption.NOFOLLOW_LINKS)) out.add(dir);
         }
-        if (Files.isDirectory(tmuxPath, LinkOption.NOFOLLOW_LINKS)) out.add(tmux);
+        if (Files.isDirectory(tmux, LinkOption.NOFOLLOW_LINKS)) out.add(tmux.toString());
         return out;
     }
 
@@ -995,35 +1022,68 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Why bwrap cannot start the Main Agent's fence here although {@link #availability} passed, or null when it can.
-     * A setuid bwrap needs no user namespace for {@link #BWRAP_PROBE}, and a host with them turned off, the usual
-     * reason to make bwrap setuid, passes it; the fence always asks for one ({@link #mainFenceLinuxArgv}).
+     * Whether this bwrap takes {@code --perms} for {@link #mainFenceServiceMounts}, once it has started the Main
+     * Agent's fence here although {@link #availability} passed. A setuid bwrap needs no user namespace for
+     * {@link #BWRAP_PROBE}, and a host with them turned off, the usual reason to make bwrap setuid, passes it; the fence
+     * always asks for one ({@link #mainFenceLinuxArgv}). bubblewrap 0.5.0 added {@code --perms}, and Rocky Linux, RHEL
+     * and AlmaLinux 8 ship 0.4.0, which refuses it ("Unknown option --perms", measured on Rocky 8): there
+     * {@link #mainFenceProbe} decides, and the fence runs without the modes.
+     *
+     * @throws SandboxUnavailableException when bwrap cannot start the fence's user namespace
      */
-    private static @Nullable String mainFenceUserNamespaceFailure() {
-        if (MAIN_FENCE_PROBE_FOR_TEST.isBound()) {
-            var probe = ExecutableProbeSupport.probeCapturing(MAIN_FENCE_PROBE_FOR_TEST.get(), "");
-            return probe.available() ? null : failureLine(probe);
+    private static boolean mainFenceTakesPerms() {
+        var forTest = MAIN_FENCE_PROBES_FOR_TEST.isBound() ? MAIN_FENCE_PROBES_FOR_TEST.get() : null;
+        var known = mainFencePerms;
+        if (forTest == null && known != null) return known;
+        var withPerms = ExecutableProbeSupport.probeCapturing(
+                forTest == null ? mainFencePermsProbe(RUNS_AS_ROOT) : forTest.withPerms(), "");
+        var perms = withPerms.available();
+        if (!perms) {
+            var plain = ExecutableProbeSupport.probeCapturing(forTest == null ? mainFenceProbe(RUNS_AS_ROOT) : forTest.plain(), "");
+            if (!plain.available()) {
+                throw new SandboxUnavailableException(
+                        "'%s' cannot start the Main Agent's user namespace: %s".formatted(BWRAP, failureLine(plain)));
+            }
+            EventLogger.info("tool", "Sandbox: this bwrap refuses --perms, which bubblewrap 0.5.0 added ("
+                    + failureLine(withPerms) + "), so the Main Agent's commands get the folders of the services running"
+                    + " as JClaw's user empty at mode 755, where a tmux or screen of their own refuses them");
         }
-        if (mainFenceUserNamespaceLaunched) return null;
-        var probe = ExecutableProbeSupport.probeCapturing(mainFenceProbe(RUNS_AS_ROOT), "");
-        if (!probe.available()) return failureLine(probe);
-        mainFenceUserNamespaceLaunched = true;
-        return null;
+        if (forTest == null) mainFencePerms = perms;
+        return perms;
     }
 
     /**
-     * Test seam (JF-345): run {@code body} with {@code probe} launched in place of {@link #mainFenceProbe}, every
-     * time and with nothing kept, so the refusal a host with user namespaces turned off gets can be taken on demand.
-     * Bound on this thread only, which is the thread {@code ShellExecTool.execute} and an MCP server's start wrap
-     * on. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     * Test seam (JF-345): run {@code body} with {@code probe} launched in place of both {@link #mainFencePermsProbe}
+     * and {@link #mainFenceProbe}, every time and with nothing kept, so the refusal a host with user namespaces turned
+     * off gets can be taken on demand. Bound on this thread only, which is the thread {@code ShellExecTool.execute}
+     * and an MCP server's start wrap on. {@code CapabilityRulesTest} fails the build if anything in {@code app/}
+     * calls it.
      */
     public static <T> T callWithMainFenceProbeForTest(List<String> probe, Supplier<T> body) {
-        return ScopedValue.where(MAIN_FENCE_PROBE_FOR_TEST, List.copyOf(probe)).call(body::get);
+        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST, new MainFenceProbes(List.copyOf(probe), List.copyOf(probe)))
+                .call(body::get);
+    }
+
+    /**
+     * Test seam (JF-684): as {@link #callWithMainFenceProbeForTest(List, Supplier)}, with {@code withPerms} launched in
+     * place of {@link #mainFencePermsProbe} and {@code plain} in place of {@link #mainFenceProbe}, so the fence a
+     * bwrap older than {@code --perms} gets can be taken on any bwrap.
+     */
+    public static <T> T callWithMainFenceProbeForTest(List<String> withPerms, List<String> plain, Supplier<T> body) {
+        return ScopedValue.where(MAIN_FENCE_PROBES_FOR_TEST, new MainFenceProbes(List.copyOf(withPerms), List.copyOf(plain)))
+                .call(body::get);
     }
 
     /** {@link #BWRAP_PROBE} as the Main Agent's fence starts it, in a user namespace of its own. Public so a test can pin it. */
     public static List<String> mainFenceProbe(boolean asRoot) {
         return inOwnUserNamespace(asRoot ? BWRAP_PROBE_AS_ROOT : BWRAP_PROBE);
+    }
+
+    /** {@link #mainFenceProbe} with the {@code --perms} {@link #mainFenceServiceMounts} gives a tmpfs. Public so a test can pin it. */
+    public static List<String> mainFencePermsProbe(boolean asRoot) {
+        var out = new ArrayList<String>(mainFenceProbe(asRoot));
+        out.addAll(out.lastIndexOf("--tmpfs"), List.of("--perms", "0700"));
+        return List.copyOf(out);
     }
 
     /**

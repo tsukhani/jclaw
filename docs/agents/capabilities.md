@@ -49,8 +49,10 @@ stores a captured value, so a test can fail either (JF-374); `SecretGrants.openF
 what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and `AtomicDirSwap.callWithMoveHookForTest`
 run a hook before each kept file opens and each swap's move (JF-389). `SpeechEngines.callWithStubsForTest` binds
 the transcriber and synthesizer a voice turn uses, so a test drives `VoiceController.runTurn` with no ASR or TTS
-sidecar (JF-221). `HarnessSandbox.callWithMainFenceProbeForTest` launches a stand-in for the probe of the
-Main Agent's user namespace, so a test takes the refusal a host with user namespaces turned off gets (JF-345).
+sidecar (JF-221). `HarnessSandbox.callWithMainFenceProbeForTest` launches a stand-in for the probes of the
+Main Agent's user namespace, so a test takes the refusal a host with user namespaces turned off gets (JF-345), and,
+given one stand-in for the probe with `--perms` and one for the probe without it, the fence a bwrap older than 0.5.0
+gets (JF-684).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

@@ -767,17 +767,33 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     void theMainAgentsFenceEmptiesTheFoldersOfTheServicesRunningAsJclawsUser() {
         assertEquals(List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000",
                         "--perms", "1777", "--tmpfs", "/run/screen", "--perms", "0700", "--tmpfs", "/tmp/tmux-1000"),
-                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/run/screen", "/tmp/tmux-1000"), null));
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/run/screen", "/tmp/tmux-1000"), null, true));
         assertEquals(List.of("--perms", "0700", "--tmpfs", "/tmp/tmux-1000"),
-                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/tmp/tmux-1000"), null));
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/tmp/tmux-1000"), null, true));
         assertEquals(List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000"),
-                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/tmp/tmux-0"), null),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/tmp/tmux-0"), null, true),
                 "another user's tmux folder is not this one's");
-        assertEquals(List.of(), HarnessSandbox.mainFenceServiceMounts(1000, Set.of(), null));
+        assertEquals(List.of(), HarnessSandbox.mainFenceServiceMounts(1000, Set.of(), null, true));
         var rootRuntime = HarnessSandbox.linuxOwnRuntime(List.of("/run"), "/run/systemd/resolve/stub-resolv.conf", null);
         assertEquals(List.of("--tmpfs", "/run", "--ro-bind-try", "/run/systemd/resolve/stub-resolv.conf",
                         "/run/systemd/resolve/stub-resolv.conf", "--perms", "0700", "--tmpfs", "/tmp/tmux-0"),
-                HarnessSandbox.mainFenceServiceMounts(0, Set.of("/run/user", "/run/screen", "/tmp/tmux-0"), rootRuntime));
+                HarnessSandbox.mainFenceServiceMounts(0, Set.of("/run/user", "/run/screen", "/tmp/tmux-0"), rootRuntime, true));
+    }
+
+    /**
+     * JF-684: bubblewrap 0.4.0, which Rocky Linux, RHEL and AlmaLinux 8 ship, refuses {@code --perms}, so there the
+     * same folders are emptied with none: bwrap makes each 0755, the services outside stay out of reach, and only the
+     * command's own tmux and screen refuse their folder.
+     */
+    @Test
+    void aBwrapWithoutPermsEmptiesTheSameFoldersWithNoMode() {
+        assertEquals(List.of("--tmpfs", "/run/user", "--dir", "/run/user/1000", "--tmpfs", "/run/screen",
+                        "--tmpfs", "/tmp/tmux-1000"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/run/screen", "/tmp/tmux-1000"), null, false));
+        assertEquals(List.of(), HarnessSandbox.mainFenceServiceMounts(1000, Set.of(), null, false));
+        var rootRuntime = HarnessSandbox.linuxOwnRuntime(List.of("/run"), null, null);
+        assertEquals(List.of("--tmpfs", "/run", "--tmpfs", "/tmp/tmux-0"),
+                HarnessSandbox.mainFenceServiceMounts(0, Set.of("/run/user", "/run/screen", "/tmp/tmux-0"), rootRuntime, false));
     }
 
     /**
@@ -808,9 +824,16 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of()));
     }
 
-    /** A setuid bwrap passes the readiness probe with user namespaces turned off; the fence asks for one first. */
+    /**
+     * A setuid bwrap passes the readiness probe with user namespaces turned off; the fence asks for one first, with the
+     * {@code --perms} its service folders take (JF-684), and without it where that one fails.
+     */
     @Test
     void theMainAgentsFenceProbeIsTheReadinessProbeInAUserNamespace() {
+        assertEquals(List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                "--perms", "0700", "--tmpfs", "/tmp", "true"), HarnessSandbox.mainFencePermsProbe(false));
+        assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev",
+                "--proc", "/proc", "--perms", "0700", "--tmpfs", "/tmp", "true"), HarnessSandbox.mainFencePermsProbe(true));
         assertEquals(List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
                 "--tmpfs", "/tmp", "true"), HarnessSandbox.mainFenceProbe(false));
         assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev",
@@ -844,7 +867,9 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             assertEquals(reason, mcp.getMessage());
             assertFalse(Files.exists(written), "nothing ran");
 
-            var ran = HarnessSandbox.callWithMainFenceProbeForTest(List.of("true"), () -> run(main(), command));
+            var root = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+            var ran = HarnessSandbox.callWithMainFenceProbeForTest(HarnessSandbox.mainFencePermsProbe(root),
+                    HarnessSandbox.mainFenceProbe(root), () -> run(main(), command));
             assertEquals(0, ran.get("exitCode").getAsInt(), ran.toString());
             assertEquals("x\n", Files.readString(written));
         } finally {

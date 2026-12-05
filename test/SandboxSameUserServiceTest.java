@@ -11,6 +11,8 @@ import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import services.AgentService;
 import services.ConfigService;
+import services.EventLogger;
+import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
 
@@ -23,10 +25,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -103,6 +108,13 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
     }
 
+    /** bubblewrap 0.5.0 added {@code --perms}; with an older one the fence gives the command's own folders no mode. */
+    private static boolean bwrapTakesPerms() throws IOException, InterruptedException {
+        var probe = new ProcessBuilder(HarnessSandbox.mainFencePermsProbe(UID == 0)).redirectErrorStream(true).start();
+        probe.getInputStream().readAllBytes();
+        return probe.waitFor() == 0;
+    }
+
     private static void assumeOnPath(String program) {
         var path = System.getenv().getOrDefault("PATH", "");
         for (var dir : path.split(File.pathSeparator)) {
@@ -150,6 +162,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertEquals(SECRET, output(control));
     }
 
+    /** Where bwrap refuses {@code --perms}, tmux refuses the fence's 755 folder before it looks for a server (bubblewrap 0.4.0). */
     @Test
     @EnabledOnOs(OS.LINUX)
     void onLinuxATmuxServerStartedOutsideRunsNothingForAFencedCommand() throws Exception {
@@ -165,8 +178,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var fenced = run(command, env);
 
             assertEquals(1, exit(fenced), fenced.toString());
-            assertEquals("error connecting to /tmp/tmux-%d/%s (No such file or directory)".formatted(UID, label),
-                    output(fenced));
+            assertEquals(bwrapTakesPerms()
+                    ? "error connecting to /tmp/tmux-%d/%s (No such file or directory)".formatted(UID, label)
+                    : "directory /tmp/tmux-%d has unsafe permissions".formatted(UID), output(fenced));
             unfenced();
             var control = run(command, env);
             assertEquals(0, exit(control), "unfenced the server reads it, or the refusal proves nothing: " + control);
@@ -176,7 +190,11 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         }
     }
 
-    /** screen keeps its sessions' sockets in {@code /run/screen/S-<user>} on Debian, Ubuntu and Fedora. */
+    /**
+     * screen keeps its sessions' sockets in {@code /run/screen/S-<user>} on Debian, Ubuntu and Fedora. Where bwrap
+     * refuses {@code --perms}, screen refuses the fence's 755 folder before it looks for a session (bubblewrap 0.4.0);
+     * as root the fence replaces all of {@code /run}, so there is no such folder.
+     */
     @Test
     @EnabledOnOs(OS.LINUX)
     void onLinuxAScreenSessionStartedOutsideRunsNothingForAFencedCommand() throws Exception {
@@ -193,7 +211,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var fenced = run(command, Map.of());
 
             assertEquals(1, exit(fenced), fenced.toString());
-            assertEquals("No screen session found.", output(fenced));
+            assertEquals(UID == 0 || bwrapTakesPerms() ? "No screen session found." : "Directory '/run/screen' must have mode 777.",
+                    output(fenced));
             Thread.sleep(1_000);
             assertFalse(Files.exists(copy), "the session outside ran the command");
             unfenced();
@@ -214,9 +233,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void onLinuxTheFencedCommandsOwnTmuxRunsInAPrivateFolderOfItsOwn() throws IOException {
+    void onLinuxTheFencedCommandsOwnTmuxRunsInAPrivateFolderOfItsOwn() throws Exception {
         assumeWorkingSandbox();
         assumeOnPath("tmux");
+        assumeTrue(bwrapTakesPerms(), "this bwrap refuses --perms, so the command's own tmux refuses its folder");
         var label = "jf684-own-" + UUID.randomUUID().toString().substring(0, 8);
         ConfigService.set("shell.allowlist", "tmux,stat");
 
@@ -232,12 +252,128 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertFalse(Files.exists(outside.resolve(label)), "the command's server listened outside the fence");
     }
 
+    /**
+     * Where bwrap refuses {@code --perms}, as bubblewrap 0.4.0 on Rocky Linux, RHEL and AlmaLinux 8 does, the fence still
+     * empties the services' folders, at bwrap's 755 rather than the 700 tmux needs, and JClaw says why; where the
+     * plain probe fails too, nothing starts and the refusal names that cause. The stand-ins print what bubblewrap 0.4.0
+     * printed on Rocky 8, and what a setuid bwrap printed with user namespaces refused.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxABwrapWithoutPermsStillEmptiesTheServicesFolders() throws Exception {
+        assumeWorkingSandbox();
+        var tmp = Path.of("/tmp");
+        var tmux = tmp.resolve("tmux-" + UID);
+        HarnessSandbox.existingServiceFolders(UID, tmp);
+        var marker = Files.writeString(tmux.resolve("jf684-" + UUID.randomUUID().toString().substring(0, 8)), "");
+        ConfigService.set("shell.allowlist", "stat,ls");
+        var command = "stat -c '%%a' %s && ls -A %s".formatted(tmux, tmux);
+        var refusesPerms = List.of("/bin/sh", "-c", "echo 'bwrap: Unknown option --perms'; exit 1");
+        try {
+            var ran = new ArrayList<JsonObject>();
+            var logged = EventLogger.captureForTest(() -> ran.add(
+                    HarnessSandbox.callWithMainFenceProbeForTest(refusesPerms, List.of("true"), () -> run(command, Map.of()))));
+
+            assertEquals(0, exit(ran.getFirst()), ran.toString());
+            assertEquals("755", output(ran.getFirst()), "emptied, with no mode");
+            assertEquals(List.of("Sandbox: this bwrap refuses --perms, which bubblewrap 0.5.0 added (bwrap: Unknown option"
+                            + " --perms), so the Main Agent's commands get the folders of the services running as JClaw's"
+                            + " user empty at mode 755, where a tmux or screen of their own refuses them"),
+                    logged.stream().map(EventLogger.Captured::message).filter(m -> m.startsWith("Sandbox:")).toList());
+            var takesPerms = bwrapTakesPerms();
+            var real = run(command, Map.of());
+            assertEquals(takesPerms ? "700" : "755", output(real), "this bwrap takes --perms: " + takesPerms + ", " + real);
+
+            var noUserNamespace = List.of("/bin/sh", "-c",
+                    "echo 'bwrap: Creating new namespace failed: Operation not permitted'; exit 1");
+            var refused = HarnessSandbox.callWithMainFenceProbeForTest(refusesPerms, noUserNamespace, () -> assertThrows(
+                    HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMainFence(List.of("true"),
+                            WorkspaceFiles.workspaceRoot().toFile())));
+            assertEquals("'bwrap' cannot start the Main Agent's user namespace: "
+                    + "bwrap: Creating new namespace failed: Operation not permitted", refused.getMessage());
+        } finally {
+            Files.deleteIfExists(marker);
+        }
+    }
+
+    /**
+     * Where tmux's folder is missing, JClaw makes it private, as tmux makes it, before the fence mounts over it: bwrap
+     * would make the mount point readable to all, and tmux outside would then refuse it. Root's uid is 0.
+     */
+    @Test
+    void aMissingTmuxFolderIsMadePrivateBeforeTheFenceMountsOverIt() throws IOException {
+        var tmp = Files.createTempDirectory("jf684-tmp");
+        try {
+            for (var uid : List.of(0L, 1000L)) {
+                var tmux = tmp.resolve("tmux-" + uid);
+
+                var found = HarnessSandbox.existingServiceFolders(uid, tmp);
+
+                assertEquals("rwx------", PosixFilePermissions.toString(
+                        Files.getPosixFilePermissions(tmux, LinkOption.NOFOLLOW_LINKS)), "uid " + uid);
+                assertEquals(List.of(tmux.toString()), underTmp(found, tmp), "uid " + uid);
+            }
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    /** One already there, the operator's tmux's, keeps its mode and what it holds. */
+    @Test
+    void aTmuxFolderAlreadyThereIsLeftAsItIs() throws IOException {
+        var tmp = Files.createTempDirectory("jf684-tmp");
+        try {
+            var tmux = Files.createDirectory(tmp.resolve("tmux-1000"));
+            Files.setPosixFilePermissions(tmux, PosixFilePermissions.fromString("rwxr-x---"));
+            Files.writeString(tmux.resolve("default"), "");
+
+            var found = HarnessSandbox.existingServiceFolders(1000, tmp);
+
+            assertEquals("rwxr-x---", PosixFilePermissions.toString(Files.getPosixFilePermissions(tmux)));
+            try (var listed = Files.list(tmux)) {
+                assertEquals(List.of("default"), listed.map(f -> f.getFileName().toString()).toList());
+            }
+            assertEquals(List.of(tmux.toString()), underTmp(found, tmp));
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    /** With no uid, the fence cannot name the operator's folders, so it starts nothing and makes nothing. */
+    @Test
+    void anUnknownUidStartsNoFenceAndMakesNoFolder() throws IOException {
+        var tmp = Files.createTempDirectory("jf684-tmp");
+        try {
+            var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                    () -> HarnessSandbox.existingServiceFolders(-1, tmp));
+
+            assertEquals("JClaw's own uid cannot be read here, so the fence cannot find the folders of the services"
+                    + " that run as JClaw's user", refused.getMessage());
+            try (var listed = Files.list(tmp)) {
+                assertEquals(List.of(), listed.toList());
+            }
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    private static List<String> underTmp(Set<String> found, Path tmp) {
+        return found.stream().filter(f -> f.startsWith(tmp.toString())).toList();
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        try (Stream<Path> paths = Files.walk(root)) {
+            for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+        }
+    }
+
     /** XDG_RUNTIME_DIR still names a private, empty folder the command may use. */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void onLinuxTheFencedCommandHasAnEmptyRuntimeFolderOfItsOwn() {
+    void onLinuxTheFencedCommandHasAnEmptyRuntimeFolderOfItsOwn() throws Exception {
         assumeWorkingSandbox();
         assumeTrue(UID != 0 && Files.isDirectory(Path.of("/run/user")), "no per-user runtime folders here");
+        assumeTrue(bwrapTakesPerms(), "this bwrap refuses --perms, so the folder is 755");
         ConfigService.set("shell.allowlist", "stat,ls,touch");
         var folder = "/run/user/" + UID;
 
