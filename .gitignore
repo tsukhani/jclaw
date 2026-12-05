@@ -82,12 +82,14 @@ evals/local/
 # …and the shared settings, which register the policy guard (bin/policy-guard.mjs).
 # Hooks that name a path on one machine go in settings.local.json.
 !.claude/settings.json
-# …and the workflows those commands drive. Other saved workflows stay local.
+# …and the workflows those commands drive, plus jf-sprint-v1-1.js, which the
+# operator asked to keep in git. Other saved workflows stay local.
 !.claude/workflows/
 .claude/workflows/*
 !.claude/workflows/code-audit.js
 !.claude/workflows/resilience-audit.js
 !.claude/workflows/audit-backlog.js
+!.claude/workflows/jf-sprint-v1-1.js
 !.claude/audit/
 !.claude/audit/**
 
