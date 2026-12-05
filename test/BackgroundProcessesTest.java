@@ -1,9 +1,11 @@
 import agents.ToolContext;
 import models.Agent;
+import models.Conversation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.BackgroundProcesses;
@@ -32,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 class BackgroundProcessesTest extends TransactionalUnitTest {
 
     private static final String AGENT = "bg-process-agent";
+    private static final String CALLEE = "bg-process-callee";
 
     private ShellExecTool tool;
     private Agent agent;
@@ -42,6 +45,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         ShellSandboxDefaults.resetUnconfined();
         Fixtures.deleteDatabase();
         deleteDir(AgentService.workspacePath(AGENT));
+        deleteDir(AgentService.workspacePath(CALLEE));
         tool = new ShellExecTool();
         agent = AgentService.create(AGENT, "openrouter", "gpt-4.1");
         ConfigService.set("shell.allowlist", "echo,sleep,sh,python3");
@@ -50,7 +54,8 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() {
         sleepers("sleep 4751", "sleep 4752", "sleep 4753", "sleep 4754", "sleep 4755", "sleep 4756", "sleep 4757",
-                "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763")
+                "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
+                "sleep 4765", "sleep 4766")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -59,6 +64,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     @AfterAll
     static void cleanup() {
         deleteDir(AgentService.workspacePath(AGENT));
+        deleteDir(AgentService.workspacePath(CALLEE));
     }
 
     @Test
@@ -274,6 +280,38 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
+    void deletingTheAgentStopsWhatItsConversationsHandOffChildLeftRunningInTheCalleesWorkspace() throws Exception {
+        var callee = AgentService.create(CALLEE, "openrouter", "gpt-4.1");
+        var handOff = conversation(callee, conversation(agent, null));
+        var calleesOwn = conversation(callee, null);
+        execIn(callee, handOff.id, "sleep 4764 & echo started");
+        execIn(callee, calleesOwn.id, "sleep 4765 & echo started");
+        awaitListed(callee, "sleep 4764");
+        awaitListed(callee, "sleep 4765");
+
+        AgentService.delete(agent);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        awaitGone("sleep 4764");
+        assertEquals(1, sleepers("sleep 4765").size(), "the callee's own conversation's process keeps running");
+    }
+
+    @Test
+    void anAgentDeleteThatRollsBackLeavesItsHandOffChildsProcessRunning() throws Exception {
+        var callee = AgentService.create(CALLEE, "openrouter", "gpt-4.1");
+        var handOff = conversation(callee, conversation(agent, null));
+        execIn(callee, handOff.id, "sleep 4766 & echo started");
+        awaitListed(callee, "sleep 4766");
+
+        AgentService.delete(agent);
+        JPA.em().getTransaction().rollback();
+        JPA.em().getTransaction().begin();
+
+        assertEquals(1, sleepers("sleep 4766").size(), "the hand-off child is still there, so its process keeps running");
+    }
+
+    @Test
     void linksPlantedInTheOutputFolderAreNeverFollowed() throws Exception {
         var dir = AgentService.workspacePath(AGENT).resolve(".exec");
         Files.createDirectories(dir);
@@ -339,20 +377,39 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     private String execIn(Long conversationId, String command) {
+        return execIn(agent, conversationId, command);
+    }
+
+    private String execIn(Agent owner, Long conversationId, String command) {
         var json = new com.google.gson.JsonObject();
         json.addProperty("command", command);
-        return ToolContext.withScope(conversationId, null, () -> tool.execute(json.toString(), agent));
+        return ToolContext.withScope(conversationId, null, () -> tool.execute(json.toString(), owner));
     }
 
     private BackgroundProcesses.Entry awaitListed(String command) throws InterruptedException {
+        return awaitListed(agent, command);
+    }
+
+    private static BackgroundProcesses.Entry awaitListed(Agent owner, String command) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
-            var found = BackgroundProcesses.list(List.of(agent)).stream()
+            var found = BackgroundProcesses.list(List.of(owner)).stream()
                     .filter(e -> e.command().endsWith(command)).findFirst();
             if (found.isPresent()) return found.get();
             Thread.sleep(50);
         }
-        throw new AssertionError(command + " was never listed: " + BackgroundProcesses.list(List.of(agent)));
+        throw new AssertionError(command + " was never listed: " + BackgroundProcesses.list(List.of(owner)));
+    }
+
+    /** {@code owner}'s conversation, an agent_spawn hand-off's child of {@code parent} when one is given. */
+    private static Conversation conversation(Agent owner, Conversation parent) {
+        var conversation = new Conversation();
+        conversation.agent = owner;
+        conversation.channelType = "web";
+        conversation.peerId = "admin";
+        conversation.parentConversation = parent;
+        conversation.save();
+        return conversation;
     }
 
     private static void awaitGone(String command) throws InterruptedException {

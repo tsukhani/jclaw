@@ -11,9 +11,11 @@ import services.secrets.SecretGrants;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Gatherers;
 
 /**
@@ -84,6 +86,9 @@ public final class AgentDeletionCascade {
                 .setParameter("ids", subtree.stream().map(a -> a.id).toList())
                 .getResultList();
         var deletedConversationIds = withDescendants(em, conversationIds);
+        var ownConversations = Set.copyOf(conversationIds);
+        var handOffIds = deletedConversationIds.stream().filter(id -> !ownConversations.contains(id)).toList();
+        var handOffWorkspaces = workspacesOf(em, handOffIds);
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
         // external Lucene index:
@@ -122,6 +127,8 @@ public final class AgentDeletionCascade {
         // workspace, and everything in a root's own workspace, which is removed below with its files.
         BackgroundProcesses.stopForConversations(workspaces, conversationIds);
         rootWorkspaces.forEach(BackgroundProcesses::stopAll);
+        // A hand-off child's agent survives the delete, so a rollback must leave its commands running.
+        Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(handOffWorkspaces, handOffIds));
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
 
         // Workspace dirs last, after DB state is clean. One per subtree node.
@@ -150,6 +157,19 @@ public final class AgentDeletionCascade {
             level = unseen;
         }
         return List.copyOf(all);
+    }
+
+    /** The workspaces the agents owning {@code conversationIds} run their commands in. */
+    private static List<Path> workspacesOf(EntityManager em, List<Long> conversationIds) {
+        var workspaces = new LinkedHashSet<Path>();
+        for (var chunk : conversationIds.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
+            for (var name : em.createQuery(
+                            "SELECT DISTINCT c.agent.name FROM Conversation c WHERE c.id IN :ids", String.class)
+                    .setParameter("ids", chunk).getResultList()) {
+                workspaces.add(BackgroundProcesses.workspaceOf(name));
+            }
+        }
+        return List.copyOf(workspaces);
     }
 
     /** A rolled-back delete keeps the agent, so its kept files wait for the commit, as its graph does. */
