@@ -113,7 +113,8 @@ public final class JclawEditApprovals {
      * @param command       the command that starts it ({@code subagent.acp.command})
      * @param checkout      the folder the run writes: JClaw's application folder
      * @param writable      the folders directly in {@code checkout} it may write, C-locale order, dot-folders last
-     * @param readOnly      those it reads but never writes, as names
+     * @param readOnly      what in {@code checkout} it reads but never writes and that exists, as relative paths, a
+     *                      folder's ending in {@code /}
      * @param hidden        the folders inside {@code checkout} it may neither read nor write, as relative paths
      * @param hiddenOutside the folders outside {@code checkout} it may neither read nor write, as absolute paths
      */
@@ -267,7 +268,7 @@ public final class JclawEditApprovals {
             notAsked(conversationId, spawning, task, JclawEditRecords.OUTSIDE_CONTENT, null, null);
             return unasked(spawning, "this conversation has read outside content, which could have written the request");
         }
-        var unconfined = HarnessSandbox.jclawEditUnavailable();
+        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
         if (unconfined != null) {
             notAsked(conversationId, spawning, task, JclawEditRecords.SANDBOX, null, unconfined);
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
@@ -350,8 +351,7 @@ public final class JclawEditApprovals {
         var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
                 spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
                 String.join(" ", SubagentAcpRunner.resolveAcpCommand()), checkout.toString(), writableFolders(fence),
-                fence.readOnly().stream().filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
-                        .map(p -> checkout.relativize(p).toString()).toList(),
+                readOnlyNames(fence),
                 fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList(),
                 fence.hiddenOutside().stream().map(Path::toString).toList(),
                 raisedAt.toString(), expiresAt.toString());
@@ -414,6 +414,17 @@ public final class JclawEditApprovals {
         return Duration.ofSeconds(seconds > 0 ? seconds : DEFAULT_WAIT_SECONDS);
     }
 
+    /** {@code fence}'s read-only entries that exist, relative to the checkout, a folder's ending in {@code /}. */
+    static List<String> readOnlyNames(HarnessSandbox.JclawEditFence fence) {
+        var names = new ArrayList<String>();
+        for (var p : fence.readOnly()) {
+            if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) continue;
+            var name = fence.checkout().relativize(p).toString();
+            names.add(Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? name + "/" : name);
+        }
+        return names;
+    }
+
     /**
      * The real folders directly in the checkout that the run may write, symlinks left out since a write through one
      * lands where it points: C-locale order with the dot-folders last, the order the prompt lists them in.
@@ -464,7 +475,7 @@ public final class JclawEditApprovals {
             if (limit.startsWith("parent agent")) return new Failure(limit, name + " was deleted");
             return new Failure(limit, name + " is already as deep as Settings › Subagents allows subagents to go");
         }
-        var unconfined = HarnessSandbox.jclawEditUnavailable();
+        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
         if (unconfined != null) {
             return new Failure("its sandbox cannot start here: " + unconfined + ".",
                     "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");

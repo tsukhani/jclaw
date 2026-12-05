@@ -13,6 +13,7 @@ import services.NotificationBus;
 import services.Tx;
 import utils.GsonHolder;
 
+import java.lang.reflect.Type;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,7 +58,7 @@ public final class JclawEditRecords {
     static final String FIELD_ANSWERED_AT = "answeredAt";
 
     private static final String CATEGORY = SubagentSpawnTool.SUBAGENT_CHANNEL;
-    private static final java.lang.reflect.Type FIELDS = new TypeToken<LinkedHashMap<String, Object>>() {}.getType();
+    private static final Type FIELDS = new TypeToken<LinkedHashMap<String, Object>>() {}.getType();
     /** Reads a run id back as the whole number it was written as, not as a double. */
     private static final Gson READ = GsonHolder.GSON.newBuilder()
             .setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();

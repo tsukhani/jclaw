@@ -14,6 +14,7 @@ import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
@@ -434,16 +435,28 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
      *  before the operator approves, so no yield of the same batch can name it. */
     @Override
     public @Nullable String serializationGroup(String argsJson) {
+        return asksToEditJclaw(argsJson) ? null : serializationGroup();
+    }
+
+    /**
+     * JF-339: a call asking to edit JClaw's own files must find its conversation untainted when it raises its request,
+     * and the executor marks a call's conversation before running it; {@link #spawnOne} marks the run's reply instead.
+     * Any other spawn returns another agent's reply, which is outside content.
+     */
+    @Override
+    public boolean readsOutsideContent(String argsJson, Agent agent) {
+        return !asksToEditJclaw(argsJson);
+    }
+
+    private static boolean asksToEditJclaw(String argsJson) {
         // Every spawn of a tool round passes here, and a parse costs about 0.4 µs where a scan costs a few ns.
-        if (!argsJson.contains(ARG_EDIT_JCLAW)) return serializationGroup();
+        if (!argsJson.contains(ARG_EDIT_JCLAW)) return false;
         try {
-            if (JsonParser.parseString(argsJson) instanceof JsonObject args && SubagentAcpRunner.asksToEditJclaw(args)) {
-                return null;
-            }
+            return JsonParser.parseString(argsJson) instanceof JsonObject args && SubagentAcpRunner.asksToEditJclaw(args);
         } catch (JsonParseException _) {
-            // Malformed arguments fail in execute; they queue as any other call.
+            // Malformed arguments fail in execute.
+            return false;
         }
-        return serializationGroup();
     }
 
     @Override
@@ -622,11 +635,11 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
 
         boolean acpBridged = SubagentAcpRunner.isAcpRuntime(args);
         var spawn = new Spawn(runId, bootstrap, parentAgent.name, parsed, acpBridged, handOffs);
-        if (!parsed.asyncRequested()) {
-            return runSyncSpawn(spawn, parentConvIdFinal, inlineRanAsSession ? INLINE_RAN_AS_SESSION : null,
-                    resultExtras);
-        }
-        return dispatchAsync(spawn, parentConv);
+        var result = parsed.asyncRequested() ? dispatchAsync(spawn, parentConv)
+                : runSyncSpawn(spawn, parentConvIdFinal, inlineRanAsSession ? INLINE_RAN_AS_SESSION : null, resultExtras);
+        // The harness's reply is outside content, which readsOutsideContent left unmarked for this call.
+        if (editsJclaw && parentConvIdFinal != null) ConversationService.noteReadOutsideContent(parentConvIdFinal);
+        return result;
     }
 
     /** A child whose run row is written, on its way to running. */

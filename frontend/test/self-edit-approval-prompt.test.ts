@@ -66,11 +66,12 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(text(c, 'count')).toBe('Request 2 of 2')
   })
 
-  it('lists the folders it can only read, and excepts them in the sentence after the hidden ones', async () => {
-    const c = await mountPrompt(editRequest({ readOnly: ['.githooks', '.git'] }))
-    expect(text(c, 'read-only')).toBe('.githooks/ and .git/. The run can read them but not change them.')
-    expect(text(c, 'writable-sentence')).toBe(
-      'Everything in /Users/op/Programming/jclaw except data/, certs/, logs/, workspace/, .githooks/ and .git/: 4 folders and the files directly in it.')
+  it('lists the folders and files it can only read as the server names them, and excepts them after the hidden ones', async () => {
+    const c = await mountPrompt(editRequest({ readOnly: ['.git/', '.githooks/', '.claude/', 'bin/policy-guard.mjs'] }))
+    expect(text(c, 'read-only')).toBe(
+      '.git/, .githooks/, .claude/ and bin/policy-guard.mjs. The run can read them but not change them.')
+    expect(text(c, 'writable-sentence')).toBe('Everything in /Users/op/Programming/jclaw except data/, certs/, logs/, '
+      + 'workspace/, .git/, .githooks/, .claude/ and bin/policy-guard.mjs: 4 folders and the files directly in it.')
   })
 
   it('shows all sixteen other folders, and past sixteen the first twelve until asked for the rest', async () => {

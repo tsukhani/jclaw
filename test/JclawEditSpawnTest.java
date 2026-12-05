@@ -1,10 +1,15 @@
+import agents.ConversationSink;
 import agents.DangerousActionGate;
 import agents.MessageHydrator;
+import agents.ParallelToolExecutor;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.TurnCancellation;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ToolCall;
 import mcp.McpElicitations;
 import models.Agent;
 import models.Conversation;
@@ -245,6 +250,18 @@ class JclawEditSpawnTest extends UnitTest {
         }
     }
 
+    /** The read-only entries of {@code root} that exist, as the prompt names them: a folder's with a trailing slash. */
+    private static List<String> readOnlyNamesIn(Path root) {
+        var out = new ArrayList<String>();
+        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs")) {
+            var p = root.resolve(n);
+            if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
+                out.add(Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? n + "/" : n);
+            }
+        }
+        return out;
+    }
+
     private static long runsStartedBy(Chat chat) {
         return Tx.run(() -> SubagentRun.count("parentAgent.id = ?1", chat.agentId()));
     }
@@ -274,8 +291,7 @@ class JclawEditSpawnTest extends UnitTest {
         var request = awaitRequest(chat.conversationId());
         var root = checkout();
         var jvm = TestJvm.number();
-        var readOnly = List.of(".git", ".githooks").stream()
-                .filter(n -> Files.isDirectory(root.resolve(n), LinkOption.NOFOLLOW_LINKS)).toList();
+        var readOnly = readOnlyNamesIn(root);
         var hiddenOutside = new ArrayList<String>();
         for (var p : SandboxHiddenRoots.current()) {
             if (!p.startsWith(root)) hiddenOutside.add(p.toString());
@@ -284,7 +300,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertNotNull(request.recordId());
         assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
                 request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
-                writableIn(root, Set.of(".git", ".githooks", "certs", "data", "logs")), readOnly,
+                writableIn(root, Set.of(".git", ".githooks", ".claude", "certs", "data", "logs")), readOnly,
                 List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm), hiddenOutside,
                 "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
         assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
@@ -353,11 +369,102 @@ class JclawEditSpawnTest extends UnitTest {
         assertNothingStarted(chat);
     }
 
+    /**
+     * What the harness tries once approved: JClaw's secrets, an agent's persona file and git's config, each of which
+     * the approved run's sandbox refuses. Each answer goes to /dev/null, so no secret reaches the test's output.
+     */
+    private String probingHarness(Path persona) {
+        return String.join("\n", "#!/bin/sh", "cat >/dev/null 2>&1", "touch " + sentinel, "pwd -P",
+                "cat certs/.env >/dev/null 2>&1; echo \"certs=$?\"",
+                "cat '" + persona + "' >/dev/null 2>&1; echo \"workspace=$?\"",
+                "touch .git 2>/dev/null; echo \"git=$?\"", "");
+    }
+
+    /** The approved run's step line, worked out apart from the code under test. */
+    private static String approvedStep(Path root) {
+        var jvm = TestJvm.number();
+        var readOnly = new ArrayList<String>();
+        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs")) {
+            if (Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)) readOnly.add(root.resolve(n).toString());
+        }
+        return "editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
+                + String.join(", ", root.resolve("certs").toString(), root.resolve("data").toString(),
+                root.resolve("logs").toString(), root.resolve("tmp/test-skill-kept/" + jvm).toString(),
+                root.resolve("workspace-test/" + jvm).toString())
+                + "; read only: " + String.join(", ", readOnly) + "; changes stay uncommitted for the operator";
+    }
+
+    /** Approves {@code chat}'s request for {@link #EDIT} and returns the spawn's result. */
+    private static JsonObject approveAndRun(Chat chat) throws Exception {
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+        assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
+        return JsonParser.parseString(reply.get(60, TimeUnit.SECONDS)).getAsJsonObject();
+    }
+
+    private static List<String> stepsOf(long runId) {
+        return Tx.run(() -> {
+            SubagentRun run = SubagentRun.findById(runId);
+            var out = new ArrayList<String>();
+            List<Message> rows = Message.find("conversation.id = ?1 and messageKind = ?2 order by id",
+                    run.childConversation.id, SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP).fetch();
+            for (var m : rows) out.add(m.content);
+            return out;
+        });
+    }
+
+    /**
+     * AC4 through the spawn: with {@code subagent.acp.sandbox} off, an approved run still starts in the checkout inside
+     * its sandbox, in batch mode and streaming its output (json), where the same script run unconfined reads the
+     * secrets and the persona file and touches git's files.
+     */
     @Test
-    void anApprovedRunStartsInTheCheckoutInsideItsSandbox() throws Exception {
+    void anApprovedRunStartsInTheCheckoutInsideItsSandboxWhateverTheCodingRunSandboxSays() throws Exception {
         ShellSandboxDefaults.reset();
         var ready = HarnessSandbox.availability();
         assumeTrue(ready.available(), "no sandbox on this host: " + ready.reason());
+        var root = checkout();
+        assumeTrue(Files.isRegularFile(root.resolve("certs/.env")), "no certs/.env here to refuse");
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "false");
+        try {
+            // A conversation each: the first run's reply is outside content, which bars a second request there.
+            for (var mode : List.of("batch", "json")) {
+                ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, mode);
+                var chat = chat("web");
+                var persona = Files.writeString(AgentService.workspacePath(chat.agentName()).resolve("jf339-probe.md"),
+                        "persona\n").toRealPath();
+                Files.writeString(harness, probingHarness(persona));
+
+                var control = new ProcessBuilder(harness.toString()).directory(root.toFile()).redirectErrorStream(true)
+                        .start();
+                control.getOutputStream().close();
+                var controlOut = new String(control.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertTrue(control.waitFor(30, TimeUnit.SECONDS));
+                assertEquals(root + "\ncerts=0\nworkspace=0\ngit=0\n", controlOut,
+                        "unconfined, the same harness reaches each, or the refusals prove nothing");
+                Files.deleteIfExists(sentinel);
+
+                var result = approveAndRun(chat);
+                assertEquals("COMPLETED", result.get("status").getAsString(), mode + ": " + result);
+                assertEquals(root + "\ncerts=1\nworkspace=1\ngit=1", result.get("reply").getAsString().strip(),
+                        mode + ": the harness worked in the checkout, and its sandbox refused each");
+                assertTrue(Files.exists(sentinel), mode + ": the harness wrote inside the checkout");
+                Files.delete(sentinel);
+                var runId = Long.parseLong(result.get("run_id").getAsString());
+                assertEquals(root.toString(), Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).workdir), mode);
+                assertEquals(approvedStep(root), stepsOf(runId).getFirst(), mode);
+                var record = records(chat.conversationId()).getFirst();
+                assertEquals("approved", record.get("state"), mode);
+                assertEquals(runId, record.get("runId"), mode);
+            }
+        } finally {
+            ConfigService.delete(HarnessSandbox.ACP_SANDBOX_KEY);
+        }
+    }
+
+    /** Where no sandbox runs in the tests ({@code PASSTHROUGH}), the approval still starts the run and records it. */
+    @Test
+    void anApprovedRequestStartsTheRunAndItsRecordTurnsApprovedWithTheRunsId() throws Exception {
         var chat = chat("web");
         var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
         var request = awaitRequest(chat.conversationId());
@@ -367,31 +474,95 @@ class JclawEditSpawnTest extends UnitTest {
         var root = checkout();
         assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
         assertEquals(root.toString(), result.get("reply").getAsString(), "the harness works in the checkout");
-        assertTrue(Files.exists(sentinel), "the harness wrote inside the checkout");
         var runId = Long.parseLong(result.get("run_id").getAsString());
-        var steps = Tx.run(() -> {
-            SubagentRun run = SubagentRun.findById(runId);
-            assertEquals(root.toString(), run.workdir);
-            var out = new ArrayList<String>();
-            List<Message> rows = Message.find("conversation.id = ?1 and messageKind = ?2 order by id",
-                    run.childConversation.id, SubagentSpawnTool.MESSAGE_KIND_CODINGRUN_STEP).fetch();
-            for (var m : rows) out.add(m.content);
-            return out;
-        });
-        var jvm = TestJvm.number();
-        var readOnly = new ArrayList<String>();
-        for (var n : List.of(".git", ".githooks")) {
-            if (Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)) readOnly.add(root.resolve(n).toString());
-        }
-        assertEquals("editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
-                + String.join(", ", root.resolve("certs").toString(), root.resolve("data").toString(),
-                root.resolve("logs").toString(), root.resolve("tmp/test-skill-kept/" + jvm).toString(),
-                root.resolve("workspace-test/" + jvm).toString())
-                + "; read only: " + String.join(", ", readOnly) + "; changes stay uncommitted for the operator",
-                steps.getFirst());
+        assertEquals(1L, runsStartedBy(chat));
+        assertEquals(approvedStep(root), stepsOf(runId).getFirst());
         assertEquals(List.of(), JclawEditApprovals.pendingFor(chat.conversationId()));
         assertEquals(List.of(with(pendingRecord(chat, request), "state", "approved", "answeredAt", T1.toString(),
                 "runId", runId)), records(chat.conversationId()));
+        assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()),
+                "the harness's reply is outside content once the call returns");
+    }
+
+    // ==================== through the executor, as a model's tool round runs it ====================
+
+    private static ToolCall call(String id, String name, String args) {
+        return new ToolCall(id, "function", new FunctionCall(name, args));
+    }
+
+    /** {@code calls} as one tool round of {@code chat}'s web-chat turn, on a thread of its own. */
+    private static CompletableFuture<List<ChatMessage>> round(Chat chat, List<ToolCall> calls) {
+        var out = new CompletableFuture<List<ChatMessage>>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                var agent = Tx.run(() -> (Agent) Agent.findById(chat.agentId()));
+                var conversation = Tx.run(() -> ConversationService.findById(chat.conversationId()));
+                var messages = new ArrayList<ChatMessage>();
+                AppClock.callWith(Clock.fixed(T0, ZoneOffset.UTC), () -> ParallelToolExecutor.executeToolsParallel(calls,
+                        agent, chat.conversationId(), messages, null, null, null, new AtomicBoolean(),
+                        new ConversationSink(conversation), null));
+                out.complete(messages);
+            } catch (Throwable t) {
+                out.completeExceptionally(t);
+            }
+        });
+        return out;
+    }
+
+    /**
+     * The executor marks a call's conversation as having read outside content before it runs the call, and a spawn
+     * returns another agent's reply: an edit request must still be raised on a fresh web conversation.
+     */
+    @Test
+    void aModelsEditCallOnAFreshWebConversationRaisesItsRequest() throws Exception {
+        var chat = chat("web");
+        assertFalse(ConversationService.hasReadOutsideContent(chat.conversationId()));
+        var done = round(chat, List.of(call("call-1", SubagentSpawnTool.TOOL_NAME, EDIT)));
+        var request = awaitRequest(chat.conversationId());
+        assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
+        assertFalse(ConversationService.hasReadOutsideContent(chat.conversationId()), "the call itself read nothing");
+
+        answer(request.id(), "decline");
+        var messages = done.get(30, TimeUnit.SECONDS);
+        assertEquals("Error: the operator declined the coding run that would edit JClaw's own files, so none started.",
+                messages.getLast().content());
+        assertFalse(ConversationService.hasReadOutsideContent(chat.conversationId()), "no run, so no outside reply");
+        assertNothingStarted(chat);
+    }
+
+    /**
+     * The operator's latency requirement (JF-339, carried from JF-360): a waiting request blocks only its own call. A
+     * call of the queue every other spawn and yield share runs and finishes while the request still waits.
+     */
+    @Test
+    void aWaitingRequestHoldsUpNoOtherCallOfItsRound() throws Exception {
+        var chat = chat("web");
+        var ran = new CompletableFuture<String>();
+        var lifecycle = new ToolRegistry.Tool() {
+            @Override public String name() { return "lifecycle_probe"; }
+            @Override public String description() { return "Stands in for a subagent_yield of the same round."; }
+            @Override public Map<String, Object> parameters() { return Map.of("type", "object", "properties", Map.of()); }
+            @Override public String serializationGroup() { return "subagent_lifecycle"; }
+            @Override public boolean readsOutsideContent(String argsJson, Agent agent) { return false; }
+            @Override public String execute(String argsJson, Agent agent) {
+                ran.complete("ran");
+                return "probe done";
+            }
+        };
+        ToolRegistryFixture.withTools(List.of(new SubagentSpawnTool(), lifecycle), () -> {
+            var done = round(chat, List.of(call("call-1", SubagentSpawnTool.TOOL_NAME, EDIT),
+                    call("call-2", "lifecycle_probe", "{}")));
+            var request = awaitRequest(chat.conversationId());
+            try {
+                assertEquals("ran", ran.get(10, TimeUnit.SECONDS), "the other call ran beside the waiting request");
+                assertEquals(List.of(request), JclawEditApprovals.pendingFor(chat.conversationId()), "still waiting");
+            } finally {
+                answer(request.id(), "decline");
+            }
+            var messages = done.get(30, TimeUnit.SECONDS);
+            assertEquals(List.of("call-1", "call-2"), messages.stream().map(ChatMessage::toolCallId).toList());
+            assertEquals("probe done", messages.getLast().content());
+        });
     }
 
     @Test

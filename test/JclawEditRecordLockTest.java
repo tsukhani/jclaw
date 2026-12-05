@@ -1,11 +1,15 @@
-import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
+import services.AgentService;
 import services.ConversationService;
 import services.Tx;
 import tools.JclawEditRecords;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -20,14 +24,19 @@ class JclawEditRecordLockTest extends TransactionalUnitTest {
 
     @Test
     void aRecordWrittenFromAToolsThreadWaitsOnNoLockTheTurnHolds() throws Exception {
+        var name = "jedit-lock-" + UUID.randomUUID().toString().substring(0, 8);
         var ids = SeparateTx.run(() -> {
-            var agent = new Agent();
-            agent.name = "jedit-lock-" + UUID.randomUUID().toString().substring(0, 8);
-            agent.modelProvider = "test";
-            agent.modelId = "test";
-            agent.save();
+            var agent = AgentService.create(name, "test", "test");
             return new long[] {agent.id, ConversationService.create(agent, "web", "tester").id};
         });
+        try {
+            assertWrittenWithoutWaiting(ids);
+        } finally {
+            deleteDir(AgentService.workspacePath(name));
+        }
+    }
+
+    private static void assertWrittenWithoutWaiting(long[] ids) throws Exception {
         Conversation conversation = Tx.run(() -> ConversationService.findById(ids[1]));
         conversation.messageCount++;
         conversation.save();
@@ -45,6 +54,13 @@ class JclawEditRecordLockTest extends TransactionalUnitTest {
         assertTrue(waited < 2_000, "the write waited " + waited + " ms on a lock the turn holds");
         assertEquals(Map.of("state", "declined", "task", "t"), onAnotherThread(() -> JclawEditRecords.read(recordId))
                 .get(10, TimeUnit.SECONDS));
+    }
+
+    private static void deleteDir(Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        try (var files = Files.walk(dir)) {
+            for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        }
     }
 
     private static <T> CompletableFuture<T> onAnotherThread(java.util.function.Supplier<T> body) {

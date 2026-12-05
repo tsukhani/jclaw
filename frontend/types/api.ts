@@ -349,7 +349,7 @@ export interface JclawEditRequest {
   /** JClaw's application folder, as an absolute path. */
   checkout: string
   writable: JclawEditFolder[]
-  /** Folders the run reads but never writes, as bare names. */
+  /** What the run reads but never writes, relative to the checkout: a folder ends in a slash, a file does not. */
   readOnly: string[]
   /** Folders inside the checkout the run may neither read nor write, relative to it. */
   hidden: string[]

@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -919,17 +920,22 @@ public final class HarnessSandbox {
      *
      * @param checkout the one folder it writes besides the temp folders and its harness's own state: JClaw's
      *                 application folder, which on a source install is the checkout
-     * @param readOnly inside {@code checkout}, what it reads but never writes, whether or not each exists yet: git runs
-     *                 {@code .githooks/} as the operator at the next commit, and {@code .git/config} names the hooks
-     *                 path and aliases (the operator's ruling D6a). The run leaves its changes uncommitted.
+     * @param readOnly inside {@code checkout}, what it reads but never writes, whether or not each exists yet: what
+     *                 runs as the operator outside the run, unreviewed, which {@code git diff} may never show. Git runs
+     *                 {@code .githooks/} at the next commit and {@code .git/config} names the hooks path and aliases
+     *                 (the operator's ruling D6a); Claude Code runs the hooks {@code .claude/}'s settings name, the
+     *                 gitignored {@code settings.local.json} included, on every tool call in the checkout or a worktree
+     *                 in {@code .claude/worktrees/}, and the one in the tracked settings is
+     *                 {@code bin/policy-guard.mjs} (the operator's ruling of 2026-12-05 on JF-339). The run leaves its
+     *                 changes uncommitted.
      * @param hidden   neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
      *                 ({@link SandboxHiddenRoots#secrets()}) and every agent's workspace, whose persona files an
      *                 agent's own edit waits on the operator to change (JF-136, D6a)
      */
     public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden) {
 
-        /** The folders inside the checkout an approved run reads but never writes. */
-        public static final List<String> READ_ONLY = List.of(".git", ".githooks");
+        /** What inside the checkout an approved run reads but never writes, folders and one file. */
+        public static final List<String> READ_ONLY = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs");
 
         /** The fence for this install. */
         public static JclawEditFence current() {
@@ -953,21 +959,50 @@ public final class HarnessSandbox {
         public List<Path> hiddenOutside() {
             return hidden.stream().filter(p -> !p.startsWith(checkout)).distinct().sorted().toList();
         }
+
+        /**
+         * The folders between a {@link #readOnly} entry and the checkout, outermost first, once each: moving one aside
+         * would carry the entry away from the path its rule names and leave that path free.
+         */
+        public List<Path> aboveReadOnly() {
+            var out = new LinkedHashSet<Path>();
+            for (var p : readOnly) {
+                var chain = new ArrayList<Path>();
+                for (var up = p.getParent(); up != null && up.startsWith(checkout) && !up.equals(checkout); up = up.getParent()) {
+                    chain.addFirst(up);
+                }
+                out.addAll(chain);
+            }
+            return List.copyOf(out);
+        }
     }
 
     /**
      * Why a coding run the operator would approve to edit JClaw's own files could not be confined here, or null when it
-     * can: what {@link #wrapJclawEdit} would throw. The request is refused before the operator is asked then (D18).
+     * can: what {@link #wrapJclawEdit} would throw for {@code command}, the harness's. The request is refused before the
+     * operator is asked then (D18). On macOS it checks the run's folders can be named and made, short of making them.
      */
-    public static @Nullable String jclawEditUnavailable() {
+    public static @Nullable String jclawEditUnavailable(List<String> command) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return null;
         if (override.unavailableReason() != null) return override.unavailableReason();
         var ready = availability();
         if (!ready.available()) return ready.reason();
-        if (!ready.mechanism().equals(BWRAP)) return null;
         try {
-            confinedRunPids();
+            if (ready.mechanism().equals(BWRAP)) {
+                confinedRunPids();
+                return null;
+            }
+            var unstartable = assignmentCommandRejection(command);
+            if (unstartable != null) return unstartable;
+            var folders = macUserFolders();
+            var unnameable = macFolderRejection(folders);
+            if (unnameable != null) return unnameable;
+            for (var folder : List.of(folders.temp(), folders.cache(), folders.user())) {
+                if (!Files.isDirectory(folder) || !Files.isWritable(folder)) {
+                    return "sandbox: the run's folders could not be made in %s: JClaw cannot write there".formatted(folder);
+                }
+            }
             return null;
         } catch (SandboxUnavailableException e) {
             return e.getMessage();
@@ -1039,11 +1074,12 @@ public final class HarnessSandbox {
      * {@link #ACP_SANDBOX_KEY} says (D18): the sandbox {@code subagent.acp.sandbox} gives a coding run, with
      * {@code fence.checkout()} as its write root, {@code fence.hidden()} as the folders it hides and
      * {@code fence.readOnly()} kept from writes. So it writes the checkout, the temp folders and {@code allowances}, its
-     * harness's own state, keeps the network its model needs, and, as JF-682 confines a coding run, neither signals nor
-     * attaches to JClaw's JVM and reaches no local service outside it but the sockets its harness declares. On macOS
-     * that is {@link #jclawEditMacosProfile}, which also refuses LaunchServices; on Linux {@link #jclawEditLinuxArgv}.
-     * It fails closed: where no sandbox starts, nothing may be launched. It honors
-     * {@link #setCustomAgentOverrideForTest} as {@link #wrapMainFence} does.
+     * harness's own state, keeps the network its model needs, and, as JF-682 and JF-695 confine a coding run, signals
+     * no process outside it, attaches only to the JVMs it starts, reaches no local service outside it but the sockets its
+     * harness declares, and has LaunchServices start no app. On macOS that is {@link #jclawEditMacosProfile}, with the
+     * run's own attach folder made first ({@link #newAttachFolder}); on Linux {@link #jclawEditLinuxArgv}. It fails
+     * closed: where no sandbox starts, nothing may be launched. It honors {@link #setCustomAgentOverrideForTest} as
+     * {@link #wrapMainFence} does.
      *
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
@@ -1060,34 +1096,51 @@ public final class HarnessSandbox {
             return jclawEditLinuxArgv(argv, present, withTrustFolder(allowances), home, RUNS_AS_ROOT,
                     linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
         }
-        var profile = jclawEditMacosProfile(fence, allowances, home, declaredSockets(allowances, home),
+        var unstartable = assignmentCommandRejection(argv);
+        if (unstartable != null) throw new SandboxUnavailableException(unstartable);
+        var folders = macUserFolders();
+        // Checked before the run's folders are made, so a refusal leaves none behind.
+        var unnameable = macFolderRejection(folders);
+        if (unnameable != null) throw new SandboxUnavailableException(unnameable);
+        var attach = newAttachFolder(folders);
+        var profile = jclawEditMacosProfile(fence, allowances, home, declaredSockets(allowances, home), folders, attach,
                 ProcessHandle.current().pid());
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile + macTrustFolderReadOnly()));
-        out.addAll(argv);
-        return List.copyOf(out);
+        return sandboxExec(profile + macTrustFolderReadOnly(), attach, argv);
     }
 
     /**
      * The approved self-edit run's Seatbelt profile, public so a test can pin its text on any host: a coding run's
-     * {@link #keyConfinedMacosProfile} around the checkout, then {@code fence.readOnly()} kept from writes and hard links,
-     * and {@link #MAC_DENY_LAUNCH_SERVICES}, as the operator ruled for a confined coding run (JF-695): an app
-     * LaunchServices starts runs outside the sandbox, where the hidden folders are open to it.
+     * {@link #keyConfinedMacosProfile} around the checkout, its LaunchServices, signal and attach denies included, then
+     * {@code fence.readOnly()} kept from writes and hard links, and the folders above an entry
+     * ({@link JclawEditFence#aboveReadOnly}) from being renamed or removed.
+     *
+     * @param attachName the run's {@link #newAttachFolder}
      */
+    @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
     public static String jclawEditMacosProfile(JclawEditFence fence, List<String> allowances, String home,
-                                               List<Path> declaredSockets, long jvmPid) {
+                                               List<Path> declaredSockets, MacUserFolders folders, String attachName,
+                                               long jvmPid) {
         var sb = new StringBuilder(keyConfinedMacosProfile(fence.checkout().toFile(), allowances, home, fence.hidden(),
-                false, declaredSockets, jvmPid));
+                false, declaredSockets, folders, attachName, jvmPid));
         for (var p : fence.readOnly()) sb.append(rule("deny", "file-write* file-link", p.toString()));
-        return sb.append(MAC_DENY_LAUNCH_SERVICES).toString();
+        var above = fence.aboveReadOnly();
+        if (!above.isEmpty()) {
+            sb.append("(deny file-write-unlink (require-any");
+            for (var dir : above) sb.append(" (literal \"").append(escapeSeatbelt(dir.toString())).append("\")");
+            sb.append("))\n");
+        }
+        return sb.toString();
     }
 
     /**
      * The approved self-edit run's bwrap argv, public so a test can pin it on any host: a coding run's
      * {@link #linuxArgv(List, File, List, String, List, boolean, boolean, List, LinuxPids)} around the checkout, in a
      * user namespace, a PID namespace and a session of its own, with runtime folders of its own, and
-     * {@code fence.readOnly()} bound read-only over the checkout's writable bind. The kernel renames and removes no mount
-     * point, so neither can be moved aside. bwrap binds only a path that exists, so one missing stays writable here,
-     * where the macOS rule covers it either way; a source checkout tracks {@code .githooks/}, and a bundle has neither.
+     * {@code fence.readOnly()} bound read-only over the checkout's writable bind, each folder above an entry
+     * ({@link JclawEditFence#aboveReadOnly}) bound onto itself first. The kernel renames and removes no mount point, so
+     * neither an entry nor a folder holding one can be moved aside. bwrap binds only a path that exists, so one missing
+     * stays writable here, where the macOS rule covers it either way; a source checkout tracks {@code .githooks/},
+     * {@code .claude/} and {@code bin/policy-guard.mjs}, and a bundle has none of them.
      *
      * @param fence      with only the hidden folders that exist: a tmpfs needs its mount point
      * @param allowances the harness's own state and the trust folder ({@link #withTrustFolder})
@@ -1097,8 +1150,25 @@ public final class HarnessSandbox {
                                                   String home, boolean asRoot, List<String> ownRuntime, LinuxPids pids) {
         var reads = new ArrayList<>(allowances);
         for (var p : fence.readOnly()) reads.add(p.toString());
-        return inOwnUserNamespace(linuxArgv(argv, fence.checkout().toFile(), reads, home, fence.hidden(), false, asRoot,
-                ownRuntime, pids));
+        var out = new ArrayList<>(inOwnUserNamespace(linuxArgv(argv, fence.checkout().toFile(), reads, home,
+                fence.hidden(), false, asRoot, ownRuntime, pids)));
+        var pinned = new HashSet<Path>();
+        for (var entry : fence.readOnly()) {
+            var holders = new ArrayList<Path>();
+            for (var dir : fence.aboveReadOnly()) {
+                if (entry.startsWith(dir) && pinned.add(dir)) holders.add(dir);
+            }
+            if (holders.isEmpty()) continue;
+            for (int i = 0; i + 1 < out.size(); i++) {
+                if ("--ro-bind-try".equals(out.get(i)) && entry.toString().equals(out.get(i + 1))) {
+                    var binds = new ArrayList<String>();
+                    for (var dir : holders) binds.addAll(List.of("--bind-try", dir.toString(), dir.toString()));
+                    out.addAll(i, binds);
+                    break;
+                }
+            }
+        }
+        return List.copyOf(out);
     }
 
     /**
@@ -2168,18 +2238,29 @@ public final class HarnessSandbox {
         var denyNetwork = deniesNetwork(configKey);
         var folders = macUserFolders();
         // Under network deny no socket takes the run's connection, so its JVMs need no folder of their own.
-        if (!denyNetwork && !argv.isEmpty() && argv.getFirst().indexOf('=') >= 0) {
-            // env reads a leading NAME=value as an assignment, so it would run the next argument instead.
-            throw new SandboxUnavailableException(
-                    "sandbox: a command whose name holds '=' cannot be started confined: " + argv);
+        if (!denyNetwork) {
+            var unstartable = assignmentCommandRejection(argv);
+            if (unstartable != null) throw new SandboxUnavailableException(unstartable);
         }
         var attach = denyNetwork ? null : newAttachFolder(folders);
         var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.current(), denyNetwork,
                 sockets, folders, attach, ProcessHandle.current().pid());
+        return sandboxExec(profile + macTrustFolderReadOnly(), attach, argv);
+    }
+
+    /** Why {@code argv} cannot start behind {@code /usr/bin/env}, or null when it can. */
+    private static @Nullable String assignmentCommandRejection(List<String> argv) {
+        // env reads a leading NAME=value as an assignment, so it would run the next argument instead.
+        return !argv.isEmpty() && argv.getFirst().indexOf('=') >= 0
+                ? "sandbox: a command whose name holds '=' cannot be started confined: " + argv : null;
+    }
+
+    /** {@code argv} under {@code sandbox-exec} with {@code profile}, its JVMs binding in {@code attach} when it has one. */
+    private static List<String> sandboxExec(String profile, @Nullable String attach, List<String> argv) {
         var out = new ArrayList<String>();
-        out.add("sandbox-exec");
+        out.add(SANDBOX_EXEC);
         out.add("-p");
-        out.add(profile + macTrustFolderReadOnly());
+        out.add(profile);
         if (attach != null) {
             // After the caller's environment, so no env the model passes moves the run's JVMs out of their folder.
             out.add("/usr/bin/env");
@@ -2455,14 +2536,8 @@ public final class HarnessSandbox {
     public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
                                                  boolean denyNetwork, List<Path> declaredSockets, MacUserFolders folders,
                                                  @Nullable String attachName, long jvmPid) {
-        for (var folder : List.of(folders.temp(), folders.cache(), folders.user())) {
-            var named = folder.toString();
-            // The regex rules name the string and the literals its path, so both must name the one folder libSystem uses.
-            if (folder.getParent() == null || !folder.isAbsolute() || !folder.equals(folder.normalize())
-                    || !MAC_ATTACH_FOLDER_CHARS.matcher(named).matches()) {
-                throw new SandboxUnavailableException("sandbox: the folder %s is not a path the profile can name".formatted(named));
-            }
-        }
+        var unnameable = macFolderRejection(folders);
+        if (unnameable != null) throw new SandboxUnavailableException(unnameable);
         if ((attachName == null) != denyNetwork || (attachName != null && !MAC_RUN_FOLDER_NAME.matcher(attachName).matches())) {
             throw new IllegalArgumentException("a run's own folder is named jclaw- and 16 hex digits, with the network alone: "
                     + attachName);
@@ -2483,6 +2558,19 @@ public final class HarnessSandbox {
         }
         return sb.append(MAC_DENY_SCREEN_FOLDERS).append(MAC_DENY_LAUNCH_SERVICES).append(MAC_DENY_SIGNALS_OUTSIDE)
                 .append(macDenyOwnJvmAttach(jvmPid)).toString();
+    }
+
+    /** Why {@link #keyConfinedMacosProfile}'s rules cannot name one of {@code folders}, or null when they name each. */
+    private static @Nullable String macFolderRejection(MacUserFolders folders) {
+        for (var folder : List.of(folders.temp(), folders.cache(), folders.user())) {
+            var named = folder.toString();
+            // The regex rules name the string and the literals its path, so both must name the one folder libSystem uses.
+            if (folder.getParent() == null || !folder.isAbsolute() || !folder.equals(folder.normalize())
+                    || !MAC_ATTACH_FOLDER_CHARS.matcher(named).matches()) {
+                return "sandbox: the folder %s is not a path the profile can name".formatted(named);
+            }
+        }
+        return null;
     }
 
     /**

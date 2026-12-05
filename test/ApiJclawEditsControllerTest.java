@@ -17,8 +17,11 @@ import tools.JclawEditApprovals;
 import tools.JclawEditRecords;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
+import utils.TestJvm;
 
+import java.nio.file.Files;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -30,7 +33,7 @@ import static utils.GsonHolder.GSON;
 /** JF-339: the routes the chat page lists and answers a request to edit JClaw's own files through. */
 class ApiJclawEditsControllerTest extends FunctionalTest {
 
-    /** Never launched: every request here is declined or left waiting. */
+    /** Never launched: every request here but the approved one's, which sets its own, is declined or left waiting. */
     private static final String HARNESS = "/nonexistent/jf339-harness";
 
     @BeforeEach
@@ -158,6 +161,37 @@ class ApiJclawEditsControllerTest extends FunctionalTest {
         var again = answer(request.get("id").getAsString(), "{\"action\":\"approve\"}");
         assertEquals(404, again.status.intValue());
         assertEquals("This request is no longer waiting for an answer.", body(again).get("message").getAsString());
+    }
+
+    @Test
+    void anApprovalIsAnsweredOkAndTheRunStartsWithItsRecordApproved() throws Exception {
+        login();
+        var dir = Files.createDirectories(Play.applicationPath.toPath()
+                .resolve("tmp/test-jclaw-edit-api/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
+        try {
+            var harness = Files.writeString(dir.resolve("harness.sh"), "#!/bin/sh\ncat >/dev/null 2>&1\necho edited\n");
+            assertTrue(harness.toFile().setExecutable(true, false));
+            ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+            var chat = webChat();
+            var reply = askOnTurn(chat, "rename the setting");
+            var id = awaitPending(chat.conversationId()).get(0).getAsJsonObject().get("id").getAsString();
+
+            var approved = answer(id, "{\"action\":\"approve\"}");
+            assertIsOk(approved);
+            assertEquals(JsonParser.parseString("{\"status\":\"ok\",\"action\":\"approve\"}"), body(approved));
+            var result = JsonParser.parseString(reply.get(30, TimeUnit.SECONDS)).getAsJsonObject();
+            assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+            assertEquals("edited", result.get("reply").getAsString());
+            assertEquals("[]", getContent(pendingIn(chat.conversationId())));
+            var metadata = messagesOf(chat.conversationId()).get(0).getAsJsonObject().getAsJsonObject("metadata");
+            assertEquals("approved", metadata.get("state").getAsString());
+            assertEquals(result.get("run_id").getAsLong(), metadata.get("runId").getAsLong());
+            assertEquals(404, answer(id, "{\"action\":\"decline\"}").status.intValue(), "the request is closed");
+        } finally {
+            try (var files = Files.walk(dir)) {
+                for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            }
+        }
     }
 
     @Test

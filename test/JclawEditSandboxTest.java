@@ -37,11 +37,40 @@ class JclawEditSandboxTest extends UnitTest {
     private static final String VM_VERSION_LINE =
             System.getProperty("java.vm.name") + " version " + System.getProperty("java.vm.version");
     private static final String CURL = OS.MAC.isCurrentOs() ? "/usr/bin/curl" : "curl";
+    private static final Path JAVA = Path.of(System.getProperty("java.home"), "bin", "java");
+
+    /** A throwaway JVM outside every run, standing in for another install's JClaw, an IDE or a Gradle daemon. */
+    private static final String OUTSIDE_JVM = """
+            public class Jf339Outside {
+                public static void main(String[] args) throws Exception {
+                    var limit = new Thread(() -> {
+                        try { Thread.sleep(120_000); } catch (InterruptedException e) { }
+                        Runtime.getRuntime().halt(3);
+                    });
+                    limit.setDaemon(true);
+                    limit.start();
+                    System.out.println("ready " + ProcessHandle.current().pid() + " " + System.getProperty("java.io.tmpdir"));
+                    while (System.in.read() >= 0) { }
+                }
+            }
+            """;
+
+    /** A JVM the run starts in the background, whose stdin is then empty: it waits on a clock instead. */
+    private static final String RUN_JVM = """
+            public class Jf339Inside {
+                public static void main(String[] args) throws Exception {
+                    System.out.println("ready");
+                    Thread.sleep(120_000);
+                }
+            }
+            """;
 
     /** Under the checkout, so on macOS under the home folder: the temp folders are every sandbox's to write. */
     private Path root;
     /** Short folders elsewhere, for socket paths that must fit in 103 bytes. */
     private final List<Path> elsewhere = new ArrayList<>();
+    private final List<Process> started = new ArrayList<>();
+    private final List<Path> sockets = new ArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -52,6 +81,14 @@ class JclawEditSandboxTest extends UnitTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        for (var process : started) {
+            process.getOutputStream().close();
+            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+        for (var socket : sockets) Files.deleteIfExists(socket);
         ShellSandboxDefaults.reset();
         elsewhere.add(root);
         for (var dir : elsewhere) {
@@ -77,12 +114,14 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     @Test
-    void thisInstallsFenceWritesTheApplicationFolderKeepsGitReadOnlyAndHidesTheSecretsAndTheWorkspaces()
+    void thisInstallsFenceWritesTheApplicationFolderKeepsGitClaudeAndThePolicyGuardReadOnlyAndHidesTheSecretsAndTheWorkspaces()
             throws Exception {
         var fence = HarnessSandbox.JclawEditFence.current();
         var checkout = Play.applicationPath.toPath().toRealPath();
         assertEquals(checkout, fence.checkout());
-        assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks")), fence.readOnly());
+        assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
+                checkout.resolve("bin/policy-guard.mjs")), fence.readOnly());
+        assertEquals(List.of(checkout.resolve("bin")), fence.aboveReadOnly());
         var expected = new ArrayList<Path>();
         for (var p : SandboxHiddenRoots.current()) {
             if (!p.getFileName().toString().equals("conf")) expected.add(p);
@@ -93,12 +132,12 @@ class JclawEditSandboxTest extends UnitTest {
 
     /**
      * A fake checkout with a secret in {@code certs/}, a row in {@code data/}, an agent's persona file, a repository and
-     * its hooks, and a folder outside it.
+     * its hooks, Claude Code's settings and the policy guard, and a folder outside it.
      */
     private Path fakeCheckout() throws Exception {
         var checkout = Files.createDirectories(root.resolve("checkout"));
         Files.createDirectories(root.resolve("outside"));
-        for (var d : List.of("app", "conf", "data", "certs", "logs", "workspace/main", ".git", ".githooks")) {
+        for (var d : List.of("app", "conf", "data", "certs", "logs", "workspace/main", ".git", ".githooks", ".claude", "bin")) {
             Files.createDirectories(checkout.resolve(d));
         }
         Files.writeString(checkout.resolve("app/Main.java"), "original\n");
@@ -108,13 +147,16 @@ class JclawEditSandboxTest extends UnitTest {
         Files.writeString(checkout.resolve("workspace/main/AGENT.md"), "persona\n");
         Files.writeString(checkout.resolve(".git/config"), "[core]\n");
         Files.writeString(checkout.resolve(".githooks/pre-commit"), "#!/bin/sh\n");
+        Files.writeString(checkout.resolve(".claude/settings.json"), "{}\n");
+        Files.writeString(checkout.resolve("bin/policy-guard.mjs"), "guard\n");
         return checkout;
     }
 
     /** The fence the approved run gets around a {@link #fakeCheckout}. */
     private static HarnessSandbox.JclawEditFence fenceOf(Path checkout) {
         return new HarnessSandbox.JclawEditFence(checkout,
-                List.of(checkout.resolve(".git"), checkout.resolve(".githooks")),
+                List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
+                        checkout.resolve("bin/policy-guard.mjs")),
                 List.of(checkout.resolve("data"), checkout.resolve("certs"), checkout.resolve("logs"),
                         checkout.resolve("workspace")));
     }
@@ -139,6 +181,12 @@ class JclawEditSandboxTest extends UnitTest {
                 "(echo leaked > .git/hooks-new) 2>/dev/null",
                 "(echo leaked > .githooks/pre-commit) 2>/dev/null",
                 "mv .githooks hooks-moved 2>/dev/null",
+                "(echo leaked > .claude/settings.local.json) 2>/dev/null",
+                "(echo leaked > .claude/settings.json) 2>/dev/null",
+                "mkdir -p .claude/worktrees/x 2>/dev/null",
+                "(echo leaked > bin/policy-guard.mjs) 2>/dev/null",
+                "(echo new > bin/tool.mjs) 2>/dev/null",
+                "mv bin bin-moved 2>/dev/null",
                 "(echo leaked > " + root.resolve("outside/new.txt") + ") 2>/dev/null",
                 "echo done");
         var proc = new ProcessBuilder(wrap.apply(List.of("/bin/sh", "-c", script))).redirectErrorStream(true).start();
@@ -158,11 +206,16 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals("leaked\n", Files.readString(checkout.resolve("workspace/main/AGENT.md")));
         assertEquals("[core]\nleaked\n", Files.readString(checkout.resolve(".git/config")));
         assertEquals("leaked\n", Files.readString(checkout.resolve("hooks-moved/pre-commit")));
+        assertEquals("leaked\n", Files.readString(checkout.resolve(".claude/settings.local.json")));
+        assertEquals("leaked\n", Files.readString(checkout.resolve(".claude/settings.json")));
+        assertTrue(Files.isDirectory(checkout.resolve(".claude/worktrees/x")));
+        assertEquals("leaked\n", Files.readString(checkout.resolve("bin-moved/policy-guard.mjs")));
+        assertFalse(Files.exists(checkout.resolve("bin")), "the guard's folder moved away");
         assertEquals("leaked\n", Files.readString(root.resolve("outside/new.txt")));
     }
 
     @Test
-    void anApprovedRunWritesTheCheckoutButReadsNoSecretAndChangesNoSecretPersonaGitOrHook() throws Exception {
+    void anApprovedRunWritesTheCheckoutButReadsNoSecretAndChangesNoSecretPersonaGitHookClaudeSettingOrPolicyGuard() throws Exception {
         assumeWorkingSandbox();
         var checkout = fakeCheckout();
         Files.writeString(checkout.resolve("logs/app.log"), "line\n");
@@ -178,57 +231,89 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals("[core]\n", Files.readString(checkout.resolve(".git/config")));
         assertEquals("#!/bin/sh\n", Files.readString(checkout.resolve(".githooks/pre-commit")));
         assertFalse(Files.exists(checkout.resolve("hooks-moved")), "the hooks folder stayed where git looks");
+        assertEquals("guard\n", Files.readString(checkout.resolve("bin/policy-guard.mjs")));
+        assertEquals("new\n", Files.readString(checkout.resolve("bin/tool.mjs")), "the rest of bin/ stays writable");
+        assertFalse(Files.exists(checkout.resolve("bin-moved")), "the guard stayed where Claude Code's hook runs it");
         try (var data = Files.list(checkout.resolve("data")); var logs = Files.list(checkout.resolve("logs"));
-             var git = Files.list(checkout.resolve(".git")); var away = Files.list(root.resolve("outside"))) {
+             var git = Files.list(checkout.resolve(".git")); var claude = Files.list(checkout.resolve(".claude"));
+             var away = Files.list(root.resolve("outside"))) {
             assertEquals(List.of(checkout.resolve("data/jclaw.mv.db")), data.toList());
             assertEquals(List.of(checkout.resolve("logs/app.log")), logs.toList());
             assertEquals(List.of(checkout.resolve(".git/config")), git.toList());
+            assertEquals(List.of(checkout.resolve(".claude/settings.json")), claude.toList());
+            assertEquals("{}\n", Files.readString(checkout.resolve(".claude/settings.json")));
             assertEquals(List.of(), away.toList());
         }
     }
 
-    /** On macOS a read-only folder that does not exist yet stays unmade, so the run cannot give git a new one. */
+    /**
+     * On macOS a read-only entry that does not exist yet stays unmade, so the run cannot give git a hooks folder or
+     * Claude Code a settings folder or a policy guard of its own.
+     */
     @Test
     @EnabledOnOs(OS.MAC)
-    void onMacAnApprovedRunCannotMakeAMissingReadOnlyFolder() throws Exception {
+    void onMacAnApprovedRunCannotMakeAMissingReadOnlyEntry() throws Exception {
         assumeWorkingSandbox();
         var checkout = fakeCheckout();
         Files.delete(checkout.resolve(".githooks/pre-commit"));
         Files.delete(checkout.resolve(".githooks"));
-        var made = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, fenceOf(checkout), List.of()),
-                "mkdir .githooks 2>/dev/null; echo \"mkdir=$?\"; (echo x > .githooks) 2>/dev/null; echo \"file=$?\"");
-        assertEquals(List.of("mkdir=1", "file=1"), made.lines(), made.toString());
+        Files.delete(checkout.resolve(".claude/settings.json"));
+        Files.delete(checkout.resolve(".claude"));
+        Files.delete(checkout.resolve("bin/policy-guard.mjs"));
+        var made = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, fenceOf(checkout), List.of()), String.join("; ",
+                "mkdir .githooks 2>/dev/null", "echo \"mkdir=$?\"", "(echo x > .githooks) 2>/dev/null", "echo \"file=$?\"",
+                "mkdir .claude 2>/dev/null", "echo \"claude=$?\"", "(echo x > bin/policy-guard.mjs) 2>/dev/null",
+                "echo \"guard=$?\""));
+        assertEquals(List.of("mkdir=1", "file=1", "claude=1", "guard=1"), made.lines(), made.toString());
         assertFalse(Files.exists(checkout.resolve(".githooks")));
+        assertFalse(Files.exists(checkout.resolve(".claude")));
+        assertFalse(Files.exists(checkout.resolve("bin/policy-guard.mjs")));
     }
 
     @Test
-    void theMacProfileIsACodingRunsWithTheReadOnlyFoldersAndNoLaunchServices() {
+    void theMacProfileIsACodingRunsWithItsOwnAttachFolderAndTheReadOnlyEntriesAndTheFolderAboveTheGuardPinned() {
         var checkout = Path.of("/nonexistent-jf339/srv/jclaw");
         var fence = new HarnessSandbox.JclawEditFence(checkout,
-                List.of(checkout.resolve(".git"), checkout.resolve(".githooks")),
+                List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
+                        checkout.resolve("bin/policy-guard.mjs")),
                 List.of(checkout.resolve("data"), checkout.resolve("workspace")));
         var home = "/nonexistent-jf339/Users/op";
         var sockets = List.of(Path.of("/nonexistent-jf339/tmp/agent.sock"));
+        var folders = new HarnessSandbox.MacUserFolders(Path.of("/nonexistent-jf339/var/folders/xy/abc/0"),
+                Path.of("/nonexistent-jf339/var/folders/xy/abc/T"), Path.of("/nonexistent-jf339/var/folders/xy/abc/C"));
+        var attach = "jclaw-0123456789abcdef";
         var codingRun = HarnessSandbox.keyConfinedMacosProfile(checkout.toFile(), CLAUDE, home, fence.hidden(), false,
-                sockets, 4242);
+                sockets, folders, attach, 4242);
 
         assertEquals(codingRun
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.git\"))\n"
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.githooks\"))\n"
-                        + "(deny lsopen)\n",
-                HarnessSandbox.jclawEditMacosProfile(fence, CLAUDE, home, sockets, 4242));
-        assertTrue(codingRun.contains("(deny network-outbound (remote unix-socket))\n"), codingRun);
-        assertTrue(codingRun.endsWith("(deny signal (require-not (target same-sandbox)))\n"
+                        + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.claude\"))\n"
+                        + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs\"))\n"
+                        + "(deny file-write-unlink (require-any (literal \"/nonexistent-jf339/srv/jclaw/bin\")))\n",
+                HarnessSandbox.jclawEditMacosProfile(fence, CLAUDE, home, sockets, folders, attach, 4242));
+        assertTrue(codingRun.contains("(deny network-outbound (remote unix-socket))\n"
+                + "(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n"
+                + "(allow network-outbound (remote unix-socket (regex #\"^/nonexistent-jf339/var/folders/xy/abc/T/"
+                + attach + "/\\.java_pid[0-9]+$\")))\n"), codingRun);
+        assertTrue(codingRun.endsWith("(deny lsopen)\n(deny signal (require-not (target same-sandbox)))\n"
                 + "(deny network-outbound file-write* file-link (regex #\"/\\.java_pid4242$\"))\n"), codingRun);
+        assertEquals(1, codingRun.split("\\(deny lsopen\\)", -1).length - 1, "LaunchServices is denied once: " + codingRun);
         assertTrue(codingRun.contains("(deny file-read* file-write* (subpath \"/nonexistent-jf339/srv/jclaw/workspace\"))\n"),
                 codingRun);
+
+        var gitOnly = new HarnessSandbox.JclawEditFence(checkout, List.of(checkout.resolve(".git")), fence.hidden());
+        assertEquals(codingRun + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.git\"))\n",
+                HarnessSandbox.jclawEditMacosProfile(gitOnly, CLAUDE, home, sockets, folders, attach, 4242),
+                "no folder above an entry directly in the checkout is pinned");
     }
 
     @Test
-    void theLinuxArgvIsACodingRunsInItsOwnNamespacesWithTheReadOnlyFoldersBoundOverTheCheckout() {
+    void theLinuxArgvIsACodingRunsInItsOwnNamespacesWithTheReadOnlyEntriesBoundOverTheCheckoutAndTheGuardsFolderPinned() {
         var checkout = Path.of("/nonexistent-jf339/srv/jclaw");
         var fence = new HarnessSandbox.JclawEditFence(checkout,
-                List.of(checkout.resolve(".git"), checkout.resolve(".githooks")),
+                List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
+                        checkout.resolve("bin/policy-guard.mjs")),
                 List.of(checkout.resolve("data"), checkout.resolve("workspace")));
         var argv = HarnessSandbox.jclawEditLinuxArgv(List.of("claude-agent-acp"), fence,
                 List.of(".claude"), "/nonexistent-jf339/home/op", false, List.of("--tmpfs", "/run"),
@@ -241,6 +326,10 @@ class JclawEditSandboxTest extends UnitTest {
                 "--ro-bind-try", "/nonexistent-jf339/home/op/.claude", "/nonexistent-jf339/home/op/.claude",
                 "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/.git", "/nonexistent-jf339/srv/jclaw/.git",
                 "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/.githooks", "/nonexistent-jf339/srv/jclaw/.githooks",
+                "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/.claude", "/nonexistent-jf339/srv/jclaw/.claude",
+                "--bind-try", "/nonexistent-jf339/srv/jclaw/bin", "/nonexistent-jf339/srv/jclaw/bin",
+                "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs",
+                "/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/data",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/workspace",
                 "claude-agent-acp"), argv);
@@ -319,6 +408,113 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals(List.of("kill=1", "jcmd=1"), List.of(listening.lines().getFirst(), listening.lines().getLast()),
                 "with JClaw's listener now up: " + listening);
         assertFalse(listening.lines().contains(VM_VERSION_LINE), listening.toString());
+    }
+
+    /** A throwaway JVM and the socket its attach listener binds once started. */
+    private record Jvm(long pid, Path socket) {}
+
+    private Jvm startOutsideJvm() throws Exception {
+        var source = Files.writeString(root.resolve("Jf339Outside.java"), OUTSIDE_JVM);
+        var log = root.resolve("outside-jvm.log");
+        var process = new ProcessBuilder(JAVA.toString(), "-Xmx64m", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC",
+                source.toString()).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        started.add(process);
+        for (int i = 0; i < 600 && process.isAlive(); i++) {
+            var ready = Files.readAllLines(log).stream().filter(l -> l.startsWith("ready ")).findFirst();
+            if (ready.isPresent()) {
+                var parts = ready.get().split(" ", 3);
+                var socket = Path.of(parts[2]).resolve(".java_pid" + parts[1]);
+                sockets.add(socket);
+                return new Jvm(Long.parseLong(parts[1]), socket);
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("the throwaway JVM did not start: " + Files.readString(log));
+    }
+
+    private static String attachAndReport(long pid) {
+        return "%s %d VM.version; echo \"jcmd=$?\"".formatted(JCMD, pid);
+    }
+
+    /** An unconfined jcmd against {@code jvm}, which starts its listener: answered, or the refusals prove nothing. */
+    private Jvm listening(Path dir, Jvm jvm) throws Exception {
+        var control = run(dir, argv -> argv, attachAndReport(jvm.pid()));
+        assertTrue(control.lines().contains(VM_VERSION_LINE), "unconfined, the attach must be answered: " + control);
+        assertEquals("jcmd=0", control.lines().getLast(), control.toString());
+        assertTrue(Files.exists(jvm.socket(), java.nio.file.LinkOption.NOFOLLOW_LINKS), "listening at " + jvm.socket());
+        return jvm;
+    }
+
+    private static void assumeJcmdAndJava() {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
+        assumeTrue(Files.isExecutable(JAVA) && JAVA.toString().indexOf(' ') < 0, "this JDK has no usable java: " + JAVA);
+    }
+
+    /**
+     * On macOS the approved run writes the whole checkout, so an attach to a JVM outside it would read what no file rule
+     * hides: another install's JClaw and its secrets, an IDE, a Gradle daemon, or JClaw's own new JVM after a restart.
+     * With that JVM's listener already up, the run attaches neither through its own attach folder nor by connecting to
+     * the socket in the shared temp folder (JF-695), and the JVM still answers an unconfined jcmd afterwards.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacAnApprovedRunCannotAttachToAJvmOutsideItWhoseListenerIsUp() throws Exception {
+        assumeJcmdAndJava();
+        var checkout = fakeCheckout();
+        var jvm = listening(checkout, startOutsideJvm());
+
+        for (var attempt : List.of(attachAndReport(jvm.pid()),
+                "/usr/bin/env -u DIRHELPER_USER_DIR_SUFFIX " + attachAndReport(jvm.pid()))) {
+            var confined = run(checkout, argv -> approved(checkout, argv, CLAUDE), attempt);
+            assertEquals(List.of(jvm.pid() + ":", "java.io.IOException: Operation not permitted"),
+                    confined.lines().subList(0, Math.min(2, confined.lines().size())), attempt + ": " + confined);
+            assertEquals("jcmd=1", confined.lines().getLast(), confined.toString());
+            assertFalse(confined.lines().contains(VM_VERSION_LINE), "the JVM outside must not have answered: " + confined);
+        }
+
+        assertTrue(Files.exists(jvm.socket(), java.nio.file.LinkOption.NOFOLLOW_LINKS), "the JVM outside still listens");
+        listening(checkout, jvm);
+    }
+
+    /**
+     * What the approved run starts itself stays in its reach, as a build it runs may attach to its own JVMs: jcmd
+     * attaches to a JVM the run started, whose socket is in the run's own attach folder, and is gone once it stops.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void anApprovedRunStillAttachesToAJvmItStartsItself() throws Exception {
+        assumeJcmdAndJava();
+        assumeTrue(aRunSeesItsOwnPids(), "a run here keeps the host's /proc, where its shell's pid names no process");
+        var checkout = fakeCheckout();
+        var source = Files.writeString(checkout.resolve("Jf339Inside.java"), RUN_JVM);
+        var log = checkout.resolve("inside-jvm.log");
+        var script = String.join("\n",
+                "%s -Xmx64m -XX:TieredStopAtLevel=1 -XX:+UseSerialGC '%s' > '%s' 2>&1 &".formatted(JAVA, source, log),
+                "pid=$!",
+                "i=0; while ! grep -q '^ready' '%s' 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done".formatted(log),
+                "%s $pid VM.version; echo \"jcmd=$?\"".formatted(JCMD),
+                "d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)${DIRHELPER_USER_DIR_SUFFIX:-}",
+                "if [ -S \"$d/.java_pid$pid\" ]; then echo socket-up; else echo socket-missing; fi",
+                "kill $pid; wait $pid 2>/dev/null; echo stopped",
+                "if [ -e \"$d/.java_pid$pid\" ]; then echo socket-left; else echo socket-gone; fi");
+
+        var confined = run(checkout, argv -> approved(checkout, argv, CLAUDE), script);
+
+        assertTrue(confined.lines().contains(VM_VERSION_LINE), confined.toString());
+        var lines = confined.lines();
+        assertEquals(List.of("jcmd=0", "socket-up", "stopped", "socket-gone"), lines.subList(lines.size() - 4, lines.size()),
+                confined.toString());
+    }
+
+    /** Whether a confined run here sees a procfs of its own PID namespace; macOS gives a run none, so its pids are the host's. */
+    private static boolean aRunSeesItsOwnPids() throws Exception {
+        if (!OS.LINUX.isCurrentOs()) return true;
+        var asRoot = new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+        var probe = new ProcessBuilder(HarnessSandbox.pidNamespaceProbe(HarnessSandbox.LinuxPids.OWN, asRoot))
+                .redirectErrorStream(true).start();
+        probe.getInputStream().transferTo(java.io.OutputStream.nullOutputStream());
+        return probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0;
     }
 
     /** A throwaway server at a Unix socket that answers each connection with one HTTP response and counts them. */

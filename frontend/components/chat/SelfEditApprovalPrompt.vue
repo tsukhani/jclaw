@@ -33,7 +33,7 @@ const emit = defineEmits<{
 const uid = useId()
 const groups = computed(() => folderGroups(props.request.writable))
 const hidden = computed(() => hiddenOrder(props.request.hidden).map(withSlash))
-const readOnly = computed(() => props.request.readOnly.map(withSlash))
+const readOnly = computed(() => props.request.readOnly)
 const exceptText = computed(() => joined([...hidden.value, ...readOnly.value]))
 const readOnlyText = computed(() => joined(readOnly.value))
 const deadline = computed(() => clockTime(props.request.expiresAt) ?? 'its deadline')
