@@ -224,6 +224,32 @@ A failed run gives its reason in three places: in the log, on the [Subagents](/s
 `runtime:"acp"` needs `subagent.acp.command` configured *and* the spawning agent to hold the `acp` grant. A spawn that clears the permission gate but finds no configured command is refused with a message telling the operator to set the key.
 :::
 
+### Coding runs that edit JClaw's own files {#edit-jclaw}
+
+An agent can ask for a coding run that works in JClaw's own folder instead of a folder of its own, for example to fix a bug in JClaw. It does this with `editJclaw: true` on `subagent_spawn`. Such a run never starts without your answer: JClaw asks you every time, whatever [Tool Approvals](/guide#settings-tool-approvals) is set to, and your answer covers that run only.
+
+JClaw asks only in the web chat, in your own conversation, while the page is open. It does not ask when the request comes from a task, a subagent, a channel such as Telegram, voice mode, a hosted app or the API. It also does not ask when the conversation has read outside content, such as a web page or a file, because that content could have written the request. Start a new conversation to ask again. And it does not ask when the coding-run sandbox cannot start on this computer: Settings › **Coding** shows why.
+
+When JClaw asks, a prompt docks above the message box, headed **Approve a coding run that edits JClaw**. It shows:
+
+- the agent, the coding harness and the **Task**, with the whole task further down;
+- **Can write**: everything in JClaw's folder except what follows. Folders that something outside the run uses, such as `conf/`, which JClaw reads when it next starts, are listed under **Used outside this run**;
+- **Read only**: `.git/`, `.githooks/`, `.claude/` and `bin/policy-guard.mjs`. The run cannot commit, change your Git hooks or settings, or change the settings and hooks Claude Code runs in this folder. Its changes stay uncommitted for you to review;
+- **Stays hidden**: JClaw's `data/`, `certs/` and `logs/` folders, the agents' workspaces, JClaw's backups and the secrets in your home folder. The run can neither read nor change them.
+
+Press **Approve** to start the run, or **Decline** to refuse it. If you do not answer by the time the prompt shows, the run does not start. The wait is set by `telegram.approval.timeout-seconds`, five minutes unless you change it. The run is always confined, even when `subagent.acp.sandbox` is off.
+
+When an agent asks for several runs in one turn, the prompt shows **Request 1 of 2**, and the requests dock one at a time, oldest first, together with any question an MCP server asks you. On a short screen, such as a phone held sideways, the prompt takes the place of the message box until you answer it.
+
+Each request leaves a record in the conversation, which says what came of it:
+
+- **Waiting for you**: the request still waits for your answer.
+- **Approved**: you approved it, and the record links to the coding run it started.
+- **Did not start**: you approved it, but the run could not start. The record says why. Nothing changed.
+- **Declined**: you declined it. Nothing started.
+- **Lapsed**: nothing started, because you did not answer in time, the turn stopped, or JClaw restarted before you answered.
+- **Not asked**: JClaw did not ask you, for one of the reasons above. The record says which.
+
 ## Handing work to another agent: agent_spawn {#agent-spawn}
 
 `subagent_spawn` runs a helper copy of the calling agent. To give a task to a different agent, one you made on the [Agents](/agents) page, the agent calls `agent_spawn` with that agent's name and the task. It waits for that agent's reply. Use it to keep specialists small: each one has its own short prompt and its own tools, and `main` passes work to whichever one fits.

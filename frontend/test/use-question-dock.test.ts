@@ -101,6 +101,23 @@ describe('useQuestionDock — what the status region says', () => {
       .toBe('main asks you to approve a coding run that edits JClaw. It waits until you answer the question from jira.')
   })
 
+  it('says once where a request waits when an MCP server\'s older question loads after it, as on a fresh load', async () => {
+    vi.useFakeTimers()
+    const d = await mountDock()
+    d.requests.value = [editRequest({ id: 'c', raisedAt: '2026-12-05T06:23:00Z' })]
+    await nextTick()
+    d.elicitations.value = [elicitation('f', { expiresAt: '2026-12-05T06:26:00Z' })]
+    expect(await heard(d.api()))
+      .toBe('main asks you to approve a coding run that edits JClaw. It waits until you answer the question from jira.')
+
+    const e = await mountDock()
+    e.requests.value = [editRequest({ id: 'c', raisedAt: '2026-12-05T06:23:00Z' })]
+    expect(await heard(e.api())).toBe('main asks you to approve a coding run that edits JClaw.')
+    e.elicitations.value = [elicitation('f', { expiresAt: '2026-12-05T06:26:00Z' })]
+    expect(await heard(e.api()))
+      .toBe('The request to approve a coding run that edits JClaw waits until you answer the question from jira.')
+  })
+
   it('says what came of a request it held, and the next one in the same message', async () => {
     vi.useFakeTimers()
     const d = await mountDock()
@@ -219,16 +236,27 @@ describe('useQuestionDock — the progress line while the turn waits on the oper
 
 describe('dockFit — what gives way to a question', () => {
   it('leaves the column as it is while no question with a floor docks', () => {
-    expect(dockFit({ floor: 0, rows: 40, room: 100, shade: 30 })).toEqual(LOOSE_FIT)
+    expect(dockFit({ floor: 0, rows: 40, room: 100, shade: 30, composer: 150 })).toEqual(LOOSE_FIT)
+  })
+
+  it('shrinks the details first, so the transcript keeps the 48 px of its padding while they can give way', () => {
+    expect(dockFit({ floor: 200, rows: 50, room: 400, shade: 40, composer: 150 }))
+      .toEqual({ pad: true, shade: true, short: false, dockMin: 250, dockMax: 312 })
   })
 
   it('drops the transcript\'s padding, then the shade, then hides the message box, in that order', () => {
-    const fit = (room: number) => dockFit({ floor: 200, rows: 50, room, shade: 40 })
-    expect(fit(338)).toEqual({ pad: true, shade: true, short: false, dockMin: 250 })
-    expect(fit(337)).toEqual({ pad: false, shade: true, short: false, dockMin: 250 })
-    expect(fit(290)).toEqual({ pad: false, shade: true, short: false, dockMin: 250 })
-    expect(fit(289)).toEqual({ pad: false, shade: false, short: false, dockMin: 250 })
-    expect(fit(250)).toEqual({ pad: false, shade: false, short: false, dockMin: 250 })
-    expect(fit(249)).toEqual({ pad: false, shade: false, short: true, dockMin: 0 })
+    const fit = (room: number) => dockFit({ floor: 200, rows: 50, room, shade: 40, composer: 150 })
+    expect(fit(338)).toEqual({ pad: true, shade: true, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(337)).toEqual({ pad: false, shade: true, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(290)).toEqual({ pad: false, shade: true, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(289)).toEqual({ pad: false, shade: false, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(250)).toEqual({ pad: false, shade: false, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(249), 'the question takes the message box\'s height too, and the transcript none')
+      .toEqual({ pad: false, shade: false, short: true, dockMin: 399, dockMax: 399 })
+  })
+
+  it('counts no shade where none is drawn', () => {
+    expect(dockFit({ floor: 200, rows: 0, room: 220, shade: 0, composer: 150 }))
+      .toEqual({ pad: false, shade: true, short: false, dockMin: 200, dockMax: 200 })
   })
 })

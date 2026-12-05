@@ -80,7 +80,7 @@ import { useMcpElicitations } from '~/composables/useMcpElicitations'
 import { useJclawEdits, type LiveSelfEditRecord } from '~/composables/useJclawEdits'
 import { useQuestionDock } from '~/composables/useQuestionDock'
 import { useDockFit } from '~/composables/useDockFit'
-import { clockTime, groupSelfEditRecords, recordMeta, SELF_EDIT_KIND, selfEditDockKey } from '~/utils/self-edit'
+import { timeOfDay, groupSelfEditRecords, recordMeta, SELF_EDIT_KIND, selfEditDockKey } from '~/utils/self-edit'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 
 // Before the first await, so the page's own composables can report to the side-panel frame its template mounts.
@@ -296,7 +296,6 @@ onUnmounted(() => {
   document.removeEventListener('error', onMarkdownImageError, true)
 })
 
-// JF-339: the coding runs waiting for the operator's approval to edit JClaw's own files, and their records' live state.
 const { requests: jclawEdits, liveRecords: liveSelfEditRecords, remove: dropJclawEdit } = useJclawEdits(
   selectedConvoId,
   () => refetchPendingSelfEditRecords(),
@@ -544,7 +543,6 @@ watch([selectedConvoId, queueIsOperators, queueHasContent, queueWaiting], () => 
   chatShell.setBadge('queue', queueIsOperators.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)
 }, { immediate: true })
 
-// An MCP server's form waiting on the operator in this conversation, one at a time.
 const { pending: mcpElicitations, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
 
 // The bus replays nothing, so on a reconnect a record still drawn pending may have moved on, by a restart's boot sweep
@@ -963,7 +961,7 @@ const noToolsNotice = computed(() => {
 })
 const { label: streamPhaseLabel, elapsed: streamProgressElapsed } = useStreamProgress(streaming, streamProducing, streamIsLocal, streamStartedAt)
 
-// JF-339: the questions docked above the composer, one at a time and oldest first, whichever kind each is (D26).
+// The questions docked above the composer, one at a time and oldest first, whichever kind each is (D26).
 const questionDock = useQuestionDock({
   selectedConvoId,
   requests: jclawEdits,
@@ -1125,6 +1123,7 @@ watch(() => dockPrompt.value?.id, () => {
 })
 const dockFit = useDockFit({
   floor: questionFloor,
+  hostEl: chatShell.host,
   hostHeight: chatShell.hostHeight,
   cardsHeight: chatShell.cardsHeight,
   dockEl,
@@ -1137,6 +1136,13 @@ const dockFitMode = computed(() => {
   if (dockFit.value.short) return 'short'
   if (!dockFit.value.shade) return 'no-shade'
   return dockFit.value.pad ? 'normal' : 'tight'
+})
+const dockStyle = computed(() => {
+  const { short, dockMin, dockMax } = dockFit.value
+  return {
+    minHeight: dockMin ? `${dockMin}px` : undefined,
+    maxHeight: !dockMax ? undefined : short ? `${dockMax}px` : `min(50dvh, ${dockMax}px)`,
+  }
 })
 
 // D27: focus in a question that closes, or in a part of the dock that collapses or hides under it, moves to the next
@@ -1169,11 +1175,14 @@ watch(() => dockQuestion.value?.id, () => {
     if (!focusDockQuestion()) focusInput()
   })
 }, { flush: 'pre' })
+// Only once short mode has hidden what held focus, the message box or the monitor row: a fit that leaves it on screen
+// leaves focus where the operator put it.
 watch(() => dockFit.value.short, (short) => {
   const active = document.activeElement
-  if (!short || !active) return
-  const hiding = !!composerEl.value?.contains(active) || (!!dockEl.value?.contains(active) && !questionRoot()?.contains(active))
-  if (hiding) nextTick(focusDockQuestion)
+  if (!short || !(active instanceof HTMLElement) || active === document.body || questionRoot()?.contains(active)) return
+  nextTick(() => {
+    if (!active.isConnected || !active.getClientRects().length) focusDockQuestion()
+  })
 }, { flush: 'pre' })
 
 // The voice overlay is modal and traps focus, so the question behind it says from inside it that it waits (D29).
@@ -1181,8 +1190,8 @@ const voiceWaiting = computed(() => {
   const q = dockQuestion.value
   if (!q) return null
   return q.kind === 'self-edit'
-    ? { what: 'approve or decline a coding run that edits JClaw', deadline: clockTime(q.request.expiresAt) ?? '' }
-    : { what: `answer ${q.elicitation.server}'s question`, deadline: clockTime(q.elicitation.expiresAt) ?? '' }
+    ? { what: 'approve or decline a coding run that edits JClaw', deadline: timeOfDay(q.request.expiresAt) ?? '' }
+    : { what: `answer ${q.elicitation.server}'s question`, deadline: timeOfDay(q.elicitation.expiresAt) ?? '' }
 })
 
 // Per-message user actions (copy/delete/edit/regenerate + the collapse toggles)
@@ -1722,8 +1731,8 @@ function exportConversation() {
           data-testid="chat-question-dock"
           :data-fit="dockFitMode"
           class="flex flex-col min-h-0 overflow-y-auto overscroll-contain"
-          :class="dockFit.short ? 'max-h-none pt-2' : 'max-h-[50dvh]'"
-          :style="dockFit.dockMin ? { minHeight: `${dockFit.dockMin}px` } : undefined"
+          :class="dockFit.short ? 'pt-2' : 'max-h-[50dvh]'"
+          :style="dockStyle"
         >
           <McpElicitationForm
             v-if="dockElicitation"

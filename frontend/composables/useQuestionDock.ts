@@ -66,26 +66,24 @@ export function useQuestionDock(deps: UseQuestionDockDeps): UseQuestionDock {
 
   const announcement = ref('')
   let outcomes: string[] = []
-  let arrivals: string[] = []
+  // By request id until spoken, so a request that docks and then sorts behind an older question, as the two lists
+  // load, is said once where it ends up.
+  const arrivals = new Map<string, string>()
   const awaiting = new Set<number>()
   let rewriteTimer: ReturnType<typeof setTimeout> | undefined
   let flushTimer: ReturnType<typeof setTimeout> | undefined
 
-  // Text a flush wrote that the region does not show yet; a second flush in that window joins it rather than drop it.
-  let writing: string | null = null
+  // What arrives before the rewrite runs joins the message it writes.
   function flush() {
     clearTimeout(flushTimer)
-    const text = [...outcomes, ...arrivals].join(' ')
-    outcomes = []
-    arrivals = []
     awaiting.clear()
-    if (!text) return
-    writing = writing ? `${writing} ${text}` : text
+    if ((!outcomes.length && !arrivals.size) || rewriteTimer !== undefined) return
     announcement.value = ''
-    clearTimeout(rewriteTimer)
     rewriteTimer = setTimeout(() => {
-      announcement.value = writing ?? ''
-      writing = null
+      rewriteTimer = undefined
+      announcement.value = [...outcomes, ...arrivals.values()].join(' ')
+      outcomes = []
+      arrivals.clear()
     }, REWRITE_MS)
   }
 
@@ -107,9 +105,11 @@ export function useQuestionDock(deps: UseQuestionDockDeps): UseQuestionDock {
     queuedAnnounced.clear()
     refusalsAnnounced.clear()
     outcomes = []
-    arrivals = []
+    arrivals.clear()
     awaiting.clear()
     clearTimeout(flushTimer)
+    clearTimeout(rewriteTimer)
+    rewriteTimer = undefined
   })
 
   watch(queue, (now, before) => {
@@ -126,7 +126,7 @@ export function useQuestionDock(deps: UseQuestionDockDeps): UseQuestionDock {
       if (at === 0) {
         if (dockedAnnounced.has(r.id)) return
         dockedAnnounced.add(r.id)
-        arrivals.push(r.ordinal > 1 && count > 1
+        arrivals.set(r.id, r.ordinal > 1 && count > 1
           ? `${r.agent} asks you to approve another coding run that edits JClaw: request ${r.ordinal} of ${count}.`
           : `${r.agent} asks you to approve a coding run that edits JClaw.`)
         spoke = true
@@ -135,9 +135,12 @@ export function useQuestionDock(deps: UseQuestionDockDeps): UseQuestionDock {
       if (queuedAnnounced.has(r.id)) return
       queuedAnnounced.add(r.id)
       const elicitation = now.slice(0, at).find(n => n.kind === 'elicitation')
-      arrivals.push(elicitation?.kind === 'elicitation'
-        ? `${r.agent} asks you to approve a coding run that edits JClaw. It waits until you answer the question from ${elicitation.elicitation.server}.`
-        : `Another request waits after this one: request ${r.ordinal} of ${count}.`)
+      const spoken = dockedAnnounced.has(r.id) && !arrivals.has(r.id)
+      arrivals.set(r.id, elicitation?.kind !== 'elicitation'
+        ? `Another request waits after this one: request ${r.ordinal} of ${count}.`
+        : spoken
+          ? `The request to approve a coding run that edits JClaw waits until you answer the question from ${elicitation.elicitation.server}.`
+          : `${r.agent} asks you to approve a coding run that edits JClaw. It waits until you answer the question from ${elicitation.elicitation.server}.`)
       spoke = true
     })
     if (spoke) schedule()

@@ -8,7 +8,7 @@ import { ExclamationTriangleIcon, ShieldExclamationIcon } from '@heroicons/vue/2
 import { useApiMutation } from '~/composables/useApiMutation'
 import type { JclawEditRequest } from '~/types/api'
 import {
-  clockTime,
+  timeOfDay,
   COLLAPSE_FOLDERS_OVER,
   COLLAPSED_FOLDERS,
   folderGroups,
@@ -36,7 +36,7 @@ const hidden = computed(() => hiddenOrder(props.request.hidden).map(withSlash))
 const readOnly = computed(() => props.request.readOnly)
 const exceptText = computed(() => joined([...hidden.value, ...readOnly.value]))
 const readOnlyText = computed(() => joined(readOnly.value))
-const deadline = computed(() => clockTime(props.request.expiresAt) ?? 'its deadline')
+const deadline = computed(() => timeOfDay(props.request.expiresAt) ?? 'its deadline')
 const counted = computed(() => props.requestCount > 1)
 
 const othersOpen = ref(false)
@@ -49,7 +49,8 @@ const { mutate, loading: sending, errorDetails } = useApiMutation()
 const sendError = ref(false)
 
 // aria-disabled rather than disabled while the answer posts: Chromium takes focus off a button that becomes disabled
-// and leaves it on <body>, so after a failed send the operator could not press it again where they were.
+// and leaves it on <body>, so after a failed send the operator could not press it again where they were. The button
+// the keyboard holds keeps full opacity, since dimming it dimmed its focus ring under 3:1 (WCAG 1.4.11).
 async function answer(action: 'approve' | 'decline') {
   if (sending.value) return
   sendError.value = false
@@ -400,7 +401,7 @@ defineExpose({
           type="button"
           data-testid="self-edit-approval-decline"
           class="px-3 py-1.5 text-xs border border-border text-fg-strong hover:bg-muted transition-colors
-                 aria-disabled:opacity-40 aria-disabled:cursor-not-allowed
+                 aria-disabled:not-focus-visible:opacity-40 aria-disabled:cursor-not-allowed
                  focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           :class="{ 'pointer-events-none': !armed }"
           :aria-disabled="sending || undefined"
@@ -411,7 +412,7 @@ defineExpose({
         <button
           type="button"
           data-testid="self-edit-approval-approve"
-          class="px-3 py-1.5 text-xs border transition-colors aria-disabled:opacity-40 aria-disabled:cursor-not-allowed
+          class="px-3 py-1.5 text-xs border transition-colors aria-disabled:not-focus-visible:opacity-40 aria-disabled:cursor-not-allowed
                  bg-emerald-50 dark:bg-emerald-950/40 border-emerald-600 dark:border-emerald-500
                  text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40
                  focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"

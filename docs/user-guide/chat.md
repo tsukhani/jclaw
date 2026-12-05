@@ -205,6 +205,8 @@ Click the arrow on a subagent run that has its own conversation to see the lates
 
 **View all** at the bottom of the section links to the [Subagents](/subagents) page, filtered to this conversation, and to the [Scrapes](/scrapes) and [Tasks](/tasks) pages.
 
+A coding run that would change JClaw's own files waits for you first: a prompt headed **Approve a coding run that edits JClaw** docks above the message box, with **Approve** and **Decline**. See [Coding runs that edit JClaw's own files](/guide#subagents-edit-jclaw).
+
 ## The checklist
 
 When the agent works through a task in steps, it can keep a checklist with its `checklist` tool. While a step is still open, the checklist is the first section of the **Activity** panel on the right of the chat, titled **Checklist**. Its header counts the steps done, for example **1 of 3 done**. Done steps are crossed out. While the agent works, the step in progress has a spinner and reads as what the agent is doing, for example "Fixing the parser". The list updates while the agent works.

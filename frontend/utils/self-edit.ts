@@ -9,7 +9,7 @@ export const COLLAPSE_FOLDERS_OVER = 16
 export const COLLAPSED_FOLDERS = 12
 
 /** "14:27" in a 24-hour locale, "02:27 PM" in en-US: the MCP elicitation's deadline formatter. Null when unparsable. */
-export function clockTime(iso: string | null | undefined): string | null {
+export function timeOfDay(iso: string | null | undefined): string | null {
   if (!iso) return null
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? null : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -101,7 +101,7 @@ function notWebChatLine(origin: string | undefined): string {
 function lapsedLine(meta: JclawEditRecordMetadata): string {
   if (meta.reason === 'stopped') return 'The turn stopped before you answered, so nothing started.'
   if (meta.reason === 'restart') return 'JClaw restarted before you answered, so nothing started.'
-  return `No answer by ${clockTime(meta.deadline) ?? 'its deadline'}, so nothing started.`
+  return `No answer by ${timeOfDay(meta.deadline) ?? 'its deadline'}, so nothing started.`
 }
 
 /**
@@ -110,8 +110,8 @@ function lapsedLine(meta: JclawEditRecordMetadata): string {
  * otherwise claim a wait that cannot end.
  */
 export function recordView(meta: JclawEditRecordMetadata, standing: SelfEditStanding, now: number): RecordView {
-  const deadline = clockTime(meta.deadline) ?? 'its deadline'
-  const answered = clockTime(meta.answeredAt) ?? 'once'
+  const deadline = timeOfDay(meta.deadline) ?? 'its deadline'
+  const answered = timeOfDay(meta.answeredAt) ?? 'once'
   switch (meta.state) {
     case 'pending': {
       if (!standing.held) {
@@ -180,7 +180,7 @@ export function outcomeAnnouncement(meta: JclawEditRecordMetadata): string | nul
     case 'lapsed':
       if (meta.reason === 'stopped') return 'The turn stopped before you answered. Nothing started.'
       if (meta.reason === 'restart') return 'The request lapsed: JClaw restarted before you answered. Nothing started.'
-      return `The request lapsed at ${clockTime(meta.deadline) ?? 'its deadline'}. Nothing started.`
+      return `The request lapsed at ${timeOfDay(meta.deadline) ?? 'its deadline'}. Nothing started.`
     case 'not_asked':
       if (meta.reason === 'not_web_chat') return `JClaw did not ask: the request came ${originPhrase(meta.origin)}. Nothing started.`
       if (meta.reason === 'sandbox') {
