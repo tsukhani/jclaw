@@ -1043,6 +1043,89 @@ class ConversationTurnStreamTest extends UnitTest {
         }
     }
 
+    @Test
+    void aFrameThatFillsTheBudgetToTheByteEvictsNothingAndOneByteMoreEvictsTheOldestFrame() {
+        evictEveryKeptFrame();
+        long other = conversation();
+        var otherTurn = ConversationTurnStream.begin(other, generation());
+        otherTurn.publishInit(json(INIT));
+        otherTurn.publish(json(STATUS));
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        try {
+            turn.publishInit(json(INIT));
+            turn.publish(sized(status("fill"), (int) (ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES
+                    - ConversationTurnStream.replayBytes())));
+
+            assertEquals(ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES, ConversationTurnStream.replayBytes());
+            assertEquals(List.of(INIT, STATUS), data(caughtUp(other)), "a frame that fits to the byte evicts nothing");
+        } finally {
+            turn.end(json(COMPLETE));
+        }
+
+        long next = conversation();
+        var nextTurn = ConversationTurnStream.begin(next, generation());
+        try {
+            nextTurn.publishInit(json(INIT));
+            nextTurn.publish(sized(status("fill"), (int) (ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES
+                    - ConversationTurnStream.replayBytes() + 1)));
+
+            assertEquals(ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES - STATUS.length() + 1,
+                    ConversationTurnStream.replayBytes(), "the frame is kept in the room the oldest one left");
+            assertEquals(List.of(INIT, RESYNC), data(caughtUp(other)), "one byte over, the oldest frame went");
+        } finally {
+            nextTurn.end(json(COMPLETE));
+            otherTurn.end(json(COMPLETE));
+        }
+    }
+
+    @Test
+    void aFrameThatFindsOnlyInitsHeldIsNotKeptAndALateViewerResyncsPastIt() {
+        evictEveryKeptFrame();
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        try {
+            turn.publishInit(json(INIT));
+            long held = ConversationTurnStream.replayBytes();
+            turn.publish(sized(status("over"), (int) (ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES - held + 1)));
+
+            assertEquals(held, ConversationTurnStream.replayBytes(), "the frame took no room");
+            turn.publish(json(STATUS));
+            assertEquals(List.of(INIT, RESYNC, STATUS), data(caughtUp(conversation)),
+                    "a late viewer resyncs past the frame it cannot have, then gets the next one");
+            assertEquals(held + STATUS.length(), ConversationTurnStream.replayBytes());
+        } finally {
+            turn.end(json(COMPLETE));
+        }
+    }
+
+    @Test
+    void anInitThatFindsNoRoomIsNotKeptSoALateViewerStartsAtAResync() {
+        evictEveryKeptFrame();
+        long full = conversation();
+        var fullTurn = ConversationTurnStream.begin(full, generation());
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        try {
+            fullTurn.publishInit(sized(status("init"), (int) (ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES
+                    - ConversationTurnStream.replayBytes())));
+            assertEquals(ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES, ConversationTurnStream.replayBytes(),
+                    "test precondition: an init, which nothing evicts, fills the budget");
+
+            turn.publishInit(json(INIT));
+
+            assertEquals(ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES, ConversationTurnStream.replayBytes(),
+                    "the init took no room");
+            assertEquals(List.of(RESYNC), data(caughtUp(conversation)), "a late viewer reloads the conversation's rows");
+            fullTurn.end(json(COMPLETE));
+            turn.publish(json(STATUS));
+            assertEquals(List.of(RESYNC, STATUS), data(caughtUp(conversation)), "and gets what the turn keeps once there is room");
+        } finally {
+            fullTurn.end(json(COMPLETE));
+            turn.end(json(COMPLETE));
+        }
+    }
+
     // --- forget and shutdown (JF-209) ---
 
     @Test
@@ -1166,8 +1249,18 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     /**
+     * Evict every frame any conversation's replay keeps, an earlier class's included, so each frame a test keeps after
+     * this is the only one there to evict: a frame of the whole budget evicts them all, whether or not it then fits.
+     */
+    private static void evictEveryKeptFrame() {
+        var sweep = ConversationTurnStream.begin(conversation(), generation());
+        sweep.publish(sized(status("sweep"), (int) ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES));
+        sweep.end(json(COMPLETE));
+    }
+
+    /**
      * What a subscriber opening now with no last id gets: the turn's kept frames. The turn must keep its {@code init},
-     * so there is a first write, and publish nothing while this reads.
+     * or have lost a frame, so there is a first write, and publish nothing while this reads.
      */
     private static List<Event> caughtUp(long conversation) {
         var sink = new RecordingSink();

@@ -1130,9 +1130,14 @@ public final class LoadTestRunner {
             JPA.withTransaction(DEFAULT_DB, false, (F.Function0<Void>) () -> {
                 // Sweep both benchmark agents (no-tool + single-tool twin).
                 var accumulatedIds = new ArrayList<Long>();
+                var conversationIds = new ArrayList<Long>();
                 for (var name : List.of(LOADTEST_AGENT_NAME, LOADTEST_TOOLS_AGENT_NAME)) {
                     var agent = Agent.findByName(name);
                     if (agent == null) continue;
+                    conversationIds.addAll(JPA.em().createQuery(
+                            "SELECT c.id FROM Conversation c WHERE c.agent = :agent", Long.class)
+                            .setParameter(PARAM_AGENT, agent)
+                            .getResultList());
                     // JCLAW-135: collect message ids so their CONVERSATION_MESSAGE Lucene
                     // docs can be evicted after the delete — a bulk / cascade delete never
                     // fires Message.@PostRemove. The Conversation delete cascades
@@ -1168,6 +1173,8 @@ public final class LoadTestRunner {
                         LuceneIndexer.commit(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
                     });
                 }
+                // A client streaming one of them would otherwise keep its stream, heartbeats and all, for 24 h.
+                Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
                 return null;
             });
         } catch (Throwable e) {

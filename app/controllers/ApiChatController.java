@@ -669,13 +669,4 @@ public class ApiChatController extends Controller {
         cbRef.set(callbacks);
         return callbacks;
     }
-
-    /**
-     * The SSE frame a web reader sees when a turn fails (JCLAW-1133): {@link TurnFrames#error}, which the turn's
-     * broadcast builds for the stream and its watchers alike. Kept so the choice is testable without driving a real
-     * LLM stream, which this controller's tests deliberately avoid.
-     */
-    public static Map<String, Object> webErrorFrame(Throwable error) {
-        return TurnFrames.error(error);
-    }
 }

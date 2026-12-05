@@ -860,6 +860,9 @@ public class ApiConversationsController extends Controller {
         // The fork sends the response headers with the first chunk, so without this the browser's open event waits for a heartbeat.
         sse.sendComment("open");
         sse.onClose(ConversationTurnStream.subscribe(id, lastSeen, new SseSink(sse)));
+        // A delete committed since the check above may have run its forget before this subscribe, which would then keep
+        // the stream open until its 24 h timeout.
+        if (Tx.run(() -> ConversationService.findById(id)) == null) sse.close();
         await(sse.completion());
     }
 

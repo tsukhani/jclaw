@@ -414,6 +414,37 @@ class ApiConversationStreamTest extends FunctionalTest {
     }
 
     @Test
+    void deletingAnAgentClosesTheStreamOfItsConversationsHandOffChildThatAnotherAgentOwns() {
+        login();
+        long[] ids = seedConversationWithHandOffChild();
+        var stream = OpenStream.on(ids[1]);
+        var child = OpenStream.on(ids[2]);
+
+        assertEquals(200, send("DELETE", "/api/agents/" + ids[0], "").status.intValue());
+
+        assertNull(Tx.run(() -> ConversationService.findById(ids[2])), "test precondition: the child went with its parent");
+        stream.assertClosedAndForgotten();
+        child.assertClosedAndForgotten();
+    }
+
+    @Test
+    void aStreamWhoseConversationIsDeletedBeforeItSubscribesClosesAtOnce() {
+        login();
+        long conversation = seedConversation();
+        var deleted = new java.util.concurrent.atomic.AtomicInteger(-1);
+
+        // The open comment goes out before the stream subscribes, so a delete committed here has nothing to forget yet.
+        var chunks = read(conversation, "", Map.of(), sent -> {
+            if (sent.size() == 1) deleted.set(Tx.run(() -> ConversationService.deleteByIds(List.of(conversation))));
+            return false;
+        });
+
+        assertEquals(1, deleted.get(), "test precondition: the conversation was deleted between the check and the subscribe");
+        assertEquals(List.of(OPEN), chunks, "the stream closed with nothing after its open comment");
+        awaitNoSubscriber(conversation);
+    }
+
+    @Test
     void aDeleteThatRollsBackLeavesTheConversationsStreamOpen() {
         long conversation = seedConversation();
         var stream = OpenStream.on(conversation);
@@ -526,6 +557,39 @@ class ApiConversationStreamTest extends FunctionalTest {
             parent.save();
             var child = new Conversation();
             child.agent = agent;
+            child.channelType = "web";
+            child.peerId = "admin";
+            child.parentConversation = parent;
+            child.save();
+            return new long[] {agent.id, parent.id, child.id};
+        });
+    }
+
+    /**
+     * An agent with a conversation and that conversation's agent_spawn hand-off child, which another of the operator's
+     * agents owns, as {@code SubagentChildBootstrap} makes it, committed: {agent, parent, child}.
+     */
+    private static long[] seedConversationWithHandOffChild() {
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "deleted-agent-" + UUID.randomUUID().toString().substring(0, 8);
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var callee = new Agent();
+            callee.name = "hand-off-agent-" + UUID.randomUUID().toString().substring(0, 8);
+            callee.modelProvider = "openrouter";
+            callee.modelId = "gpt-4.1";
+            callee.enabled = true;
+            callee.save();
+            var parent = new Conversation();
+            parent.agent = agent;
+            parent.channelType = "web";
+            parent.peerId = "admin";
+            parent.save();
+            var child = new Conversation();
+            child.agent = callee;
             child.channelType = "web";
             child.peerId = "admin";
             child.parentConversation = parent;

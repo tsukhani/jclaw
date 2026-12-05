@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: twenty-nine methods `app/` may never call, enforced by
+holds them too: thirty-one methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -30,9 +30,11 @@ start, the browser tool's and a stealth render's, JCLAW-1288), `EventLogger.capt
 matches, for a background-thread logger; listener-based, not a `ScopedValue`),
 `OperatorAlerts.captureMcpAlertsForTest`, `capturePersonaAlertsForTest` and `captureTaskAlertsForTest`
 (the MCP protocol-switch, withheld persona-file and failed-task alerts any thread decides, with or
-without a destination set; listener-based too), and `ConversationTurnStream.observeTerminalFramesForTest` (each
+without a destination set; listener-based too), `ConversationTurnStream.observeTerminalFramesForTest` (each
 turn's terminal frame, on the thread that publishes it just before it does, so a test reads what was committed before
-a watcher can get it, JF-216, or holds the thread there, JF-209; listener-based too), and
+a watcher can get it, JF-216, or what the queue holds there, JF-209; listener-based too),
+`ConversationTurnStream.observeFramesForTest` (each frame a turn publishes before its terminal, the very array, so a
+test tells a frame built once from two equal ones, JF-209; listener-based too), and
 `ConversationTurnStream.shutdownForTest` (the shutdown hook's close of every stream, for one conversation, so a test
 closes no other class's streams, JF-209). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
 model choice a spawn reads, and `SecretGrants.callWithUpstreamForTest` the client every grant it opens

@@ -81,6 +81,8 @@ public final class ConversationTurnStream {
     private static final CopyOnWriteArrayList<BiConsumer<Long, byte[]>> TERMINAL_OBSERVERS =
             new CopyOnWriteArrayList<>();
 
+    private static final CopyOnWriteArrayList<BiConsumer<Long, byte[]>> FRAME_OBSERVERS = new CopyOnWriteArrayList<>();
+
     /** Where one subscriber's frames go. Each write is one whole event: its {@code id:} line and its {@code data:} line. */
     public interface Sink {
         void write(byte[] event);
@@ -284,13 +286,23 @@ public final class ConversationTurnStream {
     /**
      * Test-only: call {@code observer} with the conversation's id and the frame each time {@link Turn#end} is about to
      * publish an open turn's terminal frame, on the publishing thread before it does. A test reads there what the
-     * database holds before any watcher can get that frame (JF-216), or holds the thread there to show that nothing the
-     * turn does after its end, such as releasing its conversation, can overtake it (JF-209). Process-global: it hears
-     * every conversation, so it must keep to the caller's own. Returns the handle that removes it.
+     * database holds before any watcher can get that frame (JF-216), or what the conversation's queue holds, to show the
+     * turn has not yet released its conversation (JF-209). Process-global: it hears every conversation, so it must keep
+     * to the caller's own. Returns the handle that removes it.
      */
     public static Runnable observeTerminalFramesForTest(BiConsumer<Long, byte[]> observer) {
         TERMINAL_OBSERVERS.add(observer);
         return () -> TERMINAL_OBSERVERS.remove(observer);
+    }
+
+    /**
+     * Test-only: call {@code observer} with the conversation's id and each frame an open turn publishes before its
+     * terminal, the very array, on the publishing thread, so a test can tell one frame built once and shared from two
+     * equal ones (JF-209). Process-global, as {@link #observeTerminalFramesForTest} is. Returns the handle that removes it.
+     */
+    public static Runnable observeFramesForTest(BiConsumer<Long, byte[]> observer) {
+        FRAME_OBSERVERS.add(observer);
+        return () -> FRAME_OBSERVERS.remove(observer);
     }
 
     /** Bytes the replay holds across every conversation, never more than {@link #MAX_TOTAL_REPLAY_BYTES}. */
@@ -413,6 +425,10 @@ public final class ConversationTurnStream {
         private void append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content,
                             @Nullable Runnable own) {
             if (!open) return;
+            // Checked first: a token's publish must not pay for an iterator over no observers.
+            if (!FRAME_OBSERVERS.isEmpty()) {
+                for (var observer : FRAME_OBSERVERS) observer.accept(channel.conversationId, json);
+            }
             // Made before the lock: room can come from another conversation, and no thread holds two channels' locks.
             boolean room = reserve(json.length);
             List<Subscriber> dropped;
@@ -433,7 +449,7 @@ public final class ConversationTurnStream {
         /** Publish the turn's terminal frame and end it; a second terminal is dropped. */
         public void end(byte[] json) {
             if (!open) return;
-            // Outside the lock: an observer that holds the thread must not hold up another turn's begin.
+            // Outside the lock: an observer reads the database, and must not hold up another turn's begin meanwhile.
             for (var observer : TERMINAL_OBSERVERS) observer.accept(channel.conversationId, json);
             List<Subscriber> dropped;
             channel.lock.lock();

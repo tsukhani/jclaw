@@ -5,9 +5,9 @@ import agents.ConversationSink;
 import agents.CurrentTimeInjector;
 import agents.ToolCallLoopRunner;
 import agents.ToolResultPruner;
+import agents.TurnFrames;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
-import controllers.ApiChatController;
 import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
@@ -290,7 +290,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         var thrown = assertThrows(LlmProvider.LlmException.class, () -> runContinuation(provider, null));
 
-        assertEquals(contextWindowMessage(provider.config().name()), ApiChatController.webErrorFrame(thrown).get("content"));
+        assertEquals(contextWindowMessage(provider.config().name()), TurnFrames.error(thrown).get("content"));
         assertEquals(List.of("primary", "primary"), calls, "exactly one recovery retry, and no synthesis retries");
     }
 
@@ -349,7 +349,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 () -> runContinuation(provider("primary", primary), fallback));
 
         assertEquals(contextWindowMessage(fallback.config().name()),
-                ApiChatController.webErrorFrame(thrown).get("content"), "the last model asked refused it");
+                TurnFrames.error(thrown).get("content"), "the last model asked refused it");
         assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls);
     }
 
@@ -432,7 +432,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
         assertNull(harness.completed.get());
-        assertEquals(contextWindowMessage(name), ApiChatController.webErrorFrame(harness.error.get()).get("content"));
+        assertEquals(contextWindowMessage(name), TurnFrames.error(harness.error.get()).get("content"));
         assertEquals(List.of("primary", "primary"), calls, "exactly one recovery retry");
     }
 

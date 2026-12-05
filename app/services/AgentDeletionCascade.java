@@ -12,7 +12,9 @@ import services.secrets.SecretGrants;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.stream.Gatherers;
 
 /**
  * Deletion-cascade collaborator for agents (JCLAW-728), extracted from {@link AgentService#delete}.
@@ -31,6 +33,9 @@ public final class AgentDeletionCascade {
     private AgentDeletionCascade() {}
 
     private static final String LOG_CATEGORY = "agent";
+
+    /** Max conversation ids bound into one JPQL IN-clause, as {@link ConversationDeletionCascade} binds them. */
+    private static final int ID_CHUNK_SIZE = 1000;
 
     /**
      * Delete an agent and its entire sub-agent subtree. Every FK from a child
@@ -53,7 +58,8 @@ public final class AgentDeletionCascade {
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
-     *   <li>each conversation's {@link ConversationTurnStream} state, its turn and open streams, once the delete commits.</li>
+     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, of each conversation the delete takes,
+     *       another agent's child of one included, once the delete commits.</li>
      * </ul>
      *
      * <p>Workspace directories are removed last, after DB state is clean, so a
@@ -77,6 +83,7 @@ public final class AgentDeletionCascade {
         var conversationIds = em.createQuery("SELECT c.id FROM Conversation c WHERE c.agent.id IN :ids", Long.class)
                 .setParameter("ids", subtree.stream().map(a -> a.id).toList())
                 .getResultList();
+        var deletedConversationIds = withDescendants(em, conversationIds);
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
         // external Lucene index:
@@ -115,13 +122,34 @@ public final class AgentDeletionCascade {
         // workspace, and everything in a root's own workspace, which is removed below with its files.
         BackgroundProcesses.stopForConversations(workspaces, conversationIds);
         rootWorkspaces.forEach(BackgroundProcesses::stopAll);
-        Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
+        Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
 
         // Workspace dirs last, after DB state is clean. One per subtree node.
         for (var name : names) {
             WorkspaceFiles.deleteWorkspaceDirectory(name);
             EventLogger.info(LOG_CATEGORY, name, null, "Agent deleted");
         }
+    }
+
+    /**
+     * {@code conversationIds} and every conversation below them. The database's cascade on {@code parentConversation}
+     * deletes a child another agent owns too, such as an agent_spawn hand-off's, which no query by agent finds.
+     */
+    private static List<Long> withDescendants(EntityManager em, List<Long> conversationIds) {
+        var all = new LinkedHashSet<>(conversationIds);
+        var level = conversationIds;
+        while (!level.isEmpty()) {
+            var unseen = new ArrayList<Long>();
+            for (var chunk : level.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
+                for (var child : em.createQuery(
+                                "SELECT c.id FROM Conversation c WHERE c.parentConversation.id IN :ids", Long.class)
+                        .setParameter("ids", chunk).getResultList()) {
+                    if (all.add(child)) unseen.add(child);
+                }
+            }
+            level = unseen;
+        }
+        return List.copyOf(all);
     }
 
     /** A rolled-back delete keeps the agent, so its kept files wait for the commit, as its graph does. */

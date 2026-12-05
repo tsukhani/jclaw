@@ -1,6 +1,8 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmResilience;
+import models.Agent;
+import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -8,12 +10,17 @@ import play.Play;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConversationService;
+import services.ConversationTurnStream;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
+import services.Tx;
 import utils.CircuitBreakers;
 
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * End-to-end success path of POST /api/metrics/loadtest in mock mode: the
@@ -110,6 +117,37 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         // on the dashboard as a row for a provider that no longer exists.
         assertFalse(CircuitBreakers.snapshot().containsKey(LlmResilience.breakerName(LoadTestRunner.LOADTEST_PROVIDER)),
                 "mock breaker must be gone after the run: " + CircuitBreakers.snapshot().keySet());
+    }
+
+    @Test
+    void cleaningTheLoadtestDataClosesTheStreamOpenOnALoadtestConversationAndForgetsIt() throws Exception {
+        var run = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json", """
+                {"concurrency":1,"turns":1,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5}
+                """);
+        assertEquals(200, run.status.intValue(), "test precondition: a run provisions the harness agent: " + getContent(run));
+        long conversation = Tx.run(() -> {
+            var row = new Conversation();
+            row.agent = Agent.findByName(LoadTestRunner.LOADTEST_AGENT_NAME);
+            row.channelType = "web";
+            row.peerId = "loadtest";
+            row.save();
+            return row.id;
+        });
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
+        var turn = ConversationTurnStream.begin(conversation, ConversationTurnStreamTest.generation());
+        try {
+            var response = DELETE(authedLoadtestRequest(), "/api/metrics/loadtest/data");
+
+            assertEquals(200, response.status.intValue(), getContent(response));
+            assertNull(Tx.run(() -> ConversationService.findById(conversation)), "test precondition: the cleanup deleted it");
+            assertTrue(sink.closed.await(5, TimeUnit.SECONDS), "the stream closed");
+            assertFalse(turn.isOpen(), "its turn ended");
+            assertFalse(ConversationTurnStream.holdsState(conversation), "and the conversation holds no state");
+        } finally {
+            unsubscribe.run();
+            turn.end("{\"type\":\"complete\",\"content\":\"done\"}".getBytes(StandardCharsets.UTF_8));
+        }
     }
 
     @Test
