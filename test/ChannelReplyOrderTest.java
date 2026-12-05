@@ -68,6 +68,13 @@ class ChannelReplyOrderTest extends UnitTest {
      * conversation was freed has its reply out well inside it.
      */
     private static final long SEND_MS = 800;
+    /** Telegram's round trip for a file upload: a slow one, longer than a message send. */
+    private static final long UPLOAD_MS = 1_500;
+    /**
+     * Telegram's round trip for a picture's full-quality copy: long enough that, sent beside the closing line, it is
+     * still uploading when the next turn's reply would have gone out had the turn not waited for it.
+     */
+    private static final long COPY_UPLOAD_MS = 3_000;
 
     private HttpServer llmServer;
     private String provider;
@@ -153,6 +160,26 @@ class ChannelReplyOrderTest extends UnitTest {
         assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, _) ->
                 AgentRunner.processInboundForAgent(agent(), "telegram", PEER, ASK,
                         (peer, text) -> TelegramChannel.forToken(token).sendText(peer, text, agent()))));
+    }
+
+    @Test
+    void aTelegramReplysWorkspaceFileAndClosingTextReachTheChatBeforeTheWaitingMessagesReply() throws Exception {
+        // The incident's shape: the story in two parts, the saved file, then a closing line.
+        firstReply = STORY + "\n\n[annealing.md](annealing.md)\n\nThat is the story.";
+        AgentService.writeWorkspaceFile(agent().name, "annealing.md", "# Annealing");
+        assertEquals(List.of("(1/2)", "(2/2)", "senddocument", "That is the story.", REPLY),
+                chatShownWithAMessageWaitingBehind(telegram ->
+                        telegram.respondWithDelay("sendDocument", 200, MESSAGE_SENT, UPLOAD_MS), 5));
+    }
+
+    @Test
+    void aTelegramReplysFullQualityPictureCopyReachesTheChatBeforeTheWaitingMessagesReply() throws Exception {
+        // The picture goes out as a photo, and its full-quality copy as a document uploading beside the closing line.
+        firstReply = STORY + "\n\n[chart.png](chart.png)\n\nThat is all.";
+        AgentService.writeWorkspaceFile(agent().name, "chart.png", "png");
+        assertEquals(List.of("(1/2)", "(2/2)", "sendphoto", "That is all.", "senddocument", REPLY),
+                chatShownWithAMessageWaitingBehind(telegram ->
+                        telegram.respondWithDelay("sendDocument", 200, MESSAGE_SENT, COPY_UPLOAD_MS), 6));
     }
 
     @Test
@@ -357,9 +384,37 @@ class ChannelReplyOrderTest extends UnitTest {
 
     /** {@link #chatWithAMessageWaitingBehind(FirstTurn)} that queues {@link #NEXT} with {@code enqueue}, when given. */
     private List<String> chatWithAMessageWaitingBehind(FirstTurn first, @Nullable Runnable enqueue) throws Exception {
+        return onTelegram(first, enqueue, _ -> { }, telegram -> {
+            awaitSent(telegram, 3);
+            return sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList();
+        });
+    }
+
+    /**
+     * Runs a streamed Telegram turn on a chat set up by {@code setUp}, queues {@link #NEXT} behind it, and returns the
+     * first {@code count} messages in the order the chat shows them: the order Telegram answered their sends, a file
+     * as its upload method.
+     */
+    private List<String> chatShownWithAMessageWaitingBehind(Consumer<MockTelegramServer> setUp, int count)
+            throws Exception {
+        return onTelegram((token, _) -> AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
+                        id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null)),
+                null, setUp, telegram -> {
+                    awaitShown(telegram, count);
+                    return shown(telegram);
+                });
+    }
+
+    private interface ChatRead {
+        List<String> read(MockTelegramServer telegram) throws Exception;
+    }
+
+    private List<String> onTelegram(FirstTurn first, @Nullable Runnable enqueue, Consumer<MockTelegramServer> setUp,
+                                    ChatRead read) throws Exception {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
             telegram.respondWithDelay("sendMessage", 200, MESSAGE_SENT, SEND_MS);
+            setUp.accept(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
                 var failure = new AtomicReference<Throwable>();
@@ -378,9 +433,9 @@ class ChannelReplyOrderTest extends UnitTest {
                 turn.join(30_000);
                 assertFalse(turn.isAlive(), "the first turn's call never returned");
                 if (failure.get() != null) throw new AssertionError(failure.get());
-                awaitSent(telegram, 3);
+                var chat = read.read(telegram);
                 awaitIdle(conversationId);
-                return sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList();
+                return chat;
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -614,6 +669,22 @@ class ChannelReplyOrderTest extends UnitTest {
                 .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                 .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
                 .toList();
+    }
+
+    /** The messages Telegram answered the sends of, in that order: a text as its {@link #label}, a file as its method. */
+    private static List<String> shown(MockTelegramServer telegram) {
+        return telegram.answered().stream()
+                .filter(r -> List.of("sendmessage", "sendphoto", "senddocument").contains(r.method().toLowerCase()))
+                .map(r -> r.method().equalsIgnoreCase("sendMessage")
+                        ? label(JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString().strip())
+                        : r.method().toLowerCase())
+                .toList();
+    }
+
+    private static void awaitShown(MockTelegramServer telegram, int count) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (shown(telegram).size() < count && System.nanoTime() < deadline) Thread.sleep(20);
+        assertEquals(count, shown(telegram).size(), "Telegram showed " + shown(telegram));
     }
 
     private static void awaitSent(MockTelegramServer telegram, int count) throws InterruptedException {

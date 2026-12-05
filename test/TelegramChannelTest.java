@@ -9,6 +9,9 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMa
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
 
+import java.time.Duration;
+import java.util.List;
+
 /**
  * Unit tests for {@link TelegramChannel} outbound paths (photo upload
  * timeouts, inline keyboard rendering) against {@link MockTelegramServer}.
@@ -1748,6 +1751,95 @@ class TelegramChannelTest extends TransactionalUnitTest {
         } finally {
             TelegramChannel.clearForTest(token);
         }
+    }
+
+    // ─── JF-263: a turn's send waits, bounded, for a photo's document copy ───
+
+    private static final String SENT =
+            "{\"ok\":true,\"result\":{\"message_id\":1,\"chat\":{\"id\":1,\"type\":\"private\"},\"date\":1,\"text\":\"mock\"}}";
+
+    /** The Bot API methods Telegram has answered, in the order it answered them. */
+    private List<String> answered() {
+        return mock.answered().stream().map(r -> r.method().toLowerCase()).toList();
+    }
+
+    @Test
+    void aPhotosDocumentCopyThatUploadsWithinTheWaitLandsBeforeTheTurnsSendReturns() {
+        String token = "copy-in-time-" + System.nanoTime();
+        var agent = services.AgentService.create("copy-in-time-agent", "openrouter", "gpt-4.1");
+        services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
+        try {
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            mock.respondWithDelay("sendDocument", 200, SENT, 500);
+            boolean sent = TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofSeconds(10), () ->
+                    TelegramChannel.forToken(token).sendTurn("12345", "[chart.png](<chart.png>)\n\nThat is all.",
+                            agent, null, null));
+            assertTrue(sent);
+            // The closing line went out without waiting for the copy, and the send returned only once the copy was in.
+            assertEquals(List.of("sendphoto", "sendmessage", "senddocument"), answered());
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+    }
+
+    @Test
+    void aPhotosDocumentCopyStillUploadingWhenTheWaitEndsIsLeftToLandAfterTheTurnsSendReturns() throws Exception {
+        String token = "copy-late-" + System.nanoTime();
+        var agent = services.AgentService.create("copy-late-agent", "openrouter", "gpt-4.1");
+        services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
+        try {
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            mock.respondWithDelay("sendDocument", 200, SENT, 3_000);
+            var sent = new java.util.concurrent.atomic.AtomicBoolean();
+            var answeredOnReturn = new java.util.concurrent.atomic.AtomicReference<List<String>>();
+            var events = services.EventLogger.captureForTest(() -> {
+                sent.set(TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofMillis(300), () ->
+                        TelegramChannel.forToken(token).sendTurn("12345", "[chart.png](<chart.png>)\n\nThat is all.",
+                                agent, null, null)));
+                answeredOnReturn.set(answered());
+            });
+            assertTrue(sent.get(), "a copy still uploading never fails the turn");
+            assertEquals(List.of("sendphoto", "sendmessage"), answeredOnReturn.get());
+            assertEquals(1, mock.countRequests("sendDocument"), "the copy was under way when the send returned");
+            assertEquals(List.of("Background file copy still uploading after 300 ms; the turn's send returns without it"),
+                    events.stream().filter(e -> e.level().equals("WARN")).map(services.EventLogger.Captured::message)
+                            .toList());
+            var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (answered().size() < 3 && System.nanoTime() < deadline) Thread.sleep(20);
+            assertEquals(List.of("sendphoto", "sendmessage", "senddocument"), answered(),
+                    "the copy still lands once its upload ends");
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+    }
+
+    @Test
+    void aPhotosDocumentCopyThatFailsLeavesTheTurnSent() {
+        String token = "copy-failed-" + System.nanoTime();
+        var agent = services.AgentService.create("copy-failed-agent", "openrouter", "gpt-4.1");
+        services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
+        try {
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            mock.respondWithDelay("sendDocument", 400,
+                    "{\"ok\":false,\"error_code\":400,\"description\":\"file rejected\"}", 300);
+            boolean sent = TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofSeconds(10), () ->
+                    TelegramChannel.forToken(token).sendTurn("12345", "[chart.png](<chart.png>)\n\nThat is all.",
+                            agent, null, null));
+            assertTrue(sent, "the photo and the closing line landed, so the turn is sent");
+            assertEquals(List.of("sendphoto", "sendmessage", "senddocument"), answered());
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+    }
+
+    @Test
+    void aBackgroundCopyWaitThatIsNotPositiveIsRefused() {
+        var zero = assertThrows(IllegalArgumentException.class,
+                () -> TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ZERO, () -> true));
+        assertEquals("wait must be positive: PT0S", zero.getMessage());
+        var negative = assertThrows(IllegalArgumentException.class,
+                () -> TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofMillis(-1), () -> true));
+        assertEquals("wait must be positive: PT-0.001S", negative.getMessage());
     }
 
     @Test

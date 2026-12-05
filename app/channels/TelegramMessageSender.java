@@ -12,9 +12,12 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException;
 import services.EventLogger;
 import utils.RetryScheduler;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -34,6 +37,15 @@ final class TelegramMessageSender {
 
     private static final String LOG_CATEGORY = "channel";
     private static final String CHANNEL_NAME = "telegram";
+
+    /**
+     * How long {@link #sendTurn} waits for its background copies once the rest of the turn is out: the upload
+     * client's 60 s read timeout, which ends a stalled copy's upload in about that time. The send returning is what
+     * lets the next waiting message run (JF-263), so a shorter wait lets its reply overtake a copy still uploading.
+     */
+    static final Duration BACKGROUND_COPY_WAIT = Duration.ofSeconds(60);
+    /** A shorter {@link #BACKGROUND_COPY_WAIT}, bound by {@link TelegramChannel#callWithBackgroundCopyWaitForTest}. */
+    static final ScopedValue<Duration> BACKGROUND_COPY_WAIT_OVERRIDE = ScopedValue.newInstance();
 
     private final TelegramSendContext ctx;
     private final TelegramMediaSender media;
@@ -148,6 +160,10 @@ final class TelegramMessageSender {
      * methods because it carries Telegram-specific reply/topic params and returns
      * the per-chunk boolean the streaming-sink / planner callers expect. Returns
      * true when the whole turn landed.
+     *
+     * <p>Returns once every message of the turn is out, a photo's background
+     * document copy included unless it is still uploading after
+     * {@link #BACKGROUND_COPY_WAIT}; that copy's failure never makes it false.
      */
     boolean sendTurn(String chatId, String text, @Nullable Agent agent,
                      @Nullable Integer replyToMessageId, @Nullable Integer messageThreadId) {
@@ -167,12 +183,29 @@ final class TelegramMessageSender {
         // override (?? config default) so every segment shares one decision.
         String mode = TelegramSendPolicy.effectiveReplyToMode(ctx.botToken());
         boolean allOk = true;
+        var backgroundCopies = new ArrayList<CompletableFuture<Void>>();
         for (var segment : segments) {
-            if (!dispatchSegment(chatId, segment, replyToMessageId, threadId, firstChunk, mode)) {
+            if (!dispatchSegment(chatId, segment, replyToMessageId, threadId, firstChunk, mode, backgroundCopies)) {
                 allOk = false;
             }
         }
+        awaitBackgroundCopies(backgroundCopies);
         return allOk;
+    }
+
+    private static void awaitBackgroundCopies(List<CompletableFuture<Void>> copies) {
+        if (copies.isEmpty()) return;
+        var wait = BACKGROUND_COPY_WAIT_OVERRIDE.orElse(BACKGROUND_COPY_WAIT);
+        // completeOnTimeout runs on the JDK's delay scheduler, so this thread parks untimed (JDK-8373224).
+        boolean landed = CompletableFuture.allOf(copies.toArray(CompletableFuture[]::new))
+                .thenApply(_ -> true)
+                .completeOnTimeout(false, wait.toMillis(), TimeUnit.MILLISECONDS)
+                .join();
+        if (!landed) {
+            EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
+                    "Background file copy still uploading after %d ms; the turn's send returns without it"
+                            .formatted(wait.toMillis()));
+        }
     }
 
     /** Dispatch one planner segment; returns false only when a foreground send actually fails. */
@@ -180,7 +213,8 @@ final class TelegramMessageSender {
                                     TelegramOutboundPlanner.Segment segment,
                                     @Nullable Integer replyToMessageId, @Nullable Integer threadId,
                                     AtomicBoolean firstChunk,
-                                    String mode) {
+                                    String mode,
+                                    List<CompletableFuture<Void>> backgroundCopies) {
         if (segment instanceof TelegramOutboundPlanner.TextSegment(String markdown)) {
             return sendTextSegment(chatId, markdown, replyToMessageId, threadId, firstChunk, mode);
         }
@@ -193,6 +227,7 @@ final class TelegramMessageSender {
             // document uploads — which we've observed stalling 2+ minutes
             // for a 1.5 MB screenshot right after the photo sent in 65 s —
             // don't block text or subsequent segments from reaching the user.
+            // sendTurn still waits for it, bounded, before returning.
             // Failures there log at warn and never regress allOk; the reply
             // has already been delivered by the time the background upload
             // might fail, so a late error can't retroactively fail the turn.
@@ -202,9 +237,9 @@ final class TelegramMessageSender {
                 // shared turn state and would otherwise race with later
                 // foreground segments.
                 boolean ownsFirst = firstChunk.getAndSet(false);
-                Thread.ofVirtual().name("telegram-bg-send")
-                        .start(() -> backgroundSendFile(chatId, fs,
-                                replyToMessageId, threadId, ownsFirst, mode));
+                backgroundCopies.add(CompletableFuture.runAsync(
+                        () -> backgroundSendFile(chatId, fs, replyToMessageId, threadId, ownsFirst, mode),
+                        r -> Thread.ofVirtual().name("telegram-bg-send").start(r)));
                 return true;
             }
             return sendFileSegment(chatId, fs, replyToMessageId, threadId,

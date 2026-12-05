@@ -13,7 +13,9 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
 import services.AttachmentService;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Telegram Bot API adapter backed by the {@code org.telegram:telegrambots-client} SDK.
@@ -74,6 +76,16 @@ public class TelegramChannel implements Channel {
      *  {@link TelegramClientCache#clearForTest} (JCLAW-151). */
     public static void clearForTest(String botToken) {
         TelegramClientCache.clearForTest(botToken);
+    }
+
+    /**
+     * Runs {@code body} with a turn's send waiting at most {@code wait} for a photo's background document copy, in
+     * place of {@link TelegramMessageSender#BACKGROUND_COPY_WAIT}. Binds only the calling thread, which must be the
+     * one that sends.
+     */
+    public static <T> T callWithBackgroundCopyWaitForTest(Duration wait, Supplier<T> body) {
+        if (wait.isZero() || wait.isNegative()) throw new IllegalArgumentException("wait must be positive: " + wait);
+        return ScopedValue.where(TelegramMessageSender.BACKGROUND_COPY_WAIT_OVERRIDE, wait).call(body::get);
     }
 
     /** Drop the cached instance for a token. Delegates to

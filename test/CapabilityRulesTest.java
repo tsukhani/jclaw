@@ -682,6 +682,7 @@ class CapabilityRulesTest extends UnitTest {
                             "callWithUnansweredHostsForTest")),
             Map.entry("tools.jev.JevPage", Set.of("callWithCallLimitForTest")),
             Map.entry("mcp.McpElicitations", Set.of("callWithWaitForTest")),
+            Map.entry("channels.TelegramChannel", Set.of("callWithBackgroundCopyWaitForTest")),
             Map.entry("utils.HttpFactories", Set.of("runWith", "callWith")),
             Map.entry("utils.AppClock", Set.of("runWith", "callWith")),
             Map.entry("tools.PlaywrightBrowserTool", Set.of("callWithFailingScreenForTest")),

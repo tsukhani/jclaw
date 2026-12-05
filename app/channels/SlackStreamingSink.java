@@ -146,8 +146,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         this(channelId, threadTs, recipientUserId, slacker, throttleMs, null);
     }
 
-    /** Test seam: {@link #SlackStreamingSink(String, String, String, Slacker, long)} whose seal also uploads, through
-     *  {@code slacker}, the files in {@code agentName}'s workspace that the reply links. */
+    /** Streams through {@code slacker}, appending at most every {@code throttleMs} (0 = every update); with an
+     *  {@code agentName}, seal also uploads through it the files in that agent's workspace that the reply links. */
     public SlackStreamingSink(String channelId, @Nullable String threadTs, @Nullable String recipientUserId,
                               Slacker slacker, long throttleMs, @Nullable String agentName) {
         this.channelId = channelId;

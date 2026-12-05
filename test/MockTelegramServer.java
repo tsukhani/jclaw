@@ -48,6 +48,7 @@ public final class MockTelegramServer implements AutoCloseable {
 
     private final HttpServer server;
     private final List<RecordedRequest> requests = new CopyOnWriteArrayList<>();
+    private final List<RecordedRequest> answered = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, CannedResponse> overrides = new ConcurrentHashMap<>();
     // JCLAW-359: per-method response sequences — each request to a method pops the
     // next canned response off its queue, so a test can script "fail then succeed".
@@ -100,6 +101,14 @@ public final class MockTelegramServer implements AutoCloseable {
     /** Snapshot of recorded requests in arrival order. */
     public List<RecordedRequest> requests() {
         return List.copyOf(requests);
+    }
+
+    /**
+     * Snapshot of the requests answered so far, in the order their responses went out: the order a chat shows the
+     * messages in, where a slow upload's arrival order would not.
+     */
+    public List<RecordedRequest> answered() {
+        return List.copyOf(answered);
     }
 
     /**
@@ -248,6 +257,8 @@ public final class MockTelegramServer implements AutoCloseable {
             String responseBody = override != null ? override.body() : defaultResponseFor(apiMethod);
             byte[] responseBytes = responseBody.getBytes(StandardCharsets.UTF_8);
 
+            // Before the response goes out: once it has, the client may send its next request and have it answered.
+            answered.add(new RecordedRequest(apiMethod, path, body));
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(status, responseBytes.length);
             try (var out = exchange.getResponseBody()) {
