@@ -683,7 +683,56 @@ export interface Skill {
   commands?: string[]
   /** Optional emoji or symbol from the SKILL.md `icon:` frontmatter; empty string when not declared. */
   icon?: string
+  /** A library skill not yet in the vault format: converting it would do more than leave out clutter (JF-410). */
+  oldFormat?: boolean
   [key: string]: unknown
+}
+
+/**
+ * What converting a skill to the vault format did, or would do (JF-410): SkillVaultConverter.Conversion. It names
+ * values and paths, never a value.
+ */
+export interface SkillConversion {
+  declared: { name: string, kind: 'secret' | 'setting', origin: string }[]
+  valueFiles: SkillValueFile[]
+  /** `files` counts a kept folder's files and is 1 for a file; a folder's `from` ends in `/`. */
+  moved: { from: string, to: string, files: number, linkUpdated: boolean, note: string | null }[]
+  leftOut: { path: string, why: string }[]
+  checks: SkillConversionCheck[]
+  /** The converted SKILL.md declares a required value, so an agent that adds the skill shows Needs values. */
+  declaresValues: boolean
+}
+
+export interface SkillValueFile {
+  path: string
+  outcome: 'removed' | 'removed-already-declared' | 'removed-undeclared' | 'keys-replaced' | 'values-removed'
+  names: string[]
+  why: string | null
+}
+
+export interface SkillConversionCheck {
+  kind: 'script' | 'moved' | 'keys-replaced' | 'dropped' | 'warning'
+  script: string | null
+  reads: string | null
+  names: string[]
+  movedTo: string | null
+  file: string | null
+  reason: string | null
+  text: string | null
+}
+
+/** POST /api/skills/import and /api/skills/catalog/import: ApiSkillsController.SkillImportResponse. */
+export interface SkillImportResult {
+  status: 'imported' | 'exists' | 'failed'
+  skillName: string | null
+  message: string | null
+  warnings: string[]
+  conversion: SkillConversion | null
+  version: string | null
+  /** The library version it replaced, null for a new skill; for `exists`, the library's version. */
+  replacedVersion: string | null
+  heldByAgents: boolean
+  replacesOldFormat: boolean
 }
 
 /** A file in a skill's file tree. */

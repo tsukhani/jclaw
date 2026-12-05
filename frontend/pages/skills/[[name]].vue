@@ -25,13 +25,17 @@ import type {
   Skill,
   SkillFile,
   SkillFileContent,
+  SkillConversion,
   SkillFilesResponse,
+  SkillImportResult,
   SkillRemovalPreview,
   SkillToolRef,
   SkillUpdatePreview,
 } from '~/types/api'
 import { signInClause, signInGroups } from '~/utils/sign-in-holders'
 import { removalWarning } from '~/utils/skill-removal'
+import { announce, importHeadline, type ConversionResult } from '~/utils/skill-conversion'
+import { markScrollRegion } from '~/utils/scroll-region'
 
 marked.setOptions({ breaks: true, gfm: true })
 
@@ -253,9 +257,35 @@ const canImport = (s: CatalogSkill) => s.provider === 'mastra' || s.provider ===
 const catalogKey = (s: CatalogSkill) => `${s.provider}/${s.skillId}`
 const importingKey = ref<string | null>(null)
 const importedKeys = ref<Set<string>>(new Set())
+/** A failed catalog import's reason; an import's own warnings are check lines in its row's result. */
 const importMessage = ref<string | null>(null)
 
-type SkillImportResult = { status: string, message?: string, skillName?: string, warnings?: string[] }
+const EMPTY_CONVERSION: SkillConversion = { declared: [], valueFiles: [], moved: [], leftOut: [], checks: [], declaresValues: false }
+
+/** An upload's or a catalog import's result, from the server's record of what converting the skill did. */
+function importResult(res: SkillImportResult, from: 'upload' | 'catalog'): ConversionResult {
+  return {
+    headline: importHeadline(res, from),
+    skill: res.skillName ?? '',
+    conversion: res.conversion ?? EMPTY_CONVERSION,
+    heldByAgents: res.heldByAgents,
+  }
+}
+
+// A catalog row's result lasts while the modal is open (M3's D18), each under the row it belongs to.
+const catalogImports = ref<Record<string, ConversionResult>>({})
+// The page's status region sits outside the teleported modal, where a screen reader is not reading (D25).
+const catalogAnnouncement = ref('')
+const importedMarks = new Map<string, HTMLElement>()
+function markImported(key: string, el: unknown) {
+  if (el instanceof HTMLElement) importedMarks.set(key, el)
+  else importedMarks.delete(key)
+}
+watch(catalogOpen, (open) => {
+  if (open) return
+  catalogImports.value = {}
+  catalogAnnouncement.value = ''
+})
 
 async function importSkill(s: CatalogSkill) {
   const key = catalogKey(s)
@@ -266,13 +296,18 @@ async function importSkill(s: CatalogSkill) {
     { method: 'POST', body: { source: s.source, skillId: s.skillId, provider: s.provider, owner: s.owner } },
   )
   if (res?.status === 'imported') {
+    const result = importResult(res, 'catalog')
     importedKeys.value.add(key)
-    if (res.warnings?.length) importMessage.value = `${s.displayName || s.skillId}: ${res.warnings.join(' ')}`
+    catalogImports.value = { ...catalogImports.value, [key]: result }
+    catalogAnnouncement.value = announce(result)
+    importingKey.value = null
+    // The pressed Import button is gone; without a target focus would drop to the body (2.4.3).
+    await nextTick()
+    importedMarks.get(key)?.focus()
     await refreshSkills() // the new skill appears in the Global Skills panel
+    return
   }
-  else {
-    importMessage.value = `${s.displayName || s.skillId}: ${res?.message || 'import failed'}`
-  }
+  importMessage.value = `${s.displayName || s.skillId}: ${res?.message || 'import failed'}`
   importingKey.value = null
 }
 
@@ -306,8 +341,7 @@ async function importZip(event: Event) {
   importingZip.value = false
   if (res?.status === 'imported') {
     await refreshSkills()
-    showInfo(`Imported '${res.skillName}'`)
-    if (res.warnings?.length) showDragError(res.warnings.join(' '))
+    void showResult(importResult(res, 'upload'))
   }
   else if (res) {
     showDragError(`${file.name}: ${res.message || 'import failed'}`)
@@ -376,15 +410,13 @@ const filteredSkills = computed(() => {
 // reflects "this is the agent the user converses with by default" — so it sits
 // outside the alphabetical ordering rather than being a special case for
 // names starting with 'm'.
+const agentsInOrder = computed(() => [...(agents.value ?? [])].sort((a, b) => {
+  if (a.isMain !== b.isMain) return a.isMain ? -1 : 1
+  return byName(a.name, b.name)
+}))
 const filteredAgents = computed(() => {
   const q = agentFilter.value.trim().toLowerCase()
-  const matched = q
-    ? (agents.value ?? []).filter(a => a.name.toLowerCase().includes(q))
-    : (agents.value ?? [])
-  return [...matched].sort((a, b) => {
-    if (a.isMain !== b.isMain) return a.isMain ? -1 : 1
-    return byName(a.name, b.name)
-  })
+  return q ? agentsInOrder.value.filter(a => a.name.toLowerCase().includes(q)) : agentsInOrder.value
 })
 
 // Per-agent skill list, alphabetized by skill name. Memoized via computed so
@@ -438,6 +470,24 @@ onUnmounted(() => {
   if (infoBannerTimer) clearTimeout(infoBannerTimer)
 })
 
+// An upload's or a promotion's result (M3-10) stays until dismissed or replaced: it can carry a fix to make (D3).
+const result = ref<ConversionResult | null>(null)
+// Present from the first render, so a screen reader hears the text set into it (D5).
+const announcement = ref('')
+async function showResult(r: ConversionResult) {
+  result.value = r
+  announcement.value = ''
+  await nextTick()
+  announcement.value = announce(r)
+}
+// The banner held the focused Dismiss, so focus goes to the heading just above it rather than to the body (2.4.3).
+const pageHeading = ref<HTMLElement | null>(null)
+async function dismissResult() {
+  result.value = null
+  await nextTick()
+  pageHeading.value?.focus()
+}
+
 // Track multiple concurrent promotions by skill name (survives navigation via useState)
 const promotingSkills = useState<Set<string>>('promotingSkills', () => new Set())
 
@@ -461,6 +511,10 @@ interface SkillPromoteEvent {
   skillName: string
   error?: string
   reason?: string
+  /** skill.promoted: the agent whose copy was promoted; absent when an import published the skill. */
+  promotedFrom?: string
+  conversion?: SkillConversion
+  heldByAgents?: boolean
 }
 
 function asSkillPromoteEvent(data: unknown): SkillPromoteEvent {
@@ -469,6 +523,9 @@ function asSkillPromoteEvent(data: unknown): SkillPromoteEvent {
     skillName: typeof d.skillName === 'string' ? d.skillName : '',
     error: typeof d.error === 'string' ? d.error : undefined,
     reason: typeof d.reason === 'string' ? d.reason : undefined,
+    promotedFrom: typeof d.promotedFrom === 'string' ? d.promotedFrom : undefined,
+    conversion: d.conversion && typeof d.conversion === 'object' ? d.conversion : undefined,
+    heldByAgents: typeof d.heldByAgents === 'boolean' ? d.heldByAgents : undefined,
   }
 }
 
@@ -478,6 +535,15 @@ onEvent('skill.promoted', (data) => {
   const evt = asSkillPromoteEvent(data)
   refreshSkills()
   loadAllAgentSkills()
+  if (evt.promotedFrom && evt.conversion) {
+    void showResult({
+      headline: `Promoted '${evt.skillName}' from ${evt.promotedFrom}`,
+      skill: evt.skillName,
+      conversion: evt.conversion,
+      heldByAgents: evt.heldByAgents ?? true,
+      promotedFrom: evt.promotedFrom,
+    })
+  }
   const s = new Set(promotingSkills.value)
   s.delete(evt.skillName)
   promotingSkills.value = s
@@ -729,6 +795,9 @@ function onGlobalSectionDragLeave() {
   dropTargetGlobal.value = false
 }
 
+/** The agent an agent skill is being dragged from, named in the promote drop hint. */
+const dragSourceAgentName = computed(() => agents.value?.find(a => a.id === dragSourceAgentId.value)?.name ?? 'the agent')
+
 async function onGlobalSectionDrop(e: DragEvent) {
   e.preventDefault()
   dropTargetGlobal.value = false
@@ -854,13 +923,38 @@ const isMarkdownFile = computed(() => activeFile.value?.endsWith('.md') ?? false
 
 const renderedMarkdown = computed(() => {
   if (!isMarkdownFile.value || !fileContent.value) return ''
-  const clean = DOMPurify.sanitize(marked.parse(fileContent.value) as string, { RETURN_DOM_FRAGMENT: true })
-  // A code block wider than the pane scrolls sideways; tabindex lets a keyboard reach that scroll (WCAG 2.1.1).
-  // Set on the sanitized elements: a text edit of the HTML would also match "<pre>" inside an attribute value.
-  for (const pre of clean.querySelectorAll('pre')) pre.setAttribute('tabindex', '0')
-  const holder = document.createElement('div')
-  holder.append(clean)
-  return holder.innerHTML
+  return DOMPurify.sanitize(marked.parse(fileContent.value) as string)
+})
+
+// A code block wider than the pane scrolls sideways, so it becomes a Tab stop and a region while it overflows
+// (WCAG 2.1.1, M3-40): a converted skill's secrets block is wider than the viewer at 1024 px and below.
+const markdownBox = ref<HTMLElement | null>(null)
+function markCodeBlocks() {
+  for (const pre of markdownBox.value?.querySelectorAll<HTMLElement>('pre') ?? []) markScrollRegion(pre, 'Code block, scrolls sideways')
+}
+let codeBlockObserver: ResizeObserver | null = null
+watch([markdownBox, renderedMarkdown], async () => {
+  await nextTick()
+  markCodeBlocks()
+  codeBlockObserver?.disconnect()
+  if (markdownBox.value && typeof ResizeObserver !== 'undefined') {
+    codeBlockObserver = new ResizeObserver(markCodeBlocks)
+    codeBlockObserver.observe(markdownBox.value)
+  }
+}, { flush: 'post' })
+onBeforeUnmount(() => codeBlockObserver?.disconnect())
+
+/** A library skill in the old format: what converting it would do (M3-31), from the converter's dry run. */
+const editingConversion = ref<SkillConversion | null>(null)
+/** The open skill's SKILL.md, once read, for the Old format card. */
+const skillMdText = ref<string | null>(null)
+const editingOldFormat = computed(() => editingAgentId.value == null && !!editing.value?.oldFormat)
+/** Agents holding their own copy of the open library skill, main first, as the agent list orders them. */
+const agentsWithCopies = computed(() => {
+  const name = editing.value?.folderName || editing.value?.name
+  return agentsInOrder.value
+    .filter(a => agentSkillsMap.value[a.id]?.some(s => (s.folderName || s.name) === name))
+    .map(a => a.name)
 })
 
 // The viewer follows the route and the file list; a slow load for the previous skill or file
@@ -873,13 +967,21 @@ const viewerLoaded = ref(false)
 async function editSkill(skill: Skill) {
   const request = viewerLoads.begin()
   viewerLoaded.value = false
+  editingConversion.value = null
+  skillMdText.value = null
   try {
     const folderName = skill.folderName || skill.name
     editing.value = { ...skill, folderName }
 
-    // Load file listing and tool dependencies
-    const res = await $fetch<SkillFilesResponse>(`/api/skills/${folderName}/files`)
+    // The Old format card sits above the Files panel, so it loads with the listing rather than shifting it down.
+    const [res, conversion] = await Promise.all([
+      $fetch<SkillFilesResponse>(`/api/skills/${folderName}/files`),
+      skill.oldFormat
+        ? $fetch<SkillConversion>(`/api/skills/${encodeURIComponent(folderName)}/conversion`).catch(() => null)
+        : Promise.resolve(null),
+    ])
     if (!viewerLoads.isCurrent(request)) return
+    editingConversion.value = conversion
     skillFiles.value = res.files || []
     skillTools.value = res.tools || []
     skillCommands.value = res.commands || []
@@ -962,6 +1064,7 @@ async function selectFile(file: SkillFile) {
     if (!viewerLoads.isCurrent(request)) return
     activeFile.value = file.path
     fileContent.value = res.content
+    if (file.path === 'SKILL.md') skillMdText.value = res.content
   }
   catch (e) {
     console.error('Failed to read file:', e)
@@ -1035,6 +1138,8 @@ async function reloadSkillsOf(agentId: number | null) {
 async function editAgentSkill(agentId: number, skill: AgentSkill) {
   const request = viewerLoads.begin()
   viewerLoaded.value = false
+  editingConversion.value = null
+  skillMdText.value = null
   try {
     const name = (skill.folderName as string) || skill.name
     editing.value = { ...skill, folderName: name }
@@ -1172,8 +1277,19 @@ function totalSkillCount(agentId: number) {
 
 <template>
   <div class="h-full flex flex-col">
+    <div
+      role="status"
+      class="sr-only"
+      data-testid="skill-result-status"
+    >
+      {{ announcement }}
+    </div>
     <div class="flex items-center justify-between mb-6 shrink-0">
-      <h1 class="text-lg font-semibold text-fg-strong">
+      <h1
+        ref="pageHeading"
+        tabindex="-1"
+        class="text-lg font-semibold text-fg-strong focus:outline-hidden"
+      >
         Skills
       </h1>
       <div class="flex items-center gap-2">
@@ -1235,6 +1351,12 @@ function totalSkillCount(agentId: number) {
         ×
       </button>
     </div>
+
+    <SkillResultBanner
+      v-if="result && !editing"
+      :result="result"
+      @dismiss="dismissResult"
+    />
 
     <template v-if="!editing">
       <!--
@@ -1305,9 +1427,10 @@ function totalSkillCount(agentId: number) {
           <!-- Drop hint when dragging an agent skill over the panel -->
           <div
             v-if="dragSource === 'agent' && dropTargetGlobal"
-            class="mx-3 mt-3 border border-dashed border-emerald-600 dark:border-emerald-500/40 py-2 text-center text-xs text-emerald-700 dark:text-emerald-400 shrink-0"
+            class="mx-3 mt-3 border border-dashed border-emerald-600 dark:border-emerald-500/70 py-2 px-2 text-center text-xs text-emerald-700 dark:text-emerald-400 shrink-0"
+            data-testid="promote-drop-hint"
           >
-            Release to promote (secrets will be stripped)
+            Release to promote (its values stay on {{ dragSourceAgentName }})
           </div>
 
           <!-- Empty state: no globals at all -->
@@ -1365,6 +1488,18 @@ function totalSkillCount(agentId: number) {
                         @dblclick.stop="startRename(skill)"
                       >{{ skill.folderName || skill.name }}</span>
                     </template>
+                    <!-- A button, not a tooltip: the row's own actions show only on hover, and a tooltip reaches neither keyboard nor touch (D10). -->
+                    <button
+                      v-if="skill.oldFormat"
+                      type="button"
+                      class="text-xs text-fg-muted border border-input px-1.5 py-0.5 shrink-0 hover:text-fg-strong hover:bg-surface-elevated transition-colors"
+                      :title="`Not yet in the vault format. Open ${skill.folderName || skill.name} to see how to convert it.`"
+                      :aria-label="`Old format: open ${skill.folderName || skill.name} to see how to convert it`"
+                      :data-testid="`old-format-${skill.folderName || skill.name}`"
+                      @click.stop="openSkill(skill)"
+                    >
+                      Old format
+                    </button>
                     <span class="text-xs text-emerald-700 dark:text-emerald-300 font-mono font-semibold shrink-0 bg-emerald-100 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800/50 px-1 py-0.5">v{{ skill.version || '0.0.0' }}</span>
                   </div>
                   <div
@@ -1707,7 +1842,7 @@ function totalSkillCount(agentId: number) {
               />
             </div>
             <div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <span class="text-sm font-medium text-fg-strong font-mono">{{ editing.folderName || editing.name }}</span>
                 <span
                   v-if="editingAgentId != null"
@@ -1724,6 +1859,11 @@ function totalSkillCount(agentId: number) {
                   v-else
                   class="text-xs text-green-700 dark:text-green-400 border border-green-400/30 px-1"
                 >global</span>
+                <span
+                  v-if="editingOldFormat"
+                  class="text-xs text-fg-muted border border-input px-1"
+                  data-testid="viewer-old-format"
+                >Old format</span>
               </div>
               <div class="text-xs text-fg-muted">
                 {{ skillFiles.length }} file{{ skillFiles.length !== 1 ? 's' : '' }}
@@ -1737,6 +1877,13 @@ function totalSkillCount(agentId: number) {
             </div>
           </div>
         </div>
+
+        <SkillOldFormatCard
+          v-if="editingOldFormat && editingConversion"
+          :conversion="editingConversion"
+          :skill-md="skillMdText"
+          :agents-with-copies="agentsWithCopies"
+        />
 
         <!-- Tool dependencies -->
         <div
@@ -1911,6 +2058,7 @@ function totalSkillCount(agentId: number) {
               <!-- eslint-disable vue/no-v-html -- renderedMarkdown runs the file through DOMPurify.sanitize (see computed above) before returning. -->
               <div
                 v-if="isMarkdownFile && fileViewMode === 'rendered'"
+                ref="markdownBox"
                 class="prose-skill flex-1 overflow-y-auto px-6 py-4 text-sm text-fg-primary"
                 v-html="renderedMarkdown"
               />
@@ -1942,6 +2090,13 @@ function totalSkillCount(agentId: number) {
         @click.self="catalogOpen = false"
       >
         <div class="w-full max-w-2xl max-h-full flex flex-col bg-surface-elevated border border-border shadow-xl">
+          <div
+            role="status"
+            class="sr-only"
+            data-testid="catalog-import-status"
+          >
+            {{ catalogAnnouncement }}
+          </div>
           <div class="flex items-center justify-between px-4 py-3 border-b border-border shrink-0">
             <div class="flex flex-col">
               <span class="text-sm font-semibold text-fg-strong">Browse importable skills</span>
@@ -2069,37 +2224,48 @@ function totalSkillCount(agentId: number) {
               <li
                 v-for="s in catalogResults"
                 :key="`${s.provider}/${s.skillId}`"
-                class="px-4 py-2.5 flex items-center justify-between gap-3"
+                class="px-4 py-2.5"
               >
-                <div class="min-w-0">
-                  <a
-                    :href="s.url"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    :title="s.url"
-                    class="block text-sm text-fg-strong hover:underline truncate"
-                  >{{ s.displayName || s.skillId }}</a>
-                  <div class="text-xs text-fg-muted truncate">
-                    {{ s.source }} · {{ s.category }}
+                <div class="flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <a
+                      :href="s.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      :title="s.url"
+                      class="block text-sm text-fg-strong hover:underline truncate"
+                    >{{ s.displayName || s.skillId }}</a>
+                    <div class="text-xs text-fg-muted truncate">
+                      {{ s.source }} · {{ s.category }}
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-3 shrink-0">
+                    <span class="text-xs text-fg-muted">{{ s.installs.toLocaleString() }} installs</span>
+                    <template v-if="canImport(s)">
+                      <span
+                        v-if="importedKeys.has(catalogKey(s))"
+                        :ref="(el: unknown) => markImported(catalogKey(s), el)"
+                        tabindex="-1"
+                        class="text-xs text-emerald-700 dark:text-emerald-400"
+                        :data-testid="`catalog-imported-${s.skillId}`"
+                      >Imported<span aria-hidden="true"> ✓</span></span>
+                      <button
+                        v-else
+                        :disabled="importingKey === catalogKey(s)"
+                        class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted disabled:opacity-50"
+                        @click="importSkill(s)"
+                      >
+                        {{ importingKey === catalogKey(s) ? 'Importing…' : 'Import' }}
+                      </button>
+                    </template>
                   </div>
                 </div>
-                <div class="flex items-center gap-3 shrink-0">
-                  <span class="text-xs text-fg-muted">{{ s.installs.toLocaleString() }} installs</span>
-                  <template v-if="canImport(s)">
-                    <span
-                      v-if="importedKeys.has(catalogKey(s))"
-                      class="text-xs text-emerald-700 dark:text-emerald-400"
-                    >Imported ✓</span>
-                    <button
-                      v-else
-                      :disabled="importingKey === catalogKey(s)"
-                      class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted disabled:opacity-50"
-                      @click="importSkill(s)"
-                    >
-                      {{ importingKey === catalogKey(s) ? 'Importing…' : 'Import' }}
-                    </button>
-                  </template>
-                </div>
+                <SkillCatalogImportResult
+                  v-if="catalogImports[catalogKey(s)]"
+                  :result="catalogImports[catalogKey(s)]!"
+                  :label="s.displayName || s.skillId"
+                  :data-testid="`catalog-result-${s.skillId}`"
+                />
               </li>
             </ul>
           </div>

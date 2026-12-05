@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi, type MockInstance } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { getQuery, readMultipartFormData, setResponseStatus } from 'h3'
@@ -394,7 +394,14 @@ describe('Skills page — view-skill flow (read-only viewer)', () => {
     expect(component.text()).toContain('web-search')
   })
 
-  it('makes a rendered code block reachable by keyboard, so a wide one can be scrolled without a mouse', async () => {
+  it('makes a rendered code block that scrolls sideways reachable by keyboard', async () => {
+    // jsdom lays nothing out, so the block reports the overflow a narrow pane gives it.
+    const scrollWidth = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(900)
+    const clientWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400)
+    onTestFinished(() => {
+      scrollWidth.mockRestore()
+      clientWidth.mockRestore()
+    })
     registerEndpoint('/api/skills/web-search/files', () => ({
       files: [{ path: 'SKILL.md', isText: true }],
       tools: [],
@@ -410,9 +417,8 @@ describe('Skills page — view-skill flow (read-only viewer)', () => {
 
     const webSearchRow = component.findAll('.group').find(r => r.text().includes('web-search'))
     await webSearchRow!.find('button[title="View skill"]').trigger('click')
-    await vi.waitFor(() => expect(component.find('.prose-skill pre').exists()).toBe(true))
-
-    expect(component.find('.prose-skill pre').attributes('tabindex')).toBe('0')
+    await vi.waitFor(() => expect(component.find('.prose-skill pre').attributes('tabindex')).toBe('0'))
+    expect(component.find('.prose-skill pre').attributes('aria-label')).toBe('Code block, scrolls sideways')
   })
 
   it('cannot be tricked into live markup by "<pre>" inside an attribute value', async () => {
@@ -738,33 +744,36 @@ describe('Skills page — import a skill zip', () => {
     return component
   }
 
-  it('uploads the chosen zip, then names the skill and every warning', async () => {
+  const UNSCANNED = 'No malware scanner is set up, so this skill\'s binary files were not scanned: tools/wacli. '
+    + 'Set one up in Settings → Malware and Virus Scanners.'
+  const NOTHING_CHANGED = { declared: [], valueFiles: [], moved: [], leftOut: [], checks: [], declaresValues: false }
+  const imported = (skillName: string, over: Record<string, unknown> = {}) => ({
+    status: 'imported', skillName, message: null, warnings: [], conversion: NOTHING_CHANGED, version: '1.0.0',
+    replacedVersion: null, heldByAgents: false, replacesOldFormat: false, ...over,
+  })
+  // The banner's lines are blocks, apart on screen but run together in textContent.
+  const resultText = (c: VueWrapper) => c.findAll('[data-testid="skill-result"] > div > *')
+    .map(el => el.text().replace(/\s+/g, ' ').trim()).join(' ')
+
+  it('uploads the chosen zip, then shows its result with every warning as a check line', async () => {
     let uploaded: { name?: string, filename?: string } | null = null
     registerEndpoint('/api/skills/import', {
       method: 'POST',
       handler: async (event) => {
         const part = (await readMultipartFormData(event))?.[0]
         uploaded = { name: part?.name, filename: part?.filename }
-        return {
-          status: 'imported',
-          skillName: 'pdf',
-          flaggedFiles: ['config.json'],
-          warnings: [
-            'No malware scanner is set up, so this skill\'s binary files were not scanned: tools/wacli. '
-            + 'Set one up in Settings → Malware and Virus Scanners.',
-            'These files look like they hold a key and stay readable to your agents: config.json. '
-            + 'Remove the keys from them, and add each one in the skill\'s Secrets panel on the agent that uses it.',
-          ],
-        }
+        return imported('pdf', {
+          warnings: [UNSCANNED],
+          conversion: { ...NOTHING_CHANGED, checks: [{ kind: 'warning', script: null, reads: null, names: [], movedTo: null, file: null, reason: null, text: UNSCANNED }] },
+        })
       },
     })
 
     const component = await chooseZip('pdf.zip')
 
-    await vi.waitFor(() => expect(component.text()).toContain('Imported \'pdf\''))
+    await vi.waitFor(() => expect(resultText(component)).not.toBe(''))
     expect(uploaded).toEqual({ name: 'file', filename: 'pdf.zip' })
-    expect(component.text()).toContain('this skill\'s binary files were not scanned: tools/wacli.')
-    expect(component.text()).toContain('stay readable to your agents: config.json.')
+    expect(resultText(component)).toBe(`Imported 'pdf': it was already in the vault format, so nothing in it changed. Check: ${UNSCANNED}`)
   })
 
   const dialogButton = (label: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
@@ -779,9 +788,9 @@ describe('Skills page — import a skill zip', () => {
         const replace = parts?.find(p => p.name === 'replace')?.data.toString()
         uploads.push(replace)
         return replace === 'true'
-          ? { status: 'imported', skillName: 'notes', flaggedFiles: [], warnings: [] }
-          : { status: 'exists', skillName: 'notes',
-              message: '\'notes\' is already in the library at version 1.0.0. Replace it with this upload?' }
+          ? imported('notes', { version: '1.1.0', replacedVersion: '1.0.0' })
+          : imported('notes', { status: 'exists', replacedVersion: '1.0.0',
+              message: '\'notes\' is already in the library at version 1.0.0. Replace it with this upload?' })
       },
     })
     return uploads
@@ -795,7 +804,8 @@ describe('Skills page — import a skill zip', () => {
     expect(document.body.textContent).toContain('\'notes\' is already in the library at version 1.0.0. Replace it with this upload?')
     dialogButton('Replace')!.click()
 
-    await vi.waitFor(() => expect(component.text()).toContain('Imported \'notes\''))
+    await vi.waitFor(() => expect(resultText(component)).not.toBe(''))
+    expect(resultText(component)).toBe('Replaced \'notes\' v1.0.0 with v1.1.0 from the upload: it was already in the vault format, so nothing in it changed.')
     expect(uploads).toEqual([undefined, 'true'])
   })
 
@@ -810,6 +820,7 @@ describe('Skills page — import a skill zip', () => {
 
     expect(uploads).toEqual([undefined])
     expect(component.text()).not.toContain('Imported')
+    expect(component.find('[data-testid="skill-result"]').exists()).toBe(false)
   })
 
   it('shows why a zip was refused', async () => {
@@ -842,13 +853,18 @@ describe('Skills page — catalog import warnings', () => {
     }))
     registerEndpoint('/api/skills/catalog/import', {
       method: 'POST',
-      handler: () => ({
-        status: 'imported',
-        skillName: 'canvas-design',
-        flaggedFiles: [],
-        warnings: ['No malware scanner is set up, so this skill\'s binary files were not scanned: '
-          + 'canvas-fonts/Arsenal-Regular.ttf. Set one up in Settings → Malware and Virus Scanners.'],
-      }),
+      handler: () => {
+        const warning = 'No malware scanner is set up, so this skill\'s binary files were not scanned: '
+          + 'canvas-fonts/Arsenal-Regular.ttf. Set one up in Settings → Malware and Virus Scanners.'
+        return {
+          status: 'imported', skillName: 'canvas-design', message: null, warnings: [warning], version: '1.0.0',
+          replacedVersion: null, heldByAgents: false, replacesOldFormat: false,
+          conversion: {
+            declared: [], valueFiles: [], moved: [], leftOut: [], declaresValues: false,
+            checks: [{ kind: 'warning', script: null, reads: null, names: [], movedTo: null, file: null, reason: null, text: warning }],
+          },
+        }
+      },
     })
     setupApi()
     const component = await mountSuspended(Skills)
@@ -858,8 +874,11 @@ describe('Skills page — catalog import warnings', () => {
     await vi.waitFor(() => expect(importButton()).toBeTruthy())
     importButton()!.click()
 
-    await vi.waitFor(() => expect(document.body.textContent)
-      .toContain('canvas-design: No malware scanner is set up, so this skill\'s binary files were not scanned'))
+    const row = () => document.querySelector('[data-testid="catalog-result-canvas-design"]')
+    await vi.waitFor(() => expect(row()).not.toBeNull())
+    expect([...row()!.children].map(el => (el.textContent ?? '').replace(/\s+/g, ' ').trim()).join(' ')).toBe(
+      'Already in the vault format, so nothing in it changed. Check: No malware scanner is set up, so this skill\'s '
+      + 'binary files were not scanned: canvas-fonts/Arsenal-Regular.ttf. Set one up in Settings → Malware and Virus Scanners.')
   })
 })
 
