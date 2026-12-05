@@ -63,9 +63,16 @@ import ChatChecklist from '~/components/chat/ChatChecklist.vue'
 import type { WithheldSkill } from '~/components/chat/ChatWithheldSkillsNotice.vue'
 import McpElicitationForm from '~/components/chat/McpElicitationForm.vue'
 import ScrollJumpButton, { SCROLL_JUMP_CLEARANCE } from '~/components/ScrollJumpButton.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
+import ChatRail from '~/components/chat/shell/ChatRail.vue'
+import { provideChatShell } from '~/composables/useChatShell'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
 import { hasOpenItem } from '~/utils/checklist'
 import { syncVisualEnabled } from '~/utils/visual/spec'
+
+// Before the first await, so the page's own composables can report to the side-panel frame its template mounts.
+provideChatShell()
 
 // Issued before either await so the two round trips overlap — in an SPA Nuxt
 // starts a useFetch at its call site, not at the await.
@@ -914,7 +921,7 @@ function exportConversation() {
 </script>
 
 <template>
-  <div class="absolute inset-0 flex">
+  <div class="absolute inset-0">
     <!--
       Pinned to main's edges so it fills whatever height main has: a status banner above
       main shrinks it, and the old viewport-height calc overflowed main by the banner's
@@ -939,98 +946,107 @@ function exportConversation() {
     >
       Chat with {{ selectedAgent?.name ?? 'your agent' }}
     </h1>
-    <!--
-      Chat area takes the full main-content width now that the in-page
-      Conversations sidebar has been removed. Multi-select delete + bulk
-      management live on the dedicated /conversations page.
-    -->
-    <!-- min-w-0: a flex item's minimum is otherwise its widest unbreakable child, which widened the column past main on a phone. -->
-    <div class="flex-1 min-w-0 flex flex-col">
-      <!--
-        Chat header — Unsloth-style: compact agent selector on the left,
-        searchable model combobox centered, context meter on the right.
-        The per-turn Thinking level select moved out of the header;
-        the Think pill in the composer footer owns on/off, and the level is
-        controlled from the agent detail page.
-      -->
-      <!--
-        Three-zone header. From md up, a grid whose two side columns are equal
-        and may shrink keeps the model combobox on the row midpoint while the
-        agent select truncates beside it; absolute centering let the combobox
-        cover the select below about 1,180px. Below md the row wraps and the
-        combobox takes a line of its own.
-      -->
-      <!--
-        border-b uses neutral-300/700, a softer line than --border, so
-        the header lifts without a hard division.
-      -->
-      <div
-        data-testid="chat-header"
-        class="relative px-3 py-2 border-b border-neutral-300 dark:border-neutral-700 flex max-md:flex-wrap items-center gap-2
-               md:grid md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
-      >
-        <!-- max-md:flex-1: the selector takes what the meter leaves, so the two share a row on a phone. -->
-        <ChatAgentSelector
-          v-model="selectedAgentId"
-          :agents="agents"
-          class="max-md:flex-1"
-        />
-        <!-- -my: the combobox is 6px taller than the row the selector sets; the header keeps the height it had when the combobox sat out of flow. -->
-        <div class="min-w-0 max-md:order-last max-md:basis-full max-md:flex max-md:justify-center md:-my-[3px]">
-          <ChatModelCombobox
-            :providers="providers"
-            :model-key="selectedModelKey"
-            :status-tone="streaming ? 'busy' : (selectedAgent?.providerConfigured === false ? 'offline' : 'ok')"
-            @update:model-key="onModelPicked"
-          />
+    <ChatShell :empty="isEmptyChat">
+      <template #header>
+        <!--
+          Chat header — Unsloth-style: compact agent selector on the left,
+          searchable model combobox centered, context meter on the right.
+          The per-turn Thinking level select moved out of the header;
+          the Think pill in the composer footer owns on/off, and the level is
+          controlled from the agent detail page.
+        -->
+        <!--
+          Three-zone header. While the conversation column is 34rem or wider, a grid whose two side columns are equal
+          and may shrink keeps the model combobox on the row midpoint while the agent select truncates beside it;
+          absolute centering let the combobox cover the select below about 1,180px. Narrower, the row wraps and the
+          combobox takes a line of its own. It follows the column, not the viewport: two docked side panels leave a
+          1440 px window a 624 px column (VA9). The container is the outer element, since a container query never
+          matches the container itself.
+        -->
+        <!--
+          border-b uses neutral-300/700, a softer line than --border, so
+          the header lifts without a hard division.
+        -->
+        <div
+          data-testid="chat-header"
+          class="@container/conv min-w-0 border-b border-neutral-300 dark:border-neutral-700"
+        >
+          <div
+            class="relative px-3 py-2 flex flex-wrap items-center gap-2
+                   @[34rem]/conv:grid @[34rem]/conv:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+          >
+            <!-- @max-[34rem]/conv:flex-1: the selector takes what the meter leaves, so the two share a row when it wraps. -->
+            <div class="flex items-center gap-1.5 min-w-0 @max-[34rem]/conv:flex-1">
+              <ChatShellToggle panel="outline" />
+              <ChatAgentSelector
+                v-model="selectedAgentId"
+                :agents="agents"
+                class="flex-1"
+              />
+            </div>
+            <!-- -my: the combobox is 6px taller than the row the selector sets; the header keeps the height it had when the combobox sat out of flow. -->
+            <div
+              class="min-w-0 @max-[34rem]/conv:order-last @max-[34rem]/conv:basis-full @max-[34rem]/conv:flex
+                     @max-[34rem]/conv:justify-center @[34rem]/conv:-my-[3px]"
+            >
+              <ChatModelCombobox
+                :providers="providers"
+                :model-key="selectedModelKey"
+                :status-tone="streaming ? 'busy' : (selectedAgent?.providerConfigured === false ? 'offline' : 'ok')"
+                @update:model-key="onModelPicked"
+              />
+            </div>
+            <span class="ml-auto flex items-center gap-2">
+              <ChatContextMeter
+                v-if="!isEmptyChat"
+                :prompt-tokens="contextUsage.prompt"
+                :completion-tokens="contextUsage.completion"
+                :context-window="(selectedModelInfo?.contextWindow as number | undefined) ?? null"
+                :compact-at="meterCompactAt"
+                :summarized-since-reply="meterSummarizedSinceReply"
+                :cumulative-tokens="conversationCumulativeTokens"
+                :message-count="meterConversation?.messageRowCount ?? null"
+                :user-prompt-count="meterConversation?.userPromptCount ?? null"
+                :compaction-count="meterConversation?.compactionCount ?? null"
+                :cost-label="conversationCostSummary?.label ?? null"
+                :cost-tooltip="conversationCostSummary?.tooltip ?? null"
+                :turn-count="conversationCostSummary?.turnCount ?? null"
+              />
+              <ChatShellToggle panel="rail" />
+            </span>
+          </div>
         </div>
-        <span class="ml-auto flex items-center gap-2">
-          <ChatContextMeter
-            v-if="!isEmptyChat"
-            :prompt-tokens="contextUsage.prompt"
-            :completion-tokens="contextUsage.completion"
-            :context-window="(selectedModelInfo?.contextWindow as number | undefined) ?? null"
-            :compact-at="meterCompactAt"
-            :summarized-since-reply="meterSummarizedSinceReply"
-            :cumulative-tokens="conversationCumulativeTokens"
-            :message-count="meterConversation?.messageRowCount ?? null"
-            :user-prompt-count="meterConversation?.userPromptCount ?? null"
-            :compaction-count="meterConversation?.compactionCount ?? null"
-            :cost-label="conversationCostSummary?.label ?? null"
-            :cost-tooltip="conversationCostSummary?.tooltip ?? null"
-            :turn-count="conversationCostSummary?.turnCount ?? null"
-          />
-        </span>
-      </div>
-      <!-- Hangs straight from the header, above the conversation notices and outside the scroll container, so the list stays pinned while the transcript scrolls. -->
-      <ChatSubagentStack
-        v-if="selectedConvoId && subagentRunsTotal"
-        :runs="subagentChips"
-        :expanded-id="expandedSubagentChipId"
-        :conversation-id="selectedConvoId"
-        :runs-total="subagentRunsTotal"
-        @toggle="toggleSubagentChip"
-      >
-        <template #expanded="{ run }">
-          <ChatSubagentTranscriptPanel
-            :child-conversation-id="run.childConversationId"
-            :status="run.status"
-            :agent-id="run.childAgentId"
-          />
-        </template>
-      </ChatSubagentStack>
-      <!--
-        Body wrapper: a flex-col with a pair of spacers (top + bottom)
-        that reflow between 0 and 1fr. When the chat is empty the
-        spacers grow so the hero + composer sit at vertical center;
-        when a conversation is active they collapse and the messages
-        scroller takes over. The flex reflow itself is instant — the
-        composer's apparent travel from centered to docked is animated
-        via a FLIP watcher (see composerEl ref above) that snapshots the
-        composer's rect before/after the reflow and interpolates the
-        delta. Mirrors Unsloth Studio's motion.div layoutId mechanism.
-      -->
-      <div class="flex-1 flex flex-col min-h-0">
+      </template>
+      <template #notices>
+        <!-- Hangs straight from the header, above the conversation notices and outside the scroll container, so the list stays pinned while the transcript scrolls. -->
+        <ChatSubagentStack
+          v-if="selectedConvoId && subagentRunsTotal"
+          :runs="subagentChips"
+          :expanded-id="expandedSubagentChipId"
+          :conversation-id="selectedConvoId"
+          :runs-total="subagentRunsTotal"
+          @toggle="toggleSubagentChip"
+        >
+          <template #expanded="{ run }">
+            <ChatSubagentTranscriptPanel
+              :child-conversation-id="run.childConversationId"
+              :status="run.status"
+              :agent-id="run.childAgentId"
+            />
+          </template>
+        </ChatSubagentStack>
+        <!--
+          A pair of spacers (top + bottom) in the frame's column that
+          reflow between 0 and 1fr. When the chat is empty the spacers
+          grow so the hero + composer sit at vertical center, and
+          ChatShell's `empty` keeps its overlay host from taking a share;
+          when a conversation is active they collapse and the messages
+          scroller takes over. The flex reflow itself is instant — the
+          composer's apparent travel from centered to docked is animated
+          via a FLIP watcher (see composerEl ref above) that snapshots the
+          composer's rect before/after the reflow and interpolates the
+          delta. Mirrors Unsloth Studio's motion.div layoutId mechanism.
+        -->
         <!-- Top spacer: grows to push content toward vertical center on empty. -->
         <div
           class="shrink-0 basis-0"
@@ -1123,7 +1139,8 @@ function exportConversation() {
             </NuxtLink>
           </div>
         </div>
-
+      </template>
+      <template #transcript>
         <!--
           Messages — overscroll-contain stops trackpad/wheel momentum
           from chaining into the ancestor <main> if a height mismatch
@@ -1342,7 +1359,8 @@ function exportConversation() {
             Jump to latest
           </ScrollJumpButton>
         </div>
-
+      </template>
+      <template #dock>
         <!--
           JCLAW-663: live external coding-harness monitor. Docked above the
           composer (not inside the message scroller) so its step stream and
@@ -1367,10 +1385,11 @@ function exportConversation() {
           :elicitation="mcpElicitation"
           @done="dropMcpElicitation"
         />
-
-        <!-- Input -->
+      </template>
+      <template #composer>
         <div
           ref="composerEl"
+          data-testid="chat-composer"
           class="px-4 py-3 relative mx-auto w-full max-w-3xl"
         >
           <!-- JCLAW-114 / JCLAW-1071: completion popup, anchored above the form.
@@ -1894,8 +1913,11 @@ function exportConversation() {
           :style="{ flexGrow: isEmptyChat ? 1 : 0 }"
           aria-hidden="true"
         />
-      </div> <!-- end body wrapper -->
-    </div>
+      </template>
+      <template #rail="{ mode }">
+        <ChatRail :mode="mode" />
+      </template>
+    </ChatShell>
     <ChatVoiceOverlay
       v-if="voiceModeActive && selectedAgentId != null"
       :agent-id="selectedAgentId!"

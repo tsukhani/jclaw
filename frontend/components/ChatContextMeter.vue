@@ -138,16 +138,20 @@ function keepFocusWhereItIs(event: Event) {
         @focus="open = true"
         @blur="open = false"
       >
-        <!-- A phone-width header has no room for both counts beside the agent select; the label and the card keep them. -->
+        <!--
+          A header narrower than 44rem has no room for both counts beside the agent select; the label and the card
+          keep them. It follows the conversation column (chat.vue's @container/conv), not the viewport: the long
+          reading wrapped inside the 624 px column two docked side panels leave a 1440 px window (VA9).
+        -->
         <span
           data-testid="context-readout-compact"
-          class="sm:hidden text-sm font-mono text-fg-muted tabular-nums"
+          class="@[44rem]/conv:hidden text-sm font-mono text-fg-muted tabular-nums"
         >
           {{ target ? percentLabel : total.toLocaleString() }}
         </span>
         <span
           data-testid="context-readout"
-          class="max-sm:hidden text-sm font-mono text-fg-muted tabular-nums"
+          class="@max-[44rem]/conv:hidden text-sm font-mono text-fg-muted tabular-nums"
         >
           {{ total.toLocaleString() }} / {{ triggerRight }}
         </span>
