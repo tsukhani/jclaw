@@ -7,6 +7,7 @@ import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
 import models.Agent;
+import models.ChannelType;
 import models.Conversation;
 import models.SideAnswerUsage;
 import org.jspecify.annotations.Nullable;
@@ -16,6 +17,8 @@ import services.ModelOverrideResolver;
 import services.SessionCompactor;
 import services.SideThreads;
 import services.Tx;
+import utils.ChannelErrorTemplates;
+import utils.ErrorRendering;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -45,7 +48,6 @@ public final class SideQuestion {
             + "answered. Add one in Settings.";
     public static final String GONE = "This conversation was deleted, so the side question was not answered.";
     public static final String EMPTY = "The model returned no answer to the side question. Try asking again.";
-    public static final String FAILED = "The side question was not answered: ";
 
     private static final String LOG_CATEGORY = "llm";
 
@@ -94,9 +96,10 @@ public final class SideQuestion {
                     target.provider(), target.fallback(), target.modelId(), sent, null, maxTokens, thinking,
                     channelType, () -> failedOver.set(true)));
         } catch (RuntimeException e) {
-            EventLogger.warn(LOG_CATEGORY, agent.name, channelType,
-                    "Side question on conversation %d failed: %s".formatted(conversationId, e.getMessage()));
-            return new Unanswered(FAILED + e.getMessage());
+            EventLogger.record("WARN", LOG_CATEGORY, agent.name, channelType,
+                    "Side question on conversation %d failed: %s".formatted(conversationId, e.getMessage()),
+                    ChannelErrorTemplates.operatorDetail(e));
+            return new Unanswered(failureReply(e, channelType));
         }
         var fallback = target.fallback();
         var answeredOn = failedOver.get() && fallback != null ? fallback.provider() : target.provider();
@@ -108,6 +111,17 @@ public final class SideQuestion {
         var answer = answerText(response, turn.tools().stream().map(t -> t.function().name()).toList());
         if (answer == null) return new Unanswered(EMPTY);
         return new Answered(SideThreads.add(conversationId, question, answer));
+    }
+
+    /**
+     * The template a failed turn shows the same reader: the provider's message can carry its error body and request
+     * details, so it goes only to the event log, and a channel's reader, who cannot act on the provider, is told only
+     * that the question went unanswered.
+     */
+    private static String failureReply(RuntimeException e, String channelType) {
+        return ChannelType.WEB.value.equals(channelType)
+                ? ErrorRendering.RICH.render(ChannelErrorTemplates.forTurnFailure(e))
+                : ErrorRendering.PLAIN.render(ChannelErrorTemplates.forChannelReader());
     }
 
     /** The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback. */

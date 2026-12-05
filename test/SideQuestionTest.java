@@ -22,9 +22,13 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.EventLogger;
 import services.SideThreads;
 import services.Tx;
 import slash.Commands;
+import utils.ChannelErrorTemplates;
+import utils.ErrorRendering;
+import utils.LlmErrorTemplates;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -55,7 +59,10 @@ class SideQuestionTest extends UnitTest {
     private volatile Function<JsonObject, @Nullable String> answer = _ -> completion(SIDE);
     private HeldModel model;
 
-    private static final String REFUSAL = "{\"error\":{\"message\":\"model overloaded\",\"type\":\"invalid_request\"}}";
+    /** In the provider's error body, which is for the event log alone. */
+    private static final String PROVIDER_DETAIL = "upstream-request-7f3a9c";
+    private static final String REFUSAL = "{\"error\":{\"message\":\"model overloaded, request " + PROVIDER_DETAIL
+            + "\",\"type\":\"invalid_request\"}}";
 
     @BeforeEach
     void setUp() throws IOException {
@@ -287,17 +294,41 @@ class SideQuestionTest extends UnitTest {
     }
 
     @Test
-    void aSideQuestionTheModelRefusesSaysWhyAndKeepsNothing() {
+    void aSideQuestionTheModelRefusesShowsTheWebChatTheTurnFailureTemplateAndKeepsNothing() {
         var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
         answer = _ -> null;
 
-        var result = btw(convo, ASK);
+        var result = new AtomicReference<Commands.Result>();
+        var logged = EventLogger.captureForTest(() -> result.set(btw(convo, ASK)));
 
-        assertEquals(SideQuestion.FAILED + "HTTP 400: " + REFUSAL, result.responseText());
-        assertNull(result.sideAnswer());
+        var failure = new LlmErrorTemplates.Failure(LlmErrorTemplates.Remedy.UNCLASSIFIED, model.provider,
+                HeldModel.MODEL, null, null);
+        assertEquals(ErrorRendering.RICH.render(LlmErrorTemplates.forFailure(failure)), result.get().responseText());
+        assertFalse(result.get().responseText().contains(PROVIDER_DETAIL), result.get().responseText());
+        assertEquals(List.of(new EventLogger.Captured("WARN", "llm", convo.agent.name, "web",
+                        "Side question on conversation %d failed: HTTP 400: %s".formatted(convo.id, REFUSAL),
+                        ErrorRendering.PLAIN.render(LlmErrorTemplates.forFailure(failure)))),
+                sideQuestionFailures(logged));
+        assertNull(result.get().sideAnswer());
         assertEquals(List.of(), SideThreads.of(convo.id));
         assertEquals(List.of(), usageRows(convo.id));
         assertEquals(List.of("user Plan the migration.", "assistant Step one backs up the database."), rows(convo.id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"telegram", "slack", "whatsapp"})
+    void aSideQuestionTheModelRefusesShowsAChannelReaderOnlyThatItWentUnanswered(String channelType) {
+        var convo = seed(channelType, "Plan the migration.", "Step one backs up the database.");
+        answer = _ -> null;
+
+        var result = new AtomicReference<Commands.Result>();
+        var logged = EventLogger.captureForTest(() -> result.set(btw(convo, ASK)));
+
+        assertEquals(ErrorRendering.PLAIN.render(ChannelErrorTemplates.forChannelReader()), result.get().responseText());
+        assertEquals(List.of("Side question on conversation %d failed: HTTP 400: %s".formatted(convo.id, REFUSAL)),
+                sideQuestionFailures(logged).stream().map(EventLogger.Captured::message).toList());
+        assertNull(result.get().sideAnswer());
+        assertEquals(List.of(), SideThreads.of(convo.id));
     }
 
     @Test
@@ -486,6 +517,10 @@ class SideQuestionTest extends UnitTest {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return messages.stream().map(m -> m.role + " " + m.content).toList();
         });
+    }
+
+    private static List<EventLogger.Captured> sideQuestionFailures(List<EventLogger.Captured> logged) {
+        return logged.stream().filter(e -> e.message().startsWith("Side question on conversation")).toList();
     }
 
     private static List<String> usageRows(Long conversationId) {
