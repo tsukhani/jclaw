@@ -803,8 +803,8 @@ public class ApiConversationsController extends Controller {
      * fresh run instead of being queued behind a turn that only notices the stop later (JF-227). A request the turn is
      * still writing first gets its stop marker, once it commits, and a send made meanwhile waits behind it (JF-225). On a
      * Telegram, Slack or WhatsApp conversation the person who sent the stopped message is told (JF-197b). On a voice
-     * conversation it drops the utterances queued behind the turn, whose replies would never be spoken (JF-222). An app
-     * conversation has no Stop: 400.
+     * conversation it drops the utterances queued behind the turn: the operator speaking there stopped, and voice mode
+     * listens again at once for what they say next (JF-222, JF-702). An app conversation has no Stop: 400.
      *
      * <p>A body naming the {@code turn} the page shows stops only that turn: once it has ended, the stop answers
      * {@code stopped:false} and changes nothing, whatever runs now (JF-226).

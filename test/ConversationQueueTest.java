@@ -6,6 +6,7 @@ import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -1915,7 +1916,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     /** A sender waiting on its message: the replies it is sent, and how often it is told the message ended. */
     private static final class Sender {
         final AtomicBoolean flag = new AtomicBoolean();
-        final List<String> replies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final List<String> replies = new CopyOnWriteArrayList<>();
         final AtomicInteger ends = new AtomicInteger();
         final ConversationQueue.Waiter waiter = new ConversationQueue.Waiter(flag, replies::add, ends::incrementAndGet);
 
@@ -2158,7 +2159,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void theBusyChangeGoesOutOverTheEventStreamInTheShapeThePageReads() {
         long convId = 16010L;
-        var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var lines = new CopyOnWriteArrayList<String>();
         var unsubscribe = services.NotificationBus.subscribe(line -> {
             if (line.contains("\"conversationId\":" + convId + ",") || line.contains("\"conversationId\":" + convId + "}")) {
                 lines.add(line);
@@ -2186,7 +2187,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void neitherTheAcquireNorTheReleaseWaitsForAnEventClientWhoseWritesBlock() throws Exception {
         long convId = 16011L;
         var unblock = new CountDownLatch(1);
-        var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var lines = new CopyOnWriteArrayList<String>();
         var unsubscribe = services.NotificationBus.subscribe(line -> {
             if (!line.contains("\"conversationId\":" + convId + ",") && !line.contains("\"conversationId\":" + convId + "}")) {
                 return;
@@ -2228,7 +2229,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     /** The {@code conversation.busy} payloads published for {@code convId} while {@code body} runs. */
     private static List<java.util.Map<String, Object>> busyAnnouncedWhile(long convId, Runnable body) {
-        var heard = new java.util.concurrent.CopyOnWriteArrayList<java.util.Map<String, Object>>();
+        var heard = new CopyOnWriteArrayList<java.util.Map<String, Object>>();
         var unsubscribe = services.NotificationBus.subscribeEvents((type, data) -> {
             if (services.NotificationBus.BUS_CONVERSATION_BUSY.equals(type)
                     && Long.valueOf(convId).equals(data.get("conversationId"))) heard.add(data);

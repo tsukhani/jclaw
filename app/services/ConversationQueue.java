@@ -177,8 +177,8 @@ public class ConversationQueue {
 
     /**
      * Where a queued message is kept in a row, so a restart runs it: the external channels, and web chat, whose page
-     * shows a message waiting and never sends it again (JF-351). A voice utterance's reply would never be spoken, and
-     * an app's caller waits on its own request, so theirs are not kept.
+     * shows a message waiting and never sends it again (JF-351). A voice utterance is answered only to the overlay that
+     * heard it, which a restart closes, and an app's caller waits on its own request, so theirs are not kept.
      */
     static final Set<String> STORED_CHANNELS = Set.of(ChannelType.TELEGRAM.value, ChannelType.SLACK.value,
             ChannelType.WHATSAPP.value, ChannelType.WEB.value);
@@ -578,8 +578,9 @@ public class ConversationQueue {
 
     /**
      * Whether Stop drops the messages queued behind the turn on {@code channelType} rather than running the next: only on
-     * voice, whose speaker is the operator and whose queued utterance's reply would never be spoken (JF-222). Everywhere
-     * else they run in arrival order (JF-197b, JF-227), and {@code /queue clear} is how they are dropped.
+     * voice, whose speaker is the operator. Their Stop ends the exchange, and the overlay listens again at once, so what
+     * they say next replaces any utterance still waiting (JF-222, JF-702). Everywhere else they run in arrival order
+     * (JF-197b, JF-227), and {@code /queue clear} is how they are dropped.
      */
     public static boolean stopDropsQueue(@Nullable String channelType) {
         return ChannelType.VOICE.value.equals(channelType);
@@ -1014,9 +1015,10 @@ public class ConversationQueue {
 
     /**
      * Under the state lock, with a message pending: the message(s) the drain returns, all of them in
-     * the front sender's run on a Telegram, Slack or WhatsApp conversation ({@link #batchesBySender}). Ownership transfers to the caller — processing stays true — with a fresh cancel
-     * flag of its own, which {@link #ownerCancel} hands the drained run, and the channel its reply goes
-     * to, where a stop sends its notice.
+     * the front sender's run on a Telegram, Slack or WhatsApp conversation ({@link #batchesBySender}). Ownership transfers to the caller — processing stays true — with the cancel
+     * flag {@link #ownerCancel} hands the drained run: the {@link Waiter}'s, when the front message has one, so its
+     * sender's stop reaches the run (JF-702), and a fresh one otherwise. The run's reply goes where
+     * {@link #replyTarget(QueuedMessage)} sends it, which is also where a stop sends its notice.
      */
     private static List<QueuedMessage> handOver(QueueState state) {
         state.ownerTurn = TURNS.incrementAndGet();
@@ -1257,20 +1259,7 @@ public class ConversationQueue {
     /** {@link #clearWaiting(Long, String, String)} of one member's messages only, as {@link #waiting(Long, String, String, OwnMessageOnly)}. */
     public static int clearWaiting(Long conversationId, @Nullable String channelType, @Nullable String peerId,
                                    @Nullable OwnMessageOnly ownMessageOnly) {
-        var state = queues.get(conversationId);
-        if (state == null) return 0;
-        List<QueuedMessage> dropped;
-        synchronized (state) {
-            dropped = state.pending.stream().filter(m -> isWaitingFrom(m, channelType, peerId, ownMessageOnly)).toList();
-            if (dropped.isEmpty()) return 0;
-            state.pending.removeIf(m -> isWaitingFrom(m, channelType, peerId, ownMessageOnly));
-            state.clears++;
-            discardPending(pendingIdsOf(dropped));
-        }
-        dropWaiters(dropped);
-        // Something was queued, so a turn still holds the conversation; every tab open on it reads the queue again.
-        announceBusy(conversationId, true);
-        return dropped.size();
+        return dropMatching(conversationId, m -> isWaitingFrom(m, channelType, peerId, ownMessageOnly)).size();
     }
 
     /**
@@ -1281,19 +1270,30 @@ public class ConversationQueue {
      * @return whether such a message was waiting; once it has left the queue to run, {@link #ownerTurnOf} finds it
      */
     public static boolean dropWaiting(Long conversationId, AtomicBoolean flag) {
+        return !dropMatching(conversationId, m -> waitsOn(m, flag)).isEmpty();
+    }
+
+    /**
+     * Drop the waiting messages {@code drop} picks, and the rows that would run them again after a restart. It counts
+     * as a clear, so the chat drops their Queued rows at once.
+     *
+     * @return the messages dropped
+     */
+    private static List<QueuedMessage> dropMatching(Long conversationId, Predicate<QueuedMessage> drop) {
         var state = queues.get(conversationId);
-        if (state == null) return false;
+        if (state == null) return List.of();
         List<QueuedMessage> dropped;
         synchronized (state) {
-            dropped = state.pending.stream().filter(m -> waitsOn(m, flag)).toList();
-            if (dropped.isEmpty()) return false;
-            state.pending.removeIf(m -> waitsOn(m, flag));
+            dropped = state.pending.stream().filter(drop).toList();
+            if (dropped.isEmpty()) return dropped;
+            state.pending.removeIf(drop);
             state.clears++;
             discardPending(pendingIdsOf(dropped));
         }
         dropWaiters(dropped);
+        // Something was queued, so a turn still holds the conversation; every tab open on it reads the queue again.
         announceBusy(conversationId, true);
-        return true;
+        return dropped;
     }
 
     private static boolean waitsOn(QueuedMessage message, AtomicBoolean flag) {

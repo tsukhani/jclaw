@@ -37,6 +37,7 @@ import services.voice.VoiceSettings;
 import services.voice.VoiceTurnMetrics;
 import services.voice.VoiceTurnSpeaker;
 import services.voice.VoiceVad;
+import services.voice.WaitingBeat;
 
 import java.io.IOException;
 import java.net.URI;
@@ -91,7 +92,8 @@ import static controllers.AgentAccess.Level.OPEN;
  *   <li>{@code TextFrame  {"type":"bye"}} — graceful close</li>
  * </ul>
  * server→client (JSON frames):
- * {@code {"type":"ready"}}, {@code {"type":"state","value":"capturing|thinking"}},
+ * {@code {"type":"ready"}}, {@code {"type":"state","value":"capturing|thinking"}} ({@code thinking} again every 30&nbsp;s
+ * while an utterance waits behind a turn the overlay did not start, until its reply),
  * {@code {"type":"flush"}} (drop queued playback on barge-in),
  * {@code {"type":"transcript","turn":t,"text":..}}, {@code {"type":"reply","turn":t,"text":..}},
  * {@code {"type":"audio","turn":t,"index":i,"audio":<base64 wav>}},
@@ -129,6 +131,7 @@ public class VoiceController extends WebSocketController {
     private static final String TYPE_TRANSCRIPT = "transcript";
     private static final String KEY_MESSAGE = "message";
     private static final String KEY_AGENT_ID = "agentId";
+    private static final Map<String, Object> THINKING = Map.of("type", "state", "value", "thinking");
 
     /**
      * JCLAW-862 follow-up: {@code @NoTransaction} is load-bearing here, for two
@@ -366,7 +369,7 @@ public class VoiceController extends WebSocketController {
                     var cancel = new AtomicBoolean(false);
                     current.set(cancel);
                     int turnId = turnSeq.incrementAndGet();
-                    send(out, writeLock, Map.of("type", "state", "value", "thinking"));
+                    send(out, writeLock, THINKING);
                     Thread.ofVirtual().name("voice-turn-" + turnId).start(() ->
                             runTurn(binding, asr, wav, cancel, current, turnId, out, writeLock));
                 }
@@ -477,10 +480,13 @@ public class VoiceController extends WebSocketController {
             // while the consumer below synthesizes them — so audio starts on the first
             // sentence instead of after the whole reply.
             var sentences = new LinkedBlockingQueue<String>();
+            var answered = new AtomicBoolean();
             // An utterance queued behind a turn the overlay did not start, such as a subagent's completion, is answered
             // here once it runs: no channel carries a voice reply (JF-702).
-            var waiter = new ConversationQueue.Waiter(cancel, reply -> offerReply(reply, sentences, maxRunOn),
-                    () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
+            var waiter = new ConversationQueue.Waiter(cancel, reply -> {
+                answered.set(true);
+                offerReply(reply, sentences, maxRunOn);
+            }, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
             AgentRunner.runStreamingWithWaiter(agent, plan.conversationId(), VOICE_CHANNEL, username,
                     input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter),
                     System.nanoTime(), input.get().attachments(), waiter);
@@ -490,19 +496,23 @@ public class VoiceController extends WebSocketController {
             // reachable by a test — they encode four separate bug fixes.
             var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts());
             boolean ended;
-            // A queued utterance has no stream whose cancel would wake the speaker.
-            try (var _ = TurnCancellation.register(cancel, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN))) {
+            // A queued utterance has no stream whose cancel would wake the speaker, and sends the overlay no frame
+            // until its reply, so it beats to keep the overlay's stall watchdog from canceling it.
+            try (var _ = TurnCancellation.register(cancel, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
+                 var _ = WaitingBeat.every(lock, () -> waiter.queued() && !answered.get() && !cancel.get(),
+                         () -> send(out, lock, THINKING))) {
                 ended = speaker.speakAll(sentences, synthMs -> {
                     // First audio out — the voice-to-voice metric that matters most.
                     metrics.ttsSynth(synthMs);
-                    metrics.firstAudioSent();
+                    // Queued, its wait behind another turn would read as voice-to-voice latency.
+                    if (!waiter.queued()) metrics.firstAudioSent();
                     Logger.info("voice: turn %d — stt %dms, first audio %dms after endpoint",
                             turnId, inputMs, (System.nanoTime() - t0) / 1_000_000L);
                 });
             }
             if (ended && !cancel.get()) {
                 sink.send(Map.of("type", "turn_complete", "turn", turnId));
-                metrics.turnComplete();
+                if (!waiter.queued()) metrics.turnComplete();
                 Logger.info("voice: turn %d complete — %dms end-to-end, %d chunk(s)",
                         turnId, (System.nanoTime() - t0) / 1_000_000L, speaker.chunksSent());
             }

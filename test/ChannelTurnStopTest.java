@@ -28,6 +28,7 @@ import play.db.jpa.JPA;
 import play.mvc.Http;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationDeletionCascade;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
@@ -37,16 +38,22 @@ import services.transcription.AsrSidecarClient;
 import services.tts.TtsEngine;
 import services.tts.TtsRouter;
 import services.voice.SpeechEngines;
+import services.voice.VoiceTurnMetrics;
 import services.voice.VoiceTurnSpeaker;
+import services.voice.WaitingBeat;
 import slash.Commands;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 import utils.CircuitBreakers;
+import utils.LatencyStats;
 
+import java.lang.ScopedValue.CallableOp;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -59,6 +66,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * JF-197b: the operator's Stop, and a {@code /stop}, on a Telegram, Slack, WhatsApp or voice conversation. The stopped
@@ -484,7 +492,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertNull(current.get(), "the stopped turn is no longer the overlay's");
         assertEquals(0, ConversationQueue.getQueueSize(convo.id));
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id),
-                "the queued utterance never ran: its reply would never be spoken");
+                "the queued utterance never ran");
         assertEquals(1, calls.get());
     }
 
@@ -525,9 +533,14 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var convo = seedConversation("voice");
         var cancel = new AtomicBoolean();
         var overlay = new RecordingOverlay();
+        long replies = voiceSamples(VoiceTurnMetrics.REPLY);
+        long turns = voiceSamples(VoiceTurnMetrics.TURN);
 
         startVoiceTurn(convo, cancel, new AtomicReference<>(cancel), overlay).awaitEnd();
         awaitIdle(convo.id);
+
+        assertEquals(replies + 1, voiceSamples(VoiceTurnMetrics.REPLY), "endpoint to first audio is sampled");
+        assertEquals(turns + 1, voiceSamples(VoiceTurnMetrics.TURN), "endpoint to turn complete is sampled");
 
         assertEquals(wire(heard(ASK),
                 Map.of("type", "reply", "turn", VOICE_TURN, "text", REPLY),
@@ -754,6 +767,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     void anUtteranceSpokenWhileASubagentsCompletionHoldsTheConversationIsSpokenOnceItRuns() throws Exception {
         var convo = seedConversation("voice");
         seedAnnounce(convo);
+        long replies = voiceSamples(VoiceTurnMetrics.REPLY);
+        long turns = voiceSamples(VoiceTurnMetrics.TURN);
         var reached = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         first = reachedThenHeldReply(reached, release, RESUMED);
@@ -780,6 +795,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
                 rows(convo.id));
         assertEquals(2, calls.get());
+        assertEquals(replies, voiceSamples(VoiceTurnMetrics.REPLY), "the wait would count as voice-to-voice latency");
+        assertEquals(turns, voiceSamples(VoiceTurnMetrics.TURN), "the wait would count as voice-to-voice latency");
     }
 
     @Test
@@ -947,6 +964,212 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         assertEquals(wire(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), overlay.frames());
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void anUtteranceWaitingPastTheOverlaysWatchdogIsToldItIsStillThinkingUntilItsReplyIsSpoken() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay, BEAT));
+            awaitQueueSize(convo.id, 1);
+            overlay.awaitFrames(3);
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        turn.get().awaitEnd();
+        awaitIdle(convo.id);
+
+        int beats = beatsIn(overlay.frames());
+        assertTrue(beats >= 2, "two beats came before the completion was let go: " + overlay.frames());
+        assertEquals(framesWithBeats(List.of(heard(ASK)), beats,
+                List.of(replied(VOICE_TURN), spoke(VOICE_TURN), turnComplete(VOICE_TURN))), overlay.frames(),
+                "the beats stop once the reply arrives");
+        assertFalse(overlay.heardMoreThan(beats + 4, 3 * BEAT.toMillis()), "a beat came after the turn ended: "
+                + overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
+                rows(convo.id));
+    }
+
+    @Test
+    void aTurnTheOverlayStartedSendsNoBeatWhileItsModelIsSlow() throws Exception {
+        var convo = seedConversation("voice");
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldAfterFirstToken(reached, release);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var turn = startVoiceTurn(convo, cancel, current, overlay, BEAT);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn asked the model");
+            assertFalse(overlay.heardMoreThan(1, 5 * BEAT.toMillis()), "the overlay got " + overlay.frames());
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), Map.of("type", "reply", "turn", VOICE_TURN, "text", "Hello"), spoke(VOICE_TURN),
+                turnComplete(VOICE_TURN)), overlay.frames());
+    }
+
+    @Test
+    void aBargeInWhileTheUtteranceWaitsEndsItsBeats() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        int heard;
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay, BEAT));
+            awaitQueueSize(convo.id, 1);
+            overlay.awaitFrames(2);
+            bargeIn(convo, current, overlay);
+            turn.get().awaitEnd();
+            heard = overlay.frames().size();
+            assertFalse(overlay.heardMoreThan(heard, 3 * BEAT.toMillis()), "the overlay got " + overlay.frames());
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(framesWithBeats(List.of(heard(ASK)), heard - 2, List.of(FLUSH)), overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+    }
+
+    @Test
+    void aStopFromChatWhileTheWaitingUtteranceRunsStopsItAsTheOverlaysOwnTurn() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        var asked = new CountDownLatch(1);
+        var answer = new CountDownLatch(1);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            // The completion's call is in flight, so the utterance's own call is the next one the server takes.
+            first = reachedThenHeldReply(asked, answer, REPLY);
+            firstTaken.set(false);
+            release.countDown();
+            assertTrue(asked.await(30, TimeUnit.SECONDS), "test precondition: the utterance runs and asked the model");
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            turn.get().awaitEnd();
+            overlay.awaitFrames(3);
+        } finally {
+            release.countDown();
+            answer.countDown();
+        }
+        resume.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(3, 500), "the overlay got " + overlay.frames());
+        assertEquals(wire(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), overlay.frames(),
+                "the stop flushes the playback and ends the overlay's turn");
+        assertNull(current.get(), "the stopped turn is no longer the overlay's");
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK,
+                "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void anUtteranceWhoseConversationIsGoneWhenItsTurnComesEndsTheOverlaysTurn() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            assertEquals(1, SeparateTx.run(() -> ConversationDeletionCascade.deleteByIds(List.of(convo.id))),
+                    "test precondition: the conversation is deleted");
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        turn.get().awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), turnComplete(VOICE_TURN)), overlay.frames(),
+                "the overlay listens again rather than wait out the speaker's 10-minute backstop");
+        assertEquals(cancel, current.get(), "nothing stopped the turn: it ended");
+        assertEquals(List.of(), rows(convo.id));
+        assertEquals(1, calls.get(), "the utterance never asked the model");
+    }
+
+    @Test
+    void anOverflowThatPushesOutTheWaitingUtteranceEndsTheOverlaysTurn() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        var turn = new AtomicReference<VoiceTurn>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn.set(startVoiceTurn(convo, cancel, current, overlay));
+            awaitQueueSize(convo.id, 1);
+            for (int i = 1; i < 20; i++) {
+                ConversationQueue.tryAcquire(convo.id,
+                        new ConversationQueue.QueuedMessage("Msg " + i, "voice", convo.peerId, convo.agent));
+            }
+            assertEquals(20, ConversationQueue.getQueueSize(convo.id), "test precondition: the queue is full");
+            assertFalse(overlay.heardMoreThan(1, 200), "a full queue drops nothing: " + overlay.frames());
+
+            ConversationQueue.tryAcquire(convo.id,
+                    new ConversationQueue.QueuedMessage("Overflow", "voice", convo.peerId, convo.agent));
+            turn.get().awaitEnd();
+            overlay.awaitFrames(3);
+            assertEquals(20, ConversationQueue.clearWaiting(convo.id, null, null),
+                    "test precondition: the rest is cleared, so none of it runs");
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), overlay.frames());
+        assertNull(current.get());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id),
+                "the pushed-out utterance never ran");
         assertEquals(1, calls.get());
     }
 
@@ -1738,6 +1961,33 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private static final Map<String, Object> FLUSH = Map.of("type", "flush");
 
+    /** The frame a voice turn whose utterance waits in the queue repeats, so the overlay's stall watchdog holds off. */
+    private static final Map<String, Object> THINKING = Map.of("type", "state", "value", "thinking");
+
+    /** How often a test's waiting utterance sends {@link #THINKING}, in place of every 30 s. */
+    private static final Duration BEAT = Duration.ofMillis(200);
+
+    /** How many samples of {@code segment} the voice channel holds; none recorded yet is 0. */
+    private static long voiceSamples(String segment) {
+        var voice = LatencyStats.snapshot().getAsJsonObject(VoiceTurnMetrics.CHANNEL);
+        if (voice == null || !voice.has(segment)) return 0;
+        return voice.getAsJsonObject(segment).get("count").getAsLong();
+    }
+
+    private static int beatsIn(List<JsonElement> frames) {
+        var beat = wire(THINKING).getFirst();
+        return (int) frames.stream().filter(beat::equals).count();
+    }
+
+    /** {@code before}, then {@code beats} {@link #THINKING} frames, then {@code after}, as the overlay's socket gets them. */
+    private static List<JsonElement> framesWithBeats(List<Map<String, Object>> before, int beats,
+                                                     List<Map<String, Object>> after) {
+        return Stream.of(before.stream(), Collections.nCopies(beats, THINKING).stream(), after.stream())
+                .flatMap(frames -> frames)
+                .map(frame -> JsonParser.parseString(GSON.toJson(frame)))
+                .toList();
+    }
+
     /** The transcript frame turn {@code turn} sends once the local ASR heard {@code text}. */
     private static Map<String, Object> heard(int turn, String text) {
         return Map.of("type", "transcript", "turn", turn, "text", text);
@@ -1779,13 +2029,25 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                                             AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
                                             VoiceTurnSpeaker.Synthesizer tts)
             throws ReflectiveOperationException {
-        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, ASK, tts);
+        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, ASK, tts, null);
     }
 
-    /** The voice turn numbered {@code turnId}, for an utterance the local ASR hears as {@code text}. */
+    /** {@link #startVoiceTurn(Conversation, AtomicBoolean, AtomicReference, RecordingOverlay)}, beating every {@code beat}. */
     private static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
                                             AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
-                                            int turnId, String text, VoiceTurnSpeaker.Synthesizer tts)
+                                            Duration beat)
+            throws ReflectiveOperationException {
+        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, ASK, _ -> SPOKEN, beat);
+    }
+
+    /**
+     * The voice turn numbered {@code turnId}, for an utterance the local ASR hears as {@code text}, whose waiting beat
+     * runs every {@code beat}, or every 30 s when null.
+     */
+    private static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
+                                            AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
+                                            int turnId, String text, VoiceTurnSpeaker.Synthesizer tts,
+                                            @Nullable Duration beat)
             throws ReflectiveOperationException {
         var bindingType = Class.forName("controllers.VoiceController$VoiceBinding");
         var newBinding = bindingType.getDeclaredConstructor(Agent.class, String.class, Long.class);
@@ -1799,8 +2061,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 // No ASR client: a transcription that got past the stub fails on it rather than start the sidecar.
-                SpeechEngines.callWithStubsForTest(engines, () -> runTurn.invoke(null, binding, null, new byte[0],
-                        cancel, current, turnId, overlay, overlay.writeLock));
+                CallableOp<Object, ReflectiveOperationException> run = () -> SpeechEngines.callWithStubsForTest(engines,
+                        () -> runTurn.invoke(null, binding, null, new byte[0], cancel, current, turnId, overlay,
+                                overlay.writeLock));
+                if (beat == null) run.call();
+                else WaitingBeat.callWithIntervalForTest(beat, run);
             } catch (Throwable t) {
                 failure.set(t);
             }
@@ -1817,7 +2082,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             throws ReflectiveOperationException {
         var cancel = new AtomicBoolean();
         current.set(cancel);
-        return startVoiceTurn(convo, cancel, current, overlay, NEXT_TURN, text, _ -> SPOKEN);
+        return startVoiceTurn(convo, cancel, current, overlay, NEXT_TURN, text, _ -> SPOKEN, null);
     }
 
     /**
