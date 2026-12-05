@@ -10,11 +10,14 @@ import org.junit.jupiter.api.condition.OS;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.OwnAttachListener;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -22,6 +25,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -402,6 +406,54 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assertTrue(lines.contains(VM_VERSION_LINE), context);
     }
 
+    /** Where JClaw's own JVM binds its attach socket: the user's temp folder on macOS, as jcmd looks for it there. */
+    private static Path jclawsAttachSocket() throws Exception {
+        var pid = ProcessHandle.current().pid();
+        if (!OS.MAC.isCurrentOs()) return OwnAttachListener.socket(pid);
+        var getconf = new ProcessBuilder("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").redirectErrorStream(true).start();
+        var dir = new String(getconf.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        assertTrue(getconf.waitFor(10, TimeUnit.SECONDS) && getconf.exitValue() == 0, dir);
+        return Path.of(dir, ".java_pid" + pid);
+    }
+
+    /** A script confined as the test's run is, and what it printed. */
+    @FunctionalInterface
+    private interface ConfinedRun {
+        List<String> lines(String script) throws Exception;
+    }
+
+    /**
+     * The run's attach-socket allow goes by the socket's name on macOS, and jcmd connects to {@code .java_pid<pid>}
+     * without a signal once one is there: JClaw's listening socket, linked or renamed to {@code .java_pid1}, would
+     * answer {@code jcmd 1}. JClaw's own rule refuses both, and the same link made outside the sandbox answers.
+     */
+    private void assertJclawsSocketTakesNoOtherName(Path socket, ConfinedRun confined) throws Exception {
+        var alias = socket.resolveSibling(".java_pid1");
+        assumeFalse(Files.exists(alias, LinkOption.NOFOLLOW_LINKS), "something already holds " + alias);
+        var attach = "%s 1 VM.version; echo \"jcmd=$?\"".formatted(JCMD);
+        try {
+            var lines = confined.lines(String.join("; ",
+                    "ln '%s' '%s' 2>/dev/null".formatted(socket, alias), "echo \"ln=$?\"",
+                    "mv '%s' '%s' 2>/dev/null".formatted(socket, alias), "echo \"mv=$?\"", attach));
+            assertEquals(List.of("ln=1", "mv=1", "1:"), lines.subList(0, Math.min(3, lines.size())), lines.toString());
+            assertEquals("jcmd=1", lines.getLast(), lines.toString());
+            assertFalse(lines.contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + lines);
+            assertFalse(Files.exists(alias, LinkOption.NOFOLLOW_LINKS), lines.toString());
+            assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), lines.toString());
+
+            Files.createLink(alias, socket);
+            var control = CodingRunProbe.unconfined(runFolder, attach);
+            assertTrue(control.lines().contains(VM_VERSION_LINE),
+                    "unconfined, the alias reaches JClaw, or the refusals prove nothing: " + control);
+            assertEquals("jcmd=0", control.lines().getLast(), control.toString());
+        } finally {
+            if (Files.exists(alias, LinkOption.NOFOLLOW_LINKS) && !Files.exists(socket, LinkOption.NOFOLLOW_LINKS)) {
+                Files.move(alias, socket);
+            }
+            Files.deleteIfExists(alias);
+        }
+    }
+
     private void assumeJcmd() {
         assumeWorkingSandbox();
         assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
@@ -424,22 +476,32 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
 
     /**
      * JF-682: a coding run confined under subagent.acp.sandbox can neither signal JClaw's own JVM nor attach to it,
-     * before its attach listener is up and after, while the same command run unconfined does both.
+     * while the same command run unconfined does both, and with JClaw's listener up the run still cannot, nor give its
+     * socket another JVM's name on macOS. The first attempt meets the listener down only when nothing in this JVM has
+     * attached yet, since it stays up for the JVM's life once started; either way the attempt leaves it as it was.
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void aCodingRunCannotSignalOrAttachToJclawsOwnJvm() throws Exception {
         assumeJcmd();
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        var socket = jclawsAttachSocket();
+        var wasListening = Files.exists(socket, LinkOption.NOFOLLOW_LINKS);
 
         var confined = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, signalThenAttachToJclaw());
         assertJclawRefused(confined.lines(), confined.toString());
+        assertEquals(wasListening, Files.exists(socket, LinkOption.NOFOLLOW_LINKS), confined.toString());
 
         var control = CodingRunProbe.unconfined(runFolder, signalThenAttachToJclaw());
         assertJclawAnswered(control.lines(), control.toString());
+        assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "JClaw's listener is up at " + socket);
 
         var listening = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, signalThenAttachToJclaw());
         assertJclawRefused(listening.lines(), "with the listener now up: " + listening);
+        if (OS.MAC.isCurrentOs()) {
+            assertJclawsSocketTakesNoOtherName(socket,
+                    script -> CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, script).lines());
+        }
     }
 
     /**
@@ -482,8 +544,10 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-682: main's exec confined under shell.sandbox=true can neither signal JClaw's own JVM nor attach to it,
-     * before its listener is up and after. Unfenced, the same command does both.
+     * JF-682: main's exec confined under shell.sandbox=true can neither signal JClaw's own JVM nor attach to it, while
+     * unfenced the same command does both, and with JClaw's listener up it still cannot, nor give its socket another
+     * JVM's name on macOS. As for a coding run, the first attempt meets the listener down only when nothing in this JVM
+     * has attached yet, and leaves it as it was.
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
@@ -491,9 +555,12 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assumeJcmd();
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         assertEquals(ShellExecTool.Confinement.KEY, ShellExecTool.confinement(main(), true));
+        var socket = jclawsAttachSocket();
+        var wasListening = Files.exists(socket, LinkOption.NOFOLLOW_LINKS);
 
         var confined = run(main(), signalThenAttachToJclaw());
         assertJclawRefused(lines(confined), confined.toString());
+        assertEquals(wasListening, Files.exists(socket, LinkOption.NOFOLLOW_LINKS), confined.toString());
 
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
@@ -505,8 +572,10 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         }
 
+        assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "JClaw's listener is up at " + socket);
         var listening = run(main(), signalThenAttachToJclaw());
         assertJclawRefused(lines(listening), "with the listener now up: " + listening);
+        if (OS.MAC.isCurrentOs()) assertJclawsSocketTakesNoOtherName(socket, script -> lines(run(main(), script)));
     }
 
     /** JF-682: main's exec confined under the key still attaches to a JVM it starts itself, which cleans up after it. */

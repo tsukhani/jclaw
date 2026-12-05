@@ -169,15 +169,22 @@ public final class HarnessSandbox {
      * Every JVM's attach socket, {@code .java_pid<pid>}, so that a run still attaches to a JVM it starts. Seatbelt
      * cannot tell that socket from the one of a JVM outside the run, so a JVM outside whose listener is already up
      * takes the connection too, and does what the run asks with the operator's rights (measured: a heap dump written
-     * where the run cannot write; JF-695). HotSpot binds the socket as {@code .java_pid<pid>.tmp}, renames it and
-     * unlinks it at exit. Any other socket may be neither renamed nor hard linked, so none can take such a name: a
-     * folder holding one may still move, but the socket keeps its own. The cost is that a run cannot remove a socket
-     * file it made either.
+     * where the run cannot write; JF-695). {@link #MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME} keeps any other socket from
+     * taking such a name.
      */
-    private static final String MAC_JVM_ATTACH_SOCKETS_ONLY = """
-            (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
-            (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
-            """;
+    private static final String MAC_ALLOW_JVM_ATTACH_SOCKETS =
+            "(allow network-outbound (remote unix-socket (regex #\"/\\.java_pid[0-9]+$\")))\n";
+
+    /**
+     * No socket but a JVM's attach socket may be renamed or hard linked, so none can take a {@code .java_pid} name: a
+     * folder holding one may still move, but the socket keeps its own. HotSpot binds the socket as
+     * {@code .java_pid<pid>.tmp}, renames it and unlinks it at exit. Written under either network setting: a run under
+     * {@code shell.sandbox.network=deny} writes to the same temp folders as the runs that have the network, so a
+     * socket it gave such a name, the launchd ssh-agent's under {@code /private/tmp} for one, would wait there for
+     * them. The cost is that a run cannot remove a socket file it made either.
+     */
+    private static final String MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME =
+            "(deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #\"/\\.java_pid[0-9]+(\\.tmp)?$\"))))\n";
 
     /**
      * The temp folders a confined run may write to besides its write root. macOS shares them between every
@@ -1227,7 +1234,7 @@ public final class HarnessSandbox {
     private static List<String> macos(List<String> argv, File session, List<String> allowances, String configKey) {
         var home = System.getProperty("user.home", "");
         // Only a harness declares sockets: the Main Agent's confined shell gets none (the operator's ruling, JF-682).
-        var sockets = configKey.equals(ACP_SANDBOX_KEY) ? declaredSockets(allowances, home) : List.<String>of();
+        var sockets = configKey.equals(ACP_SANDBOX_KEY) ? declaredSockets(allowances, home) : List.<Path>of();
         var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.current(),
                 deniesNetwork(configKey), sockets, ProcessHandle.current().pid());
         var out = new ArrayList<String>();
@@ -1301,29 +1308,33 @@ public final class HarnessSandbox {
      * run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An attached
      * client could read from JClaw's memory what the hidden folders hide, and SIGQUIT is the first step of an attach.
      * The rule names JClaw's pid alone, so a JVM the run starts, a test JVM or a Gradle build, still attaches, and so
-     * does a JVM outside the run whose listener is already up ({@link #MAC_JVM_ATTACH_SOCKETS_ONLY}).
+     * does a JVM outside the run whose listener is already up ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}).
      *
      * <p>With the network, a Unix socket takes the run's connection only at mDNSResponder's path, which name
-     * resolution goes through, at a JVM's attach socket ({@link #MAC_JVM_ATTACH_SOCKETS_ONLY}), and at each of
+     * resolution goes through, at a JVM's attach socket ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}), and at each of
      * {@code declaredSockets}, the operator's ruling (JF-682): denied but for the sockets a harness declares. Neither
      * a declared socket nor a folder above it may be renamed or removed: the run may write where it lies, and could
      * otherwise move its folder away and put another holding a socket of that name in its place (measured). Under
-     * {@code denyNetwork} the one network rule already refuses every socket. Unlike a custom agent's run this one gets
-     * no socket in its write root: its temp folder is the shared one, whose folders it may move into the write root.
+     * {@code denyNetwork} the one network rule already refuses every socket, and only
+     * {@link #MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME} stays. Unlike a custom agent's run this one gets no socket in its
+     * write root: its temp folder is the shared one, whose folders it may move into the write root.
      *
      * @param declaredSockets {@link #declaredSockets}, at their real paths, which is how Seatbelt matches them
      * @param jvmPid          JClaw's own process
      */
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
     public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
-                                                 boolean denyNetwork, List<String> declaredSockets, long jvmPid) {
+                                                 boolean denyNetwork, List<Path> declaredSockets, long jvmPid) {
         var sb = new StringBuilder(macosProfile(writeRoot, allowances, home, hidden, denyNetwork));
         if (!denyNetwork) {
             sb.append(MAC_DENY_UNIX_SOCKETS).append(socketAllow("path-literal", MAC_MDNS_SOCKET))
-                    .append(MAC_JVM_ATTACH_SOCKETS_ONLY);
+                    .append(MAC_ALLOW_JVM_ATTACH_SOCKETS);
+        }
+        sb.append(MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME);
+        if (!denyNetwork) {
             for (var socket : declaredSockets) {
-                sb.append(socketAllow("path-literal", socket)).append("(deny file-write-unlink (require-any");
-                for (var p = Path.of(socket); p != null && p.getParent() != null; p = p.getParent()) {
+                sb.append(socketAllow("path-literal", socket.toString())).append("(deny file-write-unlink (require-any");
+                for (var p = socket; p.getParent() != null; p = p.getParent()) {
                     sb.append(" (literal \"").append(escapeSeatbelt(p.toString())).append("\")");
                 }
                 sb.append("))\n");
@@ -1337,11 +1348,11 @@ public final class HarnessSandbox {
      * each: the sockets it declares. A folder or file it declares is its state, and an entry that is not a socket file
      * as the run starts declares none; a socket file nothing listens at any longer still counts.
      */
-    public static List<String> declaredSockets(List<String> allowances, String home) {
-        var out = new LinkedHashSet<String>();
+    public static List<Path> declaredSockets(List<String> allowances, String home) {
+        var out = new LinkedHashSet<Path>();
         for (var allowance : allowances) {
             var real = realPath(absHome(home, allowance));
-            if (real != null && isSocket(real)) out.add(real.toString());
+            if (real != null && isSocket(real)) out.add(real);
         }
         return List.copyOf(out);
     }

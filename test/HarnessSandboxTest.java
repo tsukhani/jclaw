@@ -817,7 +817,8 @@ class HarnessSandboxTest extends UnitTest {
      * JF-682: a key-confined run's profile is the base profile, then every Unix socket refused but mDNSResponder's, a
      * JVM's attach socket and each declared one, no other socket renamed or linked, no declared socket or folder above
      * it renamed or removed, then a signal only inside the run and JClaw's own attach socket refused, by its pid. Under
-     * network deny the network rule already refuses every socket.
+     * network deny the network rule already refuses every socket, and no socket may still be renamed or linked: the
+     * temp folders it writes to are the ones a later run with the network connects in.
      */
     @Test
     void macKeyConfinedProfileRefusesSocketsSignalsAndJclawsAttachSocketLast() {
@@ -836,7 +837,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
                 """, HarnessSandbox.keyConfinedMacosProfile(root, allowances, "/h/u", hidden, false,
-                List.of("/private/tmp/launchd-1/Listeners", "/h/u/.ssh/agent.sock"), 4242L));
+                List.of(Path.of("/private/tmp/launchd-1/Listeners"), Path.of("/h/u/.ssh/agent.sock")), 4242L));
         assertEquals(HarnessSandbox.macosProfile(root, List.of(), "/h/u", hidden, false) + """
                 (deny network-outbound (remote unix-socket))
                 (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
@@ -846,11 +847,13 @@ class HarnessSandboxTest extends UnitTest {
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid7$"))
                 """, HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false, List.of(), 7L));
         assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, true) + """
+                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
                 """, HarnessSandbox.keyConfinedMacosProfile(root, allowances, "/h/u", hidden, true,
-                List.of("/private/tmp/launchd-1/Listeners"), 4242L));
-        var quoted = HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false, List.of("/h/u/a\"b.sock"), 1L);
+                List.of(Path.of("/private/tmp/launchd-1/Listeners")), 4242L));
+        var quoted = HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false,
+                List.of(Path.of("/h/u/a\"b.sock")), 1L);
         assertTrue(quoted.contains("(allow network-outbound (remote unix-socket (path-literal \"/h/u/a\\\"b.sock\")))\n"
                 + "(deny file-write-unlink (require-any (literal \"/h/u/a\\\"b.sock\") (literal \"/h/u\") (literal \"/h\")))\n"),
                 quoted);
@@ -873,14 +876,14 @@ class HarnessSandboxTest extends UnitTest {
         try (var server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
             server.bind(java.net.UnixDomainSocketAddress.of(socket));
 
-            assertEquals(List.of(socket.toRealPath().toString()), HarnessSandbox.declaredSockets(
+            assertEquals(List.of(socket.toRealPath()), HarnessSandbox.declaredSockets(
                     List.of(".claude", ".claude.json", "missing.sock", "agent.sock", socket.toString(), "link.sock"),
                     home.toString()));
             assertEquals(List.of(), HarnessSandbox.declaredSockets(new ClaudeAdapter().sandboxAllowances(), home.toString()));
             assertEquals(List.of(), HarnessSandbox.declaredSockets(List.of(), home.toString()));
         }
         try {
-            assertEquals(List.of(socket.toRealPath().toString()), HarnessSandbox.declaredSockets(List.of("agent.sock"), home.toString()),
+            assertEquals(List.of(socket.toRealPath()), HarnessSandbox.declaredSockets(List.of("agent.sock"), home.toString()),
                     "a socket file its server no longer listens at still declares itself");
         } finally {
             Files.deleteIfExists(socket);

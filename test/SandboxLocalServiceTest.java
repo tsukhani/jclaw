@@ -61,7 +61,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         cleanupTestAgent();
         tool = new ShellExecTool();
         agent = AgentService.create(AGENT, "openrouter", "gpt-4.1");
-        ConfigService.set("shell.allowlist", "curl,echo,cat,open,dscacheutil,mktemp,mv,ln,rmdir,mkdir");
+        ConfigService.set("shell.allowlist", "curl,echo,cat,open,dscacheutil,getent,mktemp,mv,ln,rmdir,mkdir");
     }
 
     @AfterEach
@@ -601,6 +601,40 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-682: under shell.sandbox.network=deny main confined under the key connects to no socket, but it still writes
+     * to the shared temp folders that a later run with the network connects in, so there it may give no socket a JVM
+     * attach socket's name either, by a hard link or a rename. Fenced, the same link and rename are made.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacMainUnderNetworkDenyCannotGiveASocketAJvmAttachSocketsName() throws Exception {
+        assumeWorkingSandbox();
+        var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf682-");
+        var socket = folder.resolve("agent.sock");
+        var linked = folder.resolve(".java_pid1");
+        var renamed = folder.resolve(".java_pid2");
+        var attempt = String.join("; ",
+                "echo a > '%s'".formatted(folder.resolve("written")), "echo \"write=$?\"",
+                "ln '%s' '%s' 2>/dev/null".formatted(socket, linked), "echo \"ln=$?\"",
+                "mv '%s' '%s' 2>/dev/null".formatted(socket, renamed), "echo \"mv=$?\"");
+        try (var server = Server.atSocket(socket)) {
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+            ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
+            var confined = run(main(), attempt);
+            assertEquals(List.of("write=0", "ln=1", "mv=1"), lines(confined), confined.toString());
+            assertFalse(Files.exists(linked, LinkOption.NOFOLLOW_LINKS), confined.toString());
+            assertFalse(Files.exists(renamed, LinkOption.NOFOLLOW_LINKS), confined.toString());
+            assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "the socket keeps its own name");
+
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
+            var fenced = run(main(), attempt);
+            assertEquals(List.of("write=0", "ln=0", "mv=0"), lines(fenced),
+                    "fenced, the link and the rename are made, or the refusals prove nothing: " + fenced);
+            assertEquals(0, server.accepted());
+        }
+    }
+
+    /**
      * JF-682: name resolution goes through mDNSResponder's socket, which a coding run and main confined under the key
      * keep: this host's own Bonjour name resolves in both exactly as it does for main's fenced exec.
      */
@@ -625,6 +659,32 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf682-run-");
             assertEquals(control, new TreeSet<>(CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, lookup).lines()),
                     "a coding run");
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        }
+    }
+
+    /**
+     * JF-682: on Linux a coding run and main confined under the key get empty /run and /var/run folders of their own,
+     * where systemd-resolved and NetworkManager keep the file /etc/resolv.conf points at, which is bound back for
+     * them: both read the resolver file and resolve a name exactly as main's fenced exec does.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxANameStillResolvesInACodingRunAndInMainUnderTheKey() throws Exception {
+        assumeWorkingSandbox();
+        var lookup = "cat /etc/resolv.conf; echo \"cat=$?\"; getent hosts localhost; echo \"getent=$?\"";
+
+        var control = lines(run(main(), lookup));
+        assumeTrue(control.contains("cat=0") && control.getLast().equals("getent=0"),
+                "outside the sandbox the resolver file or the name is missing too: " + control);
+
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertEquals(control, lines(run(main(), lookup)), "main under the key");
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        try {
+            var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf682-run-");
+            assertEquals(control, CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, lookup).lines(), "a coding run");
         } finally {
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         }

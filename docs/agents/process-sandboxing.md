@@ -509,8 +509,8 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   hard linked but a JVM's attach socket (`.java_pid<pid>` and the `.tmp` name HotSpot binds first), and neither a
   declared socket nor a folder above it may be renamed or removed. Without the second, a declared socket's folder
   moved away and another holding a socket of the same name moved into its place was answered (measured); without
-  the first, a foreign socket renamed or hard linked to a `.java_pid` name would take the allow (by the rule, not
-  measured). With them, `mv`, `ln` and
+  the first, a foreign socket could be renamed or hard linked to a `.java_pid` name (measured under
+  `shell.sandbox.network=deny` before the rule covered it) and would take the allow (by the rule). With them, `mv`, `ln` and
   `renamex_np` with `RENAME_SWAP` fail with `Operation not permitted`, a symlink at a `.java_pid` name opens nothing
   behind it, and a folder may still move but its socket keeps its own name
   (`SandboxLocalServiceTest.onMacACodingRunCannotGiveAnotherSocketADeclaredOrAJvmAttachSocketsName`). The cost: such
@@ -521,7 +521,10 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   folder of its own for that, but a key-confined run keeps the shared one, where a folder it made can be moved into
   its write root, so its write root reopens no socket either
   (`onMacMainConfinedUnderTheKeyReachesNoSocketInItsOwnWorkspace`). A JVM the run starts still attaches, and its
-  attach socket is gone once it stops (`SandboxJvmAttachTest.aCodingRunStillAttachesToAJvmItStartsItself`). Another
+  attach socket is gone once it stops (`SandboxJvmAttachTest.aCodingRunStillAttachesToAJvmItStartsItself`). JClaw's
+  own listening socket takes no other `.java_pid` name either: its pid rule refuses the run's `ln` and `mv` to
+  `.java_pid1`, so Seatbelt judges a hard link by its source, while the same link made outside the sandbox answers
+  `jcmd 1` (`SandboxJvmAttachTest.aCodingRunCannotSignalOrAttachToJclawsOwnJvm` and its twin for main). Another
   JVM outside the run that is already listening still attaches too: the SIGQUIT that starts a listener is refused,
   but Seatbelt cannot tell a run's own JVM's socket from another's, so the rule names JClaw's pid alone (measured on
   macOS 27.2.1 with these socket, signal and attach rules, against a throwaway JVM whose listener an unconfined
@@ -530,14 +533,20 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   this and no attach at all on macOS to the operator. By the same rule, a run that outlives a restart may attach to
   the new JClaw JVM (an inference). `open` is not refused either, as it is for a custom agent. All three are left
   open: JF-695.
-  Under `shell.sandbox.network=deny` `(deny network*)` already refuses every socket, a JVM's attach socket included.
+  Under `shell.sandbox.network=deny` `(deny network*)` already refuses every socket, a JVM's attach socket included,
+  but the rename and link rule stays: such a run writes to the same temp folders as the runs that have the network,
+  and a socket it gave a `.java_pid` name there, the launchd ssh-agent's under `/private/tmp` for one, would wait for
+  them (`SandboxLocalServiceTest.onMacMainUnderNetworkDenyCannotGiveASocketAJvmAttachSocketsName`).
 - **Linux** — `linuxArgv(argv, writeRoot, allowances, configKey, ownRuntime, pids)` gives the run what a custom
   agent's has: `--unshare-user`, a PID namespace and a session of its own (`confinedRunPids`), and runtime folders of
   its own over `/run` and `/var/run`. JClaw's pid then names nothing in the run, the kernel refuses `/proc/<pid>/root`
   and `/proc/<pid>/cwd` across the user namespace, which led to the host's `/tmp` and JClaw's attach socket, and the
-  sockets services keep under `/run` are gone; a declared socket is bound back read-only after them, which still
-  takes a connection. A JVM the run starts keeps its attach socket in the run's own `/tmp`. What stays open, as bwrap
-  decides what is mounted and not what is connected to: a socket in the write root or under a folder the harness
+  sockets services keep under `/run` are gone; a declared socket is bound back read-only after them, where it
+  still takes a connection, and so is the file `/etc/resolv.conf` points at, so a name still resolves
+  (`SandboxLocalServiceTest.onLinuxANameStillResolvesInACodingRunAndInMainUnderTheKey`: in the dev image with
+  `/etc/resolv.conf` linked to systemd-resolved's stub under `/run` it passes, and with that bind removed it fails).
+  A JVM the run starts keeps its attach socket in the run's own `/tmp`. What stays open, as bwrap decides what is
+  mounted and not what is connected to: a socket in the write root or under a folder the harness
   declares, and the table's Linux rows, a socket file elsewhere on the root and an abstract socket while the network
   is allowed
   (`HarnessSandboxTest.linuxAKeyConfinedRunIsInNamespacesOfItsOwnWithItsOwnRuntimeFolders`). The Linux run
@@ -546,14 +555,19 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   under `/run`, as a service account often has none). On the unfixed code, six failed: every signal reached a
   process outside, `kill -0` reached JClaw from a coding run and from main under the key, and a socket under `/run`
   answered both. `jcmd` to JClaw failed there already: a bwrap that is not setuid makes a user namespace anyway, and
-  the run's own `/tmp` hides the socket, so the attach was open only where bwrap is setuid (an inference, not
-  measured). On the branch all pass but one case. Docker mounts no new procfs (`OWN_UNDER_OUTER_PROC`), so the run
-  keeps the container's `/proc`, where the pid its shell gives a JVM it started names no process: `jcmd` fails with
-  `non existent JVM pid`, as `ps` does, and the second acceptance criterion does not hold there
-  (`SandboxJvmAttachTest.onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts`; JF-682 comment 17414 puts
-  the Docker choice to the operator). Started with
-  `--security-opt systempaths=unconfined`, the container mounts the run's own procfs (`OWN`), and all three classes
-  pass, a JVM the run starts attaching from a coding run and from main under the key.
+  the run's own `/tmp` hides the socket. On the branch all pass but one case. Docker mounts no new procfs
+  (`OWN_UNDER_OUTER_PROC`), so the run keeps the container's `/proc`, where the pid its shell gives a JVM it started
+  names no process: `jcmd` fails with `non existent JVM pid`, as `ps` does, and the second acceptance criterion does
+  not hold there (`SandboxJvmAttachTest.onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts`; JF-682 comment
+  17414 puts the Docker choice to the operator). Started with `--security-opt systempaths=unconfined`, the container
+  mounts the run's own procfs (`OWN`), and all three classes pass, a JVM the run starts attaching from a coding run
+  and from main under the key. With bwrap made setuid in the dev image (the container given `SYS_ADMIN`, `NET_ADMIN`
+  and `SYS_PTRACE`, which setuid bwrap keeps and a host's root has), the unfixed code let `jcmd` attach to JClaw:
+  `VM.version` answered from a coding run and from main under the key. On the branch the attach is refused there,
+  and the three classes pass as in Docker's default shape, but for
+  `SandboxSignalTest.aLaterRunCannotSignalWhatAnEarlierRunLeftAndExecStopsItForTheAgent`, a custom agent's test,
+  which fails under setuid bwrap on the unfixed code too: it never finds the run's `sleep` among the processes the
+  JVM lists.
 
 **Readiness is a launch, not a lookup.** `HarnessSandbox.availability()` is the one check behind
 `GET /api/sandbox`, every key-confined `wrap` and `wrapCustomAgentShell`. On Linux it runs
