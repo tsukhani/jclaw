@@ -122,6 +122,37 @@ describe('backfillServerIds', () => {
     backfillServerIds(local, [m({ id: 7, role: 'user', content: 'hi (server)' })])
     expect(local[0]!.content).toBe('hi')
   })
+
+  it('makes a stopped bubble the row its stop saved, as a reload shows it (JF-217)', () => {
+    const route = { class: 'simple', provider: 'openrouter', model: 'm', reason: 'r' }
+    const local = [m({ role: 'assistant', content: 'Half an answer\n\n_(stopped)_', reasoning: 'Which clock?',
+      _route: route, _stopped: true } as Partial<Message>)]
+    const marker = m({ id: 7, role: 'assistant', content: 'Half an answer\n\n(Stopped by the user before finishing this reply.)',
+      messageKind: 'stop_marker', reasoning: 'Which clock?' })
+    backfillServerIds(local, [marker])
+    expect(local[0]).toEqual({ id: 7, role: 'assistant', content: marker.content, messageKind: 'stop_marker',
+      reasoning: 'Which clock?', usage: undefined })
+  })
+
+  it('gives a stopped bubble a reply saved before the stop, its usage included, and no reasoning it lacks', () => {
+    const usage = { prompt: 10, completion: 3, total: 13, reasoning: 0, cached: 0, durationMs: 400 }
+    const local = [m({ role: 'assistant', content: 'Done.\n\n_(stopped)_', reasoning: 'streamed', _stopped: true })]
+    backfillServerIds(local, [m({ id: 8, role: 'assistant', content: 'Done.', usage } as Partial<Message>)])
+    expect(local[0]).toEqual({ id: 8, role: 'assistant', content: 'Done.', messageKind: undefined, reasoning: undefined,
+      usage })
+  })
+
+  it('leaves a bubble no stop ended as it streamed when it pairs', () => {
+    const local = [m({ role: 'assistant', content: 'As streamed', reasoning: 'mine' })]
+    backfillServerIds(local, [m({ id: 9, role: 'assistant', content: 'As saved', reasoning: 'saved' })])
+    expect(local[0]).toEqual({ id: 9, role: 'assistant', content: 'As streamed', reasoning: 'mine' })
+  })
+
+  it('keeps a stopped bubble that pairs with nothing as it streamed, still waiting for its row', () => {
+    const local = [m({ role: 'assistant', content: 'Half\n\n_(stopped)_', _stopped: true })]
+    expect(backfillServerIds(local, [m({ id: 3, role: 'user', content: 'ask' })])).toBe(false)
+    expect(local[0]).toEqual({ role: 'assistant', content: 'Half\n\n_(stopped)_', _stopped: true })
+  })
 })
 
 describe('reconcileWindow', () => {

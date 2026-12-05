@@ -1036,6 +1036,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
         return conv;
     }
 
+    private static final services.ConversationTurnStream.Unsaved NOTHING_SHOWN =
+            services.ConversationTurnStream.Unsaved.NONE;
+
     private static long markers(Long convId) {
         return models.Message.count("conversation.id = ?1 AND messageKind = ?2",
                 convId, services.ConversationService.MESSAGE_KIND_STOP_MARKER);
@@ -1090,7 +1093,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"exec\",\"arguments\":\"{}\"}}]");
         services.ConversationService.appendToolResult(conv, "c1", "partial output");
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id),
+        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "a tool-call row is not a reply");
         assertEquals(1, markers(conv.id));
         assertEquals("stop_marker", rows(conv.id).getLast().messageKind);
@@ -1101,7 +1104,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var conv = conversationWithRequest("marker-earlier");
         services.ConversationService.appendAssistantMessage(conv, "earlier reply", null);
 
-        assertFalse(services.ConversationService.appendStopMarkerIfUnanswered(conv.id),
+        assertFalse(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "a stop before the new request was saved finds only the answered one");
         assertEquals(0, markers(conv.id));
     }
@@ -1110,8 +1113,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void aRepeatedMarkerWriteLeavesOneRow() {
         var conv = conversationWithRequest("marker-repeat");
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id));
-        assertFalse(services.ConversationService.appendStopMarkerIfUnanswered(conv.id));
+        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN));
+        assertFalse(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN));
         assertEquals(1, markers(conv.id));
     }
 
@@ -1122,7 +1125,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent), flag);
         assertTrue(ConversationQueue.stop(conv.id));
 
-        assertFalse(ConversationQueue.writeStopMarkerIfOwner(conv.id, gen), "stale generation");
+        assertFalse(ConversationQueue.writeStopMarkerIfOwner(conv.id, gen, NOTHING_SHOWN), "stale generation");
         assertEquals(1, markers(conv.id), "only stop's own marker");
     }
 
@@ -1133,7 +1136,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent), flag);
         flag.set(true);
 
-        assertTrue(ConversationQueue.writeStopMarkerIfOwner(conv.id, gen));
+        assertTrue(ConversationQueue.writeStopMarkerIfOwner(conv.id, gen, NOTHING_SHOWN));
         assertEquals(1, markers(conv.id));
         ConversationQueue.releaseOwnership(conv.id, gen);
     }
@@ -1174,7 +1177,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             services.ConversationService.appendToolResult(conv, "c" + i, "output " + i);
         }
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id),
+        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "80 tool rows after the request, n=" + rows(conv.id).size());
         assertEquals("stop_marker", rows(conv.id).getLast().messageKind);
     }
@@ -1189,9 +1192,138 @@ class ConversationQueueTest extends TransactionalUnitTest {
             return null;
         });
 
-        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id),
+        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id, NOTHING_SHOWN),
                 "inline child rows neither answer nor replace the parent's request");
         assertEquals(1, markers(conv.id));
+    }
+
+    // ── what a stop keeps of the text a turn streamed (JF-217) ──
+
+    private static final String NOTE = services.ConversationService.STOPPED_REPLY_NOTE;
+
+    /** The broadcast a streamed turn owning {@code conv} publishes through, as it acquires. */
+    private agents.TurnBroadcast streamedTurn(models.Conversation conv, String channel) {
+        var flag = new AtomicBoolean();
+        var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", channel, "admin", agent), flag);
+        return agents.TurnBroadcast.owning(conv.id, gen, flag);
+    }
+
+    private static agents.AgentRunner.ToolCallEvent savedRound() {
+        return new agents.AgentRunner.ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
+    }
+
+    @Test
+    void aStopKeepsOnlyTheTextStreamedSinceTheTurnsLastSavedRound() {
+        var conv = conversationWithRequest("kept-rounds");
+        var turn = streamedTurn(conv, "web");
+        turn.token("Let me check the clock.");
+        turn.toolCall(savedRound());
+        turn.token("It is ");
+        turn.token("noon, give or take");
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        var marker = rows(conv.id).getLast();
+        assertEquals("stop_marker", marker.messageKind);
+        assertEquals("It is noon, give or take\n\n" + NOTE, marker.content);
+    }
+
+    @Test
+    void aStopKeepsTheTurnsReasoningWithItsText() {
+        var conv = conversationWithRequest("kept-reasoning");
+        var turn = streamedTurn(conv, "web");
+        turn.reasoning("Which clock? ");
+        turn.toolCall(savedRound());
+        turn.reasoning("The server's.");
+        turn.token("Noon");
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        var marker = rows(conv.id).getLast();
+        assertEquals("Noon\n\n" + NOTE, marker.content);
+        assertEquals("Which clock? The server's.", marker.reasoning);
+    }
+
+    @Test
+    void oneStreamedCharacterIsKeptAndTrailingWhitespaceGoes() {
+        var conv = conversationWithRequest("kept-one");
+        var turn = streamedTurn(conv, "web");
+        turn.token("A");
+        turn.token(" \n\n");
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        assertEquals("A\n\n" + NOTE, rows(conv.id).getLast().content);
+    }
+
+    @Test
+    void whitespaceAloneLeavesTheBareMarker() {
+        var conv = conversationWithRequest("kept-blank");
+        var turn = streamedTurn(conv, "web");
+        turn.token("\n\n ");
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        var marker = rows(conv.id).getLast();
+        assertEquals(services.ConversationService.STOP_MARKER_CONTENT, marker.content);
+        assertNull(marker.reasoning);
+    }
+
+    @Test
+    void aStopAfterTheRoundWasSavedLeavesTheBareMarker() {
+        var conv = conversationWithRequest("kept-after-round");
+        var turn = streamedTurn(conv, "web");
+        turn.token("Let me check the clock.");
+        turn.toolCall(savedRound());
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        assertEquals(services.ConversationService.STOP_MARKER_CONTENT, rows(conv.id).getLast().content);
+    }
+
+    @Test
+    void aChannelConversationsMarkerKeepsNoStreamedTextOrReasoning() {
+        var conv = services.ConversationService.create(agent, "telegram", "kept-channel");
+        services.ConversationService.appendUserMessage(conv, "run the long command");
+        var turn = streamedTurn(conv, "telegram");
+        turn.reasoning("Thinking.");
+        turn.token("Half an answer");
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        var marker = rows(conv.id).getLast();
+        assertEquals(services.ConversationService.STOP_MARKER_CONTENT, marker.content);
+        assertNull(marker.reasoning);
+    }
+
+    @Test
+    void aJoiningBroadcastsTextIsNotTheTurnsReply() {
+        var conv = conversationWithRequest("kept-joining");
+        var turn = streamedTurn(conv, "web");
+        turn.token("Mine");
+        var relay = agents.TurnBroadcast.joining(conv.id);
+        relay.token(" and a coding run's");
+        relay.toolCall(savedRound());
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        assertEquals("Mine\n\n" + NOTE, rows(conv.id).getLast().content);
+    }
+
+    @Test
+    void theTurnSideMarkerKeepsWhatItsOwnBroadcastStreamed() {
+        var conv = conversationWithRequest("kept-turn-side");
+        var flag = new AtomicBoolean();
+        var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", "web", "admin", agent), flag);
+        var turn = agents.TurnBroadcast.owning(conv.id, gen, flag);
+        turn.token("Half an answer");
+        flag.set(true);
+        turn.token(" never shown");
+
+        assertTrue(ConversationQueue.writeStopMarkerIfOwner(conv.id, gen, turn.unsaved()));
+
+        assertEquals("Half an answer\n\n" + NOTE, rows(conv.id).getLast().content);
+        ConversationQueue.releaseOwnership(conv.id, gen);
     }
 
     // ── the operator's stop and the queue snapshot (JF-202) ──

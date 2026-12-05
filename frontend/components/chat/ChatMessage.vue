@@ -100,6 +100,11 @@ const emit = defineEmits<{
 const quoted = computed(() => quotedParts(props.msg))
 const route = computed(() => routeOf(props.msg))
 
+/** ConversationService.STOP_MARKER_CONTENT: the marker of a turn stopped before any text streamed. */
+const STOP_MARKER_CONTENT = '(Stopped by the user before replying.)'
+// A marker that kept the text a web turn streamed renders as the reply it began (JF-217).
+const bareStopMarker = computed(() => props.msg.messageKind === 'stop_marker' && props.msg.content === STOP_MARKER_CONTENT)
+
 /** A reply's quoted block: stored in its text, or held client-side on an optimistic row (JCLAW-1299). */
 function quotedParts(msg: Message): QuotedReplyParts | null {
   if (msg._quote) return { label: QUOTE_KIND_LABELS[msg._quote.kind], quoted: msg._quote.text, reply: msg.content ?? '' }
@@ -249,17 +254,6 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
     v-show="!runSlice || !runSlice?.collapsed"
     :msg="msg"
   />
-  <!-- JCLAW-1388: the stored stop marker reads like the live note and offers no reply actions. -->
-  <div
-    v-else-if="msg.messageKind === 'stop_marker'"
-    v-show="!runSlice || !runSlice?.collapsed"
-    class="flex justify-start"
-    data-testid="stop-marker"
-  >
-    <div class="text-fg-muted text-base italic">
-      (stopped before any response)
-    </div>
-  </div>
   <div
     v-else
     v-show="!runSlice || !runSlice?.collapsed"
@@ -474,8 +468,17 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           assistant message (set when the placeholder is pushed
           in sendMessage, cleared on stream end).
         -->
+        <!-- JCLAW-1388: a marker with nothing streamed reads like the live note and offers no reply actions. -->
         <div
-          v-if="msg._key === streamingMessageKey ? !!streamContent : !!msg.content"
+          v-if="bareStopMarker"
+          data-testid="stop-marker"
+        >
+          <div class="text-fg-muted text-base italic">
+            (stopped before any response)
+          </div>
+        </div>
+        <div
+          v-else-if="msg._key === streamingMessageKey ? !!streamContent : !!msg.content"
           v-structure-viewers="agentId"
           v-visual-figures
           v-youtube-embeds="msg._key !== streamingMessageKey"
@@ -582,7 +585,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
           server needs an id to act on.
         -->
         <div
-          v-if="!streaming && (msg.id || msg._key) && msg.content"
+          v-if="!streaming && (msg.id || msg._key) && msg.content && !bareStopMarker"
           :class="[
             'flex items-center gap-1 mt-1.5 -ml-1 transition-opacity',
             tokStatsHoverKey === (msg.id ?? msg._key)

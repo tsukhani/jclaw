@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinish
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
+import ChatMessage from '~/components/chat/ChatMessage.vue'
 import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatBackgroundTurn'
 import type { Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
@@ -43,7 +44,7 @@ function setQueue(convoId: number, status: Partial<ConversationQueueStatus>) {
  * As the server stops a turn with nothing queued behind it, or a voice turn, whose queue it drops: empty the queue,
  * release the conversation, and end the turn on its stream, then answer.
  */
-function serveStop(convoId: number, stopped = true) {
+function serveStop(convoId: number, stopped = true, commit?: () => void) {
   registerEndpoint(`/api/conversations/${convoId}/stop`, {
     method: 'POST',
     handler: async (event) => {
@@ -51,6 +52,8 @@ function serveStop(convoId: number, stopped = true) {
       stopBodies.push(await readBody(event))
       stops.push(convoId)
       if (stopped) {
+        // What the stop saves, its marker, commits before its stopped frame.
+        commit?.()
         setQueue(convoId, { busy: false, stoppable: false, pending: [], queueSize: 0 })
         for (const stream of openStreamsOn(convoId)) stream.send({ type: 'stopped' })
       }
@@ -128,6 +131,10 @@ const shown = (component: VueWrapper) => vmOf(component).messages
   .map(m => `${m.role}: ${m.content ?? ''}`)
 
 const announcer = (component: VueWrapper) => component.find('[data-testid="chat-progress-announcer"]')
+
+/** Each transcript row as it renders: its text, and whether it offers Delete. */
+const rendered = (component: VueWrapper) => component.findAllComponents(ChatMessage)
+  .map(c => `${c.text()}${c.find('button[title="Delete message"]').exists() ? ' [Delete]' : ''}`)
 
 /** How often `text` shows on the page. */
 const times = (component: VueWrapper, text: string) => component.text().split(text).length - 1
@@ -1174,6 +1181,53 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(component.text()).toContain('Half an answer')
     expect(component.text()).toContain('(stopped)')
     expect(progressLine(component).exists()).toBe(false)
+  })
+
+  describe('stop: the stopped reply shows the row its stop saved, live as after a reload (JF-217)', () => {
+    const STOPPED_NOTE = '(Stopped by the user before finishing this reply.)'
+
+    /** Stream `tokens`, Stop, and return the rows as they render once the stop has merged, and as a reload renders them. */
+    async function stopAndReload(saved: Row, tokens: string[]): Promise<{ live: string[], reloaded: string[] }> {
+      const rows = [row(1, 'user', 'long job')]
+      serveConversation(5, rows)
+      serveQueue(5, { busy: true, stoppable: true })
+      serveStop(5, true, () => rows.push(saved))
+      const { component, stream } = await openConversation(5)
+      stream.send({ type: 'init', conversationId: 5 })
+      for (const content of tokens) stream.send({ type: 'token', content })
+      await vi.waitFor(() => expect(stopButton(component).exists()).toBe(true))
+
+      await stopButton(component).trigger('click')
+      await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id)).toEqual([1, 2]))
+      await flushPromises()
+      const live = rendered(component)
+      component.unmount()
+      const reload = await openConversation(5)
+      return { live, reloaded: rendered(reload.component) }
+    }
+
+    it('the text streamed before the stop stays, with the stopped note, on the marker row', async () => {
+      const { live, reloaded } = await stopAndReload(
+        row(2, 'assistant', `Half an answer\n\n${STOPPED_NOTE}`, { messageKind: 'stop_marker' }), ['Half an ', 'answer'])
+
+      expect(live).toEqual(['long job [Delete]', `Half an answer\n${STOPPED_NOTE} [Delete]`])
+      expect(reloaded).toEqual(live)
+    })
+
+    it('a stop before any text shows the bare marker note, which offers no Delete', async () => {
+      const { live, reloaded } = await stopAndReload(
+        row(2, 'assistant', '(Stopped by the user before replying.)', { messageKind: 'stop_marker' }), [])
+
+      expect(live).toEqual(['long job [Delete]', '(stopped before any response)'])
+      expect(reloaded).toEqual(live)
+    })
+
+    it('a reply saved before the stop landed shows as saved, with no stopped note', async () => {
+      const { live, reloaded } = await stopAndReload(row(2, 'assistant', 'The whole answer.'), ['The whole answer.'])
+
+      expect(live).toEqual(['long job [Delete]', 'The whole answer. [Delete]'])
+      expect(reloaded).toEqual(live)
+    })
   })
 
   it('stop: when the turn ended first, its own terminal frame settles the bubble', async () => {

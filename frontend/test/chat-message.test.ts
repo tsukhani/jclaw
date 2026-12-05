@@ -226,6 +226,26 @@ describe('ChatMessage stop marker (JCLAW-1388)', () => {
     expect(c.find('button[aria-label="Read message aloud"]').exists()).toBe(false)
   })
 
+  it('renders a marker that kept a web turn\'s streamed text as the reply it began, with the reply actions (JF-217)', async () => {
+    const marker = msg({ id: 7, role: 'assistant', messageKind: 'stop_marker',
+      content: 'Half an **answer**\n\n(Stopped by the user before finishing this reply.)' })
+    const c = await mountSuspended(ChatMessage, { props: props(marker) })
+    expect(c.find('[data-testid="stop-marker"]').exists()).toBe(false)
+    expect(c.find('.prose-chat').element.innerHTML)
+      .toBe('<p>Half an <strong>answer</strong></p>\n<p>(Stopped by the user before finishing this reply.)</p>\n')
+    expect(c.find('button[title="Delete message"]').exists()).toBe(true)
+    expect(c.find('button[title="Regenerate response"]').exists()).toBe(true)
+  })
+
+  it('shows the reasoning a bare marker kept above its note, still with no reply actions', async () => {
+    const marker = msg({ id: 7, role: 'assistant', messageKind: 'stop_marker', reasoning: 'Which clock?',
+      content: '(Stopped by the user before replying.)' })
+    const c = await mountSuspended(ChatMessage, { props: props(marker) })
+    expect(c.find('[data-testid="stop-marker"]').text()).toBe('(stopped before any response)')
+    expect(c.text()).toContain('Which clock?')
+    expect(c.find('button[title="Delete message"]').exists()).toBe(false)
+  })
+
   it('keeps Regenerate and Read aloud on an ordinary assistant reply', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 8, role: 'assistant', content: 'a reply' })) })
     expect(c.find('[data-testid="stop-marker"]').exists()).toBe(false)

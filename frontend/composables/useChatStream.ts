@@ -754,6 +754,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // Keep what already streamed and mark it, rather than replacing the bubble with an error.
     const existing = m.content || streamContent.value || ''
     m.content = existing ? existing.trimEnd() + '\n\n_(stopped)_' : '_(stopped before any response)_'
+    m._stopped = true
   }
 
   /** End the open turn: the bubble keeps its final text, and the saved rows, its reply committed first, are merged. */

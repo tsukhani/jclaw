@@ -769,8 +769,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             assertEquals("late reply", h.completed.get());
             awaitIdle(convo.id);
 
-            assertEquals(List.of("user:long task", "marker:" + ConversationService.STOP_MARKER_CONTENT),
-                    transcript(convo.id), "one marker, and the refused reply is not saved");
+            assertEquals(List.of("user:long task", "marker:late reply\n\n" + ConversationService.STOPPED_REPLY_NOTE),
+                    transcript(convo.id), "one marker, holding the refused reply the stream showed, cut off");
         } finally {
             release[0].countDown();
             services.ConversationQueue.releaseOwnership(convo.id);

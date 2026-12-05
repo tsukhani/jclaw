@@ -584,7 +584,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         awaitIdle(convo.id);
 
         assertEquals(List.of(QUEUED, QUEUED), queuedAnswers);
-        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+        assertEquals(List.of("user " + ASK, "assistant Hel\n\n" + ConversationService.STOPPED_REPLY_NOTE, "user " + NEXT,
                 "assistant " + REPLY, "user " + THIRD, "assistant " + REPLY), rows(convo.id));
         assertEquals(3, calls.get());
     }

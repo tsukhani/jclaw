@@ -521,6 +521,8 @@ export interface Message {
   _local?: boolean
   /** Client-only: an optimistic row whose send is unanswered; it may be queued, not saved, so nothing pairs with it yet. */
   _sending?: boolean
+  /** Client-only: a bubble its turn's stop ended, which shows what streamed until the row the stop saved replaces it. */
+  _stopped?: boolean
   /** Client-only: whether the thinking/reasoning bubble is collapsed for this message. */
   thinkingCollapsed?: boolean
   /** Client-only: whether the tool-calls block is collapsed for this message (JCLAW-170). */

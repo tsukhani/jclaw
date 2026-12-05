@@ -521,7 +521,9 @@ public class ConversationQueue {
             // takes this lock too, so a request still unanswered, or not yet saved, is a reply not yet saved.
             boolean unanswered;
             try {
-                unanswered = ConversationService.appendStopMarkerIfUnanswered(conversationId);
+                // The turn publishes no frame after this read but its terminal, so the marker keeps what was seen.
+                var shown = ConversationTurnStream.holdForStop(conversationId, state.generation);
+                unanswered = ConversationService.appendStopMarkerIfUnanswered(conversationId, shown);
             } catch (RuntimeException e) {
                 markerFailure = e;
                 unanswered = true;
@@ -689,7 +691,9 @@ public class ConversationQueue {
 
     private static void markThenHandOn(Long conversationId, long generation, boolean committed) {
         try {
-            if (committed && ConversationService.appendStopMarkerIfUnanswered(conversationId)) {
+            // The stop came before the turn's request committed, so before it streamed any reply to keep.
+            if (committed && ConversationService.appendStopMarkerIfUnanswered(conversationId,
+                    ConversationTurnStream.Unsaved.NONE)) {
                 // The stop's terminal frame went out before the request committed: an open chat page fetches both now.
                 NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_UPDATED,
                         Map.of("conversationId", conversationId));
@@ -715,13 +719,15 @@ public class ConversationQueue {
     /**
      * Write the stop marker while the turn that acquired {@code generation} still owns the
      * conversation, ignoring its cancel flag: a stopped turn's own cancel path writes it, and an
-     * operator {@link #stop} that already wrote one has made the generation stale.
+     * operator {@link #stop} that already wrote one has made the generation stale. {@code shown} is what the turn's own
+     * frames showed that no row holds, which the marker keeps.
      *
      * @return {@code true} when the conversation was still owned (whether or not a marker was due)
      */
-    public static boolean writeStopMarkerIfOwner(Long conversationId, long generation) {
+    public static boolean writeStopMarkerIfOwner(Long conversationId, long generation,
+                                                 ConversationTurnStream.Unsaved shown) {
         return commitIfOwner(conversationId, generation, null,
-                () -> ConversationService.appendStopMarkerIfUnanswered(conversationId));
+                () -> ConversationService.appendStopMarkerIfUnanswered(conversationId, shown));
     }
 
     /**

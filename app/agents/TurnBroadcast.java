@@ -114,13 +114,14 @@ public final class TurnBroadcast {
 
     public void token(String content) {
         publish(open -> {
-            if (open.claimFirstToken()) open.publish(TurnFrames.json(TurnFrames.firstToken(content)));
-            else open.publishDelta(TurnFrames.Chunk.TOKEN, content);
+            if (!open.claimFirstToken()) open.publishDelta(TurnFrames.Chunk.TOKEN, content, owns);
+            else if (owns) open.publishFirstToken(TurnFrames.json(TurnFrames.firstToken(content)), content);
+            else open.publish(TurnFrames.json(TurnFrames.firstToken(content)));
         });
     }
 
     public void reasoning(String content) {
-        publish(open -> open.publishDelta(TurnFrames.Chunk.REASONING, content));
+        publish(open -> open.publishDelta(TurnFrames.Chunk.REASONING, content, owns));
     }
 
     public void status(String content) {
@@ -128,7 +129,18 @@ public final class TurnBroadcast {
     }
 
     public void toolCall(AgentRunner.ToolCallEvent event) {
-        publish(open -> open.publish(TurnFrames.json(TurnFrames.toolCall(event))));
+        publish(open -> {
+            var frame = TurnFrames.json(TurnFrames.toolCall(event));
+            // A turn's own calls go out only once their round is saved; a joining broadcast's are a run's or a child's.
+            if (owns) open.publishSavedRound(frame);
+            else open.publish(frame);
+        });
+    }
+
+    /** What this turn's own frames showed that no row holds, which its stop marker keeps; nothing for a joining one. */
+    public ConversationTurnStream.Unsaved unsaved() {
+        var known = turn;
+        return owns && known != null ? known.unsaved() : ConversationTurnStream.Unsaved.NONE;
     }
 
     public void complete(String content) {

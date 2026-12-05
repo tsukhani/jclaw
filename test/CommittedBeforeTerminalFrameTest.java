@@ -44,7 +44,8 @@ import java.util.concurrent.atomic.AtomicReference;
 class CommittedBeforeTerminalFrameTest extends UnitTest {
 
     private static final String MODEL = "commit-order-model";
-    private static final String MARKER_ROW = "assistant (stop_marker): " + ConversationService.STOP_MARKER_CONTENT;
+    /** The marker of a web turn stopped after its first token, which it keeps (JF-217). */
+    private static final String MARKER_ROW = "assistant (stop_marker): Hel\n\n" + ConversationService.STOPPED_REPLY_NOTE;
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
 
     /** A terminal frame's type and the conversation's committed rows when it was published. */

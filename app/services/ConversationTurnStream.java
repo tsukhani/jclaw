@@ -162,6 +162,34 @@ public final class ConversationTurnStream {
         return turn;
     }
 
+    /**
+     * What a turn's own frames showed that no saved row holds (JF-217): the reply text it streamed since its last saved
+     * round, whose text and calls its round's rows hold, and the reasoning it streamed, which only its reply row would
+     * have held.
+     */
+    public record Unsaved(String reply, String reasoning) {
+        public static final Unsaved NONE = new Unsaved("", "");
+    }
+
+    /**
+     * For a stop of the turn that acquired {@code conversationId} at {@code generation}: what its own frames showed that
+     * no row holds. From then on the turn publishes nothing but its terminal frame, so what its stop marker saves is
+     * what its watchers saw. {@link Unsaved#NONE} when that turn is not open.
+     */
+    public static Unsaved holdForStop(Long conversationId, long generation) {
+        var channel = CHANNELS.get(conversationId);
+        if (channel == null) return Unsaved.NONE;
+        channel.lock.lock();
+        try {
+            var open = channel.turn;
+            if (open == null || open.generation != generation) return Unsaved.NONE;
+            open.stopping = true;
+            return open.unsavedLocked();
+        } finally {
+            channel.lock.unlock();
+        }
+    }
+
     /** End the turn open in {@code conversationId} as stopped if it is the one that acquired at {@code generation}. */
     public static void stop(Long conversationId, long generation) {
         var channel = CHANNELS.get(conversationId);
@@ -262,6 +290,11 @@ public final class ConversationTurnStream {
         private final AtomicBoolean firstTokenClaimed = new AtomicBoolean();
         // Written under the channel's lock; read without it only to skip building a frame that would be dropped.
         private volatile boolean open = true;
+        // Guarded by the channel's lock, and kept once the turn ends: its stop marker is written after that.
+        private final StringBuilder reply = new StringBuilder();
+        private final StringBuilder reasoning = new StringBuilder();
+        /** Under the channel's lock: a stop has read {@link #unsavedLocked}, so no frame but the terminal follows. */
+        private boolean stopping;
 
         private Turn(Channel channel, long startedAfter, long generation) {
             this.channel = channel;
@@ -280,12 +313,12 @@ public final class ConversationTurnStream {
 
         /** Publish one frame's JSON; dropped once the turn has ended. */
         public void publish(byte[] json) {
-            append(json, false, null, null);
+            append(json, false, null, null, null);
         }
 
         /** Publish the turn's {@code init}, which the replay keeps for as long as the turn runs. */
         public void publishInit(byte[] json) {
-            append(json, true, null, null);
+            append(json, true, null, null, null);
         }
 
         /**
@@ -293,17 +326,54 @@ public final class ConversationTurnStream {
          * the frame before it when that is a delta of the same kind.
          */
         public void publishDelta(TurnFrames.Chunk kind, String content) {
-            if (!open) return;
-            append(TurnFrames.chunk(NO_BYTES, kind, content, NO_BYTES), false, kind, content);
+            publishDelta(kind, content, false);
         }
 
-        private void append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content) {
+        /**
+         * {@link #publishDelta(TurnFrames.Chunk, String)}, with {@code own} for the turn's own output rather than a
+         * joining broadcast's relay: what it shows is what the turn's stop saves.
+         */
+        public void publishDelta(TurnFrames.Chunk kind, String content, boolean own) {
+            if (!open) return;
+            var kept = !own ? null : kind == TurnFrames.Chunk.TOKEN ? reply : reasoning;
+            append(TurnFrames.chunk(NO_BYTES, kind, content, NO_BYTES), false, kind, content,
+                    kept == null ? null : () -> kept.append(content));
+        }
+
+        /** Publish the first token of the turn's own reply, {@code json} its frame carrying {@code content}. */
+        public void publishFirstToken(byte[] json, String content) {
+            append(json, false, null, null, () -> reply.append(content));
+        }
+
+        /** Publish one of the turn's own tool calls, sent once its round is saved: that round's text is saved too. */
+        public void publishSavedRound(byte[] json) {
+            append(json, false, null, null, () -> reply.setLength(0));
+        }
+
+        /** What the turn's own frames showed that no row holds, for the marker the turn writes when it stops itself. */
+        public Unsaved unsaved() {
+            channel.lock.lock();
+            try {
+                return unsavedLocked();
+            } finally {
+                channel.lock.unlock();
+            }
+        }
+
+        private Unsaved unsavedLocked() {
+            return new Unsaved(reply.toString(), reasoning.toString());
+        }
+
+        /** {@code own}, when given, runs under the lock once the frame is published, so it records only what went out. */
+        private void append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content,
+                            @Nullable Runnable own) {
             if (!open) return;
             List<Subscriber> dropped;
             channel.lock.lock();
             try {
-                if (!open) return;
+                if (!open || stopping) return;
                 dropped = channel.append(json, pinned, delta, content);
+                if (own != null) own.run();
             } finally {
                 channel.lock.unlock();
             }

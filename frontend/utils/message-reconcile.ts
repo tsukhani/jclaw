@@ -89,9 +89,23 @@ export function backfillServerIds(local: Message[], fresh: Message[]): boolean {
       L.content = R.content
       delete L._quote
     }
+    if (L._stopped && R) takeSavedRow(L, R)
     mutated = true
   }
   return mutated
+}
+
+/**
+ * A stopped bubble shows what streamed, with a note the client wrote; once paired it shows the row the stop left, its
+ * marker or a reply saved before the stop landed, as a reload shows it (JF-217).
+ */
+function takeSavedRow(L: Message, R: Message): void {
+  L.content = R.content
+  L.messageKind = R.messageKind
+  L.reasoning = R.reasoning
+  L.usage = R.usage
+  delete L._route
+  delete L._stopped
 }
 
 /** What {@link reconcileWindow} made of a window of fetched rows. */

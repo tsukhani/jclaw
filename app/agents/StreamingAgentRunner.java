@@ -232,7 +232,7 @@ final class StreamingAgentRunner {
         var firstTokenSeen = new AtomicBoolean(false);
         boolean channelTurn = ConversationQueue.EXTERNAL_CHANNELS.contains(channelType);
         Runnable stopped = () -> {
-            writeStopMarker(conversationIdRef, generationRef, queueReleased);
+            writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
             broadcast.stopped();
             yieldKillRef[0].close();
             QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
@@ -275,7 +275,7 @@ final class StreamingAgentRunner {
                             stopped.run();
                             return;
                         }
-                        writeStopMarker(conversationIdRef, generationRef, queueReleased);
+                        writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
                     }
                     broadcast.complete(content);
                     yieldKillRef[0].close();
@@ -305,11 +305,12 @@ final class StreamingAgentRunner {
     }
 
     /** A stopped turn marks its unanswered request before releasing; a failure must never skip the release. */
-    private static void writeStopMarker(Long[] conversationIdRef, long[] generationRef, AtomicBoolean queueReleased) {
+    private static void writeStopMarker(Long[] conversationIdRef, long[] generationRef, AtomicBoolean queueReleased,
+                                        TurnBroadcast broadcast) {
         var conversationId = conversationIdRef[0];
         if (conversationId == null || queueReleased.get()) return;
         try {
-            ConversationQueue.writeStopMarkerIfOwner(conversationId, generationRef[0]);
+            ConversationQueue.writeStopMarkerIfOwner(conversationId, generationRef[0], broadcast.unsaved());
         } catch (RuntimeException e) {
             EventLogger.warn("queue", "Stop marker not written for conversation %d: %s"
                     .formatted(conversationId, e.getMessage()));

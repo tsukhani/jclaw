@@ -575,6 +575,69 @@ class ConversationTurnStreamTest extends UnitTest {
         unsubscribe.run();
     }
 
+    // --- JF-217: what a stop keeps of a turn's own output ---
+
+    private static final agents.AgentRunner.ToolCallEvent SAVED_CALL =
+            new agents.AgentRunner.ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
+
+    @Test
+    void aStopReadsTheTurnsOwnTextSinceItsLastSavedRoundAndOnlyItsTerminalFollows() {
+        long conversation = conversation();
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
+        long generation = generation();
+        var broadcast = TurnBroadcast.owning(conversation, generation);
+        broadcast.token("Checking. ");
+        broadcast.reasoning("Which clock?");
+        broadcast.toolCall(SAVED_CALL);
+        broadcast.token("It is ");
+        broadcast.token("noon");
+
+        var shown = new ConversationTurnStream.Unsaved("It is noon", "Which clock?");
+        assertEquals(shown, ConversationTurnStream.holdForStop(conversation, generation));
+        broadcast.token(" sharp");
+        broadcast.status("Using tool: datetime");
+        ConversationTurnStream.stop(conversation, generation);
+
+        assertEquals(List.of("token", "reasoning", "tool_call", "token", "token", "stopped"),
+                data(sink.awaitData(STOPPED)).stream().map(ConversationTurnStreamTest::type).toList());
+        assertEquals(shown, broadcast.unsaved(), "the ended turn still says what it showed, for its own marker");
+        unsubscribe.run();
+    }
+
+    @Test
+    void aStopOfAnotherGenerationReadsNothingAndHoldsNothing() {
+        long conversation = conversation();
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
+        long generation = generation();
+        var broadcast = TurnBroadcast.owning(conversation, generation);
+        broadcast.token("Mine");
+
+        assertEquals(ConversationTurnStream.Unsaved.NONE, ConversationTurnStream.holdForStop(conversation, generation - 1));
+        broadcast.token(" still");
+        broadcast.complete("Mine still");
+
+        assertEquals(List.of("token", "token", "complete"),
+                data(sink.awaitData(complete("Mine still"))).stream().map(ConversationTurnStreamTest::type).toList());
+        unsubscribe.run();
+    }
+
+    @Test
+    void aJoiningBroadcastsTokensAndCallsLeaveTheTurnsOwnOutputAlone() {
+        long conversation = conversation();
+        var broadcast = TurnBroadcast.owning(conversation, generation());
+        broadcast.token("Mine");
+        var relay = TurnBroadcast.joining(conversation);
+        relay.token(" and a run's");
+        relay.reasoning("a run's thought");
+        relay.toolCall(SAVED_CALL);
+
+        assertEquals(new ConversationTurnStream.Unsaved("Mine", ""), broadcast.unsaved());
+        assertEquals(ConversationTurnStream.Unsaved.NONE, relay.unsaved());
+        broadcast.complete("Mine");
+    }
+
     // --- JF-202: the replay rebuilds a long turn ---
 
     @Test

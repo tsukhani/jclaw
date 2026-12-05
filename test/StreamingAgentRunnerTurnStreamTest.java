@@ -286,6 +286,58 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     }
 
     @Test
+    void anOperatorStopSavesTheTextAWebTurnsWatchersSawOnItsStopMarker() throws Exception {
+        var rest = new CountDownLatch(1);
+        responder = holdAfterFirstToken(rest, new CountDownLatch(0));
+        var convo = seedConversation("web", "web-stop-keeps-" + UUID.randomUUID());
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var tab = new Tab(convo.agent);
+        try {
+            AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "Say hello",
+                    new AtomicBoolean(), tab.callbacks(), null);
+            awaitToken(sink, "Hel");
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id));
+        } finally {
+            rest.countDown();
+        }
+        assertTrue(tab.ended.await(15, TimeUnit.SECONDS));
+        awaitIdle(convo.id);
+
+        assertEquals(List.of("user Say hello", "assistant Hel\n\n" + ConversationService.STOPPED_REPLY_NOTE),
+                rows(convo.id));
+        assertEquals(List.of("init", "token", "stopped"), ConversationTurnStreamTest.data(sink.awaitData(STOPPED))
+                .stream().map(StreamingAgentRunnerTurnStreamTest::type).toList(), "the watchers saw only Hel");
+        unsubscribe.run();
+    }
+
+    @Test
+    void aStopOnAChannelConversationLeavesTheBareMarkerWhateverItStreamed() throws Exception {
+        var rest = new CountDownLatch(1);
+        responder = holdAfterFirstToken(rest, new CountDownLatch(0));
+        var convo = seedConversation("telegram", "telegram-stop-bare-" + UUID.randomUUID());
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var tab = new Tab(convo.agent);
+        try {
+            AgentRunner.runStreaming(convo.agent, convo.id, "telegram", convo.peerId, "Say hello",
+                    new AtomicBoolean(), tab.callbacks(), null);
+            awaitToken(sink, "Hel");
+            var stopped = new AtomicBoolean();
+            var stopping = Thread.ofVirtual().start(() -> stopped.set(ConversationQueue.stop(convo.id)));
+            stopping.join(10_000);
+            assertTrue(stopped.get(), "the stop found the turn");
+        } finally {
+            rest.countDown();
+        }
+        assertTrue(tab.ended.await(15, TimeUnit.SECONDS));
+        awaitIdle(convo.id);
+
+        assertEquals(List.of("user Say hello", "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        unsubscribe.run();
+    }
+
+    @Test
     void aStreamedTurnsReasoningReachesItsWatchersAsItsTabGetsIt() throws Exception {
         toolRounds = 0;
         responder = (exchange, request) -> LlmReplyFixture.send(exchange, """

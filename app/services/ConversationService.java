@@ -54,6 +54,8 @@ public class ConversationService {
     /** {@link Message#messageKind} of the row a stopped turn leaves under its unanswered request. */
     public static final String MESSAGE_KIND_STOP_MARKER = "stop_marker";
     public static final String STOP_MARKER_CONTENT = "(Stopped by the user before replying.)";
+    /** What follows the text a web turn had streamed on its stop marker, so the next turn's model reads it as cut off. */
+    public static final String STOPPED_REPLY_NOTE = "(Stopped by the user before finishing this reply.)";
 
     /**
      * Run {@code body} with {@link #INLINE_SUBAGENT_RUN_ID} bound to
@@ -595,13 +597,22 @@ public class ConversationService {
      * Append the stop marker under the newest user request when no reply or marker follows it,
      * in its own transaction when none is active. The one write both stop paths use.
      *
+     * <p>On a web conversation the marker keeps what the stopped turn had streamed and no row saved ({@code shown}):
+     * its reply text, followed by {@link #STOPPED_REPLY_NOTE}, and its reasoning, so Chat shows the same row live and
+     * after a reload (JF-217). Elsewhere it keeps none: Chat's stream is the only view known to show exactly what
+     * streamed, and a WhatsApp customer sees none of it, so the next turn's model would take as said what was not.
+     *
      * @return {@code true} when a marker was written
      */
-    public static boolean appendStopMarkerIfUnanswered(Long conversationId) {
+    public static boolean appendStopMarkerIfUnanswered(Long conversationId, ConversationTurnStream.Unsaved shown) {
         return Tx.run(() -> {
             Conversation conversation = Conversation.findById(conversationId);
             if (conversation == null || !isUnanswered(conversation)) return false;
-            var msg = appendMessage(conversation, MessageRole.ASSISTANT, STOP_MARKER_CONTENT, null, null, null);
+            var kept = ChannelType.WEB.value.equals(conversation.channelType) ? shown : ConversationTurnStream.Unsaved.NONE;
+            var reply = kept.reply().stripTrailing();
+            var msg = appendMessage(conversation, MessageRole.ASSISTANT,
+                    reply.isBlank() ? STOP_MARKER_CONTENT : reply + "\n\n" + STOPPED_REPLY_NOTE, null, null, null,
+                    kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             msg.save();
             return true;
