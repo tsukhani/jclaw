@@ -782,7 +782,30 @@ describe('Chat page — the Background section (JF-207)', () => {
     expect(component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-outcome"]').text())
       .toBe('stopped on request')
     await vi.waitFor(() => expect(component.find('[data-testid="chat-progress-announcer"]').text())
-      .toBe('https://held.test/ stopped'))
+      .toBe('held.test stopped'))
+  })
+
+  it('gives the live region back to the next turn once an ending has been announced on a cloud model', async () => {
+    serveWork()
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: () => {
+      listing = { running: [RESEARCH], ended: [{ ...CRAWL, status: 'STOPPED', recordedStatus: 'CANCELLED',
+        endedAt: '2026-12-05T07:40:49Z', elapsedMs: 97_000, outcome: 'stopped on request' }] }
+      return { id: 7, status: 'CANCELLED' }
+    } })
+    const { component } = await openAt(1200)
+    await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })
+    await component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-stop"]').trigger('click')
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('held.test stopped'))
+
+    serveTurnStart(() => ({ status: 'started', conversationId: 601 }))
+    await component.find<HTMLTextAreaElement>('textarea').setValue('and the hotels next')
+    await component.find('form').trigger('submit.prevent')
+    const stream = streamOn(601)
+    stream.send({ type: 'init', conversationId: 601 })
+    stream.send({ type: 'token', content: 'On it' })
+    await vi.waitFor(() => expect(component.find('[data-testid="stream-progress"]').exists()).toBe(true))
+
+    expect(announcer(component).text()).toBe('Generating…')
   })
 
   it('badges the closed rail\'s toggle with the work running when the window has no room to dock it', async () => {

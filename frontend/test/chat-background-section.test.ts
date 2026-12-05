@@ -117,7 +117,7 @@ describe('ChatBackgroundSection — the list', () => {
     expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').attributes('title')).toBeUndefined()
     expect(metaLine(w, 'SUBAGENT#41')).toBe('Subagent · Running 0:48 Stop')
     expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Running 0:02 Stop')
-    expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').attributes('aria-label')).toBe('Stop https://held.test/')
+    expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').attributes('aria-label')).toBe('Stop held.test')
     expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
   })
 
@@ -143,7 +143,7 @@ describe('ChatBackgroundSection — the list', () => {
     expect(w.find('h4').text()).toBe('Just ended')
     expect(w.find('[data-testid="chat-background-ended"]').attributes('aria-label')).toBe('Background work that just ended')
     const ended = row(w, 'SCRAPE#7')
-    expect(ended.find('[data-testid="chat-background-name"]').text()).toBe('Scrape: https://held.test/')
+    expect(ended.find('[data-testid="chat-background-name"]').text()).toBe('Scrape: held.test')
     expect(ended.find('[data-testid="chat-background-outcome-word"]').text()).toBe('Stopped')
     expect(parts(ended.find('p').element)).toBe('Stopped · 1:37')
     expect(ended.find('[data-testid="chat-background-outcome"]').text()).toBe('stopped on request')
@@ -219,6 +219,54 @@ describe('ChatBackgroundSection — Stop', () => {
 
     expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop-error"]').text()).toBe('Couldn\'t stop it: JClaw hit an error.')
     expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop"]').exists()).toBe(true)
+  })
+
+  it('puts focus back on a Stop that comes back refused, from the heading its press sent focus to', async () => {
+    let answer!: () => void
+    registerEndpoint('/api/task-runs/12/cancel', { method: 'POST', handler: event => new Promise((resolve) => {
+      answer = () => {
+        setResponseStatus(event, 500)
+        resolve({ type: 'error', code: 'internal', message: 'boom' })
+      }
+    }) })
+    serve([digest])
+    const w = await mountSection()
+    const stop = row(w, 'TASK#12').find('[data-testid="chat-background-stop"]')
+    ;(stop.element as HTMLButtonElement).focus()
+
+    await stop.trigger('click')
+    await vi.waitFor(() => expect(metaLine(w, 'TASK#12')).toBe('Task · Stopping… 0:21'))
+    await flushPromises()
+    expect(document.activeElement).toBe(w.find('[data-testid="chat-rail-section-background-toggle"]').element)
+
+    answer()
+    await vi.waitFor(() => expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop-error"]').exists()).toBe(true))
+
+    expect(document.activeElement).toBe(row(w, 'TASK#12').find('[data-testid="chat-background-stop"]').element)
+  })
+
+  it('leaves focus where the operator moved it while a Stop was on its way, when that Stop comes back refused', async () => {
+    let answer!: () => void
+    registerEndpoint('/api/task-runs/12/cancel', { method: 'POST', handler: event => new Promise((resolve) => {
+      answer = () => {
+        setResponseStatus(event, 500)
+        resolve({ type: 'error', code: 'internal', message: 'boom' })
+      }
+    }) })
+    serve([digest, research])
+    const w = await mountSection()
+    const stop = row(w, 'TASK#12').find('[data-testid="chat-background-stop"]')
+    ;(stop.element as HTMLButtonElement).focus()
+    await stop.trigger('click')
+    await vi.waitFor(() => expect(metaLine(w, 'TASK#12')).toBe('Task · Stopping… 0:21'))
+    await flushPromises()
+
+    const other = row(w, 'SUBAGENT#41').find('[data-testid="chat-background-stop"]').element as HTMLButtonElement
+    other.focus()
+    answer()
+    await vi.waitFor(() => expect(row(w, 'TASK#12').find('[data-testid="chat-background-stop-error"]').exists()).toBe(true))
+
+    expect(document.activeElement).toBe(other)
   })
 
   it('kills a coding run only once the operator confirms, and a canceled confirmation leaves it running', async () => {

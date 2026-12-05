@@ -152,19 +152,39 @@ watch(() => props.work.now.value, (now, before) => {
 // hold it, since a browser may or may not report the focus leaving a removed element.
 const rowsShape = () => [running.value.map(r => `${r.key}:${props.work.isStopping(r)}`).join(), ended.value.map(r => r.key).join()].join('|')
 let hadFocus = false
+// The row whose pressed Stop sent focus to the disclosure: a refused Stop comes back, and focus with it, unless the
+// operator moved it meanwhile.
+let stopHadFocus: string | null = null
+let parkedFor: string | null = null
 watch(rowsShape, () => {
-  hadFocus = !!sectionEl()?.contains(document.activeElement)
+  const active = document.activeElement
+  hadFocus = !!sectionEl()?.contains(active)
+  stopHadFocus = active?.matches('[data-testid="chat-background-stop"]')
+    ? active.closest<HTMLElement>('li[data-key]')?.dataset.key ?? null
+    : null
 }, { flush: 'pre' })
 const disclosure = () => sectionEl()?.querySelector<HTMLElement>('h3 button') ?? null
 watch(rowsShape, () => {
   const active = document.activeElement
-  if (!hadFocus || (active && active !== document.body)) return
-  disclosure()?.focus()
+  if (hadFocus && (!active || active === document.body)) {
+    disclosure()?.focus()
+    parkedFor = stopHadFocus
+    return
+  }
+  const parked = parkedFor ? running.value.find(r => r.key === parkedFor) : undefined
+  if (!parked || active !== disclosure()) {
+    parkedFor = null
+    return
+  }
+  if (props.work.isStopping(parked)) return
+  parkedFor = null
+  stopButton(parked)?.focus()
 }, { flush: 'post' })
 // A coding run's confirmation (D47) holds focus while Kill run takes the row's Stop away, so it is told where to
 // put focus back: the Stop when canceled, the disclosure once the kill went.
-const stopButton = (row: BackgroundRow) =>
-  sectionEl()?.querySelector<HTMLElement>(`[data-testid="chat-background-row-${row.key}"] [data-testid="chat-background-stop"]`) ?? null
+function stopButton(row: BackgroundRow) {
+  return sectionEl()?.querySelector<HTMLElement>(`[data-testid="chat-background-row-${row.key}"] [data-testid="chat-background-stop"]`) ?? null
+}
 const stop = (row: BackgroundRow) => props.work.stop(row, () => stopButton(row) ?? disclosure())
 
 const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-md text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
@@ -193,6 +213,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
       <li
         v-for="row in running"
         :key="row.key"
+        :data-key="row.key"
         :data-testid="`chat-background-row-${row.key}`"
         class="rounded-md px-1.5 py-1.5 hover:bg-muted/70 focus-within:bg-muted/70"
       >

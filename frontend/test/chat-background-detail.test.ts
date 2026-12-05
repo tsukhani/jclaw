@@ -32,7 +32,7 @@ const asRow = (item: BackgroundItem): BackgroundRow => ({ ...item, key: `${item.
 
 async function mountDetail(item: BackgroundItem) {
   const row = asRow(item)
-  const wrapper = await mountSuspended(ChatBackgroundDetail, { props: { row, id: `chat-background-detail-${row.kind}-${row.id}` } })
+  const wrapper = await mountSuspended(ChatBackgroundDetail, { props: { row, id: `chat-background-detail-${row.kind}-${row.id}` }, attachTo: document.body })
   return wrapper
 }
 
@@ -41,18 +41,21 @@ const note = (w: VueWrapper) => w.find('[data-testid="chat-background-detail-not
 
 // The transcript cache lives for the page, so each test reads its own child conversation.
 describe('ChatBackgroundDetail — a subagent run\'s transcript', () => {
-  it('shows the task, each tool call with its argument and the first line of each reply, and opens the full run', async () => {
+  it('shows each tool call with its argument and the first line of each reply, never the task it was given, and opens the full run', async () => {
     serveConversation(9101, [
       { id: 1, role: 'user', content: 'Find the outage window\nand say why', createdAt: '2026-12-05T07:39:12Z' },
       { id: 2, role: 'assistant', content: 'Two windows match.\nDetails follow.', createdAt: '2026-12-05T07:39:30Z',
-        toolCalls: [{ id: 'c1', name: 'web_search', icon: 'search', arguments: '{"query":"outage 2026-12-04"}' }] },
+        toolCalls: [
+          { id: 'c1', name: 'web_search', icon: 'search', arguments: '{"query":"outage 2026-12-04"}' },
+          { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{"method":"GET","path":"/api/logs?channel=telegram"}' },
+        ] },
       { id: 3, role: 'system', content: 'announce', messageKind: 'subagent_announce', createdAt: '2026-12-05T07:39:40Z' },
     ])
     const w = await mountDetail({ ...research, childConversationId: 9101 })
 
     await vi.waitFor(() => expect(lines(w)).toEqual([
-      ['Task', 'Find the outage window'],
       ['web_search', 'outage 2026-12-04'],
+      ['jclaw_api', 'GET /api/logs?channel=telegram'],
       ['Reply', 'Two windows match.'],
     ]))
     expect(w.find('ol').attributes('aria-label')).toBe('Latest transcript lines of research')
@@ -77,6 +80,30 @@ describe('ChatBackgroundDetail — a subagent run\'s transcript', () => {
     const w = await mountDetail({ ...research, childConversationId: 9103 })
 
     await vi.waitFor(() => expect(note(w).text()).toBe('Couldn\'t load the transcript.'))
+  })
+
+  it('reads the transcript again on Retry once its read failed, and drops Retry once it loads', async () => {
+    let fail = true
+    registerEndpoint('/api/conversations/9104/messages', (event) => {
+      if (fail) {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal', message: 'boom' }
+      }
+      return [{ id: 1, role: 'assistant', content: 'Found it.', createdAt: '2026-12-05T07:39:30Z' }]
+    })
+    const w = await mountDetail({ ...research, childConversationId: 9104 })
+    await vi.waitFor(() => expect(note(w).text()).toBe('Couldn\'t load the transcript.'))
+    const retry = w.find('[data-testid="chat-background-detail-retry"]')
+    expect(retry.attributes('aria-label')).toBe('Retry loading the transcript of research')
+
+    fail = false
+    ;(retry.element as HTMLButtonElement).focus()
+    await retry.trigger('click')
+
+    await vi.waitFor(() => expect(lines(w)).toEqual([['Reply', 'Found it.']]))
+    expect(w.find('[data-testid="chat-background-detail-retry"]').exists()).toBe(false)
+    // The Retry that held focus is gone, so focus moves on to the box's next control rather than the page.
+    expect(document.activeElement).toBe(w.find('[data-testid="chat-background-open-run"]').element)
   })
 })
 

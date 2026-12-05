@@ -104,6 +104,15 @@ function stopFailure(details: ApiErrorDetails | null): string {
   return details?.code && details.message ? details.message.replace(/\.$/, '') : `JClaw refused it (${status})`
 }
 
+// A scrape is named by its URL (services.BackgroundWork), whose scheme and "www." would fill a third of the rail's
+// truncated line (M1-54).
+function displayName(item: BackgroundItem): string {
+  if (item.kind !== 'SCRAPE') return item.name
+  const rest = item.name.replace(/^https?:\/\//i, '')
+  if (rest === item.name) return item.name
+  return rest.replace(/^www\./i, '').replace(/^([^/?#]+)\/$/, '$1')
+}
+
 function endedLine(row: BackgroundRow): string {
   const word = ENDED_WORD[row.status] ?? row.status.toLowerCase()
   return row.status === 'FAILED' && row.outcome ? `${row.name} ${word}: ${row.outcome}` : `${row.name} ${word}`
@@ -171,7 +180,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
       loadedFor.value = convo
       return
     }
-    const withKey = (item: BackgroundItem): BackgroundRow => ({ ...item, key: `${item.kind}#${item.id}` })
+    const withKey = (item: BackgroundItem): BackgroundRow => ({ ...item, name: displayName(item), key: `${item.kind}#${item.id}` })
     const nextRunning = listing.running.map(withKey)
     const nextEnded = listing.ended.map(withKey)
 

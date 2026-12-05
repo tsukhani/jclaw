@@ -89,6 +89,25 @@ describe('useChatBackgroundWork — the list', () => {
     expect(api.loadedFor.value).toBe(601)
   })
 
+  it('names a scrape by its address without the scheme or a leading www., and every other item as the server does', async () => {
+    serve(601, [
+      { ...crawl, name: 'https://www.agoda.com/search?city=17193&checkIn=2026-12-12' },
+      { ...crawl, id: 8, name: 'http://held.test/' },
+      { ...crawl, id: 9, name: 'https://wwwhotels.test/www.listing' },
+      { ...crawl, id: 10, name: 'not a url' },
+      { ...research, name: 'https://research.test/' },
+    ])
+    const { api } = await mountWork(ref(601))
+
+    expect(api.running.value.map(r => r.name)).toEqual([
+      'agoda.com/search?city=17193&checkIn=2026-12-12',
+      'held.test',
+      'wwwhotels.test/www.listing',
+      'not a url',
+      'https://research.test/',
+    ])
+  })
+
   it('lists nothing and reads nothing while no conversation is open', async () => {
     const { api } = await mountWork(ref(null))
 
@@ -208,7 +227,7 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
 
     expect(api.arrivals.value).toBe(1)
     expect(api.announcement.value)
-      .toBe('https://held.test/ failed: Blocked by a captcha after 3 pages. research completed')
+      .toBe('held.test failed: Blocked by a captcha after 3 pages. research completed')
   })
 
   it('announces work that started and ended between two reads, and names a stop and a time limit', async () => {
@@ -424,7 +443,7 @@ describe('useChatBackgroundWork — Stop', () => {
 
     expect(reads.get(601)).toBe(before + 1)
     expect(api.stopError(api.ended.value[0]!)).toBeNull()
-    expect(said).toEqual(['https://held.test/ completed'])
+    expect(said).toEqual(['held.test completed'])
   })
 })
 

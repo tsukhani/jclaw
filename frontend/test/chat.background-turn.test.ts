@@ -126,6 +126,28 @@ describe('Chat page — a turn the page is not streaming', () => {
     expect(component.find('[data-testid="stream-progress"]').exists()).toBe(false)
   })
 
+  it('says Working… once such a turn starts after a Background ending was announced', async () => {
+    const crawl = { kind: 'SCRAPE', id: 7, name: 'https://held.test/', agentName: 'main', status: 'RUNNING',
+      recordedStatus: 'RUNNING', startedAt: '2026-12-05T07:39:12Z', endedAt: null, elapsedMs: 2_000, outcome: null,
+      stopping: false, childConversationId: null, childAgentId: null, taskId: null }
+    let listing: { running: object[], ended: object[] } = { running: [crawl], ended: [] }
+    registerEndpoint('/api/conversations/5/background-work', () => ({ asOf: '2026-12-05T07:40:00Z', ...listing }))
+    serveConversation(5, [row(1, 'user', 'crawl the hotels')])
+    serveQueue(5)
+    const component = await openConversation(5)
+
+    listing = { running: [], ended: [{ ...crawl, status: 'COMPLETED', recordedStatus: 'COMPLETED',
+      endedAt: '2026-12-05T07:40:49Z', elapsedMs: 97_000 }] }
+    emitBus('conversation.background_work', { conversationId: 5 })
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('held.test completed'))
+
+    busy[5] = true
+    emitBus('conversation.busy', { conversationId: 5, busy: true })
+
+    await vi.waitFor(() => expect(backgroundLine(component).exists()).toBe(true))
+    expect(announcer(component).text()).toBe('Working…')
+  })
+
   it('shows nothing while the open conversation is idle, or when its queue cannot be read', async () => {
     serveConversation(5, [row(1, 'user', 'hello')])
     serveQueue(5)

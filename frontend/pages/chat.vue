@@ -860,13 +860,18 @@ watch(backgroundBusy, (busy) => {
   if (busy && !streaming.value) checklistAnnouncement.value = null
 })
 
-// The region's one line per Background ending or failed Stop (M1 D53), until the stream's next phase replaces it.
+// The region's one line per Background ending or failed Stop (M1 D53), until a turn starts or ends, a turn the stream
+// does not report begins, or the stream's next phase replaces it. A cloud model's label reads "Generating…" from idle
+// through the whole turn, so the label alone would keep the line for good.
 const backgroundAnnouncement = ref('')
 watch(backgroundWork.announcement, (text) => {
   backgroundAnnouncement.value = text
 })
-watch([streamProgressLabel, selectedConvoId], () => {
+watch([streamProgressLabel, selectedConvoId, streamingMessageKey], () => {
   backgroundAnnouncement.value = ''
+})
+watch(backgroundBusy, (busy) => {
+  if (busy) backgroundAnnouncement.value = ''
 })
 
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,

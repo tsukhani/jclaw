@@ -10,12 +10,25 @@ import type { BackgroundRow } from '~/composables/useChatBackgroundWork'
 import { shouldDisplayMessage } from '~/utils/display-message-filter'
 import type { SubagentRunStatus } from '~/utils/subagent-status'
 import { toolCallArgument } from '~/utils/tool-calls'
+import type { ToolCall } from '~/types/api'
 
 const props = defineProps<{ row: BackgroundRow, id: string }>()
 
 interface Line { label: string, text: string }
 
 const firstLine = (text: string | null | undefined) => (text ?? '').trim().split('\n', 1)[0] ?? ''
+
+// An HTTP-shaped call reads as its request line, "GET /api/logs?…", as M1-57 shows jclaw_api's.
+function callText(tc: ToolCall): string {
+  try {
+    const args = JSON.parse(tc.arguments ?? '') as Record<string, unknown>
+    if (typeof args.method === 'string' && typeof args.path === 'string') return `${args.method} ${args.path}`.slice(0, 80)
+  }
+  catch {
+    // Not JSON: previewed as any other call's arguments.
+  }
+  return toolCallArgument(tc) ?? ''
+}
 
 function codingFeed(runId: number) {
   const { steps, loaded, loadError } = useCodingRunSteps(runId)
@@ -29,16 +42,17 @@ function codingFeed(runId: number) {
       if (loadError.value && !steps.value.length) return 'Couldn\'t load the steps.'
       return steps.value.length ? '' : 'No steps yet.'
     }),
+    retry: computed<(() => Promise<void>) | null>(() => null),
   }
 }
 
+// The task it was given is the row's own name, so the box holds what the subagent did since (M1-57).
 function transcriptFeed(childConversationId: number) {
-  const { messages, loaded, failed } = useSubagentTranscript(childConversationId, () => props.row.recordedStatus as SubagentRunStatus)
+  const { messages, loaded, failed, retry } = useSubagentTranscript(childConversationId, () => props.row.recordedStatus as SubagentRunStatus)
   const lines = computed<Line[]>(() => messages.value
-    .filter(m => !m.messageKind && shouldDisplayMessage(m, false))
+    .filter(m => !m.messageKind && m.role === 'assistant' && shouldDisplayMessage(m, false))
     .flatMap((m) => {
-      if (m.role === 'user') return [{ label: 'Task', text: firstLine(m.content) }]
-      const calls = (m.toolCalls ?? []).map(tc => ({ label: tc.name, text: toolCallArgument(tc) ?? '' }))
+      const calls = (m.toolCalls ?? []).map(tc => ({ label: tc.name, text: callText(tc) }))
       return m.content ? [...calls, { label: 'Reply', text: firstLine(m.content) }] : calls
     }))
   return {
@@ -47,6 +61,8 @@ function transcriptFeed(childConversationId: number) {
       if (!loaded.value) return failed.value ? 'Couldn\'t load the transcript.' : 'Loading the transcript…'
       return lines.value.length ? '' : 'No lines yet.'
     }),
+    // The transcript reads again on its own while the run is live; Retry is the operator's way not to wait for it.
+    retry: computed(() => (!loaded.value && failed.value ? retry : null)),
   }
 }
 
@@ -54,6 +70,24 @@ const coding = props.row.kind === 'CODING'
 const childId = props.row.childConversationId
 const feed = !coding && childId != null ? transcriptFeed(childId) : codingFeed(props.row.id)
 const label = `${coding ? 'Latest steps' : 'Latest transcript lines'} of ${props.row.name}`
+const root = ref<HTMLElement | null>(null)
+const retrying = ref(false)
+// A retry that loads the lines takes its control away, so focus that was on it moves on to Open full run.
+async function onRetry(event: Event) {
+  const retry = feed.retry.value
+  if (!retry || retrying.value) return
+  const hadFocus = document.activeElement === event.currentTarget
+  retrying.value = true
+  try {
+    await retry()
+  }
+  finally {
+    retrying.value = false
+  }
+  if (!hadFocus || feed.retry.value) return
+  await nextTick()
+  root.value?.querySelector<HTMLElement>('[data-testid="chat-background-open-run"]')?.focus()
+}
 
 const box = ref<HTMLElement | null>(null)
 useScrollRegion(box, label, 'xy')
@@ -69,6 +103,7 @@ watch(() => feed.lines.value.length, () => {
 <template>
   <div
     :id="id"
+    ref="root"
     data-testid="chat-background-detail"
     class="mt-1.5 ml-6 rounded-md border border-neutral-200 dark:border-neutral-700 bg-(--rail-bg)"
   >
@@ -90,13 +125,30 @@ watch(() => feed.lines.value.length, () => {
           <span class="min-w-0 truncate font-mono text-fg-primary">{{ line.text }}</span>
         </li>
       </ol>
-      <p
+      <div
         v-else
-        data-testid="chat-background-detail-note"
-        class="px-2 py-1.5 text-xs text-fg-muted"
+        class="flex items-baseline gap-2 px-2 py-1.5 text-xs"
       >
-        {{ feed.note.value }}
-      </p>
+        <p
+          data-testid="chat-background-detail-note"
+          class="text-fg-muted"
+        >
+          {{ feed.note.value }}
+        </p>
+        <!-- py-1 -my-1 makes the 16 px line a 24 px target (WCAG 2.5.8) without moving the box. -->
+        <button
+          v-if="feed.retry.value"
+          type="button"
+          data-testid="chat-background-detail-retry"
+          :aria-label="`Retry loading the transcript of ${row.name}`"
+          :aria-disabled="retrying"
+          class="inline-block py-1 -my-1 rounded-sm text-fg-muted underline underline-offset-2 hover:text-fg-strong
+                 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+          @click="onRetry"
+        >
+          Retry
+        </button>
+      </div>
     </div>
     <div
       v-if="childId != null"
