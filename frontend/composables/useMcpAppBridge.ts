@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, type InjectionKey, type Ref } from 'vue'
 import { useApiMutation } from '~/composables/useApiMutation'
+import { POINTER_IN_FRAME_EVENT } from '~/composables/useReaderScrollInput'
 import type { McpAppCall } from '~/types/api'
 
 /**
@@ -255,6 +256,14 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
   }
 }
 
+/**
+ * The reader's mouse moved or wheeled in a view, as the script JClaw puts in every view page posts it
+ * (McpAppPage.INPUT_RELAY). Not JSON-RPC, so it never reaches the MCP Apps bridge.
+ */
+function isPointerRelay(data: unknown): boolean {
+  return isObject(data) && data.jclaw === 'pointer'
+}
+
 /** The page's URL: JClaw reads it from the view's own MCP server and serves it under a sandboxing CSP. */
 export function mcpAppViewUrl(call: McpAppCall): string {
   return `/api/mcp-servers/view?server=${encodeURIComponent(call.server)}&uri=${encodeURIComponent(call.resourceUri)}`
@@ -386,7 +395,14 @@ export function useMcpAppBridge(
 
   // A frame removed as unavailable may still be delivering its last document's messages.
   function handle(event: MessageEvent) {
-    if (state.value !== 'unavailable') bridge.handle(event)
+    if (state.value === 'unavailable') return
+    const el = frame.value
+    if (el && event.source === el.contentWindow && isPointerRelay(event.data)) {
+      // A view can post one itself; all it can do is stop the chat following, as the reader's wheel over it does.
+      el.dispatchEvent(new Event(POINTER_IN_FRAME_EVENT, { bubbles: true }))
+      return
+    }
+    bridge.handle(event)
   }
 
   function startCap() {

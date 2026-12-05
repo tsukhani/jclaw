@@ -1,12 +1,21 @@
 import { onUnmounted, watch, type Ref } from 'vue'
 
 /**
+ * Fired on an embedded view's frame, bubbling, each time the reader's mouse moves or wheels in the view
+ * (McpAppPage.INPUT_RELAY).
+ */
+export const POINTER_IN_FRAME_EVENT = 'jclaw:pointer-in-frame'
+
+/**
  * Tells whether the reader is scrolling `target` themselves (JF-229). The browser fires scroll events for the page's own
  * writes and for layout changes too, and any of them can land short of a bottom that is still growing: read as the
  * reader's, one stops a follow for good. The scroller may be swapped; its listeners move with it and go on unmount.
  */
 export interface ReaderScrollInput {
-  /** True while the reader drags the scroller, and for a moment after their wheel, touch, scroll key or focus move. */
+  /**
+   * True while the reader drags the scroller, their mouse is over a view embedded in it, or the browser's find bar has the
+   * page's focus, and for a moment after their wheel, touch, scroll key or focus move.
+   */
   byReader: () => boolean
   /** Forgets the reader's input, for when the page puts the view somewhere on purpose. */
   forget: () => void
@@ -20,6 +29,16 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
   // moment; held on a row, the reader may drag a selection that carries the scroller along.
   let draggingList = false
   let pointerOnRow = false
+  // Find in page jumps to a match with no event the page sees. Its shortcut reaches the page first, and the find bar it
+  // opens is taken to hold the page's focus (not yet seen in a live browser): until the page has it back, a scroll is the
+  // reader's (JF-235).
+  let findKeyAt = Number.NEGATIVE_INFINITY
+  let finding = false
+  // A wheel over an embedded view goes to the view's document, and the scroller sees only the scroll it chains on
+  // (JF-235). The page hears nothing while the mouse is in the view, so its next move here is the mouse leaving. Measured
+  // in Chromium: the view got no pointerout as the mouse left it, and the page's pointerover on the frame fired when
+  // layout moved a frame under a resting mouse, never for a move into it.
+  let frameWithPointer: Element | null = null
 
   function noteReaderInput() {
     readerInputAt = performance.now()
@@ -70,12 +89,31 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     draggingList = false
     pointerOnRow = false
   }
+  function noteFindKey(e: KeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) findKeyAt = performance.now()
+  }
+  // A blur long after the shortcut is the reader going elsewhere, and one shortcut opens the bar once.
+  function onWindowBlur() {
+    endPointer()
+    finding = performance.now() - findKeyAt <= READER_INPUT_MS
+    findKeyAt = Number.NEGATIVE_INFINITY
+  }
+  function onWindowFocus() {
+    finding = false
+  }
+  function notePointerInFrame(e: Event) {
+    frameWithPointer = e.target as Element
+  }
+  function notePagePointerMove() {
+    frameWithPointer = null
+  }
   function forget() {
     readerInputAt = Number.NEGATIVE_INFINITY
     endPointer()
   }
   function byReader(): boolean {
-    return draggingList || performance.now() - readerInputAt <= READER_INPUT_MS
+    const overFrame = frameWithPointer != null && target.value?.contains(frameWithPointer) === true
+    return draggingList || finding || overFrame || performance.now() - readerInputAt <= READER_INPUT_MS
   }
 
   const passive = { passive: true }
@@ -88,6 +126,7 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     el.addEventListener('focusin', noteReaderFocus)
     el.addEventListener('pointerdown', noteReaderPointer)
     el.addEventListener('pointermove', noteReaderPointerMove, passive)
+    el.addEventListener(POINTER_IN_FRAME_EVENT, notePointerInFrame)
   }
   function unlisten(el: HTMLElement) {
     el.removeEventListener('wheel', noteReaderWheel)
@@ -96,13 +135,18 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     el.removeEventListener('focusin', noteReaderFocus)
     el.removeEventListener('pointerdown', noteReaderPointer)
     el.removeEventListener('pointermove', noteReaderPointerMove)
+    el.removeEventListener(POINTER_IN_FRAME_EVENT, notePointerInFrame)
   }
   // A drag can end anywhere on the page (captured, so a row that stops the event cannot hide it), at a context menu, or
   // with the window losing focus mid-drag.
   window.addEventListener('pointerup', endPointer, true)
   window.addEventListener('pointercancel', endPointer, true)
   window.addEventListener('contextmenu', endPointer, true)
-  window.addEventListener('blur', endPointer)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
+  // Captured, so a field that stops the event cannot hide it.
+  window.addEventListener('keydown', noteFindKey, true)
+  window.addEventListener('pointermove', notePagePointerMove, { capture: true, passive: true })
 
   // Input on a scroller no longer shown says nothing about the one that replaced it.
   watch(target, (el, prev) => {
@@ -116,7 +160,10 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     window.removeEventListener('pointerup', endPointer, true)
     window.removeEventListener('pointercancel', endPointer, true)
     window.removeEventListener('contextmenu', endPointer, true)
-    window.removeEventListener('blur', endPointer)
+    window.removeEventListener('blur', onWindowBlur)
+    window.removeEventListener('focus', onWindowFocus)
+    window.removeEventListener('keydown', noteFindKey, true)
+    window.removeEventListener('pointermove', notePagePointerMove, true)
   })
 
   return { byReader, forget }

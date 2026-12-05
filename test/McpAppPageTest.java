@@ -6,7 +6,10 @@ import play.test.UnitTest;
 
 import java.util.List;
 
-/** The Content-Security-Policy an MCP Apps view page is served under, and the pages it refuses before any request. */
+/**
+ * The Content-Security-Policy an MCP Apps view page is served under, where the wheel relay goes in its HTML, and the
+ * pages it refuses before any request.
+ */
 class McpAppPageTest extends UnitTest {
 
     /** {@code frame-ancestors 'self'} is what lets the chat page frame the view. */
@@ -33,6 +36,36 @@ class McpAppPageTest extends UnitTest {
 
     private static String policy(String uiJson) {
         return McpAppPage.policy(JsonParser.parseString(uiJson).getAsJsonObject(), REMOTE).header();
+    }
+
+    /** The relay as a page gets it: the mouse's moves and the wheel, posted to the parent it read first. */
+    private static final String RELAY = "<script>(function(p){function h(){p.postMessage({jclaw:\"pointer\"},\"*\")}"
+            + "addEventListener(\"pointermove\",function(e){if(e.pointerType===\"mouse\")h()},{capture:true,passive:true});"
+            + "addEventListener(\"wheel\",h,{capture:true,passive:false})})(parent)</script>";
+
+    @Test
+    void theWheelRelayGoesRightAfterALeadingDoctypeHoweverItIsWrittenOrPreceded() {
+        assertEquals("<!doctype html>" + RELAY + "<html><body></body></html>",
+                McpAppPage.withInputRelay("<!doctype html><html><body></body></html>"));
+        assertEquals("<!DOCTYPE html>" + RELAY + "\n<html>", McpAppPage.withInputRelay("<!DOCTYPE html>\n<html>"));
+        assertEquals("\uFEFF \n<!-- built by prefab -->\n<!DocType html>" + RELAY + "<html>",
+                McpAppPage.withInputRelay("\uFEFF \n<!-- built by prefab -->\n<!DocType html><html>"),
+                "after a byte order mark, whitespace and a comment");
+        assertEquals("<!--a--><!--b--><!doctype html>" + RELAY, McpAppPage.withInputRelay("<!--a--><!--b--><!doctype html>"),
+                "after two comments");
+    }
+
+    @Test
+    void theWheelRelayGoesFirstInAPageWithNoLeadingDoctype() {
+        assertEquals(RELAY + "<div id=\"root\"></div>", McpAppPage.withInputRelay("<div id=\"root\"></div>"));
+        assertEquals("\uFEFF" + RELAY + "<html></html>", McpAppPage.withInputRelay("\uFEFF<html></html>"),
+                "after a byte order mark");
+        assertEquals(RELAY + "<!-- never closed <!doctype html>", McpAppPage.withInputRelay("<!-- never closed <!doctype html>"),
+                "a doctype inside a comment that never closes");
+        assertEquals(RELAY + "<p>a</p><!doctype html>", McpAppPage.withInputRelay("<p>a</p><!doctype html>"),
+                "a doctype after content");
+        assertEquals(RELAY + "<!doctype html", McpAppPage.withInputRelay("<!doctype html"), "a doctype that never closes");
+        assertEquals(RELAY, McpAppPage.withInputRelay(""), "an empty page");
     }
 
     @Test

@@ -558,6 +558,84 @@ describe('useChatScroll', () => {
     expect(el.scrollTop).toBe(1100)
   })
 
+  it('takes a scroll for the reader\'s while the find bar Cmd+F or Ctrl+F opened holds focus, and not once the page has it back', async () => {
+    stubResizeObserver()
+    for (const modifier of ['metaKey', 'ctrlKey'] as const) {
+      const { api, streaming } = mountScroll()
+      streaming.value = true
+      const box = { top: 800, height: 1000, client: 200 }
+      const el = clampingViewport(box)
+      api.messagesEl.value = el
+      await nextTick()
+      el.dispatchEvent(new Event('scroll'))
+
+      // The find bar takes focus from the page and jumps to a match above, while the reply grows on.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', [modifier]: true }))
+      window.dispatchEvent(new Event('blur'))
+      box.top = 300
+      el.dispatchEvent(new Event('scroll'))
+      box.height = 1100
+      api.followToBottom()
+      flushRaf()
+      expect(box.top, modifier).toBe(300)
+      expect(api.scrolledAway.value, modifier).toBe(true)
+
+      // Closing the bar gives the page focus back; the reader jumps to the latest, and a move up no input caused follows.
+      window.dispatchEvent(new Event('focus'))
+      api.scrollToBottom()
+      flushRaf()
+      el.dispatchEvent(new Event('scroll'))
+      box.top = 400
+      el.dispatchEvent(new Event('scroll'))
+      box.height = 1200
+      api.followToBottom()
+      flushRaf()
+      expect(box.top, modifier).toBe(1000)
+      expect(api.scrolledAway.value, modifier).toBe(false)
+    }
+  })
+
+  it('takes the page losing focus for the find bar only up to 600 ms after Cmd+F, and not without it or after it was spent', async () => {
+    stubResizeObserver()
+    const now = vi.spyOn(performance, 'now')
+    try {
+      for (const [act, kept] of [
+        ['blurAt600', true],
+        ['blurAt601', false],
+        ['noShortcut', false],
+        ['plainF', false],
+        ['focusBackThenAway', false],
+      ] as const) {
+        const { api, streaming } = mountScroll()
+        streaming.value = true
+        const box = { top: 800, height: 1000, client: 200 }
+        const el = clampingViewport(box)
+        api.messagesEl.value = el
+        await nextTick()
+        el.dispatchEvent(new Event('scroll'))
+        now.mockReturnValue(10_000)
+        if (act !== 'noShortcut') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: act !== 'plainF' }))
+        if (act === 'focusBackThenAway') {
+          now.mockReturnValue(10_100)
+          window.dispatchEvent(new Event('blur'))
+          window.dispatchEvent(new Event('focus'))
+        }
+        now.mockReturnValue(act === 'blurAt601' ? 10_601 : 10_600)
+        window.dispatchEvent(new Event('blur'))
+        box.top = 300
+        el.dispatchEvent(new Event('scroll'))
+        box.height = 1100
+        api.followToBottom()
+        flushRaf()
+        expect(box.top, act).toBe(kept ? 300 : 900)
+      }
+    }
+    finally {
+      now.mockRestore()
+      window.dispatchEvent(new Event('focus'))
+    }
+  })
+
   it('does not count focus a click moved, a wheel down at the bottom, or input made before a pin', async () => {
     stubResizeObserver()
     for (const act of ['clickFocus', 'wheelDownAtBottom', 'beforePin'] as const) {

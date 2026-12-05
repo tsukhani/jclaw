@@ -2,6 +2,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import mcp.McpAppPage;
 import mcp.McpConnectionManager;
 import mcp.jsonrpc.JsonRpc;
 import mockwebserver3.Dispatcher;
@@ -616,6 +617,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     // ==================== MCP Apps view pages ====================
 
     private static final String PAGE = "<!doctype html><html><body><div id=\"root\"></div></body></html>";
+    /** {@link #PAGE} as the frame gets it, with the wheel relay right after its doctype. */
+    private static final String SERVED =
+            "<!doctype html>" + McpAppPage.INPUT_RELAY + "<html><body><div id=\"root\"></div></body></html>";
     private static final String HOST_DIRECTIVES =
             "; object-src 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
@@ -804,7 +808,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                             + "; connect-src 'none'; frame-src 'none'; base-uri 'none'" + HOST_DIRECTIVES,
                     response.getHeader("Content-Security-Policy"));
             assertFrameHeaders(response);
-            assertEquals(PAGE, getContent(response));
+            assertEquals(SERVED, getContent(response));
         });
     }
 
@@ -818,7 +822,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                             + " font-src 'none'; media-src data:; connect-src https://api.example.com; frame-src 'none';"
                             + " base-uri 'none'" + HOST_DIRECTIVES,
                     response.getHeader("Content-Security-Policy"));
-            assertEquals(PAGE, getContent(response));
+            assertEquals(SERVED, getContent(response));
         });
     }
 
@@ -841,7 +845,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         withViewServer(server -> {
             var response = view(server, "UI://Upper.html");
             assertIsOk(response);
-            assertEquals(PAGE, getContent(response));
+            assertEquals(SERVED, getContent(response));
         });
     }
 
@@ -852,7 +856,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             var response = view(server, "ui://bare.html");
             assertIsOk(response);
             assertEquals(DEFAULT_CSP, response.getHeader("Content-Security-Policy"));
-            assertEquals(PAGE, getContent(response));
+            assertEquals(SERVED, getContent(response));
         });
     }
 
@@ -863,7 +867,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             var response = view(server, "ui://listed.html");
             assertIsOk(response);
             assertEquals(DEFAULT_CSP, response.getHeader("Content-Security-Policy"));
-            assertEquals(PAGE, getContent(response));
+            assertEquals(SERVED, getContent(response));
         });
     }
 

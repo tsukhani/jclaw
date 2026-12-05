@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 
 /**
  * An MCP Apps view page (SEP-1865) as the web chat frames it: the HTML a {@code ui://} resource reads
- * to, and the Content-Security-Policy its response carries.
+ * to, with {@link #INPUT_RELAY} added, and the Content-Security-Policy its response carries.
  *
  * <p>The page is served from JClaw's own origin, so the policy's {@code sandbox allow-scripts} is what
  * keeps it apart: the document gets an opaque origin, with no access to JClaw's DOM, storage or
@@ -48,6 +48,17 @@ public final class McpAppPage {
             + "style-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; base-uri 'none'";
     private static final String HOST_DIRECTIVES =
             "; object-src 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+    /**
+     * Tells the chat the reader's mouse is over this view: a wheel there goes to the view's document, and the chat sees
+     * only the scroll it chains to the list, which during a reply it would take for a layout change and pull back
+     * (JF-235). A move here comes long before a wheel. A wheel is posted too, for a view that appeared under a resting
+     * mouse, and waited on so its message mostly leaves before that scroll: in Chromium a passive listener's came after
+     * the scroll for 19 of 20 wheels, this one's for 18 of 160. A touch is left out, as nothing would tell the chat it
+     * ended. {@code parent} is read once, before the page's own scripts can replace it.
+     */
+    public static final String INPUT_RELAY = "<script>(function(p){function h(){p.postMessage({jclaw:\"pointer\"},\"*\")}"
+            + "addEventListener(\"pointermove\",function(e){if(e.pointerType===\"mouse\")h()},{capture:true,passive:true});"
+            + "addEventListener(\"wheel\",h,{capture:true,passive:false})})(parent)</script>";
 
     private McpAppPage() {}
 
@@ -115,7 +126,28 @@ public final class McpAppPage {
             EventLogger.warn(CATEGORY, "MCP server '%s' view page %s declared origins that were left out of its CSP: %s"
                     .formatted(serverName, new JsonPrimitive(uri), policy.dropped()));
         }
-        return new Page(html, policy.header());
+        return new Page(withInputRelay(html), policy.header());
+    }
+
+    /**
+     * {@code html} with {@link #INPUT_RELAY} first, after a leading doctype where there is one: a script ahead of the
+     * doctype would put the page in quirks mode.
+     */
+    public static String withInputRelay(String html) {
+        var at = html.startsWith("\uFEFF") ? 1 : 0;
+        var i = at;
+        int before;
+        do {
+            before = i;
+            while (i < html.length() && Character.isWhitespace(html.charAt(i))) i++;
+            var end = html.startsWith("<!--", i) ? html.indexOf("-->", i + 4) : -1;
+            if (end >= 0) i = end + 3;
+        } while (i != before);
+        if (html.regionMatches(true, i, "<!doctype", 0, "<!doctype".length())) {
+            var close = html.indexOf('>', i);
+            if (close >= 0) at = close + 1;
+        }
+        return html.substring(0, at) + INPUT_RELAY + html.substring(at);
     }
 
     /** A listing that fails leaves the page on the restrictive default. */
