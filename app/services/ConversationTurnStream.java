@@ -12,9 +12,11 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 
 /**
  * One broadcaster per conversation (JF-200): every turn the conversation runs publishes its frames here, and every
@@ -68,6 +70,9 @@ public final class ConversationTurnStream {
     private static final AtomicLong IDS = new AtomicLong(AppClock.now().toEpochMilli() * 1_000L);
 
     private static final ConcurrentHashMap<Long, Channel> CHANNELS = new ConcurrentHashMap<>();
+
+    private static final CopyOnWriteArrayList<BiConsumer<Long, byte[]>> TERMINAL_OBSERVERS =
+            new CopyOnWriteArrayList<>();
 
     /** Where one subscriber's frames go. Each write is one whole event: its {@code id:} line and its {@code data:} line. */
     public interface Sink {
@@ -220,6 +225,17 @@ public final class ConversationTurnStream {
         }
     }
 
+    /**
+     * Test-only: call {@code observer} with the conversation's id and the frame each time {@link Turn#end} publishes a
+     * turn's terminal frame, on the publishing thread before it goes on, so a test can read what the database holds
+     * when a watcher gets that frame (JF-216). Process-global: it hears every conversation, so it must keep to the
+     * caller's own. Returns the handle that removes it.
+     */
+    public static Runnable observeTerminalFramesForTest(BiConsumer<Long, byte[]> observer) {
+        TERMINAL_OBSERVERS.add(observer);
+        return () -> TERMINAL_OBSERVERS.remove(observer);
+    }
+
     /** Close every subscriber at shutdown; their writers end at the poison pill. */
     public static void shutdown() {
         for (var channel : CHANNELS.values()) {
@@ -306,6 +322,7 @@ public final class ConversationTurnStream {
             } finally {
                 channel.lock.unlock();
             }
+            for (var observer : TERMINAL_OBSERVERS) observer.accept(channel.conversationId, json);
             closeDropped(channel, dropped);
         }
 

@@ -9,6 +9,7 @@ import services.EventLogger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -764,6 +765,32 @@ class ConversationTurnStreamTest extends UnitTest {
         long replayed = caughtUp.get(0).length() + kept.stream().mapToLong(String::length).sum();
         assertTrue(replayed <= ConversationTurnStream.MAX_REPLAY_BYTES, "the replay is held under its cap: " + replayed);
         unsubscribe.run();
+    }
+
+    @Test
+    void aTerminalObserverHearsEachTurnsEndOnceOnThePublishingThreadUntilItIsRemoved() throws Exception {
+        long conversation = conversation();
+        var heard = new CopyOnWriteArrayList<String>();
+        var remove = ConversationTurnStream.observeTerminalFramesForTest((id, frame) -> {
+            if (id == conversation) {
+                heard.add(Thread.currentThread().getName() + " " + new String(frame, StandardCharsets.UTF_8));
+            }
+        });
+        try {
+            var completed = ConversationTurnStream.begin(conversation, generation());
+            completed.publish(json(STATUS));
+            var publisher = Thread.ofPlatform().name("terminal-publisher").start(() -> completed.end(json(COMPLETE)));
+            publisher.join(10_000);
+            completed.end(json(ERROR));
+            long stopped = generation();
+            ConversationTurnStream.begin(conversation, stopped);
+            ConversationTurnStream.stop(conversation, stopped);
+        } finally {
+            remove.run();
+        }
+        ConversationTurnStream.begin(conversation, generation()).end(json(COMPLETE));
+
+        assertEquals(List.of("terminal-publisher " + COMPLETE, Thread.currentThread().getName() + " " + STOPPED), heard);
     }
 
     // --- helpers ---

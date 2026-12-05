@@ -874,10 +874,10 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     @Test
     void onCompleteRunsOnTheTurnsThreadOnlyAfterTheReplysSaveHasReturned() throws Exception {
-        // The chat page merges the saved rows on the terminal frame, which this callback publishes (JF-202). The test
-        // database reads uncommitted rows (LOCK_MODE=0), so the read below cannot tell committed from written. What
-        // this pins is the order on the turn's own thread: no transaction is open there when onComplete runs, so the
-        // reply's save, a Tx.run of its own, has returned, and the row is there.
+        // The chat page merges the saved rows on the terminal frame, which this callback publishes (JF-202). What this
+        // pins is the order on the turn's own thread: no transaction is open there when onComplete runs, so the reply's
+        // save, a Tx.run of its own, has returned, and the row is there. CommittedBeforeTerminalFrameTest reads each
+        // engine's rows through a committed-only view as the frame is published (JF-216).
         startSseServer("""
                 data: {"id":"r","object":"chat.completion.chunk","model":"x","choices":[{"index":0,"delta":{"content":"Hello "}}]}
 

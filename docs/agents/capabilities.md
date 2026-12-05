@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: twenty-six methods `app/` may never call, enforced by
+holds them too: twenty-seven methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -27,10 +27,12 @@ positive frozen-page bound, in place of the 30 s default), `McpElicitations.call
 start, the browser tool's and a stealth render's, JCLAW-1288), `EventLogger.captureForTest`
 (the events the thread records, which a `clear()` or a table wipe cannot reach)
 `EventLogger.captureMatchingForTest` (events any thread records that the caller's predicate
-matches, for a background-thread logger; listener-based, not a `ScopedValue`) and
+matches, for a background-thread logger; listener-based, not a `ScopedValue`),
 `OperatorAlerts.captureMcpAlertsForTest`, `capturePersonaAlertsForTest` and `captureTaskAlertsForTest`
 (the MCP protocol-switch, withheld persona-file and failed-task alerts any thread decides, with or
-without a destination set; listener-based too). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
+without a destination set; listener-based too), and `ConversationTurnStream.observeTerminalFramesForTest` (each
+turn's terminal frame, on the thread that publishes it, so a test reads what was committed when a watcher got it,
+JF-216; listener-based too). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
 model choice a spawn reads, and `SecretGrants.callWithUpstreamForTest` the client every grant it opens
 reaches a service through, so a stub with its own certificate stands in (JF-324), and `SecretGrants.callWithChosenHookForTest`
 a hook each grant runs once its command's secrets are read and before it is live, so a test can commit a capture in
