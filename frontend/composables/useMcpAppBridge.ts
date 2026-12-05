@@ -258,7 +258,7 @@ export function createMcpAppBridge(opts: McpAppBridgeOptions): McpAppBridge {
 
 /**
  * The reader's mouse moved or wheeled in a view, as the script JClaw puts in every view page posts it
- * (McpAppPage.INPUT_RELAY). Not JSON-RPC, so it never reaches the MCP Apps bridge.
+ * (conf/mcp-app-input-relay.js). Not JSON-RPC, so it never reaches the MCP Apps bridge.
  */
 function isPointerRelay(data: unknown): boolean {
   return isObject(data) && data.jclaw === 'pointer'

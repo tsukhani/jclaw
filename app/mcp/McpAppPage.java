@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
+import play.Play;
 import services.EventLogger;
 import services.McpServerService;
 import services.Tx;
@@ -13,16 +14,18 @@ import utils.ApiResponses;
 import utils.SsrfGuard;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.URI;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
  * An MCP Apps view page (SEP-1865) as the web chat frames it: the HTML a {@code ui://} resource reads
- * to, with {@link #INPUT_RELAY} added, and the Content-Security-Policy its response carries.
+ * to, with {@link #inputRelay()} added, and the Content-Security-Policy its response carries.
  *
  * <p>The page is served from JClaw's own origin, so the policy's {@code sandbox allow-scripts} is what
  * keeps it apart: the document gets an opaque origin, with no access to JClaw's DOM, storage or
@@ -48,17 +51,9 @@ public final class McpAppPage {
             + "style-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; base-uri 'none'";
     private static final String HOST_DIRECTIVES =
             "; object-src 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
-    /**
-     * Tells the chat the reader's mouse is over this view: a wheel there goes to the view's document, and the chat sees
-     * only the scroll it chains to the list, which during a reply it would take for a layout change and pull back
-     * (JF-235). A move here comes long before a wheel. A wheel is posted too, for a view that appeared under a resting
-     * mouse, and waited on so its message mostly leaves before that scroll: in Chromium a passive listener's came after
-     * the scroll for 19 of 20 wheels, this one's for 18 of 160. A touch is left out, as nothing would tell the chat it
-     * ended. {@code parent} is read once, before the page's own scripts can replace it.
-     */
-    public static final String INPUT_RELAY = "<script>(function(p){function h(){p.postMessage({jclaw:\"pointer\"},\"*\")}"
-            + "addEventListener(\"pointermove\",function(e){if(e.pointerType===\"mouse\")h()},{capture:true,passive:true});"
-            + "addEventListener(\"wheel\",h,{capture:true,passive:false})})(parent)</script>";
+    /** One file, so the frontend's tests run the very script every view page gets. */
+    private static final String INPUT_RELAY_SOURCE = "conf/mcp-app-input-relay.js";
+    private static volatile @Nullable String inputRelay;
 
     private McpAppPage() {}
 
@@ -130,7 +125,27 @@ public final class McpAppPage {
     }
 
     /**
-     * {@code html} with {@link #INPUT_RELAY} first, after a leading doctype where there is one: a script ahead of the
+     * The script element every view page gets first, telling the chat the reader's mouse is over the view (JF-235):
+     * {@value #INPUT_RELAY_SOURCE} without the comment that opens it and says why each part is as it is.
+     */
+    public static String inputRelay() {
+        var relay = inputRelay;
+        if (relay == null) {
+            String source;
+            try {
+                source = Files.readString(Play.getFile(INPUT_RELAY_SOURCE).toPath());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            var code = source.startsWith("/*") ? source.substring(source.indexOf("*/") + 2) : source;
+            relay = "<script>" + code.strip() + "</script>";
+            inputRelay = relay;
+        }
+        return relay;
+    }
+
+    /**
+     * {@code html} with {@link #inputRelay()} first, after a leading doctype where there is one: a script ahead of the
      * doctype would put the page in quirks mode.
      */
     public static String withInputRelay(String html) {
@@ -140,14 +155,37 @@ public final class McpAppPage {
         do {
             before = i;
             while (i < html.length() && Character.isWhitespace(html.charAt(i))) i++;
-            var end = html.startsWith("<!--", i) ? html.indexOf("-->", i + 4) : -1;
-            if (end >= 0) i = end + 3;
+            var end = commentEnd(html, i);
+            if (end >= 0) i = end;
         } while (i != before);
-        if (html.regionMatches(true, i, "<!doctype", 0, "<!doctype".length())) {
+        if (isDoctype(html, i)) {
             var close = html.indexOf('>', i);
             if (close >= 0) at = close + 1;
         }
-        return html.substring(0, at) + INPUT_RELAY + html.substring(at);
+        return html.substring(0, at) + inputRelay() + html.substring(at);
+    }
+
+    private static boolean isDoctype(String html, int i) {
+        return html.regionMatches(true, i, "<!doctype", 0, "<!doctype".length());
+    }
+
+    /**
+     * Where the comment the HTML parser reads at {@code i} ends, or -1 when none starts there or it never closes. The
+     * parser also reads a {@code <?...>}, such as an XML declaration, and a {@code <!...>} that is no doctype as a
+     * comment up to the next {@code >}; {@code <!-->} and {@code <!--->} close at once, and {@code --!>} closes too.
+     */
+    private static int commentEnd(String html, int i) {
+        if (html.startsWith("<?", i) || (html.startsWith("<!", i) && !html.startsWith("<!--", i) && !isDoctype(html, i))) {
+            var close = html.indexOf('>', i + 2);
+            return close < 0 ? -1 : close + 1;
+        }
+        if (!html.startsWith("<!--", i)) return -1;
+        if (html.startsWith(">", i + 4)) return i + 5;
+        if (html.startsWith("->", i + 4)) return i + 6;
+        var dashes = html.indexOf("-->", i + 4);
+        var bang = html.indexOf("--!>", i + 4);
+        if (bang >= 0 && (dashes < 0 || bang < dashes)) return bang + 4;
+        return dashes < 0 ? -1 : dashes + 3;
     }
 
     /** A listing that fails leaves the page on the restrictive default. */

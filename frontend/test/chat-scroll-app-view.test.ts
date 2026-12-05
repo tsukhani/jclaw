@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
@@ -6,8 +8,41 @@ import { useChatScroll, type UseChatScroll } from '~/composables/useChatScroll'
 import type { McpAppCall } from '~/types/api'
 
 // A wheel over an MCP Apps view goes to the view's own document; the chat sees only its list scroll, chained from the
-// frame. The view's page posts each move and wheel of the reader's mouse (McpAppPage.INPUT_RELAY), and these tests drive
-// that relay as the chat page holds the frame: inside the list whose follow it must stop.
+// frame. The view's page posts each move and wheel of the reader's mouse (conf/mcp-app-input-relay.js, which
+// McpAppPage puts in every view page), and these tests drive that relay as the chat page holds the frame: inside the
+// list whose follow it must stop.
+
+const RELAY = readFileSync(join(import.meta.dirname, '..', '..', 'conf', 'mcp-app-input-relay.js'), 'utf8')
+
+/**
+ * Runs the relay as the view's page would, in `view`. Its posts reach the chat as the browser delivers them across the
+ * frame boundary: a message from the view's window. Returns each post and each listener it added, with its options.
+ */
+function runRelay(view: Window) {
+  const posts: unknown[][] = []
+  const listeners: unknown[][] = []
+  const parent = {
+    postMessage(data: unknown, targetOrigin: string) {
+      posts.push([data, targetOrigin])
+      window.dispatchEvent(new MessageEvent('message', { data, source: view }))
+    },
+  }
+  const addEventListener = (type: string, fn: EventListener, options: AddEventListenerOptions) => {
+    listeners.push([type, options])
+    view.addEventListener(type, fn, options)
+  }
+  new Function('parent', 'addEventListener', RELAY)(parent, addEventListener)
+  return { posts, listeners }
+}
+
+const pointerMove = (pointerType: string) => new PointerEvent('pointermove', { pointerType, bubbles: true })
+
+/** An element in the view's document, where the reader's input lands; the test DOM loads no page into the frame. */
+function inView(view: Window): HTMLElement {
+  const doc = view.document
+  if (!doc.body) (doc.documentElement ?? doc.appendChild(doc.createElement('html'))).appendChild(doc.createElement('body'))
+  return doc.body!
+}
 
 const CALL: McpAppCall = {
   server: 'serpapi',
@@ -50,7 +85,7 @@ async function replyWithView() {
   wrapper = mount(defineComponent({
     setup() {
       api = useChatScroll(streaming, ref(''))
-      return () => h('div', { ref: api.messagesEl }, [h('div', [h(McpAppFrame, { call: CALL })])])
+      return () => h('div', { ref: api.messagesEl }, [h('div', [h('p', { class: 'row' }, 'a row'), h(McpAppFrame, { call: CALL })])])
     },
   }), { attachTo: document.body })
   await nextTick()
@@ -76,7 +111,8 @@ async function replyWithView() {
     api.followToBottom()
     flushRaf()
   }
-  return { api, box, iframe, view, fromView, scrollUpThenFollow }
+  const row = list.querySelector('.row') as HTMLElement
+  return { api, box, list, row, iframe, view, fromView, scrollUpThenFollow }
 }
 
 const POINTER = { jclaw: 'pointer' }
@@ -158,6 +194,95 @@ describe('the mouse over an app view during a reply', () => {
       scrollUpThenFollow()
       expect(box.top, order).toBe(900)
       expect(api.scrolledAway.value, order).toBe(false)
+      wrapper!.unmount()
+      wrapper = null
+    }
+  })
+
+  it('pulls the list back once the page puts the reader at the bottom on purpose, though the mouse still rests in the view', async () => {
+    const { api, box, list, fromView, scrollUpThenFollow } = await replyWithView()
+    fromView(POINTER)
+    // The reader sends a question without moving the mouse out of the view.
+    api.scrollToBottom()
+    flushRaf()
+    list.dispatchEvent(new Event('scroll'))
+    scrollUpThenFollow()
+    expect(box.top).toBe(900)
+    expect(api.scrolledAway.value).toBe(false)
+  })
+
+  it('takes the scroll for the reader\'s again once the view posts after the page put the reader at the bottom', async () => {
+    const { api, box, list, fromView, scrollUpThenFollow } = await replyWithView()
+    fromView(POINTER)
+    api.scrollToBottom()
+    flushRaf()
+    list.dispatchEvent(new Event('scroll'))
+    fromView(POINTER)
+    scrollUpThenFollow()
+    expect(box.top).toBe(700)
+    expect(api.scrolledAway.value).toBe(true)
+  })
+
+  it('pulls the list back once the page sees the pointer over something else, as when the follow carries the view away', async () => {
+    const { api, box, row, fromView, scrollUpThenFollow } = await replyWithView()
+    fromView(POINTER)
+    row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    scrollUpThenFollow()
+    expect(box.top).toBe(900)
+    expect(api.scrolledAway.value).toBe(false)
+  })
+
+  it('still takes the scroll for the reader\'s when the page sees the pointer over the view itself', async () => {
+    const { api, box, iframe, fromView, scrollUpThenFollow } = await replyWithView()
+    fromView(POINTER)
+    iframe().dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    scrollUpThenFollow()
+    expect(box.top).toBe(700)
+    expect(api.scrolledAway.value).toBe(true)
+  })
+})
+
+describe('the relay in a view\'s page', () => {
+  it('posts once for each move of a mouse and each wheel, and nothing for a touch or a pen', async () => {
+    const { view } = await replyWithView()
+    const { posts } = runRelay(view)
+    const body = inView(view)
+    body.dispatchEvent(pointerMove('touch'))
+    body.dispatchEvent(pointerMove('pen'))
+    expect(posts).toEqual([])
+    body.dispatchEvent(pointerMove('mouse'))
+    expect(posts).toEqual([[POINTER, '*']])
+    body.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+    expect(posts).toEqual([[POINTER, '*'], [POINTER, '*']])
+  })
+
+  it('listens captured, so nothing in the view can stop an event first, and passive, so no wheel waits on the view', async () => {
+    const { view } = await replyWithView()
+    const { posts, listeners } = runRelay(view)
+    expect(listeners).toEqual([
+      ['pointermove', { capture: true, passive: true }],
+      ['wheel', { capture: true, passive: true }],
+    ])
+    view.document.addEventListener('pointermove', e => e.stopPropagation(), true)
+    view.document.addEventListener('wheel', e => e.stopPropagation(), true)
+    inView(view).dispatchEvent(pointerMove('mouse'))
+    inView(view).dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+    expect(posts).toEqual([[POINTER, '*'], [POINTER, '*']])
+  })
+
+  it('keeps the reader where the list went after the view\'s page relays the mouse\'s move or wheel, and not a touch or pen', async () => {
+    for (const [label, event, kept] of [
+      ['a mouse move', () => pointerMove('mouse'), true],
+      ['a wheel', () => new WheelEvent('wheel', { deltaY: -100, bubbles: true }), true],
+      ['a touch move', () => pointerMove('touch'), false],
+      ['a pen move', () => pointerMove('pen'), false],
+    ] as const) {
+      const { api, box, view, scrollUpThenFollow } = await replyWithView()
+      runRelay(view)
+      inView(view).dispatchEvent(event())
+      scrollUpThenFollow()
+      expect(box.top, label).toBe(kept ? 700 : 900)
+      expect(api.scrolledAway.value, label).toBe(kept)
       wrapper!.unmount()
       wrapper = null
     }

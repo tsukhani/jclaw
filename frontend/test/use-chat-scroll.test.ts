@@ -598,13 +598,21 @@ describe('useChatScroll', () => {
   it('takes the page losing focus for the find bar only up to 600 ms after Cmd+F, and not without it or after it was spent', async () => {
     stubResizeObserver()
     const now = vi.spyOn(performance, 'now')
+    const cmdF = { key: 'f', code: 'KeyF', metaKey: true }
     try {
-      for (const [act, kept] of [
-        ['blurAt600', true],
-        ['blurAt601', false],
-        ['noShortcut', false],
-        ['plainF', false],
-        ['focusBackThenAway', false],
+      // The find bar's jump lands at `scrollAt`, past the reader's moment after the shortcut unless the case is about it.
+      for (const [act, keydown, blurAt, scrollAt, kept] of [
+        ['blurAt600', cmdF, 10_600, 10_700, true],
+        ['blurAt601', cmdF, 10_601, 10_700, false],
+        ['noShortcut', null, 10_600, 10_700, false],
+        ['plainF', { key: 'f', code: 'KeyF' }, 10_600, 10_700, false],
+        ['focusBackThenAway', cmdF, 10_500, 10_700, false],
+        ['cyrillicLayout', { key: '\u0430', code: 'KeyF', metaKey: true }, 10_600, 10_700, true],
+        ['greekLayoutCtrl', { key: '\u03C6', code: 'KeyF', ctrlKey: true }, 10_600, 10_700, true],
+        ['dvorakCtrlU', { key: 'u', code: 'KeyF', ctrlKey: true }, 10_600, 10_700, false],
+        ['dvorakCtrlF', { key: 'f', code: 'KeyY', ctrlKey: true }, 10_600, 10_700, true],
+        ['jumpBeforeBlurAt600', cmdF, null, 10_600, true],
+        ['jumpBeforeBlurAt601', cmdF, null, 10_601, false],
       ] as const) {
         const { api, streaming } = mountScroll()
         streaming.value = true
@@ -614,20 +622,24 @@ describe('useChatScroll', () => {
         await nextTick()
         el.dispatchEvent(new Event('scroll'))
         now.mockReturnValue(10_000)
-        if (act !== 'noShortcut') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: act !== 'plainF' }))
+        if (keydown) window.dispatchEvent(new KeyboardEvent('keydown', keydown))
         if (act === 'focusBackThenAway') {
           now.mockReturnValue(10_100)
           window.dispatchEvent(new Event('blur'))
           window.dispatchEvent(new Event('focus'))
         }
-        now.mockReturnValue(act === 'blurAt601' ? 10_601 : 10_600)
-        window.dispatchEvent(new Event('blur'))
+        if (blurAt != null) {
+          now.mockReturnValue(blurAt)
+          window.dispatchEvent(new Event('blur'))
+        }
+        now.mockReturnValue(scrollAt)
         box.top = 300
         el.dispatchEvent(new Event('scroll'))
         box.height = 1100
         api.followToBottom()
         flushRaf()
         expect(box.top, act).toBe(kept ? 300 : 900)
+        window.dispatchEvent(new Event('focus'))
       }
     }
     finally {

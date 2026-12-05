@@ -81,6 +81,19 @@ describe('ChatSubagentTranscriptPanel', () => {
     expect(wrapper.find('[data-reasoning-body]').text()).toContain('let me think')
   })
 
+  it('shows a call that opened an MCP Apps view as its text, drawing no view, so no view in it can hold the follow', async () => {
+    const view = { server: 'serpapi', tool: 'search_table', resourceUri: 'ui://prefab/table.html', arguments: {}, result: { content: [] } }
+    serve(222, [
+      row(1, { content: 'tabled it', toolCalls: [{ id: 'c1', function: { name: 'mcp_serpapi', arguments: '{}' } }] }),
+      row(2, { role: 'tool', content: '3 results', toolResults: 'c1', toolResultStructured: { mcpApp: view } }),
+    ])
+    const { wrapper } = await mountPanel(222, 'RUNNING')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('tabled it'))
+    expect(wrapper.text()).toContain('1 tool call')
+    expect(wrapper.find('[data-testid="mcp-app-frame"]').exists()).toBe(false)
+    expect(wrapper.find('iframe').exists()).toBe(false)
+  })
+
   it('links to the full-page transcript', async () => {
     serve(202, [row(1)])
     const { wrapper } = await mountPanel(202, 'COMPLETED')

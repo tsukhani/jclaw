@@ -2,7 +2,7 @@ import { onUnmounted, watch, type Ref } from 'vue'
 
 /**
  * Fired on an embedded view's frame, bubbling, each time the reader's mouse moves or wheels in the view
- * (McpAppPage.INPUT_RELAY).
+ * (conf/mcp-app-input-relay.js).
  */
 export const POINTER_IN_FRAME_EVENT = 'jclaw:pointer-in-frame'
 
@@ -36,8 +36,9 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
   let finding = false
   // A wheel over an embedded view goes to the view's document, and the scroller sees only the scroll it chains on
   // (JF-235). The page hears nothing while the mouse is in the view, so its next move here is the mouse leaving. Measured
-  // in Chromium: the view got no pointerout as the mouse left it, and the page's pointerover on the frame fired when
-  // layout moved a frame under a resting mouse, never for a move into it.
+  // in Chromium: the view got no pointerout as the mouse left it. The page's pointerover came only when layout moved
+  // something under a mouse resting where the page last saw it: on a frame arriving there, which is no sign of the
+  // reader, and on what took the place of a frame carried away, which ends this.
   let frameWithPointer: Element | null = null
 
   function noteReaderInput() {
@@ -89,8 +90,14 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     draggingList = false
     pointerOnRow = false
   }
+  // The bar can jump to a match before the page's blur arrives. Where the F key types another script's letter, the
+  // shortcut is taken to stay on that key (not checked in a browser); where it types a Latin one, such as Dvorak's U, the
+  // shortcut follows the letter F.
   function noteFindKey(e: KeyboardEvent) {
-    if ((e.metaKey || e.ctrlKey) && (e.key === 'f' || e.key === 'F')) findKeyAt = performance.now()
+    if (!(e.metaKey || e.ctrlKey)) return
+    if (e.key.toLowerCase() !== 'f' && (e.code !== 'KeyF' || /^[a-z]$/i.test(e.key))) return
+    findKeyAt = performance.now()
+    noteReaderInput()
   }
   // A blur long after the shortcut is the reader going elsewhere, and one shortcut opens the bar once.
   function onWindowBlur() {
@@ -107,8 +114,13 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
   function notePagePointerMove() {
     frameWithPointer = null
   }
+  function notePagePointerOver(e: Event) {
+    if (e.target !== frameWithPointer) frameWithPointer = null
+  }
+  // The find bar stays: the page moving the view does not close it.
   function forget() {
     readerInputAt = Number.NEGATIVE_INFINITY
+    frameWithPointer = null
     endPointer()
   }
   function byReader(): boolean {
@@ -147,6 +159,7 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
   // Captured, so a field that stops the event cannot hide it.
   window.addEventListener('keydown', noteFindKey, true)
   window.addEventListener('pointermove', notePagePointerMove, { capture: true, passive: true })
+  window.addEventListener('pointerover', notePagePointerOver, { capture: true, passive: true })
 
   // Input on a scroller no longer shown says nothing about the one that replaced it.
   watch(target, (el, prev) => {
@@ -164,6 +177,7 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     window.removeEventListener('focus', onWindowFocus)
     window.removeEventListener('keydown', noteFindKey, true)
     window.removeEventListener('pointermove', notePagePointerMove, true)
+    window.removeEventListener('pointerover', notePagePointerOver, true)
   })
 
   return { byReader, forget }

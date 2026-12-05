@@ -2,8 +2,11 @@ import com.google.gson.JsonParser;
 import mcp.McpAppPage;
 import models.McpServer;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.UnitTest;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.List;
 
 /**
@@ -38,34 +41,59 @@ class McpAppPageTest extends UnitTest {
         return McpAppPage.policy(JsonParser.parseString(uiJson).getAsJsonObject(), REMOTE).header();
     }
 
-    /** The relay as a page gets it: the mouse's moves and the wheel, posted to the parent it read first. */
-    private static final String RELAY = "<script>(function(p){function h(){p.postMessage({jclaw:\"pointer\"},\"*\")}"
-            + "addEventListener(\"pointermove\",function(e){if(e.pointerType===\"mouse\")h()},{capture:true,passive:true});"
-            + "addEventListener(\"wheel\",h,{capture:true,passive:false})})(parent)</script>";
+    @Test
+    void everyViewPageGetsTheRelayScriptInConfWithoutTheCommentThatOpensIt() throws IOException {
+        var source = Files.readString(Play.getFile("conf/mcp-app-input-relay.js").toPath());
+        assertTrue(source.startsWith("/*\n"), "the file opens with the comment that says why");
+        var code = source.substring(source.indexOf("*/") + 2).strip();
+        assertEquals("<script>" + code + "</script>", McpAppPage.inputRelay());
+        // Inside a script element, either would end the script early or change how the rest of the page is read.
+        assertEquals(-1, code.indexOf("</"), code);
+        assertEquals(-1, code.indexOf("<!--"), code);
+    }
 
     @Test
     void theWheelRelayGoesRightAfterALeadingDoctypeHoweverItIsWrittenOrPreceded() {
-        assertEquals("<!doctype html>" + RELAY + "<html><body></body></html>",
+        var relay = McpAppPage.inputRelay();
+        assertEquals("<!doctype html>" + relay + "<html><body></body></html>",
                 McpAppPage.withInputRelay("<!doctype html><html><body></body></html>"));
-        assertEquals("<!DOCTYPE html>" + RELAY + "\n<html>", McpAppPage.withInputRelay("<!DOCTYPE html>\n<html>"));
-        assertEquals("\uFEFF \n<!-- built by prefab -->\n<!DocType html>" + RELAY + "<html>",
+        assertEquals("<!DOCTYPE html>" + relay + "\n<html>", McpAppPage.withInputRelay("<!DOCTYPE html>\n<html>"));
+        assertEquals("\uFEFF \n<!-- built by prefab -->\n<!DocType html>" + relay + "<html>",
                 McpAppPage.withInputRelay("\uFEFF \n<!-- built by prefab -->\n<!DocType html><html>"),
                 "after a byte order mark, whitespace and a comment");
-        assertEquals("<!--a--><!--b--><!doctype html>" + RELAY, McpAppPage.withInputRelay("<!--a--><!--b--><!doctype html>"),
+        assertEquals("<!--a--><!--b--><!doctype html>" + relay, McpAppPage.withInputRelay("<!--a--><!--b--><!doctype html>"),
                 "after two comments");
+        assertEquals("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>" + relay + "<html>",
+                McpAppPage.withInputRelay("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html><html>"),
+                "after an XML declaration, which the parser reads as a comment");
+        assertEquals("<!build 7><!doctype html>" + relay, McpAppPage.withInputRelay("<!build 7><!doctype html>"),
+                "after a <! that opens neither a comment nor a doctype, read as a comment");
+        assertEquals("<!--><!doctype html>" + relay, McpAppPage.withInputRelay("<!--><!doctype html>"),
+                "after an empty comment closed at once");
+        assertEquals("<!---><!doctype html>" + relay, McpAppPage.withInputRelay("<!---><!doctype html>"),
+                "after an empty comment closed at its dash");
+        assertEquals("<!----><!doctype html>" + relay, McpAppPage.withInputRelay("<!----><!doctype html>"),
+                "after an empty comment");
+        assertEquals("<!-- a --!><!doctype html>" + relay, McpAppPage.withInputRelay("<!-- a --!><!doctype html>"),
+                "after a comment closed with --!>");
     }
 
     @Test
     void theWheelRelayGoesFirstInAPageWithNoLeadingDoctype() {
-        assertEquals(RELAY + "<div id=\"root\"></div>", McpAppPage.withInputRelay("<div id=\"root\"></div>"));
-        assertEquals("\uFEFF" + RELAY + "<html></html>", McpAppPage.withInputRelay("\uFEFF<html></html>"),
+        var relay = McpAppPage.inputRelay();
+        assertEquals(relay + "<div id=\"root\"></div>", McpAppPage.withInputRelay("<div id=\"root\"></div>"));
+        assertEquals("\uFEFF" + relay + "<html></html>", McpAppPage.withInputRelay("\uFEFF<html></html>"),
                 "after a byte order mark");
-        assertEquals(RELAY + "<!-- never closed <!doctype html>", McpAppPage.withInputRelay("<!-- never closed <!doctype html>"),
+        assertEquals(relay + "<!-- never closed <!doctype html>", McpAppPage.withInputRelay("<!-- never closed <!doctype html>"),
                 "a doctype inside a comment that never closes");
-        assertEquals(RELAY + "<p>a</p><!doctype html>", McpAppPage.withInputRelay("<p>a</p><!doctype html>"),
+        assertEquals(relay + "<?xml never closed <!doctype html", McpAppPage.withInputRelay("<?xml never closed <!doctype html"),
+                "a doctype inside an XML declaration that never closes");
+        assertEquals(relay + "<p>a</p><!doctype html>", McpAppPage.withInputRelay("<p>a</p><!doctype html>"),
                 "a doctype after content");
-        assertEquals(RELAY + "<!doctype html", McpAppPage.withInputRelay("<!doctype html"), "a doctype that never closes");
-        assertEquals(RELAY, McpAppPage.withInputRelay(""), "an empty page");
+        assertEquals(relay + "<!-- a --!> b --><!doctype html>", McpAppPage.withInputRelay("<!-- a --!> b --><!doctype html>"),
+                "a doctype after a comment closed with --!> and content that ends like a comment");
+        assertEquals(relay + "<!doctype html", McpAppPage.withInputRelay("<!doctype html"), "a doctype that never closes");
+        assertEquals(relay, McpAppPage.withInputRelay(""), "an empty page");
     }
 
     @Test
