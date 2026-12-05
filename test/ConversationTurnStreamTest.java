@@ -992,6 +992,23 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     @Test
+    void aFrameAHeldStopDropsGivesBackTheReplayRoomItReserved() {
+        long before = ConversationTurnStream.replayBytes();
+        long conversation = conversation();
+        long generation = generation();
+        var turn = ConversationTurnStream.begin(conversation, generation);
+        turn.publishInit(json(INIT));
+        ConversationTurnStream.holdForStop(conversation, generation);
+
+        turn.publish(json(STATUS));
+        turn.publishDelta(TurnFrames.Chunk.TOKEN, "late", TurnFrames.chunk(TurnFrames.Chunk.TOKEN, "late"), true);
+
+        assertEquals(before + INIT.length(), ConversationTurnStream.replayBytes());
+        ConversationTurnStream.stop(conversation, generation);
+        assertEquals(before, ConversationTurnStream.replayBytes());
+    }
+
+    @Test
     void aFrameLargerThanTheWholeBudgetIsNotKeptAndCostsNoOtherConversationItsFrames() throws Exception {
         long other = conversation();
         var otherTurn = ConversationTurnStream.begin(other, generation());
