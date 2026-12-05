@@ -146,6 +146,12 @@ public class ConversationQueue {
          * cannot mark the row itself.
          */
         boolean ownerRequestWriting;
+        /**
+         * Whether the owner's own reply is saved ({@link #commitReplyIfOwner}), so all its turn has left is to send it.
+         * Not read from the rows: a resumed turn's request, saved while the turn before it ran, reads as answered by
+         * that turn's reply (JF-263).
+         */
+        boolean ownerReplySaved;
         /** The stopped generation whose written request is owed its stop marker; 0 when none. */
         long markerOwedTo;
         /** What the last {@link #stop} still owes before the conversation it left owned by no turn is handed on. */
@@ -174,6 +180,7 @@ public class ConversationQueue {
             ownerSender = null;
             ownerRequestPending = false;
             ownerRequestWriting = false;
+            ownerReplySaved = false;
             return wasProcessing;
         }
 
@@ -258,6 +265,7 @@ public class ConversationQueue {
                 state.ownerSender = message.senderId();
                 state.ownerRequestPending = !message.skipUserAppend();
                 state.ownerRequestWriting = false;
+                state.ownerReplySaved = false;
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
             } else {
@@ -333,6 +341,7 @@ public class ConversationQueue {
                 state.ownerSender = first.senderId();
                 state.ownerRequestPending = true;
                 state.ownerRequestWriting = false;
+                state.ownerReplySaved = false;
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
                 queued = restored.subList(1, restored.size());
@@ -518,20 +527,19 @@ public class ConversationQueue {
             stopped = stoppableFlag(state);
             if (stopped == null || !allowed.test(state)) return OperatorStop.UNSTOPPABLE;
             if (ownMessageOnly != null && !ownMessageOnly.sentBy(state.ownerSender)) return OperatorStop.NOT_YOURS;
+            // A channel turn whose reply is saved keeps the conversation only to send it (JF-263): handed on now, the
+            // next message's reply would land among that reply's messages. Ahead of the marker and the stream's hold,
+            // since this stop changes nothing.
+            if (owed != null && state.ownerReplySaved) return OperatorStop.IDLE;
             // Committed before the release, so the next turn's request cannot land ahead of it. The reply's commit
-            // takes this lock too, so a request still unanswered, or not yet saved, is a reply not yet saved.
-            boolean unanswered;
+            // takes this lock too, so it either landed already, and no marker is due, or will be refused.
             try {
                 // The turn publishes no frame after this read but its terminal, so the marker keeps what was seen.
                 var shown = ConversationTurnStream.holdForStop(conversationId, state.generation);
-                unanswered = ConversationService.appendStopMarkerIfUnanswered(conversationId, shown);
+                ConversationService.appendStopMarkerIfUnanswered(conversationId, shown);
             } catch (RuntimeException e) {
                 markerFailure = e;
-                unanswered = true;
             }
-            // A channel turn whose reply is saved keeps the conversation only to send it (JF-263): handed on now, the
-            // next message's reply would land among that reply's messages.
-            if (owed != null && !unanswered && !state.ownerRequestPending) return OperatorStop.IDLE;
             var stop = owed;
             if (owed == ChannelStop.NOTICE && state.ownerNotice != null) {
                 notice = state.ownerNotice;
@@ -560,6 +568,7 @@ public class ConversationQueue {
                 state.ownerSender = null;
                 state.ownerRequestPending = false;
                 state.ownerRequestWriting = false;
+                state.ownerReplySaved = false;
                 if (stopDropsQueue(channelType)) {
                     discardPending(pendingIdsOf(List.copyOf(state.pending)));
                     state.pending.clear();
@@ -757,12 +766,28 @@ public class ConversationQueue {
      */
     public static boolean commitIfOwner(Long conversationId, long generation, @Nullable AtomicBoolean turnCancel,
                                         Runnable commit) {
+        return commitIfOwner(conversationId, generation, turnCancel, commit, false);
+    }
+
+    /**
+     * {@link #commitIfOwner} for the commit that saves the owner's reply. Once it has run, a stop of a Telegram, Slack
+     * or WhatsApp turn finds the conversation {@link OperatorStop#IDLE}: all the turn has left is to send that reply
+     * (JF-263).
+     */
+    public static boolean commitReplyIfOwner(Long conversationId, long generation, @Nullable AtomicBoolean turnCancel,
+                                             Runnable commit) {
+        return commitIfOwner(conversationId, generation, turnCancel, commit, true);
+    }
+
+    private static boolean commitIfOwner(Long conversationId, long generation, @Nullable AtomicBoolean turnCancel,
+                                         Runnable commit, boolean reply) {
         var state = queues.get(conversationId);
         if (state == null) return false;
         synchronized (state) {
             if (!state.processing || state.generation != generation) return false;
             if (turnCancel != null && turnCancel.get()) return false;
             commit.run();
+            if (reply) state.ownerReplySaved = true;
             return true;
         }
     }
@@ -892,6 +917,7 @@ public class ConversationQueue {
         state.ownerSender = handed.stream().allMatch(m -> Objects.equals(sender, m.senderId())) ? sender : null;
         state.ownerRequestPending = handed.stream().anyMatch(m -> !m.skipUserAppend());
         state.ownerRequestWriting = false;
+        state.ownerReplySaved = false;
         return handed;
     }
 

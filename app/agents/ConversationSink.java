@@ -141,15 +141,28 @@ public class ConversationSink implements AgentExecutionSink {
      */
     @Override
     public boolean commit(Runnable writes) {
+        return commit(writes, false);
+    }
+
+    /** {@link #commit}, recorded as the owning turn's reply; an inline child's reply is not its parent's. */
+    @Override
+    public boolean commitReply(Runnable writes) {
+        return commit(writes, ownsTurn);
+    }
+
+    private boolean commit(Runnable writes, boolean reply) {
         if (!fenced) {
             Tx.run(writes);
             announce();
             return true;
         }
-        if (!discarding && ConversationQueue.commitIfOwner(conversation.id, generation, turnCancel, () -> {
+        Runnable fencedWrites = () -> {
             Tx.run(writes);
             if (ownsTurn) ConversationTurnStream.turnCommitted(conversation.id, generation);
-        })) {
+        };
+        if (!discarding && (reply
+                ? ConversationQueue.commitReplyIfOwner(conversation.id, generation, turnCancel, fencedWrites)
+                : ConversationQueue.commitIfOwner(conversation.id, generation, turnCancel, fencedWrites))) {
             announce();
             return true;
         }

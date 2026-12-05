@@ -2272,6 +2272,31 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void anInlineChildsReplyLeavesItsTelegramParentsTurnStoppable() throws Exception {
+        startLlmServer(simpleResponse("Subagent reply: inline."));
+        configureProvider();
+
+        var parent = createAgent("p-inline-telegram", "spawn-provider", "test-model");
+        var parentConv = ConversationService.create(parent, "telegram", "u-inline-telegram");
+        commitAndReopen();
+
+        var gen = ConversationQueue.tryAcquireOwnership(parentConv.id,
+                new ConversationQueue.QueuedMessage("go", "telegram", "u-inline-telegram", parent), null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, gen);
+        try {
+            var reply = invokeOnVirtualThread(parent.id,
+                    "{\"task\":\"do inline work\",\"label\":\"inline-task\",\"mode\":\"inline\"}");
+            assertEquals("COMPLETED", JsonParser.parseString(reply).getAsJsonObject().get("status").getAsString(), reply);
+
+            // The child's reply is not the parent's, which has yet to write its own (JF-263).
+            assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                    ConversationQueue.stopOperatorTurn(parentConv.id, "telegram"));
+        } finally {
+            ConversationQueue.releaseOwnership(parentConv.id, gen);
+        }
+    }
+
     private static void assertChildReplyStamped(java.util.List<?> stamped) {
         assertTrue(stamped.stream().map(Message.class::cast).anyMatch(m ->
                         MessageRole.ASSISTANT.value.equals(m.role) && m.content != null

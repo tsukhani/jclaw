@@ -1003,7 +1003,7 @@ final class StreamingAgentRunner {
         var finalReasoning = turnUsage.reasoningText();
         var finalTruncated = replyTruncated;
         long persistStartNs = System.nanoTime();
-        boolean committed = sink.commit(() ->
+        boolean committed = sink.commitReply(() ->
             sink.appendAssistantMessage(finalContent, null, usageJson, finalReasoning, finalTruncated));
         trace.recordPersist((System.nanoTime() - persistStartNs) / 1_000_000L);
         // Ahead of the completion, so a turn sent on it finds the compaction this reply starts already running.

@@ -58,6 +58,9 @@ class ChannelReplyOrderTest extends UnitTest {
     private static final String NEXT = "Which planet, and which river?";
     private static final String REPLY = "Jupiter, and the Rajang.";
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
+    /** A yielded run's announce, the request a resumed turn answers. */
+    private static final String ANNOUNCE = "Subagent completed (river research): the Rajang.";
+    private static final String RESUMED_REPLY = "The run says the Rajang.";
     /** Two paragraphs over Telegram's 4096-character cap, so the story goes out as two messages, (1/2) and (2/2). */
     private static final String STORY = "a".repeat(3000) + "\n\n" + "b".repeat(3000);
     private static final String BAD_REQUEST = "{\"error\":{\"message\":\"bad request\"}}";
@@ -87,6 +90,10 @@ class ChannelReplyOrderTest extends UnitTest {
     private volatile @Nullable Integer firstStatus;
     /** What the first model call answers. */
     private volatile String firstReply = STORY;
+    /** When set, a model call that reads {@link #ANNOUNCE} is held until the test opens {@code resumedRelease}. */
+    private volatile boolean holdResumed;
+    private final CountDownLatch resumedReached = new CountDownLatch(1);
+    private final CountDownLatch resumedRelease = new CountDownLatch(1);
 
     @BeforeEach
     void setUp() throws Exception {
@@ -121,6 +128,7 @@ class ChannelReplyOrderTest extends UnitTest {
     void tearDown() {
         try {
             release.countDown();
+            resumedRelease.countDown();
             if (llmServer != null) llmServer.stop(0);
             Tx.run(() -> {
                 for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
@@ -275,6 +283,84 @@ class ChannelReplyOrderTest extends UnitTest {
         assertEquals(List.of("user " + ASK, "assistant " + STORY), rowsWhenSent.get());
         assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
                 rows(conversationId));
+    }
+
+    @Test
+    void aStopOfAResumedTurnWhoseRunReportedWhileTheTurnAheadRanStopsItTellsThePersonAndRunsTheWaitingMessage()
+            throws Exception {
+        holdResumed = true;
+        try (var telegram = new MockTelegramServer()) {
+            var token = bindTelegram(telegram);
+            telegram.respondWithDelay("sendMessage", 200, MESSAGE_SENT, SEND_MS);
+            try {
+                var conversationId = conversation("telegram", PEER);
+                AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
+                        id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null));
+                ConversationQueue.OperatorStop stop;
+                try {
+                    assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first turn reached the model");
+                    // Saved while the turn runs, so the turn's reply lands after it and the rows read it answered.
+                    reportTheRunsResult(conversationId);
+                    assertFalse(ConversationQueue.tryAcquire(conversationId,
+                            new ConversationQueue.QueuedMessage(NEXT, "telegram", PEER, agent())));
+                    assertEquals(2, ConversationQueue.getQueueSize(conversationId),
+                            "test precondition: the resumed turn and the message wait behind the running turn");
+                    release.countDown();
+                    assertTrue(resumedReached.await(30, TimeUnit.SECONDS),
+                            "test precondition: the resumed turn reached the model");
+                    stop = ConversationQueue.stopOperatorTurn(conversationId, "telegram");
+                } finally {
+                    release.countDown();
+                    resumedRelease.countDown();
+                }
+                awaitSent(telegram, 4);
+                awaitIdle(conversationId);
+
+                assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the resumed turn had saved no reply");
+                assertEquals(List.of("(1/2)", "(2/2)", AgentRunner.STOP_NOTICE, REPLY),
+                        sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList());
+                assertEquals(List.of("user " + ASK, "user " + ANNOUNCE, "assistant " + STORY, "user " + NEXT,
+                        "assistant " + REPLY), rows(conversationId));
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    @Test
+    void aStopWhileAReplyIsSentStopsNothingThoughARunReportedAfterTheReplyWasSaved() throws Exception {
+        release.countDown();
+        try (var telegram = new MockTelegramServer()) {
+            var token = bindTelegram(telegram);
+            try {
+                var conversationId = conversation("telegram", PEER);
+                var stops = new CopyOnWriteArrayList<ConversationQueue.OperatorStop>();
+                var sent = new CopyOnWriteArrayList<String>();
+                var reported = new AtomicBoolean();
+                var turn = Thread.ofVirtual().start(() -> AgentRunner.processInboundForAgent(agent(), "telegram",
+                        PEER, ASK, (_, text) -> {
+                            // Once: a stop that wrongly stops the turn sends its notice through this same send.
+                            if (reported.compareAndSet(false, true)) {
+                                // The run's announce is now the newest request, and no reply follows it yet.
+                                reportTheRunsResult(conversationId);
+                                stopBothWays(conversationId, stops);
+                            }
+                            sent.add(text);
+                        }));
+                turn.join(30_000);
+                assertFalse(turn.isAlive(), "the first turn's call never returned");
+                awaitSent(telegram, 1);
+                awaitIdle(conversationId);
+
+                assertEquals(List.of(ConversationQueue.OperatorStop.IDLE, ConversationQueue.OperatorStop.IDLE), stops);
+                assertEquals(List.of(STORY), sent);
+                assertEquals(List.of(RESUMED_REPLY), sentTexts(telegram), "the resumed turn's reply, on the channel");
+                assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + ANNOUNCE,
+                        "assistant " + RESUMED_REPLY), rows(conversationId));
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
     }
 
     // --- Slack and WhatsApp: the waiting message runs only once the reply is sent ---
@@ -461,6 +547,16 @@ class ChannelReplyOrderTest extends UnitTest {
         }
     }
 
+    /** A yielded run's announce saved as the conversation's newest request, then its resumed turn started. */
+    private void reportTheRunsResult(Long conversationId) {
+        Conversation chat = Tx.run(() -> {
+            Conversation found = Conversation.findById(conversationId);
+            ConversationService.appendUserMessage(found, ANNOUNCE);
+            return found;
+        });
+        AgentRunner.resumeAndDeliver(agent(), chat);
+    }
+
     /** The operator's Stop, then the person's own {@code /stop} on the channel, each outcome added to {@code stops}. */
     private static void stopBothWays(Long conversationId, List<ConversationQueue.OperatorStop> stops) {
         stops.add(ConversationQueue.stopOperatorTurn(conversationId, "telegram"));
@@ -474,8 +570,22 @@ class ChannelReplyOrderTest extends UnitTest {
     }
 
     private void answer(HttpExchange exchange) throws IOException {
+        var request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         // NEXT reaches a request only once its own turn saved it: no earlier turn's history holds it.
-        boolean answersNext = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8).contains(NEXT);
+        boolean answersNext = request.contains(NEXT);
+        // The resumed turn's: the first call is under way before the announce is saved.
+        if (!answersNext && request.contains(ANNOUNCE)) {
+            if (holdResumed) {
+                resumedReached.countDown();
+                try {
+                    resumedRelease.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            LlmReplyFixture.send(exchange, completion(RESUMED_REPLY));
+            return;
+        }
         if (!answersNext && firstTaken.compareAndSet(false, true)) {
             reached.countDown();
             try {

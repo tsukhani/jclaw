@@ -66,6 +66,14 @@ public interface AgentExecutionSink {
     }
 
     /**
+     * {@link #commit} of the turn's reply: a sink whose turn owns a conversation records that only the reply's send
+     * is left (JF-263).
+     */
+    default boolean commitReply(Runnable writes) {
+        return commit(writes);
+    }
+
+    /**
      * Persist the user turn.
      *
      * @param content     the user's message text

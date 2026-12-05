@@ -974,7 +974,7 @@ public class AgentRunner {
         // (loadtest cleanup, manual UI delete, etc.); ConversationSink
         // logs + skips internally rather than inserting a row with a
         // null FK.
-        boolean committed = sink.commit(() ->
+        boolean committed = sink.commitReply(() ->
                 sink.appendAssistantMessage(response, null, usageJson, null, truncated));
         if (committed) {
             CompactionGate.afterReply(agent, conversation, loopInput.primary(), turnUsage);
