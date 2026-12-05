@@ -234,6 +234,48 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
         assertEquals(List.of(new Terminal("stopped", List.of("user: Say hello", MARKER_ROW))), heard.get(convo.id));
     }
 
+    @Test
+    void aTokenAfterAStreamedTurnsCancelEndsItsWatchersTurnOnlyOnceItsMarkerIsCommitted() throws Exception {
+        assertAChunkAfterTheCancelEndsTheWatchersTurnOnTheCommittedMarker(chunk("content", "lo"));
+    }
+
+    @Test
+    void aReasoningDeltaAfterAStreamedTurnsCancelEndsItsWatchersTurnOnlyOnceItsMarkerIsCommitted() throws Exception {
+        assertAChunkAfterTheCancelEndsTheWatchersTurnOnTheCommittedMarker(chunk("reasoning_content", "Thinking"));
+    }
+
+    /**
+     * A web turn whose flag is set with no operator stop, as its stream's close sets it, after its first token, and whose
+     * next chunk, {@code next}, arrives while the runner still waits on the stream: that chunk's frame ends the
+     * watchers' turn, ahead of the runner's own checkpoint.
+     */
+    private void assertAChunkAfterTheCancelEndsTheWatchersTurnOnTheCommittedMarker(String next) throws Exception {
+        var rest = new CountDownLatch(1);
+        var end = new CountDownLatch(1);
+        responder = holdAfterFirstToken(rest, next, end);
+        var convo = seedConversation("web");
+        var tab = new Tab();
+        var canceled = new AtomicBoolean();
+        try {
+            AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "Say hello", canceled,
+                    tab.callbacks(), null);
+            assertTrue(tab.firstToken.await(30, TimeUnit.SECONDS), "test precondition: the reply started streaming");
+            canceled.set(true);
+            rest.countDown();
+            awaitTerminal(convo.id);
+            assertEquals(1, tab.ended.getCount(),
+                    "test precondition: the chunk's frame ended the watchers' turn before the runner looked at its flag");
+        } finally {
+            rest.countDown();
+            end.countDown();
+        }
+        assertTrue(tab.ended.await(30, TimeUnit.SECONDS), "the canceled turn must still end");
+        assertEquals("cancel", tab.outcome.get());
+        awaitIdle(convo.id);
+
+        assertEquals(List.of(new Terminal("stopped", List.of("user: Say hello", MARKER_ROW))), heard.get(convo.id));
+    }
+
     // --- helpers ---
 
     /** The conversation's rows in order, read through a connection of its own at READ COMMITTED. */
@@ -290,17 +332,32 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
 
     /** A streamed reply whose first token goes out at once and whose end waits for {@code rest}. */
     private static Responder holdAfterFirstToken(CountDownLatch rest) {
+        return holdAfterFirstToken(rest, "", new CountDownLatch(0));
+    }
+
+    /**
+     * A streamed reply whose first token goes out at once, then {@code next} once {@code rest} opens, and its end once
+     * {@code end} does: until then the runner waits on the stream and looks at its cancel flag only every 5 s.
+     */
+    private static Responder holdAfterFirstToken(CountDownLatch rest, String next, CountDownLatch end) {
         return exchange -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             try (var out = exchange.getResponseBody()) {
-                out.write("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n"
-                        .getBytes(StandardCharsets.UTF_8));
+                out.write(chunk("content", "Hel").getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 rest.await(30, TimeUnit.SECONDS);
+                out.write(next.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                end.await(30, TimeUnit.SECONDS);
                 out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
             }
         };
+    }
+
+    /** One streamed delta carrying {@code text} in its {@code field}. */
+    private static String chunk(String field, String text) {
+        return "data: {\"choices\":[{\"index\":0,\"delta\":{\"" + field + "\":\"" + text + "\"}}]}\n\n";
     }
 
     private static String type(byte[] frame) {
@@ -324,6 +381,12 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
         stopper.join(10_000);
         assertFalse(stopper.isAlive(), "the stop never returned");
         return outcome.get();
+    }
+
+    /** Wait for the watchers' turn in {@code conversationId} to end, whatever ended it. */
+    private void awaitTerminal(Long conversationId) throws InterruptedException {
+        for (int i = 0; i < 1_500 && heard.get(conversationId).isEmpty(); i++) Thread.sleep(20);
+        assertFalse(heard.get(conversationId).isEmpty(), "the watchers' turn never ended");
     }
 
     /** A terminal callback runs after the release, and a drained turn after that: wait for the conversation to idle. */

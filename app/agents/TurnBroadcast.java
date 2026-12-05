@@ -4,6 +4,7 @@ import models.Agent;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
 import services.ConversationQueue;
+import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
 import utils.AppClock;
@@ -25,7 +26,10 @@ import java.util.function.Supplier;
  * joining one adds frames to the turn open in the conversation when it was made, an inline subagent's in its parent's
  * or a coding run's in the turn that started it, and never ends it; once that turn ends it publishes nothing, so a
  * later turn never gets its frames. Once the turn's cancel flag is set, its next frame of any kind ends it as stopped
- * instead: what it had not committed is gone, and a reply after the flag is one the fenced sink dropped.
+ * instead: what it had not committed is gone, and a reply after the flag is one the fenced sink dropped. A frame before
+ * the terminal first commits the turn's stop marker while the turn still owns its conversation, so a view that reads
+ * the saved rows on {@code stopped} finds it: a streamed turn's runner writes it only at its next cancel checkpoint,
+ * and a stop that set the flag wrote it already (JF-677).
  *
  * <p>A broadcast with a {@link Tab} builds each frame once for the tab and the watchers both (JF-209).
  */
@@ -37,6 +41,8 @@ public final class TurnBroadcast {
     private volatile ConversationTurnStream.@Nullable Turn turn;
     private volatile @Nullable Instant startedAt;
     private volatile @Nullable Long ownerTurn;
+    private volatile @Nullable Long conversationId;
+    private volatile long generation;
 
     private TurnBroadcast(boolean owns, @Nullable AtomicBoolean cancelled, @Nullable Tab tab) {
         this.owns = owns;
@@ -134,6 +140,8 @@ public final class TurnBroadcast {
 
     /** Begin the turn as it acquires {@code conversationId} at {@code generation}, before it writes anything. */
     void acquired(Long conversationId, long generation) {
+        this.conversationId = conversationId;
+        this.generation = generation;
         startedAt = AppClock.now();
         // The turn owns the conversation now, a drained one too: its drain handed it over before the run began.
         ownerTurn = ConversationQueue.ownerTurn(conversationId, generation);
@@ -156,7 +164,7 @@ public final class TurnBroadcast {
     }
 
     public void token(String content) {
-        var open = watched();
+        var open = watchedMidTurn();
         if (open == null && tab == null) return;
         boolean first = open != null && open.claimFirstToken();
         byte[] shared = null;
@@ -258,12 +266,32 @@ public final class TurnBroadcast {
         return open;
     }
 
+    /** {@link #watched} for a frame before the terminal, which commits the turn's stop marker first. */
+    private ConversationTurnStream.@Nullable Turn watchedMidTurn() {
+        var open = openTurn();
+        if (open != null && cancelled()) commitStopMarker(open);
+        return watched();
+    }
+
+    private void commitStopMarker(ConversationTurnStream.Turn open) {
+        var id = conversationId;
+        if (id == null) return;
+        try {
+            ConversationQueue.commitIfOwner(id, generation, null, () -> {
+                // Under the queue's lock: the turn ends before it releases, and a drained next turn keeps the generation.
+                if (open.isOpen()) ConversationService.appendStopMarkerIfUnanswered(id, open.unsaved());
+            });
+        } catch (RuntimeException e) {
+            EventLogger.warn("queue", "Stop marker not written for conversation %d: %s".formatted(id, e.getMessage()));
+        }
+    }
+
     /**
      * Build one frame and give it to the watchers and, when {@code toTab}, the tab. A frame the watchers alone would
      * get is logged and dropped if it fails; the tab's own failure is the turn's, as its callbacks' always was.
      */
     private void frame(Supplier<byte[]> build, BiConsumer<ConversationTurnStream.Turn, byte[]> publish, boolean toTab) {
-        var open = watched();
+        var open = watchedMidTurn();
         if (open == null && !toTab) return;
         byte[] json;
         try {
