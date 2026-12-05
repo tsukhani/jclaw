@@ -581,7 +581,7 @@ class ConversationTurnStreamTest extends UnitTest {
             new agents.AgentRunner.ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
 
     @Test
-    void aStopReadsTheTurnsOwnTextSinceItsLastSavedRoundAndOnlyItsTerminalFollows() {
+    void aStopReadsTheTurnsOwnTextSinceItsLastCommitAndOnlyItsTerminalFollows() {
         long conversation = conversation();
         var sink = new RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
@@ -589,6 +589,7 @@ class ConversationTurnStreamTest extends UnitTest {
         var broadcast = TurnBroadcast.owning(conversation, generation);
         broadcast.token("Checking. ");
         broadcast.reasoning("Which clock?");
+        ConversationTurnStream.turnCommitted(conversation, generation);
         broadcast.toolCall(SAVED_CALL);
         broadcast.token("It is ");
         broadcast.token("noon");
@@ -603,6 +604,24 @@ class ConversationTurnStreamTest extends UnitTest {
                 data(sink.awaitData(STOPPED)).stream().map(ConversationTurnStreamTest::type).toList());
         assertEquals(shown, broadcast.unsaved(), "the ended turn still says what it showed, for its own marker");
         unsubscribe.run();
+    }
+
+    @Test
+    void onlyACommitOfTheTurnsOwnGenerationClearsItsTextAndAToolCallFrameNever() {
+        long conversation = conversation();
+        long generation = generation();
+        var broadcast = TurnBroadcast.owning(conversation, generation);
+        broadcast.token("Mine");
+        broadcast.reasoning("Why");
+
+        ConversationTurnStream.turnCommitted(conversation, generation - 1);
+        broadcast.toolCall(SAVED_CALL);
+        assertEquals(new ConversationTurnStream.Unsaved("Mine", "Why"), broadcast.unsaved());
+
+        ConversationTurnStream.turnCommitted(conversation, generation);
+        assertEquals(new ConversationTurnStream.Unsaved("", "Why"), broadcast.unsaved(),
+                "a committed round saves its text, while its reasoning only a reply row would hold");
+        broadcast.complete("Mine");
     }
 
     @Test

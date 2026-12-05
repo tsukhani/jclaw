@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 public class ConversationService {
 
@@ -611,12 +612,37 @@ public class ConversationService {
             var kept = ChannelType.WEB.value.equals(conversation.channelType) ? shown : ConversationTurnStream.Unsaved.NONE;
             var reply = kept.reply().stripTrailing();
             var msg = appendMessage(conversation, MessageRole.ASSISTANT,
-                    reply.isBlank() ? STOP_MARKER_CONTENT : reply + "\n\n" + STOPPED_REPLY_NOTE, null, null, null,
+                    reply.isBlank() ? STOP_MARKER_CONTENT : closeOpenFence(reply) + "\n\n" + STOPPED_REPLY_NOTE,
+                    null, null, null,
                     kept.reasoning().isBlank() ? null : kept.reasoning());
             msg.messageKind = MESSAGE_KIND_STOP_MARKER;
             msg.save();
             return true;
         });
+    }
+
+    /** A fence line as CommonMark reads one: up to three spaces, then three or more backticks or tildes. */
+    private static final Pattern CODE_FENCE = Pattern.compile(" {0,3}(`{3,}|~{3,})(.*)");
+
+    /**
+     * {@code text} with the code fence it leaves open closed, so the note after a reply stopped mid-fence renders, and
+     * reads to the next turn's model, as prose rather than code. A fence closes only on its own character, at least as
+     * long and with nothing after it; a backtick opener's info string holds no backtick.
+     */
+    private static String closeOpenFence(String text) {
+        @Nullable String open = null;
+        for (var line : text.split("\n", -1)) {
+            var fence = CODE_FENCE.matcher(line);
+            if (!fence.matches()) continue;
+            var marker = fence.group(1);
+            var rest = fence.group(2);
+            if (open == null) {
+                if (marker.charAt(0) != '`' || rest.indexOf('`') < 0) open = marker;
+            } else if (marker.charAt(0) == open.charAt(0) && marker.length() >= open.length() && rest.isBlank()) {
+                open = null;
+            }
+        }
+        return open == null ? text : text + "\n" + open;
     }
 
     /**

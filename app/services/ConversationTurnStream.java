@@ -163,9 +163,9 @@ public final class ConversationTurnStream {
     }
 
     /**
-     * What a turn's own frames showed that no saved row holds (JF-217): the reply text it streamed since its last saved
-     * round, whose text and calls its round's rows hold, and the reasoning it streamed, which only its reply row would
-     * have held.
+     * What a turn's own frames showed that no saved row holds (JF-217): the reply text it streamed since its last
+     * commit, whose rows hold the text before it, and the reasoning it streamed, which only its reply row would have
+     * held.
      */
     public record Unsaved(String reply, String reasoning) {
         public static final Unsaved NONE = new Unsaved("", "");
@@ -185,6 +185,24 @@ public final class ConversationTurnStream {
             if (open == null || open.generation != generation) return Unsaved.NONE;
             open.stopping = true;
             return open.unsavedLocked();
+        } finally {
+            channel.lock.unlock();
+        }
+    }
+
+    /**
+     * The turn that acquired {@code conversationId} at {@code generation} committed rows, which hold the reply text it
+     * streamed before them: a round's text on its call's row, or its reply. Called under {@link
+     * ConversationQueue#commitIfOwner}'s lock once the rows commit; {@link #holdForStop} runs under that lock too, so a
+     * stop reads the text either before the rows commit, which it then refuses, or after this clears it.
+     */
+    public static void turnCommitted(Long conversationId, long generation) {
+        var channel = CHANNELS.get(conversationId);
+        if (channel == null) return;
+        channel.lock.lock();
+        try {
+            var open = channel.turn;
+            if (open != null && open.generation == generation) open.reply.setLength(0);
         } finally {
             channel.lock.unlock();
         }
@@ -343,11 +361,6 @@ public final class ConversationTurnStream {
         /** Publish the first token of the turn's own reply, {@code json} its frame carrying {@code content}. */
         public void publishFirstToken(byte[] json, String content) {
             append(json, false, null, null, () -> reply.append(content));
-        }
-
-        /** Publish one of the turn's own tool calls, sent once its round is saved: that round's text is saved too. */
-        public void publishSavedRound(byte[] json) {
-            append(json, false, null, null, () -> reply.setLength(0));
         }
 
         /** What the turn's own frames showed that no row holds, for the marker the turn writes when it stops itself. */

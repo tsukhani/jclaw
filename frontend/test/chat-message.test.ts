@@ -241,8 +241,18 @@ describe('ChatMessage stop marker (JCLAW-1388)', () => {
     const marker = msg({ id: 7, role: 'assistant', messageKind: 'stop_marker', reasoning: 'Which clock?',
       content: '(Stopped by the user before replying.)' })
     const c = await mountSuspended(ChatMessage, { props: props(marker) })
-    expect(c.find('[data-testid="stop-marker"]').text()).toBe('(stopped before any response)')
-    expect(c.text()).toContain('Which clock?')
+    expect(c.find('button[title="Collapse reasoning"]').text()).toBe('Thinking')
+    expect(c.find('[data-reasoning-body]').element.innerHTML).toBe('<p>Which clock?</p>\n')
+    expect(c.text()).toBe('ThinkingCopyWhich clock?\n (stopped before any response)')
+    expect(c.find('button[title="Delete message"]').exists()).toBe(false)
+  })
+
+  it('shows the calls a bare marker took above its note', async () => {
+    const marker = msg({ id: 7, role: 'assistant', messageKind: 'stop_marker', content: '(Stopped by the user before replying.)',
+      toolCalls: [{ id: 'tc1', name: 'exec', icon: 'wrench', arguments: '{}', resultText: 'partial', resultStructured: null,
+        roundText: 'Let me check.' }] })
+    const c = await mountSuspended(ChatMessage, { props: props(marker) })
+    expect(c.text()).toBe('1 tool callLet me check.Used tool: exec (stopped before any response)')
     expect(c.find('button[title="Delete message"]').exists()).toBe(false)
   })
 

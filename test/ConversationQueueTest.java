@@ -1201,41 +1201,65 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     private static final String NOTE = services.ConversationService.STOPPED_REPLY_NOTE;
 
-    /** The broadcast a streamed turn owning {@code conv} publishes through, as it acquires. */
-    private agents.TurnBroadcast streamedTurn(models.Conversation conv, String channel) {
+    private static final String ROUND_CALLS =
+            "[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"datetime\",\"arguments\":\"{}\"}}]";
+
+    /** A streamed turn owning a conversation: its broadcast, and the fenced sink its rows commit through. */
+    private record StreamedTurn(agents.TurnBroadcast broadcast, agents.ConversationSink sink) {
+        /** Commit one tool round, its text on its call's row, as {@code ParallelToolExecutor} does. */
+        boolean commitRound(@org.jspecify.annotations.Nullable String roundText) {
+            return sink.commit(() -> {
+                sink.appendAssistantMessage(null, ROUND_CALLS, List.of(), roundText);
+                sink.appendToolResult("c1", "noon");
+            });
+        }
+    }
+
+    /** The turn that acquires {@code conv} now, as a streamed turn on {@code channel} does. */
+    private StreamedTurn streamedTurn(models.Conversation conv, String channel) {
         var flag = new AtomicBoolean();
         var gen = ConversationQueue.tryAcquireOwnership(conv.id, new QueuedMessage("A", channel, "admin", agent), flag);
-        return agents.TurnBroadcast.owning(conv.id, gen, flag);
+        return new StreamedTurn(agents.TurnBroadcast.owning(conv.id, gen, flag),
+                new agents.ConversationSink(conv, gen, flag));
     }
 
     private static agents.AgentRunner.ToolCallEvent savedRound() {
         return new agents.AgentRunner.ToolCallEvent("c1", "datetime", "clock", "{}", "noon", null, null, List.of());
     }
 
+    /** Each row as {@code role [round text]: content}. */
+    private static List<String> transcript(Long convId) {
+        return rows(convId).stream()
+                .map(m -> m.role + (m.roundText == null ? "" : " [" + m.roundText + "]") + ": " + m.content)
+                .toList();
+    }
+
     @Test
-    void aStopKeepsOnlyTheTextStreamedSinceTheTurnsLastSavedRound() {
+    void aStopKeepsOnlyTheTextStreamedSinceTheTurnsLastCommittedRound() {
         var conv = conversationWithRequest("kept-rounds");
         var turn = streamedTurn(conv, "web");
-        turn.token("Let me check the clock.");
-        turn.toolCall(savedRound());
-        turn.token("It is ");
-        turn.token("noon, give or take");
+        turn.broadcast().token("Let me check the clock.");
+        assertTrue(turn.commitRound("Let me check the clock."));
+        turn.broadcast().toolCall(savedRound());
+        turn.broadcast().token("It is ");
+        turn.broadcast().token("noon, give or take");
 
         assertTrue(ConversationQueue.stop(conv.id));
 
-        var marker = rows(conv.id).getLast();
-        assertEquals("stop_marker", marker.messageKind);
-        assertEquals("It is noon, give or take\n\n" + NOTE, marker.content);
+        assertEquals(List.of("user: run the long command", "assistant [Let me check the clock.]: null", "tool: noon",
+                "assistant: It is noon, give or take\n\n" + NOTE), transcript(conv.id));
+        assertEquals("stop_marker", rows(conv.id).getLast().messageKind);
     }
 
     @Test
     void aStopKeepsTheTurnsReasoningWithItsText() {
         var conv = conversationWithRequest("kept-reasoning");
         var turn = streamedTurn(conv, "web");
-        turn.reasoning("Which clock? ");
-        turn.toolCall(savedRound());
-        turn.reasoning("The server's.");
-        turn.token("Noon");
+        turn.broadcast().reasoning("Which clock? ");
+        assertTrue(turn.commitRound(null));
+        turn.broadcast().toolCall(savedRound());
+        turn.broadcast().reasoning("The server's.");
+        turn.broadcast().token("Noon");
 
         assertTrue(ConversationQueue.stop(conv.id));
 
@@ -1247,7 +1271,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void oneStreamedCharacterIsKeptAndTrailingWhitespaceGoes() {
         var conv = conversationWithRequest("kept-one");
-        var turn = streamedTurn(conv, "web");
+        var turn = streamedTurn(conv, "web").broadcast();
         turn.token("A");
         turn.token(" \n\n");
 
@@ -1259,7 +1283,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void whitespaceAloneLeavesTheBareMarker() {
         var conv = conversationWithRequest("kept-blank");
-        var turn = streamedTurn(conv, "web");
+        var turn = streamedTurn(conv, "web").broadcast();
         turn.token("\n\n ");
 
         assertTrue(ConversationQueue.stop(conv.id));
@@ -1270,22 +1294,95 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterTheRoundWasSavedLeavesTheBareMarker() {
+    void aStopAfterARoundsCallsWentOutLeavesTheBareMarker() {
         var conv = conversationWithRequest("kept-after-round");
         var turn = streamedTurn(conv, "web");
-        turn.token("Let me check the clock.");
-        turn.toolCall(savedRound());
+        turn.broadcast().token("Let me check the clock.");
+        assertTrue(turn.commitRound("Let me check the clock."));
+        turn.broadcast().toolCall(savedRound());
 
         assertTrue(ConversationQueue.stop(conv.id));
 
-        assertEquals(services.ConversationService.STOP_MARKER_CONTENT, rows(conv.id).getLast().content);
+        assertEquals("assistant: " + services.ConversationService.STOP_MARKER_CONTENT, transcript(conv.id).getLast());
+    }
+
+    @Test
+    void aStopBetweenARoundsCommitAndItsCallFramesLeavesTheBareMarker() {
+        var conv = conversationWithRequest("kept-committed-round");
+        var turn = streamedTurn(conv, "web");
+        turn.broadcast().token("Let me check the clock.");
+        assertTrue(turn.commitRound("Let me check the clock."));
+
+        assertTrue(ConversationQueue.stop(conv.id));
+        turn.broadcast().toolCall(savedRound());
+
+        assertEquals(List.of("user: run the long command", "assistant [Let me check the clock.]: null", "tool: noon",
+                "assistant: " + services.ConversationService.STOP_MARKER_CONTENT), transcript(conv.id),
+                "the round's text is on its call's row once, not again on the marker");
+    }
+
+    @Test
+    void anInlineChildsCommitLeavesTheParentsStreamedTextForItsMarker() {
+        var conv = conversationWithRequest("kept-inline-child");
+        var turn = streamedTurn(conv, "web");
+        turn.broadcast().token("Let me ask a subagent.");
+        var child = agents.ConversationSink.insideParentTurn(conv, true, ConversationQueue.currentGeneration(conv.id),
+                null);
+        assertTrue(child.commit(() -> services.ConversationService.withSubagentRunIdMarker(424243L, () -> {
+            child.appendAssistantMessage("the child's reply", null);
+            return null;
+        })));
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        assertEquals(List.of("user: run the long command", "assistant: the child's reply",
+                "assistant: Let me ask a subagent.\n\n" + NOTE), transcript(conv.id));
+    }
+
+    @Test
+    void aRoundTheStopRefusedLeavesItsTextOnTheMarkerAlone() {
+        var conv = conversationWithRequest("kept-refused-round");
+        var turn = streamedTurn(conv, "web");
+        turn.broadcast().token("Let me check the clock.");
+
+        assertTrue(ConversationQueue.stop(conv.id));
+
+        assertFalse(turn.commitRound("Let me check the clock."));
+        assertEquals(List.of("user: run the long command", "assistant: Let me check the clock.\n\n" + NOTE),
+                transcript(conv.id));
+    }
+
+    /** The marker a stop writes on a web conversation whose turn showed {@code reply} and saved none of it. */
+    private String markerFor(String peer, String reply) {
+        var conv = conversationWithRequest(peer);
+        assertTrue(services.ConversationService.appendStopMarkerIfUnanswered(conv.id,
+                new services.ConversationTurnStream.Unsaved(reply, "")));
+        return rows(conv.id).getLast().content;
+    }
+
+    @Test
+    void aReplyStoppedInsideACodeFenceHasItClosedBeforeTheNote() {
+        assertEquals("Here:\n\n```java\nint x = 1;\n```\n\n" + NOTE, markerFor("fence-open", "Here:\n\n```java\nint x = 1;\n"));
+        assertEquals("```\n```\n\n" + NOTE, markerFor("fence-bare", "```"));
+    }
+
+    @Test
+    void aReplyWhoseFencesAllClosedKeepsItsText() {
+        assertEquals("```\ncode\n```\nAfter\n\n" + NOTE, markerFor("fence-closed", "```\ncode\n```\nAfter"));
+        assertEquals("Use `` ``` `` inline\n\n" + NOTE, markerFor("fence-inline", "Use `` ``` `` inline"));
+    }
+
+    @Test
+    void aFenceClosesOnlyOnItsOwnCharacterAtLeastAsLong() {
+        assertEquals("````md\n```\n~~~\n````\n\n" + NOTE, markerFor("fence-long", "````md\n```\n~~~"));
+        assertEquals("~~~\nx\n```\n~~~\n\n" + NOTE, markerFor("fence-tilde", "~~~\nx\n```"));
     }
 
     @Test
     void aChannelConversationsMarkerKeepsNoStreamedTextOrReasoning() {
         var conv = services.ConversationService.create(agent, "telegram", "kept-channel");
         services.ConversationService.appendUserMessage(conv, "run the long command");
-        var turn = streamedTurn(conv, "telegram");
+        var turn = streamedTurn(conv, "telegram").broadcast();
         turn.reasoning("Thinking.");
         turn.token("Half an answer");
 
@@ -1299,7 +1396,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     @Test
     void aJoiningBroadcastsTextIsNotTheTurnsReply() {
         var conv = conversationWithRequest("kept-joining");
-        var turn = streamedTurn(conv, "web");
+        var turn = streamedTurn(conv, "web").broadcast();
         turn.token("Mine");
         var relay = agents.TurnBroadcast.joining(conv.id);
         relay.token(" and a coding run's");

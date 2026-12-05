@@ -104,6 +104,9 @@ function takeSavedRow(L: Message, R: Message): void {
   L.messageKind = R.messageKind
   L.reasoning = R.reasoning
   L.usage = R.usage
+  // The live duration outranks usage's, which a marker never carries: a reload's card reads only the saved row.
+  delete L._thinkingDurationMs
+  delete L._thinkingStartedAt
   delete L._route
   delete L._stopped
 }

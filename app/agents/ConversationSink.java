@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.EventLogger;
 import services.NotificationBus;
 import services.Tx;
@@ -66,6 +67,8 @@ public class ConversationSink implements AgentExecutionSink {
     private final @Nullable AtomicBoolean turnCancel;
     private final List<Long> pendingIds;
     private final boolean announces;
+    /** Whether its rows are the owning turn's, which hold the text that turn streamed; an inline child's are not. */
+    private final boolean ownsTurn;
     /**
      * Sticky: once a write is refused, a commit or the request's USER row, every later one of this turn is counted, not
      * made.
@@ -74,7 +77,7 @@ public class ConversationSink implements AgentExecutionSink {
     private final AtomicInteger droppedRows = new AtomicInteger();
 
     public ConversationSink(Conversation conversation) {
-        this(conversation, false, 0, null, List.of(), false);
+        this(conversation, false, 0, null, List.of(), false, false);
     }
 
     /**
@@ -82,7 +85,7 @@ public class ConversationSink implements AgentExecutionSink {
      * {@code generation} and {@code turnCancel} (when non-null) is unset.
      */
     public ConversationSink(Conversation conversation, long generation, @Nullable AtomicBoolean turnCancel) {
-        this(conversation, true, generation, turnCancel, List.of(), false);
+        this(conversation, true, generation, turnCancel, List.of(), false, true);
     }
 
     /**
@@ -91,7 +94,7 @@ public class ConversationSink implements AgentExecutionSink {
      */
     public ConversationSink(Conversation conversation, long generation, @Nullable AtomicBoolean turnCancel,
                             List<Long> pendingIds) {
-        this(conversation, true, generation, turnCancel, pendingIds, false);
+        this(conversation, true, generation, turnCancel, pendingIds, false, true);
     }
 
     /**
@@ -104,11 +107,21 @@ public class ConversationSink implements AgentExecutionSink {
      */
     public static ConversationSink announcing(Conversation conversation, boolean fenced, long generation,
                                               @Nullable AtomicBoolean turnCancel, List<Long> pendingIds) {
-        return new ConversationSink(conversation, fenced, generation, turnCancel, pendingIds, true);
+        return new ConversationSink(conversation, fenced, generation, turnCancel, pendingIds, true, true);
+    }
+
+    /**
+     * {@link #announcing} for an inline child, which writes into its parent's conversation inside the parent's turn:
+     * its commits leave the parent's streamed text unsaved, so a stop of the parent still keeps that text.
+     */
+    public static ConversationSink insideParentTurn(Conversation conversation, boolean fenced, long generation,
+                                                    @Nullable AtomicBoolean turnCancel) {
+        return new ConversationSink(conversation, fenced, generation, turnCancel, List.of(), true, false);
     }
 
     private ConversationSink(Conversation conversation, boolean fenced, long generation,
-                             @Nullable AtomicBoolean turnCancel, List<Long> pendingIds, boolean announces) {
+                             @Nullable AtomicBoolean turnCancel, List<Long> pendingIds, boolean announces,
+                             boolean ownsTurn) {
         if (conversation == null) {
             throw new IllegalArgumentException("conversation must not be null");
         }
@@ -118,6 +131,7 @@ public class ConversationSink implements AgentExecutionSink {
         this.turnCancel = turnCancel;
         this.pendingIds = List.copyOf(pendingIds);
         this.announces = announces;
+        this.ownsTurn = ownsTurn;
     }
 
     /**
@@ -132,8 +146,10 @@ public class ConversationSink implements AgentExecutionSink {
             announce();
             return true;
         }
-        if (!discarding && ConversationQueue.commitIfOwner(conversation.id, generation, turnCancel,
-                () -> Tx.run(writes))) {
+        if (!discarding && ConversationQueue.commitIfOwner(conversation.id, generation, turnCancel, () -> {
+            Tx.run(writes);
+            if (ownsTurn) ConversationTurnStream.turnCommitted(conversation.id, generation);
+        })) {
             announce();
             return true;
         }

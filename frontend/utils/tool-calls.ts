@@ -11,7 +11,8 @@ import type { ToolCall, ToolCallResultStructured } from '~/types/api'
  *     round's first call {@code roundText}, what the model wrote in that round
  *  2. tool row per call with {@code content: "result text", toolResults:
  *     "<tool_call_id>", toolResultStructured: {...} | undefined}
- *  3. assistant row with the final response {@code content}.
+ *  3. assistant row with the final response {@code content}, or the stop marker of a turn stopped first, which
+ *     renders the calls above its text or its bare note.
  *
  * The tool-role rows are filtered out of the transcript by {@code
  * shouldDisplayMessage}; the intermediate assistant-with-toolCalls row has
@@ -107,11 +108,6 @@ function collectNormalizedCalls(
   return out
 }
 
-// A stop marker renders as a bare note, so a stopped turn's calls and attachments stay on its own rows.
-function isStopMarker(row: RawRow | LoadedRow): boolean {
-  return row.messageKind === 'stop_marker'
-}
-
 function attachLeftoverPending(
   msgs: RawRow[],
   pending: ToolCall[],
@@ -123,7 +119,7 @@ function attachLeftoverPending(
   // getting dropped silently.
   for (let i = msgs.length - 1; i >= 0; i--) {
     const row = msgs[i]
-    if (row?.role === 'assistant' && !isStopMarker(row)) {
+    if (row?.role === 'assistant') {
       if (pending.length) row.toolCalls = pending
       if (pendingAttachments.length) {
         row.attachments = [
@@ -188,13 +184,12 @@ interface LoadedRow {
   content: string | null
   toolCalls?: unknown[] | null
   attachments?: unknown[] | null
-  messageKind?: string | null
   subagentRunId?: number | null
 }
 
 // True once a row leaves nothing for hydrateToolCalls to carry forward, false while calls wait for a content row.
 function settlesAt(m: RawRow | LoadedRow, settled: boolean): boolean {
-  if (m.role !== 'assistant' || isStopMarker(m)) return settled
+  if (m.role !== 'assistant') return settled
   if (m.content) return true
   const drains = Array.isArray(m.toolCalls)
     && (m.toolCalls.length > 0 || (Array.isArray(m.attachments) && m.attachments.length > 0))
@@ -221,7 +216,7 @@ export function turnWindowStart(rows: ReadonlyArray<RawRow | LoadedRow>, opensCo
 export function settledRowId(rows: ReadonlyArray<RawRow | LoadedRow>): number | null {
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i]!
-    if (typeof m.id === 'number' && m.role === 'assistant' && !isStopMarker(m) && m.content) return m.id
+    if (typeof m.id === 'number' && m.role === 'assistant' && m.content) return m.id
   }
   return null
 }
@@ -230,7 +225,7 @@ export function hydrateToolCalls(msgs: RawRow[]): void {
   const resultsByCallId = indexToolResults(msgs)
   const pending: Pending = { calls: [], attachments: [] }
   for (const m of msgs) {
-    if (m.role !== 'assistant' || isStopMarker(m)) continue
+    if (m.role !== 'assistant') continue
     drainIntermediateRow(m, resultsByCallId, pending)
     flushIntoContentRow(m, pending)
   }

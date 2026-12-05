@@ -19,9 +19,9 @@ afterAll(() => {
   for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
 })
 
-interface Row { id: number, role: string, content: string | null, createdAt: string, messageKind?: string, toolCalls?: unknown[], toolResults?: string }
+interface Row { id: number, role: string, content: string | null, createdAt: string, messageKind?: string, toolCalls?: unknown[], toolResults?: string, roundText?: string, reasoning?: string }
 
-function row(id: number, role: string, content: string, over: Partial<Row> = {}): Row {
+function row(id: number, role: string, content: string | null, over: Partial<Row> = {}): Row {
   return { id, role, content, createdAt: `2026-11-07T10:00:${String(id).padStart(2, '0')}Z`, ...over }
 }
 
@@ -1186,29 +1186,44 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
   describe('stop: the stopped reply shows the row its stop saved, live as after a reload (JF-217)', () => {
     const STOPPED_NOTE = '(Stopped by the user before finishing this reply.)'
 
-    /** Stream `tokens`, Stop, and return the rows as they render once the stop has merged, and as a reload renders them. */
-    async function stopAndReload(saved: Row, tokens: string[]): Promise<{ live: string[], reloaded: string[] }> {
+    /** Each transcript row as it renders with every tool-calls block open, which a reload starts closed. */
+    async function renderedOpen(component: VueWrapper): Promise<string[]> {
+      for (const toggle of component.findAll('button[title="Expand tool calls"]')) await toggle.trigger('click')
+      return rendered(component)
+    }
+
+    const tokens = (...parts: string[]) => (stream: FakeEventSource) => {
+      for (const content of parts) stream.send({ type: 'token', content })
+    }
+
+    /**
+     * Run `turn` on the stream, whose rows it commits to `rows` as the server does, then Stop, which saves `saved`;
+     * return the rows as they render once the stop has merged, and as a reload renders them.
+     */
+    async function stopAndReload(saved: Row, turn: (stream: FakeEventSource, rows: Row[]) => void):
+    Promise<{ live: string[], reloaded: string[] }> {
       const rows = [row(1, 'user', 'long job')]
       serveConversation(5, rows)
       serveQueue(5, { busy: true, stoppable: true })
       serveStop(5, true, () => rows.push(saved))
       const { component, stream } = await openConversation(5)
       stream.send({ type: 'init', conversationId: 5 })
-      for (const content of tokens) stream.send({ type: 'token', content })
+      turn(stream, rows)
       await vi.waitFor(() => expect(stopButton(component).exists()).toBe(true))
 
       await stopButton(component).trigger('click')
-      await vi.waitFor(() => expect(vmOf(component).messages.map(m => m.id)).toEqual([1, 2]))
+      await vi.waitFor(() => expect(vmOf(component).messages.some(m => m.id === saved.id && m.role === 'assistant'))
+        .toBe(true))
       await flushPromises()
-      const live = rendered(component)
+      const live = await renderedOpen(component)
       component.unmount()
       const reload = await openConversation(5)
-      return { live, reloaded: rendered(reload.component) }
+      return { live, reloaded: await renderedOpen(reload.component) }
     }
 
     it('the text streamed before the stop stays, with the stopped note, on the marker row', async () => {
       const { live, reloaded } = await stopAndReload(
-        row(2, 'assistant', `Half an answer\n\n${STOPPED_NOTE}`, { messageKind: 'stop_marker' }), ['Half an ', 'answer'])
+        row(2, 'assistant', `Half an answer\n\n${STOPPED_NOTE}`, { messageKind: 'stop_marker' }), tokens('Half an ', 'answer'))
 
       expect(live).toEqual(['long job [Delete]', `Half an answer\n${STOPPED_NOTE} [Delete]`])
       expect(reloaded).toEqual(live)
@@ -1216,16 +1231,53 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     it('a stop before any text shows the bare marker note, which offers no Delete', async () => {
       const { live, reloaded } = await stopAndReload(
-        row(2, 'assistant', '(Stopped by the user before replying.)', { messageKind: 'stop_marker' }), [])
+        row(2, 'assistant', '(Stopped by the user before replying.)', { messageKind: 'stop_marker' }), tokens())
 
       expect(live).toEqual(['long job [Delete]', '(stopped before any response)'])
       expect(reloaded).toEqual(live)
     })
 
     it('a reply saved before the stop landed shows as saved, with no stopped note', async () => {
-      const { live, reloaded } = await stopAndReload(row(2, 'assistant', 'The whole answer.'), ['The whole answer.'])
+      const { live, reloaded } = await stopAndReload(row(2, 'assistant', 'The whole answer.'), tokens('The whole answer.'))
 
       expect(live).toEqual(['long job [Delete]', 'The whole answer. [Delete]'])
+      expect(reloaded).toEqual(live)
+    })
+
+    it('the reasoning streamed before the stop shows the thinking card the saved row gives it', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const { live, reloaded } = await stopAndReload(
+          row(2, 'assistant', `Noon\n\n${STOPPED_NOTE}`, { messageKind: 'stop_marker', reasoning: 'Which clock?' }),
+          (stream) => {
+            stream.send({ type: 'reasoning', content: 'Which clock?' })
+            vi.advanceTimersByTime(3_200)
+            stream.send({ type: 'token', content: 'Noon' })
+          })
+
+        expect(live).toEqual(['long job [Delete]', `ThinkingCopyNoon\n${STOPPED_NOTE} [Delete]`])
+        expect(reloaded).toEqual(live)
+      }
+      finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('a round saved before the stop shows its call and text above the text streamed since, on the marker', async () => {
+      const call = { id: 'tc1', type: 'function', function: { name: 'exec', arguments: '{}' } }
+      const { live, reloaded } = await stopAndReload(
+        row(4, 'assistant', `It is no\n\n${STOPPED_NOTE}`, { messageKind: 'stop_marker' }),
+        (stream, rows) => {
+          stream.send({ type: 'token', content: 'Let me check.' })
+          // The round's rows commit before its tool_call frame goes out.
+          rows.push(row(2, 'assistant', null, { toolCalls: [call], roundText: 'Let me check.' }))
+          rows.push(row(3, 'tool', 'ok', { toolResults: 'tc1' }))
+          stream.send({ type: 'tool_call', id: 'tc1', name: 'exec', arguments: '{}', resultText: 'ok' })
+          stream.send({ type: 'token', content: 'It is no' })
+        })
+
+      expect(live).toEqual(['long job [Delete]',
+        `1 tool callLet me check.Used tool: execokIt is no\n${STOPPED_NOTE} [Delete]`])
       expect(reloaded).toEqual(live)
     })
   })

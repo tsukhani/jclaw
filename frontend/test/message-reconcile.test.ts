@@ -8,6 +8,7 @@ import {
   mergeNewRows,
   reconcileWindow,
 } from '~/utils/message-reconcile'
+import { thinkingHeaderLabel } from '~/utils/thinking'
 
 function m(over: Partial<Message>): Message {
   return { role: 'user', content: '', ...over } as Message
@@ -126,20 +127,23 @@ describe('backfillServerIds', () => {
   it('makes a stopped bubble the row its stop saved, as a reload shows it (JF-217)', () => {
     const route = { class: 'simple', provider: 'openrouter', model: 'm', reason: 'r' }
     const local = [m({ role: 'assistant', content: 'Half an answer\n\n_(stopped)_', reasoning: 'Which clock?',
-      _route: route, _stopped: true } as Partial<Message>)]
+      _route: route, _stopped: true, _thinkingStartedAt: 1_000, _thinkingDurationMs: 3_200, thinkingCollapsed: true } as Partial<Message>)]
     const marker = m({ id: 7, role: 'assistant', content: 'Half an answer\n\n(Stopped by the user before finishing this reply.)',
       messageKind: 'stop_marker', reasoning: 'Which clock?' })
     backfillServerIds(local, [marker])
     expect(local[0]).toEqual({ id: 7, role: 'assistant', content: marker.content, messageKind: 'stop_marker',
-      reasoning: 'Which clock?', usage: undefined })
+      reasoning: 'Which clock?', usage: undefined, thinkingCollapsed: true })
+    expect(thinkingHeaderLabel(local[0]!)).toBe('Thinking')
   })
 
-  it('gives a stopped bubble a reply saved before the stop, its usage included, and no reasoning it lacks', () => {
-    const usage = { prompt: 10, completion: 3, total: 13, reasoning: 0, cached: 0, durationMs: 400 }
-    const local = [m({ role: 'assistant', content: 'Done.\n\n_(stopped)_', reasoning: 'streamed', _stopped: true })]
+  it('gives a stopped bubble a reply saved before the stop, its usage and thinking time included, and no reasoning it lacks', () => {
+    const usage = { prompt: 10, completion: 3, total: 13, reasoning: 0, cached: 0, durationMs: 400, reasoningDurationMs: 2_900 }
+    const local = [m({ role: 'assistant', content: 'Done.\n\n_(stopped)_', reasoning: 'streamed', _stopped: true,
+      _thinkingDurationMs: 3_200 })]
     backfillServerIds(local, [m({ id: 8, role: 'assistant', content: 'Done.', usage } as Partial<Message>)])
     expect(local[0]).toEqual({ id: 8, role: 'assistant', content: 'Done.', messageKind: undefined, reasoning: undefined,
       usage })
+    expect(thinkingHeaderLabel(local[0]!)).toBe('Thought for 2.90 seconds')
   })
 
   it('leaves a bubble no stop ended as it streamed when it pairs', () => {

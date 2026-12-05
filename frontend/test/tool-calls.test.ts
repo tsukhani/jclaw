@@ -229,27 +229,33 @@ describe('hydrateToolCalls', () => {
     expect(final.toolCalls[0]!.icon).toBe('wrench')
   })
 
-  it('leaves a stopped turn\'s calls and attachments off its stop marker', () => {
+  it('hangs a stopped turn\'s calls and attachments on its stop marker, never on the next turn\'s reply', () => {
     const img = { id: 9, kind: 'image' }
-    const msgs: Array<Record<string, unknown>> = [
-      { role: 'user', id: 1, content: 'draw and run' },
-      {
-        role: 'assistant',
-        id: 2,
-        content: null,
-        toolCalls: [{ id: 'tc1', type: 'function', function: { name: 'exec', arguments: '{}' } }],
-        attachments: [img],
-      },
-      { role: 'tool', id: 3, content: 'partial', toolResults: 'tc1' },
-      { role: 'assistant', id: 4, messageKind: 'stop_marker', content: '(Stopped by the user before replying.)' },
-    ]
-    hydrateToolCalls(msgs)
-    const marker = msgs[3]!
-    expect(marker.toolCalls ?? null).toBeNull()
-    expect(marker.attachments ?? null).toBeNull()
-    const carrier = msgs[1] as { toolCalls: Array<{ id: string }>, attachments: unknown[] }
-    expect(carrier.toolCalls.map(tc => tc.id)).toEqual(['tc1'])
-    expect(carrier.attachments).toEqual([img])
+    for (const marker of ['(Stopped by the user before replying.)', 'It is no\n\n(Stopped by the user before finishing this reply.)']) {
+      const msgs: Array<Record<string, unknown>> = [
+        { role: 'user', id: 1, content: 'draw and run' },
+        {
+          role: 'assistant',
+          id: 2,
+          content: null,
+          roundText: 'Let me check.',
+          toolCalls: [{ id: 'tc1', type: 'function', function: { name: 'exec', arguments: '{}' } }],
+          attachments: [img],
+        },
+        { role: 'tool', id: 3, content: 'partial', toolResults: 'tc1' },
+        { role: 'assistant', id: 4, messageKind: 'stop_marker', content: marker },
+        { role: 'user', id: 5, content: 'next' },
+        { role: 'assistant', id: 6, content: 'Noon.' },
+      ]
+      hydrateToolCalls(msgs)
+      expect(msgs[3], marker).toEqual({ role: 'assistant', id: 4, messageKind: 'stop_marker', content: marker,
+        toolCalls: [{ id: 'tc1', name: 'exec', icon: 'wrench', arguments: '{}', resultText: 'partial',
+          resultStructured: null, roundText: 'Let me check.' }],
+        attachments: [img] })
+      expect(msgs[1]!.toolCalls, marker).toBeNull()
+      expect(msgs[1]!.attachments, marker).toBeNull()
+      expect(msgs[5], marker).toEqual({ role: 'assistant', id: 6, content: 'Noon.' })
+    }
   })
 })
 
@@ -278,9 +284,9 @@ describe('turnWindowStart', () => {
   }
 
   it('opens only at a user row nothing earlier still waits to attach to', () => {
-    // Not row 4 (c1 waits for row 5), not 9 (c2 waits past the stop marker), not 11 (inside a subagent run).
+    // Not row 4 (c1 waits for row 5), not 11 (inside a subagent run); the stop marker takes c2, so 9 can.
     expect(startId(conversation(), false)).toBe(6)
-    expect(startId(conversation().slice(6), false)).toBe(12)
+    expect(startId(conversation().slice(6), false)).toBe(9)
     expect(startId(conversation().slice(10), false)).toBeNull()
     expect(startId(conversation().slice(10), true)).toBe(11)
   })
@@ -298,9 +304,10 @@ describe('turnWindowStart', () => {
     }
   })
 
-  it('names the newest assistant row with text and an id as settled', () => {
+  it('names the newest assistant row with text and an id as settled, a stop marker included', () => {
     expect(settledRowId(conversation())).toBe(13)
-    expect(settledRowId(conversation().slice(0, 9))).toBe(5)
+    expect(settledRowId(conversation().slice(0, 9))).toBe(8)
+    expect(settledRowId(conversation().slice(0, 7))).toBe(5)
     expect(settledRowId(conversation().slice(0, 3))).toBeNull()
   })
 })
