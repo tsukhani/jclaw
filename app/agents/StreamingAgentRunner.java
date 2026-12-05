@@ -331,6 +331,10 @@ final class StreamingAgentRunner {
             kill = cause;
         }
 
+        boolean killed() {
+            return kill != null;
+        }
+
         void stopped(boolean stopNotice) {
             record(TurnOutcome.stopped(conversationId, stopNotice, kill));
         }
@@ -451,7 +455,9 @@ final class StreamingAgentRunner {
         };
         Runnable stopped = () -> {
             terminal.stopped(owesStopNotice(isCancelled));
-            writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
+            // A kill saves no marker, as the sync engine's saves none: a timeout kills a run too, and the marker says
+            // the user stopped it.
+            if (!terminal.killed()) writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
             broadcast.stopped();
             release.run();
             try { cb.onCancel().run(); }

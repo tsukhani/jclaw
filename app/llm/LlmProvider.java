@@ -1280,8 +1280,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     /**
-     * Returns the attempt that answered, or once {@code attempts}' stop is set, the attempt it ended or the one that
-     * failed before it, which the breaker then counts as an answer: a stop says nothing about the provider.
+     * Returns the attempt that answered, or the first attempt once {@code attempts}' stop ended it, which the breaker
+     * then counts as an answer: a stop says nothing about the provider. A stop after an attempt failed throws that
+     * failure, so the breaker counts it: a provider that answered 500 is not counted healthy, nor a HALF_OPEN probe that
+     * got one closed.
      */
     @SuppressWarnings("java:S107") // chatStreamedAccumulate's call surface
     private StreamAccumulator streamWithRetry(String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
@@ -1289,9 +1291,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                                               @Nullable String channel, boolean timeoutEndsCall, Attempts attempts) {
         var site = callSite(model);
         Exception last = null;
-        StreamAccumulator failed = null;
         for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-            if (failed != null && attempts.stopped()) return failed;
+            if (last != null && attempts.stopped()) throw callFailure(last, site);
             var stream = chatStreamAccumulate(LlmResilience.beginAttemptStream(), model, messages, tools,
                     attempts.onToken(), attempts.onReasoning(), maxTokens, thinkingMode, channel);
             attempts.running(stream);
@@ -1302,22 +1303,27 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 throw new LlmException("Interrupted during request to " + config.name(), ie);
             }
             var error = stream.error();
-            if (error == null || attempts.stopped()) return stream;
-            failed = stream;
+            if (error == null) return stream;
+            if (attempts.stopped()) {
+                if (last == null) return stream;
+                throw callFailure(last, site);
+            }
             last = error instanceof IOException io
                     ? new LlmException.Transport("Transport failure calling %s: %s".formatted(config.name(),
                             io.getMessage()), io, site.failure(Remedy.UNCLASSIFIED, null))
                     : error;
-            if (!retriedOnStream(last) || attempts.deltaSent().getAsBoolean()) {
-                throw last instanceof LlmException e ? e
-                        : new LlmException("Malformed stream from " + config.name(), last, site.failure(Remedy.UNCLASSIFIED, null));
-            }
+            if (!retriedOnStream(last) || attempts.deltaSent().getAsBoolean()) throw callFailure(last, site);
             if (timeoutEndsCall && timedOut(last)) {
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), last, site);
             }
             if (attempt < MAX_RETRIES) backoffBeforeRetry(attempt, attempts);
         }
         throw exhausted("All retries exhausted for " + config.name(), last, site);
+    }
+
+    private LlmException callFailure(Exception failure, CallSite site) {
+        return failure instanceof LlmException e ? e
+                : new LlmException("Malformed stream from " + config.name(), failure, site.failure(Remedy.UNCLASSIFIED, null));
     }
 
     /** The failures {@link #executeWithRetry} retries; an abandoned stream is not one. */
@@ -1722,7 +1728,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         backoffBeforeRetry(attempt, Attempts.UNSEEN);
     }
 
-    /** A stop in {@code attempts} ends the wait at once; the loop then returns the attempt that failed. */
+    /** A stop in {@code attempts} ends the wait at once; the loop then throws the failure it waited after. */
     private void backoffBeforeRetry(int attempt, Attempts attempts) {
         try {
             var backoff = backoffMsFor(attempt);

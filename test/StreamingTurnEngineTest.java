@@ -37,6 +37,7 @@ import services.SubagentRegistry;
 import services.Tx;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
+import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
@@ -305,7 +306,40 @@ class StreamingTurnEngineTest extends UnitTest {
         assertFalse(ConversationQueue.isBusy(convo.id), "a stopped turn releases the conversation");
     }
 
+    @Test
+    void aCallerThreadTurnOnAConversationThatIsGoneEndsFailedWithoutCallingTheModel() {
+        script.add(json(reply("Not this.")));
+        var gone = missingConversation();
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(gone, "Hi", acquire(), tab, false);
+
+        assertFailed(outcome, null, "", RuntimeException.class, "Conversation not found");
+        assertSame(outcome.failure(), tab.error.get());
+        assertEquals(0, bodies.size());
+        assertFalse(ConversationQueue.isBusy(gone.id), "the turn never took the conversation's queue");
+    }
+
     // --- the parameterised prologue ---
+
+    @Test
+    void anOwnedTurnOnAConversationThatIsGoneEndsFailedAndHandsTheQueueOn() {
+        script.add(json(reply("Not this.")));
+        var gone = missingConversation();
+        long generation = ConversationQueue.tryAcquireOwnership(gone.id,
+                new ConversationQueue.QueuedMessage("Queued earlier", "web", gone.peerId, gone.agent),
+                new AtomicBoolean());
+        assertTrue(ConversationQueue.isBusy(gone.id), "test precondition: the drain handed the turn the queue");
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(gone, "Queued earlier", new TurnOwnership.Owned(generation, false, List.of()),
+                tab, false);
+
+        assertFailed(outcome, null, "", RuntimeException.class, "Conversation not found");
+        assertSame(outcome.failure(), tab.error.get());
+        assertEquals(0, bodies.size());
+        assertFalse(ConversationQueue.isBusy(gone.id), "the turn's end hands the queue on, here to nobody");
+    }
 
     @Test
     void anAcquiringTurnThatSkipsTheUserAppendAnswersTheRowAlreadySaved() {
@@ -900,17 +934,81 @@ class StreamingTurnEngineTest extends UnitTest {
             var tab = new Tab();
 
             var outcome = stoppedOnce(convo, "Hi", tab, turn -> awaitParkedIn(turn, "parkForMillis"),
-                    Duration.ofSeconds(3));
+                    Duration.ofSeconds(15));
 
             assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false),
                     outcome);
             assertEquals(1, bodies.size(), "the stop also keeps the retry from starting");
             assertStoppedNotFailed(tab);
             assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+            assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 1, 0, null),
+                    LlmResilience.breakerFor(provider).stats(), "the 500 before the stop counts against the provider");
         } finally {
             if (previous == null) Play.configuration.remove(BACKOFF_PERCENT);
             else Play.configuration.setProperty(BACKOFF_PERCENT, previous);
         }
+    }
+
+    @Test
+    void aHalfOpenProbeThatGotA500IsNotClosedByAStopDuringItsBackoff() {
+        var previous = Play.configuration.getProperty(BACKOFF_PERCENT);
+        Play.configuration.setProperty(BACKOFF_PERCENT, "3000");
+        var keys = Map.of("llm.breaker.wait-seconds", "0", "llm.breaker.half-open-probes", "1");
+        keys.forEach(ConfigService::set);
+        CircuitBreaker breaker;
+        try {
+            breaker = LlmResilience.breakerFor(provider);
+        } finally {
+            keys.keySet().forEach(ConfigService::delete);
+        }
+        breaker.trip();
+        try {
+            script.addAll(List.of(status(500, "down"), json(reply("Never sent."))));
+            var convo = seedConversation("web");
+            var tab = new Tab();
+
+            var outcome = stoppedOnce(convo, "Hi", tab, turn -> awaitParkedIn(turn, "parkForMillis"),
+                    Duration.ofSeconds(15));
+
+            assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false),
+                    outcome);
+            assertEquals(1, bodies.size(), "test precondition: the probe was the one call made");
+            assertEquals(CircuitBreaker.State.OPEN, breaker.state(),
+                    "the probe's 500 re-opens the breaker; a stop says nothing that would close it");
+        } finally {
+            if (previous == null) Play.configuration.remove(BACKOFF_PERCENT);
+            else Play.configuration.setProperty(BACKOFF_PERCENT, previous);
+        }
+    }
+
+    @Test
+    void aStopDuringAnUnreadCallsFirstAttemptCountsNoFailureAgainstTheProvider() {
+        var held = new HeldCall();
+        script.add(held);
+        var convo = seedConversation("web");
+
+        var outcome = stoppedOnceHeld(convo, "Hi", new Tab(), held);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 0, 0, null),
+                LlmResilience.breakerFor(provider).stats(), "an attempt the stop cut off says nothing about the provider");
+    }
+
+    @Test
+    void aStopDuringAnUnreadCallsRetryAfterA500CountsThe500AgainstTheProvider() {
+        var held = new HeldCall();
+        script.addAll(List.of(status(500, "down"), held));
+        var convo = seedConversation("web");
+        var tab = new Tab();
+
+        var outcome = stoppedOnceHeld(convo, "Hi", tab, held);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
+        assertEquals(2, bodies.size(), "test precondition: the stop landed during the retry");
+        assertStoppedNotFailed(tab);
+        assertEquals(List.of("user: Hi", "assistant: " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 1, 1, 0, null),
+                LlmResilience.breakerFor(provider).stats(), "the 500 before the stop counts against the provider");
     }
 
     @Test
@@ -1060,6 +1158,8 @@ class StreamingTurnEngineTest extends UnitTest {
             assertTrue(tab.cancelled.get(), "the turn's callbacks hear a stop, not an error");
             assertNull(tab.error.get());
             assertEquals(1, bodies.size());
+            assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok"), rows(convo.id),
+                    "no stop marker: the sync engine saves none for a kill, which no user may have asked for");
             assertFalse(ConversationQueue.isBusy(convo.id), "a killed turn releases the conversation");
         } finally {
             SubagentRegistry.unregister(runId);
@@ -1356,6 +1456,18 @@ class StreamingTurnEngineTest extends UnitTest {
         });
         conversations.add(convo.id);
         return convo;
+    }
+
+    /** A web conversation no row holds, as one deleted while a message for it waited; an id no sequence reaches. */
+    private Conversation missingConversation() {
+        var seeded = seedConversation("web");
+        var missing = new Conversation();
+        missing.id = Long.MAX_VALUE - seeded.id;
+        missing.agent = seeded.agent;
+        missing.channelType = seeded.channelType;
+        missing.peerId = seeded.peerId;
+        conversations.add(missing.id);
+        return missing;
     }
 
     private void withFallback(Agent agent) {
