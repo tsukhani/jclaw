@@ -121,7 +121,7 @@ Click the **Slack** card to open its per-app binding list, then **+ New binding*
 - **botToken**: your Slack app's bot token (`xoxb-…`).
 - **signingSecret**: the signing secret from your Slack app's Basic Information page (Events API transport).
 - **agent**: the [agent](/agents) this Slack app routes to (required).
-- **owner user id**: your Slack member id (`U…`). It is required when the agent is the Main Agent. When set, the bot is private to you (DMs, and channels where you @mention it), and you approve its dangerous-tool requests. When blank, anyone can DM or @mention it. In that case, `/subagent`, `/prompt`, and the `/model` switch are refused to everyone, you included.
+- **owner user id**: your Slack member id (`U…`). It is required when the agent is the Main Agent. When set, the bot is private to you (DMs, and channels where you @mention it), and you approve its dangerous-tool requests. When blank, anyone can DM or @mention it. In that case, `/subagent`, `/prompt`, `/btw`, and the `/model` switch are refused to everyone, you included.
 
 The binding's **transport** decides how messages reach JClaw. **Events API** (the default) is a webhook: it needs the signing secret and a public HTTPS **webhookBaseUrl** for the app's Request URL. The **webhookBaseUrl** comes pre-filled from a live Tailscale Funnel, or from the page's own origin when that is already public. **Socket Mode** opens a WebSocket from JClaw instead: no public URL and no signing secret, just the app-level **appToken** (`xapp-…`).
 
@@ -170,7 +170,7 @@ Each binding decides who reaches its agent. Any other message is dropped without
 
 On Slack, a reply in the thread of a post JClaw delivered, such as a task result, counts as an @mention (see [Sending a message](/guide#chat-sending-a-message)). Wake words are Telegram only.
 
-Being answered is not being trusted. A turn is yours (it can spend a standing approval granted with **✓ Always** and use `/subagent`, `/prompt`, and the `/model` switch) only when its sender is the binding's owner, on Telegram or on a Slack binding with an owner set. Everyone else the bot answers is a guest. Their dangerous-tool requests wait for your approval or fall to the [off-channel policy](/guide#settings-tool-approvals), and those commands are refused. Every WhatsApp sender is a guest, the owner number included. On Telegram, only the owner's taps on an inline keyboard count.
+Being answered is not being trusted. A turn is yours (it can spend a standing approval granted with **✓ Always** and use `/subagent`, `/prompt`, `/btw`, and the `/model` switch) only when its sender is the binding's owner, on Telegram or on a Slack binding with an owner set. Everyone else the bot answers is a guest. Their dangerous-tool requests wait for your approval or fall to the [off-channel policy](/guide#settings-tool-approvals), and those commands are refused. Every WhatsApp sender is a guest, the owner number included. On Telegram, only the owner's taps on an inline keyboard count.
 
 ## How channels and conversations connect
 

@@ -123,6 +123,33 @@ public final class UsageMetricsBuilder {
             return buildNoProviderUsageJson(durationMs, reasoningMs, streamBodyMs);
         }
 
+        var usageMap = tokenUsage(turnUsage, modelInfo, durationMs, reasoningMs, streamBodyMs);
+        int compactAt = compactAt(turnUsage, modelInfo, ModelResolver.effectiveModelProvider(agent, conversation),
+                ModelResolver.effectiveModelId(agent, conversation));
+        if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
+        addResolvedModelIdentity(usageMap, agent, conversation);
+        addDiscardedCall(usageMap, turnUsage.discarded());
+        return gson.toJson(usageMap);
+    }
+
+    /**
+     * The usage JSON of a call made outside a turn ({@code /btw}, JF-213), attributed to {@code provider}/{@code modelId},
+     * the model that answered it, and priced on {@code modelInfo}: a turn's fields, less the conversation's own.
+     */
+    public static String buildCallUsageJson(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+                                            Duration elapsed, String provider, String modelId) {
+        var reasoningMs = turnUsage.reasoningDurationMs(System.nanoTime());
+        if (!turnUsage.hasProviderUsage() && !turnUsage.hasJtokkitUsage()) {
+            return buildNoProviderUsageJson(elapsed.toMillis(), reasoningMs, 0L);
+        }
+        var usageMap = tokenUsage(turnUsage, modelInfo, elapsed.toMillis(), reasoningMs, 0L);
+        usageMap.addProperty("modelProvider", provider);
+        usageMap.addProperty("modelId", modelId);
+        return gson.toJson(usageMap);
+    }
+
+    private static JsonObject tokenUsage(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
+                                         long durationMs, long reasoningMs, long streamBodyMs) {
         var providerUsage = turnUsage.hasProviderUsage();
         var usageMap = new JsonObject();
         usageMap.addProperty("prompt", providerUsage ? turnUsage.promptTokens() : turnUsage.jtokkitPromptTokens());
@@ -158,12 +185,7 @@ public final class UsageMetricsBuilder {
         addProviderMetrics(usageMap, turnUsage);
 
         addModelInfoFields(usageMap, modelInfo);
-        int compactAt = compactAt(turnUsage, modelInfo, ModelResolver.effectiveModelProvider(agent, conversation),
-                ModelResolver.effectiveModelId(agent, conversation));
-        if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
-        addResolvedModelIdentity(usageMap, agent, conversation);
-        addDiscardedCall(usageMap, turnUsage.discarded());
-        return gson.toJson(usageMap);
+        return usageMap;
     }
 
     /**

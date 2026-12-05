@@ -707,7 +707,8 @@ public class ApiMetricsController extends Controller {
      * conversion; carries every pricing/token field the cost helpers need.
      * A scheduled task run's replies (TaskRunMessage) come back too, with
      * {@code channelType} {@code task} (JF-150); {@code channelType=task}
-     * returns only those.
+     * returns only those. A {@code /btw} answer's usage comes back under its
+     * conversation's agent and channel (JF-213).
      *
      * <p>Only rows with non-null {@code usageJson} are returned — user and
      * tool messages have no usage and would just be filtered out client-side
@@ -725,7 +726,10 @@ public class ApiMetricsController extends Controller {
                 ? channelTypeParam : null;
 
         var timed = new ArrayList<TimedCostRow>();
-        if (!TASK_CHANNEL.equals(channelType)) timed.addAll(chatCostRows(since, agentId, channelType));
+        if (!TASK_CHANNEL.equals(channelType)) {
+            timed.addAll(chatCostRows(since, agentId, channelType));
+            timed.addAll(sideAnswerCostRows(since, agentId, channelType));
+        }
         if (channelType == null || TASK_CHANNEL.equals(channelType)) timed.addAll(taskCostRows(since, agentId));
         // By instant, not by the ISO text: Instant.toString drops a zero fraction, so the text misorders one second.
         timed.sort(Comparator.comparing(TimedCostRow::at));
@@ -802,12 +806,40 @@ public class ApiMetricsController extends Controller {
         for (var r : query.getResultList()) {
             var at = (Instant) r[0];
             var usageJson = (String) r[2];
-            var recorded = JsonParser.parseString(usageJson).getAsJsonObject().get("modelProvider");
-            var modelProvider = recorded != null && recorded.isJsonPrimitive() ? recorded.getAsString() : (String) r[3];
             rows.add(new TimedCostRow(at, new CostRow(at.toString(), (Long) r[1], TASK_CHANNEL, usageJson,
-                    modelProvider)));
+                    recordedProvider(usageJson, (String) r[3]))));
         }
         return rows;
+    }
+
+    /**
+     * JF-213: each {@code /btw} answer's usage, under its conversation's agent and channel. The provider is the one
+     * the record names, the model that answered, which a failover can make differ from the conversation's.
+     */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
+    private static List<TimedCostRow> sideAnswerCostRows(Instant since, @Nullable Long agentId,
+                                                         @Nullable String channelType) {
+        var query = JPA.em().createQuery("SELECT u.createdAt, c.agent.id, c.channelType, u.usageJson, "
+                        + "COALESCE(c.modelProviderOverride, c.agent.modelProvider) "
+                        + "FROM SideAnswerUsage u JOIN u.conversation c WHERE u.createdAt >= :since"
+                        + (agentId != null ? " AND c.agent.id = :agentId" : "")
+                        + (channelType != null ? " AND c.channelType = :channelType" : ""), Object[].class)
+                .setParameter("since", since);
+        if (agentId != null) query.setParameter("agentId", agentId);
+        if (channelType != null) query.setParameter("channelType", channelType);
+        var rows = new ArrayList<TimedCostRow>();
+        for (var r : query.getResultList()) {
+            var at = (Instant) r[0];
+            var usageJson = (String) r[3];
+            rows.add(new TimedCostRow(at, new CostRow(at.toString(), (Long) r[1], (String) r[2], usageJson,
+                    recordedProvider(usageJson, (String) r[4]))));
+        }
+        return rows;
+    }
+
+    private static String recordedProvider(String usageJson, String otherwise) {
+        var recorded = JsonParser.parseString(usageJson).getAsJsonObject().get("modelProvider");
+        return recorded != null && recorded.isJsonPrimitive() ? recorded.getAsString() : otherwise;
     }
 
     /**

@@ -60,8 +60,8 @@ public final class AgentDeletionCascade {
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
-     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, of each conversation the delete takes,
-     *       another agent's child of one included, once the delete commits.</li>
+     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, and the {@link SideThreads} thread of
+     *       each conversation the delete takes, another agent's child of one included, once the delete commits.</li>
      * </ul>
      *
      * <p>Workspace directories are removed last, after DB state is clean, so a
@@ -130,6 +130,7 @@ public final class AgentDeletionCascade {
         // A hand-off child's agent survives the delete, so a rollback must leave its commands running.
         Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(handOffWorkspaces, handOffIds));
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
+        Tx.afterCommit(() -> SideThreads.forget(deletedConversationIds));
 
         // Workspace dirs last, after DB state is clean. One per subtree node.
         for (var name : names) {

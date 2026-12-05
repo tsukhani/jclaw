@@ -191,6 +191,11 @@ final class ChannelInboundDispatcher {
             // compaction notice while it does, and delivers the ack afterwards.
             var compactSink = cmd == Commands.Command.COMPACT && current != null ? sinkFactory.apply(current.id) : null;
             if (compactSink != null) compactSink.startTypingHeartbeat();
+            // A /btw waits on a model call, so its sink shows the typing cue meanwhile. It is built with no
+            // conversation id: a sink holding one clears that conversation's stream checkpoint when it seals,
+            // and the checkpoint belongs to the turn /btw runs beside (JF-213).
+            var sideSink = cmd == Commands.Command.BTW ? sinkFactory.apply(null) : null;
+            if (sideSink != null) sideSink.startTypingHeartbeat();
             var result = compactSink == null
                     ? Commands.execute(cmd, agent, channelType, peerId, current,
                             Commands.extractArgs(text), DangerousActionGate.ownerInitiated())
@@ -201,7 +206,8 @@ final class ChannelInboundDispatcher {
                             Commands.extractArgs(text), DangerousActionGate.ownerInitiated()));
             var slashConvo = result.conversation();
             Long slashConvoId = slashConvo != null ? slashConvo.id : null;
-            var slashSink = compactSink != null ? compactSink : sinkFactory.apply(slashConvoId);
+            var heldSink = compactSink != null ? compactSink : sideSink;
+            var slashSink = heldSink != null ? heldSink : sinkFactory.apply(slashConvoId);
             // JCLAW-109: an empty responseText is the handler's signal that
             // it already delivered the reply itself (e.g. /model on Telegram
             // sent an inline-keyboard message via a dedicated Bot API path).

@@ -1135,6 +1135,17 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                                                         String model, List<ChatMessage> messages,
                                                         @Nullable List<ToolDef> tools, @Nullable Integer maxTokens,
                                                         @Nullable String thinkingMode, @Nullable String channel) {
+        return chatStreamedWithFailover(primary, fallback, model, messages, tools, maxTokens, thinkingMode, channel,
+                () -> { });
+    }
+
+    /** {@link #chatStreamedWithFailover} that runs {@code onFailover} just before the fallback is called. */
+    @SuppressWarnings("java:S107") // chatStreamedWithFailover's call surface plus the hook
+    public static ChatResponse chatStreamedWithFailover(LlmProvider primary, @Nullable Fallback fallback,
+                                                        String model, List<ChatMessage> messages,
+                                                        @Nullable List<ToolDef> tools, @Nullable Integer maxTokens,
+                                                        @Nullable String thinkingMode, @Nullable String channel,
+                                                        Runnable onFailover) {
         boolean canFailOver = fallback != null && fallback.coversFor(primary);
         try {
             return primary.chatStreamed(model, messages, tools, maxTokens, thinkingMode, channel, canFailOver);
@@ -1143,6 +1154,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (fallback != null && fallback.coversFor(primary)) {
                 EventLogger.warn("llm", "Failing over from %s to %s: %s"
                         .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
+                onFailover.run();
                 return fallback.provider().chatStreamed(fallback.modelId(), messages, tools, maxTokens, thinkingMode,
                         channel, false);
             }

@@ -33,6 +33,7 @@ public final class ConfigKeyCatalog {
             browser.engine
             caption.model
             caption.provider
+            chat.btw.threadLimit
             chat.compaction.checkSummary
             chat.compaction.factsBudgetPercent
             chat.compaction.factsCeilingPercent

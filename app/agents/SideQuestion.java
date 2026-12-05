@@ -1,0 +1,180 @@
+package agents;
+
+import llm.LlmProvider;
+import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ChatResponse;
+import llm.LlmTypes.ModelInfo;
+import llm.ProviderRegistry;
+import llm.routing.ModelRouter;
+import models.Agent;
+import models.Conversation;
+import models.SideAnswerUsage;
+import org.jspecify.annotations.Nullable;
+import services.ConversationService;
+import services.EventLogger;
+import services.ModelOverrideResolver;
+import services.SessionCompactor;
+import services.SideThreads;
+import services.Tx;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+
+/**
+ * Answers a {@code /btw} side question (JF-213) with one model call that offers no tools: on the conversation's model,
+ * over the request its next turn would send (the Standing Orders and the saved rows), then the thread's earlier
+ * exchanges, then the question. It writes no message row, never takes or touches the conversation's queue, and a turn
+ * running meanwhile goes on unchanged; only the call's token usage is saved, for the cost panel.
+ */
+public final class SideQuestion {
+
+    private SideQuestion() {}
+
+    /** Ahead of each question in the call, so the model answers it aside from the task. */
+    public static final String QUESTION_PREFIX = "[A side question. Answer it from what you can see above. No tool can run "
+            + "for this answer, and it does not change your task.]\n\n";
+
+    /** Ends an answer in which the model wrote a tool call, since no call it writes here runs. */
+    public static final String NOTHING_RAN_NOTE = "*[No tool ran: a side answer cannot use tools.]*";
+
+    public static final String NO_PROVIDER = "No LLM provider is configured for this agent, so the side question was not "
+            + "answered. Add one in Settings.";
+    public static final String GONE = "This conversation was deleted, so the side question was not answered.";
+    public static final String EMPTY = "The model returned no answer to the side question. Try asking again.";
+    public static final String FAILED = "The side question was not answered: ";
+
+    private static final String LOG_CATEGORY = "llm";
+
+    // Tool-call syntaxes models write as text: Hermes and Qwen, Anthropic's XML, Llama, Mistral and harmony.
+    private static final Pattern TOOL_CALL_MARKUP = Pattern.compile(
+            "<tool_call>|<tool_use>|<function_calls>|<invoke\\s+name=|<function=|\\[TOOL_CALLS]|<\\|tool_call"
+                    + "|<\\|python_tag\\|>|to=functions\\.",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern JSON_ARGUMENTS = Pattern.compile("\"(arguments|parameters|input)\"\\s*:");
+
+    /** What one side question came to. */
+    public sealed interface Outcome permits Answered, Unanswered {}
+
+    /** The question and its answer, which {@link SideThreads} now holds. */
+    public record Answered(SideThreads.Exchange exchange) implements Outcome {}
+
+    /** Nothing was kept; {@code reply} says why, in place of an answer. */
+    public record Unanswered(String reply) implements Outcome {}
+
+    private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {}
+
+    /** Answer {@code question} about the conversation {@code conversationId}; the caller has checked the sender. */
+    public static Outcome ask(Agent agent, Long conversationId, String question, String channelType) {
+        var conversation = Tx.run(() -> ConversationService.findById(conversationId));
+        var turn = conversation != null ? CompactionGate.nextTurnRequest(agent, conversationId) : null;
+        if (conversation == null || turn == null) return new Unanswered(GONE);
+        var target = target(agent, conversation);
+        if (target == null) return new Unanswered(NO_PROVIDER);
+
+        var messages = new ArrayList<>(withoutUnansweredToolCall(turn.messages()));
+        for (var earlier : SideThreads.of(conversationId)) {
+            messages.add(ChatMessage.user(QUESTION_PREFIX + earlier.question()));
+            messages.add(ChatMessage.assistant(earlier.answer()));
+        }
+        messages.add(ChatMessage.user(QUESTION_PREFIX + question));
+        var sent = ContextWindowManager.trimToContextWindow(messages, agent, conversation, target.provider());
+        var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null);
+        var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
+
+        var usage = new LlmProvider.TurnUsage();
+        var failedOver = new AtomicBoolean();
+        long startNs = System.nanoTime();
+        ChatResponse response;
+        try {
+            response = LlmProvider.callCountingRounds(usage, () -> LlmProvider.chatStreamedWithFailover(
+                    target.provider(), target.fallback(), target.modelId(), sent, null, maxTokens, thinking,
+                    channelType, () -> failedOver.set(true)));
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, agent.name, channelType,
+                    "Side question on conversation %d failed: %s".formatted(conversationId, e.getMessage()));
+            return new Unanswered(FAILED + e.getMessage());
+        }
+        var fallback = target.fallback();
+        var answeredOn = failedOver.get() && fallback != null ? fallback.provider() : target.provider();
+        var answeredBy = failedOver.get() && fallback != null ? fallback.modelId() : target.modelId();
+        var usageJson = UsageMetricsBuilder.buildCallUsageJson(usage, modelInfo(answeredOn, answeredBy),
+                Duration.ofNanos(System.nanoTime() - startNs), answeredOn.config().name(), answeredBy);
+        if (!recordUsage(conversationId, usageJson)) return new Unanswered(GONE);
+
+        var answer = answerText(response, turn.tools().stream().map(t -> t.function().name()).toList());
+        if (answer == null) return new Unanswered(EMPTY);
+        return new Answered(SideThreads.add(conversationId, question, answer));
+    }
+
+    /** The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback. */
+    private static @Nullable Target target(Agent agent, Conversation conversation) {
+        var configured = ModelOverrideResolver.configured(conversation, agent);
+        var concrete = ModelRouter.concrete(configured.provider(), configured.modelId());
+        var fallback = LlmProvider.Fallback.forAgent(agent);
+        var provider = concrete != null ? ProviderRegistry.get(concrete.provider()) : null;
+        if (concrete != null && provider != null) return new Target(provider, concrete.modelId(), fallback);
+        return fallback != null ? new Target(fallback.provider(), fallback.modelId(), null) : null;
+    }
+
+    private static @Nullable ModelInfo modelInfo(LlmProvider provider, String modelId) {
+        return provider.config().models().stream().filter(m -> modelId.equals(m.id())).findFirst().orElse(null);
+    }
+
+    /**
+     * A tool call the running turn saved before its results is the reply still being written, and a provider refuses
+     * a call whose results do not follow it.
+     */
+    private static List<ChatMessage> withoutUnansweredToolCall(List<ChatMessage> messages) {
+        if (messages.isEmpty()) return messages;
+        var last = messages.getLast();
+        boolean unanswered = last.toolCalls() != null && !last.toolCalls().isEmpty();
+        return unanswered ? messages.subList(0, messages.size() - 1) : messages;
+    }
+
+    /** Saved while the conversation is still there, so its deletion takes the usage with it; false once it is gone. */
+    private static boolean recordUsage(Long conversationId, String usageJson) {
+        return Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(conversationId);
+            if (conversation == null) return false;
+            var row = new SideAnswerUsage();
+            row.conversation = conversation;
+            row.usageJson = usageJson;
+            row.save();
+            return true;
+        });
+    }
+
+    /** The answer to keep, ending in {@link #NOTHING_RAN_NOTE} when it calls a tool; null when the model wrote nothing. */
+    static @Nullable String answerText(ChatResponse response, Collection<String> toolNames) {
+        var text = SessionCompactor.firstChoiceText(response);
+        var content = text == null ? "" : text.strip();
+        var calls = response.choices().isEmpty() ? null : response.choices().getFirst().message().toolCalls();
+        boolean called = (calls != null && !calls.isEmpty()) || writesToolCall(content, toolNames);
+        if (!called) return content.isEmpty() ? null : content;
+        return content.isEmpty() ? NOTHING_RAN_NOTE : content + "\n\n" + NOTHING_RAN_NOTE;
+    }
+
+    /**
+     * Whether {@code text} holds a tool call written out: a known tool-call markup, a JSON call naming one of
+     * {@code toolNames}, or such a name with an underscore followed by its argument list. A name without one, such as
+     * {@code exec}, reads as prose too often to count.
+     */
+    static boolean writesToolCall(String text, Collection<String> toolNames) {
+        if (TOOL_CALL_MARKUP.matcher(text).find()) return true;
+        boolean jsonArguments = JSON_ARGUMENTS.matcher(text).find();
+        for (var name : toolNames) {
+            var quoted = Pattern.quote(name);
+            if (jsonArguments && Pattern.compile("\"name\"\\s*:\\s*\"" + quoted + "\"").matcher(text).find()) {
+                return true;
+            }
+            if (name.contains("_") && Pattern.compile("(?<![\\w.])" + quoted + "\\s*\\(").matcher(text).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

@@ -1,0 +1,238 @@
+import agents.SideQuestion;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Message;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.test.Fixtures;
+import play.test.FunctionalTest;
+import services.ConfigService;
+import services.ConversationQueue;
+import services.SideThreads;
+import services.Tx;
+import slash.Commands;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * JF-213 over HTTP: a {@code /btw} sent as a chat turn answers its exchange and starts no turn, even beside a running
+ * one; {@code GET /api/conversations/{id}/btw} returns the thread for the chat page's panel; and the answer's tokens
+ * reach the cost dashboard under its conversation's agent and channel.
+ */
+class ApiSideThreadTest extends FunctionalTest {
+
+    private static final String ASK = "What does step two do?";
+    private final List<Long> conversations = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        Fixtures.deleteDatabase();
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+    }
+
+    @AfterEach
+    void tearDown() {
+        SideThreads.forget(conversations);
+        Tx.run(() -> ConfigService.delete(SideThreads.LIMIT_KEY));
+    }
+
+    @Test
+    void aBtwSentAsATurnAnswersItsExchangeSavesNothingAndStartsNoTurn() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+
+            var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK)));
+
+            var exchange = SideThreads.of(chat.conversationId()).getFirst();
+            var expected = new JsonObject();
+            expected.addProperty("status", "command");
+            expected.addProperty("conversationId", chat.conversationId());
+            expected.addProperty("content", Commands.SIDE_ANSWER_LABEL + HeldModel.REPLY);
+            expected.addProperty("saved", false);
+            expected.add("btw", exchangeJson(exchange.id(), ASK, HeldModel.REPLY, exchange.askedAt().toString()));
+            assertEquals(expected, answer);
+            assertEquals(1, model.calls.get(), "one call, the side answer's");
+            assertEquals(List.of(), transcript(chat.conversationId()));
+            assertFalse(ConversationQueue.isBusy(chat.conversationId()), "no turn started");
+        }
+    }
+
+    @Test
+    void aBtwWhileATurnRunsIsAnsweredAtOnceAndTheTurnGoesOnToItsOwnReply() throws Exception {
+        var side = "Step two moves the data.";
+        try (var model = new HeldModel((held, exchange, request) -> {
+            if (lastContent(request).startsWith(SideQuestion.QUESTION_PREFIX)) {
+                LlmReplyFixture.send(exchange, completion(side));
+                return;
+            }
+            held.awaitRelease();
+            LlmReplyFixture.send(exchange, HeldModel.replyCompletion());
+        })) {
+            var chat = seed(model);
+            var started = json(POST("/api/chat/turn", "application/json", turnBody(chat, "What comes next?")));
+            assertEquals("started", started.get("status").getAsString());
+            assertTrue(model.called.await(30, TimeUnit.SECONDS), "the turn never called the model");
+
+            var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK)));
+            boolean busyMeanwhile = ConversationQueue.isBusy(chat.conversationId());
+            model.release();
+            awaitIdle(chat.conversationId());
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + side, answer.get("content").getAsString());
+            assertEquals(side, answer.getAsJsonObject("btw").get("answer").getAsString());
+            assertTrue(busyMeanwhile, "the turn was still running when the side answer came back");
+            assertEquals(List.of("user What comes next?", "assistant " + HeldModel.REPLY),
+                    transcript(chat.conversationId()));
+        }
+    }
+
+    @Test
+    void theThreadRouteListsTheExchangesOldestFirstWithTheLimit() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw When does it run?"));
+
+            var thread = json(GET("/api/conversations/" + chat.conversationId() + "/btw"));
+
+            var held = SideThreads.of(chat.conversationId());
+            var exchanges = new JsonArray();
+            exchanges.add(exchangeJson(held.get(0).id(), ASK, HeldModel.REPLY, held.get(0).askedAt().toString()));
+            exchanges.add(exchangeJson(held.get(1).id(), "When does it run?", HeldModel.REPLY,
+                    held.get(1).askedAt().toString()));
+            var expected = new JsonObject();
+            expected.addProperty("limit", 20);
+            expected.add("exchanges", exchanges);
+            assertEquals(expected, thread);
+        }
+    }
+
+    @Test
+    void theThreadRouteAnswersAnEmptyThreadWithTheConfiguredLimit() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            assertIsOk(POST("/api/config", "application/json", "{\"key\":\"chat.btw.threadLimit\",\"value\":\"5\"}"));
+
+            var thread = getContent(GET("/api/conversations/" + chat.conversationId() + "/btw"));
+
+            assertEquals("{\"limit\":5,\"exchanges\":[]}", thread);
+        }
+    }
+
+    @Test
+    void settingsRefuseALimitAboveFiftyAndKeepTheOneBefore() {
+        var refused = POST("/api/config", "application/json", "{\"key\":\"chat.btw.threadLimit\",\"value\":\"51\"}");
+
+        assertEquals(403, refused.status.intValue());
+        assertNull(Tx.run(() -> ConfigService.get(SideThreads.LIMIT_KEY)));
+    }
+
+    @Test
+    void theThreadRouteAnswers404ForAConversationThatIsNotThere() {
+        assertEquals(404, GET("/api/conversations/987654321/btw").status.intValue());
+    }
+
+    @Test
+    void aSideAnswersCostComesBackUnderItsConversationsAgentAndChannelAndOnlyThere() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+
+            var rows = json(GET("/api/metrics/cost?agentId=" + chat.agentId())).getAsJsonArray("rows");
+            var onWeb = json(GET("/api/metrics/cost?agentId=" + chat.agentId() + "&channelType=web"))
+                    .getAsJsonArray("rows");
+            var onTelegram = json(GET("/api/metrics/cost?agentId=" + chat.agentId() + "&channelType=telegram"))
+                    .getAsJsonArray("rows");
+            var onTasks = json(GET("/api/metrics/cost?agentId=" + chat.agentId() + "&channelType=task"))
+                    .getAsJsonArray("rows");
+
+            assertEquals(1, rows.size());
+            var row = rows.get(0).getAsJsonObject();
+            assertEquals(chat.agentId(), row.get("agentId").getAsLong());
+            assertEquals("web", row.get("channelType").getAsString());
+            assertEquals(model.provider, row.get("modelProvider").getAsString());
+            var usage = JsonParser.parseString(row.get("usageJson").getAsString()).getAsJsonObject();
+            assertEquals(120, usage.get("prompt").getAsInt());
+            assertEquals(4, usage.get("completion").getAsInt());
+            assertEquals(HeldModel.MODEL, usage.get("modelId").getAsString());
+            assertEquals(rows, onWeb);
+            assertEquals(new JsonArray(), onTelegram);
+            assertEquals(new JsonArray(), onTasks);
+        }
+    }
+
+    // --- helpers ---
+
+    private record Seeded(long agentId, long conversationId) {}
+
+    private Seeded seed(HeldModel model) {
+        var seeded = Tx.run(() -> {
+            var agent = services.AgentService.create("btw-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
+                    model.provider, HeldModel.MODEL);
+            agent.enabled = true;
+            agent.save();
+            var conversation = services.ConversationService.create(agent, "web", "admin");
+            return new Seeded(agent.id, conversation.id);
+        });
+        conversations.add(seeded.conversationId());
+        return seeded;
+    }
+
+    private static String turnBody(Seeded chat, String message) {
+        return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s}"
+                .formatted(chat.agentId(), chat.conversationId(), new com.google.gson.Gson().toJson(message));
+    }
+
+    private static JsonObject exchangeJson(long id, String question, String answer, String askedAt) {
+        var exchange = new JsonObject();
+        exchange.addProperty("id", id);
+        exchange.addProperty("question", question);
+        exchange.addProperty("answer", answer);
+        exchange.addProperty("askedAt", askedAt);
+        return exchange;
+    }
+
+    private JsonObject json(play.mvc.Http.Response response) {
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
+    }
+
+    private static String lastContent(JsonObject request) {
+        var messages = request.getAsJsonArray("messages");
+        var content = messages.get(messages.size() - 1).getAsJsonObject().get("content");
+        return content != null && content.isJsonPrimitive() ? content.getAsString() : "";
+    }
+
+    private static String completion(String content) {
+        var message = new JsonObject();
+        message.addProperty("role", "assistant");
+        message.addProperty("content", content);
+        var choice = new JsonObject();
+        choice.addProperty("index", 0);
+        choice.add("message", message);
+        choice.addProperty("finish_reason", "stop");
+        var choices = new JsonArray();
+        choices.add(choice);
+        var completion = new JsonObject();
+        completion.add("choices", choices);
+        return completion.toString();
+    }
+
+    private static void awaitIdle(long conversationId) throws InterruptedException {
+        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
+        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
+    }
+
+    private static List<String> transcript(long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            return rows.stream().map(m -> m.role + " " + m.content).toList();
+        });
+    }
+}

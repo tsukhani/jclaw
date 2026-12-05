@@ -4,6 +4,7 @@ import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.DangerousActionGate;
 import agents.PromptAnchor;
+import agents.SideQuestion;
 import agents.SummaryModels;
 import agents.SystemPromptAssembler;
 import channels.QuotedReply;
@@ -30,6 +31,7 @@ import services.EventLogger;
 import services.ModelOverrideResolver;
 import services.NotificationBus;
 import services.SessionCompactor;
+import services.SideThreads;
 import services.SubagentRegistry;
 import services.Tx;
 import utils.AppClock;
@@ -112,6 +114,7 @@ public final class Commands {
         USAGE("/usage", "Show context usage for this conversation"),
         STOP("/stop", "Stop the current reply"),
         QUEUE("/queue", "Show or clear your waiting messages"),
+        BTW("/btw", "Ask a side question without interrupting the reply"),
         SUBAGENT("/subagent", "Inspect, kill, or read transcripts of subagent runs"),
         // Deliberately channel-neutral: the web composer inserts the text for
         // editing, every other channel replies with it to copy — a bot cannot
@@ -141,6 +144,7 @@ public final class Commands {
             • /usage — show context usage for this conversation
             • /stop — interrupt the current generation (in a group, only a reply to your own message)
             • /queue — show the waiting messages (/queue clear drops them; in a group, only your own)
+            • /btw — ask a side question; the answer is not saved to the conversation (/btw your-question)
             • /subagent — inspect, kill, or read transcripts (list, info ID, log ID, kill ID, history ID)
             • /prompt — use a saved prompt from your library (/prompt search-words)""";
 
@@ -167,6 +171,15 @@ public final class Commands {
 
     /** {@code /stop}'s reply when the conversation runs no turn. */
     public static final String NOTHING_TO_STOP = "Nothing to stop.";
+
+    /** Heads a {@code /btw} answer, so a channel's reader can tell it from the conversation's replies. */
+    public static final String SIDE_ANSWER_LABEL = "> Side answer\n\n";
+
+    public static final String BTW_USAGE = "Put the question after the command, for example `/btw what are you working on?`. "
+            + "It is answered without stopping the reply, and nothing is saved to the conversation.";
+
+    public static final String BTW_NO_CONVERSATION = "Send a message first: `/btw` asks about a conversation, and this one has "
+            + "none yet.";
 
     /** {@code /queue}'s reply when no message waits. */
     private static final String NOTHING_WAITING = "Nothing is waiting.";
@@ -196,21 +209,28 @@ public final class Commands {
      *                      the chat page may then pair with the reply it shows (JF-202)
      * @param pick          the model or thinking pick a command typed in an empty New conversation answered with,
      *                      for the page to hold as that conversation's pick ({@link #executeInNewChat}); null otherwise
+     * @param sideAnswer    the exchange a {@code /btw} added to the conversation's side thread; null otherwise
      */
     public record Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
-                         @Nullable Pick pick, @Nullable CompactionOutcome compaction) {
+                         @Nullable Pick pick, @Nullable CompactionOutcome compaction,
+                         SideThreads.@Nullable Exchange sideAnswer) {
+        public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
+                      @Nullable Pick pick, @Nullable CompactionOutcome compaction) {
+            this(conversation, responseText, command, saved, pick, compaction, null);
+        }
+
         public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
                       @Nullable Pick pick) {
-            this(conversation, responseText, command, saved, pick, null);
+            this(conversation, responseText, command, saved, pick, null, null);
         }
 
         public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved) {
-            this(conversation, responseText, command, saved, null, null);
+            this(conversation, responseText, command, saved, null, null, null);
         }
 
         /** A reply delivered but not saved. */
         public Result(@Nullable Conversation conversation, String responseText, Command command) {
-            this(conversation, responseText, command, false, null, null);
+            this(conversation, responseText, command, false, null, null, null);
         }
     }
 
@@ -438,6 +458,7 @@ public final class Commands {
             case USAGE -> executeUsage(agent, channelType, current);
             case STOP -> executeStop(agent, channelType, current, stopTurn, memberInGroup(channelType, peerId, ownerInitiated));
             case QUEUE -> executeQueue(agent, channelType, peerId, current, args);
+            case BTW -> executeBtw(agent, channelType, current, args);
             case SUBAGENT -> executeSubagent(agent, channelType, current, args);
             case PROMPT -> executePrompt(agent, channelType, current, args);
         };
@@ -525,12 +546,12 @@ public final class Commands {
         return new Result(null, text, Command.THINK, false, Pick.thinking(null));
     }
 
-    /** {@code /subagent} reaches every run on the instance and {@code /prompt} returns the
-     *  operator's library; of the {@code /model} forms only the writes (NAME, reset) qualify —
-     *  bare and {@code status} just read. */
+    /** {@code /subagent} reaches every run on the instance, {@code /prompt} returns the
+     *  operator's library and {@code /btw} spends a model call over the conversation (JF-213); of the
+     *  {@code /model} forms only the writes (NAME, reset) qualify — bare and {@code status} just read. */
     private static boolean ownerOnly(Command cmd, @Nullable String args) {
         return switch (cmd) {
-            case SUBAGENT, PROMPT -> true;
+            case SUBAGENT, PROMPT, BTW -> true;
             case MODEL -> args != null && !args.isBlank() && !args.equalsIgnoreCase("status");
             case NEW, RESET, COMPACT, HELP, THINK, USAGE, STOP, QUEUE -> false;
         };
@@ -545,7 +566,7 @@ public final class Commands {
         return switch (cmd) {
             case NEW, RESET, COMPACT, THINK -> (ChannelType.TELEGRAM.value.equals(channelType)
                     || ChannelType.WHATSAPP.value.equals(channelType)) && isGroupChat(channelType, peerId);
-            case HELP, USAGE, MODEL, STOP, QUEUE, SUBAGENT, PROMPT -> false;
+            case HELP, USAGE, MODEL, STOP, QUEUE, BTW, SUBAGENT, PROMPT -> false;
         };
     }
 
@@ -595,6 +616,7 @@ public final class Commands {
                 • /usage — show context usage for this chat
                 • /stop — interrupt a response in progress
                 • /queue — show or clear the messages waiting for a reply
+                • /btw — ask a side question without interrupting a reply
                 • /subagent — inspect, kill, or read subagent transcripts
                 • /prompt — use a saved prompt from your library
                 Keep it concise and friendly.""";
@@ -625,9 +647,31 @@ public final class Commands {
             conv.save();
             return conv;
         });
+        // The thread's answers came from the context /reset just cleared, so the next /btw must not see them either.
+        SideThreads.forget(List.of(convId));
         EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
                 "/reset for conversation %d".formatted(convId));
         return new Result(updated != null ? updated : current, RESET_TEXT, Command.RESET);
+    }
+
+    /**
+     * {@code /btw <question>} — answer a side question about the conversation without touching it (JF-213): no row is
+     * written, the queue and a running turn are left alone, and the exchange joins the conversation's side thread
+     * ({@link SideThreads}). The reply carries {@link #SIDE_ANSWER_LABEL}, which a channel shows it under; the web
+     * page reads the bare exchange from {@link Result#sideAnswer}.
+     */
+    private static Result executeBtw(Agent agent, String channelType, @Nullable Conversation current,
+                                     @Nullable String question) {
+        if (question == null || question.isBlank()) return new Result(current, BTW_USAGE, Command.BTW);
+        if (current == null) return new Result(null, BTW_NO_CONVERSATION, Command.BTW);
+        var outcome = SideQuestion.ask(agent, current.id, question, channelType);
+        EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType, "/btw" + FOR_CONVERSATION_SUFFIX
+                + current.id + (outcome instanceof SideQuestion.Answered ? "" : ", not answered"));
+        return switch (outcome) {
+            case SideQuestion.Answered(var exchange) -> new Result(current, SIDE_ANSWER_LABEL + exchange.answer(),
+                    Command.BTW, false, null, null, exchange);
+            case SideQuestion.Unanswered(var reply) -> new Result(current, reply, Command.BTW);
+        };
     }
 
     /**

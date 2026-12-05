@@ -20,7 +20,8 @@ import java.util.stream.Gatherers;
  *   <li>the external Lucene index docs for messages and subagent runs — a store
  *       the DB cascade structurally cannot reach, and which a bulk / cascade
  *       delete never fires {@code @PostRemove} for;</li>
- *   <li>the conversation's {@link ConversationTurnStream} state, its turn and open streams, once the delete commits.</li>
+ *   <li>the conversation's {@link ConversationTurnStream} state, its turn and open streams, and its
+ *       {@link SideThreads} thread, once the delete commits.</li>
  * </ul>
  *
  * <p>Introduces <b>no new DB-level cascades</b> (JCLAW-540): it only reaches the
@@ -116,6 +117,7 @@ public final class ConversationDeletionCascade {
         Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(workspaces, conversationIds));
         // A page still open on a deleted conversation's stream would otherwise keep it, heartbeats and all, for 24 h.
         Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
+        Tx.afterCommit(() -> SideThreads.forget(conversationIds));
         // 3b. JCLAW-135: collect the message ids so their CONVERSATION_MESSAGE
         // Lucene docs can be evicted after the delete. The DB cascades
         // chat_message_attachment / message / session_compaction off the

@@ -454,6 +454,8 @@ public class ApiChatController extends Controller {
      * timer cuts it. A queued send publishes nothing until it drains. A slash command answers its reply here, with the
      * conversation it ran in, as the chat stream's {@code init} and {@code complete} carry them; one typed in an empty
      * New conversation runs in none ({@link #commandInNewChat}), and answers a model or thinking pick as {@code pick}.
+     * A {@code /btw} adds the exchange it answered as {@code btw}, without the label its {@code content} carries, and
+     * starts no turn (JF-213).
      *
      * <p>{@code @NoTransaction}, as {@link #streamChat}: the turn's own thread reads the conversation this request may
      * create, so nothing may wait on a request transaction's commit.
@@ -479,6 +481,7 @@ public class ApiChatController extends Controller {
             answer.put("saved", slashResult.saved());
             if (slashResult.pick() != null) answer.put("pick", slashResult.pick());
             if (slashResult.compaction() != null) answer.put("compaction", slashResult.compaction());
+            if (slashResult.sideAnswer() != null) answer.put("btw", slashResult.sideAnswer());
             renderJSON(gson.toJson(answer));
         }
 

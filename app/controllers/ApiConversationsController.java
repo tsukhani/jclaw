@@ -32,6 +32,7 @@ import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
 import services.ModelOverrideResolver;
+import services.SideThreads;
 import services.Tx;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
@@ -698,6 +699,25 @@ public class ApiConversationsController extends Controller {
     public static void getOutline(Long id) {
         Conversation conversation = requireConversation(id);
         renderJSON(gson.toJson(ConversationOutline.of(conversation)));
+    }
+
+    /**
+     * A conversation's {@code /btw} thread (JF-213).
+     *
+     * @param limit     how many exchanges the thread keeps before the oldest goes
+     * @param exchanges the side questions and their answers, oldest first
+     */
+    public record SideThreadView(int limit, List<SideThreads.Exchange> exchanges) {}
+
+    /** GET /api/conversations/{id}/btw — the side questions asked in the conversation with {@code /btw}, and answers. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SideThreadView.class)))
+    @Operation(summary = "Get the side questions asked in a conversation with /btw and their answers, oldest first; "
+            + "they are held in memory, so the thread is empty after a restart")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the operator's /btw panel on the chat page; /btw itself is the operator's alone")
+    public static void getSideThread(Long id) {
+        requireConversation(id);
+        renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), SideThreads.of(id))));
     }
 
     private static CompactionView compactionView(SessionCompaction s, Conversation conversation) {
