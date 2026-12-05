@@ -238,6 +238,19 @@ public final class HarnessSandbox {
     private static final List<String> MAC_SETUID_VIEWERS = List.of("/bin/ps", "/usr/bin/top");
 
     /**
+     * Where a tmux server and a screen session started outside the Main Agent's fence take a client's request to run
+     * a command, which they run with none of the fence's limits (JF-697): tmux's default folder, anchored because
+     * root owns {@code /private/tmp} and the rule keeps the folder from moving, and every folder named {@code .screen},
+     * since macOS's screen keeps its named pipes in {@code $TMPDIR/.screen} and the command may move {@code $TMPDIR}.
+     * No read, write, link or connection, so nothing in them takes a new name either (measured: a hard link, a
+     * rename, a symlink, {@code /tmp}, a case variant and {@code /System/Volumes/Data} were all refused).
+     */
+    private static final String MAC_DENY_SAME_USER_SERVICES = "(deny file-read* file-write* file-link network-outbound"
+            + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") (regex #\"/\\.screen(/|$)\"))\n";
+
+    private static final String MAC_ENV = "/usr/bin/env";
+
+    /**
      * Where Linux services keep their control sockets: a container runtime's, the session and system D-Bus,
      * the systemd user instance. A confined run gets empty ones of its own: a custom agent's, and one under either key.
      * So does the Main Agent's fence when JClaw runs as root ({@link #mainFenceServiceMounts}).
@@ -612,9 +625,10 @@ public final class HarnessSandbox {
     /**
      * Wrap the Main Agent's {@code exec} when {@link #SHELL_SANDBOX_KEY} does not confine it (JF-325). The command
      * keeps everything it had, network, home folder and paths outside the workspace included, except JClaw's own
-     * files ({@link MainFence}) and, on Linux, the services that run as JClaw's own user
-     * ({@link #mainFenceServiceMounts}) and a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails closed: where
-     * no sandbox starts the run is refused, never launched unfenced.
+     * files ({@link MainFence}), the services that run as JClaw's own user and would start a process for it outside
+     * the fence (on Linux {@link #mainFenceServiceMounts}, on macOS a tmux server, a screen session and LaunchServices,
+     * {@link #mainFenceMacosProfile}) and, on Linux, a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails
+     * closed: where no sandbox starts the run is refused, never launched unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
      * @param environment the command's whole environment, which on Linux the processes outside the sandbox get only in
@@ -668,10 +682,35 @@ public final class HarnessSandbox {
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence),
+                MAC_ENV, "TMUX_TMPDIR=" + fenceTmuxFolder(fence.jvmPid())));
         out.addAll(argv);
         // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
         return new FencedStart(List.copyOf(out), Map.copyOf(environment));
+    }
+
+    /**
+     * Where the fenced command's own tmux listens on macOS, its {@code TMUX_TMPDIR}: the fence refuses tmux's default
+     * folder ({@link #MAC_DENY_SAME_USER_SERVICES}), and a server the command starts here runs behind the fence too.
+     * Named for JClaw's pid, so a server a fence of an earlier JClaw started is not found by default. Anything at the
+     * name that is not a folder is replaced, so tmux follows no link a command left there; where that fails tmux
+     * reports it, and the fence's rules hold either way.
+     */
+    private static Path fenceTmuxFolder(long jvmPid) {
+        var temp = SandboxHiddenRoots.lexical(System.getProperty("java.io.tmpdir", ""));
+        if (temp == null || !temp.isAbsolute()) {
+            throw new SandboxUnavailableException("the temp folder (java.io.tmpdir) is not an absolute path");
+        }
+        var folder = temp.resolve("jclaw-fence-" + jvmPid);
+        try {
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(folder);
+                Files.createDirectory(folder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            }
+        } catch (IOException _) {
+            // Left to tmux to report: the folder only spares the command's own tmux the refused default one.
+        }
+        return folder;
     }
 
     /**
@@ -788,6 +827,10 @@ public final class HarnessSandbox {
      * workspaces get them back, the secret folders lose everything after that, and a readable path inside one gets
      * its reads back.
      *
+     * <p>Then, after every grant so that none reopens them, the folders where a tmux server and a screen session
+     * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), and
+     * LaunchServices, which starts an app outside it for whoever asks ({@code open}; the operator's ruling, JF-697).
+     *
      * <p>macOS runs no setuid program inside a sandbox (measured: {@code ps}, {@code top}, {@code sudo},
      * {@code crontab}, {@code su} and {@code traceroute} all fail with EPERM under a bare {@code (allow default)}), so
      * the two read-only process viewers run outside it. The last rule refuses JClaw's own attach socket, by its pid,
@@ -803,6 +846,7 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) sb.append(rule("allow", "file-read*", reopened.toString()));
         }
+        sb.append(MAC_DENY_SAME_USER_SERVICES).append(MAC_DENY_LAUNCH_SERVICES);
         for (var viewer : MAC_SETUID_VIEWERS) {
             sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
         }

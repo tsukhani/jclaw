@@ -112,8 +112,9 @@ readable because the operator's backup task uploads it. The program files (`Play
 `Play.frameworkPath` and `~/.gradle`, which a restart loads its jars from) are read-only, with the workspace root
 writable again inside them. It fails closed like a custom agent's run, and honours `setCustomAgentOverrideForTest`
 the same way. A command that names a skill secret still reaches JClaw's loopback secrets proxy (JF-324).
-On macOS the profile ends with two more things. macOS starts no setuid program inside a sandbox (measured on
-27.0.1 under a bare `(allow default)`: `ps`, `top`, `sudo`, `crontab`, `su` and `traceroute` fail with EPERM), so
+On macOS the profile ends with JF-697's rules (below), then two more things. macOS starts no setuid program inside a
+sandbox (measured on 27.0.1 under a bare `(allow default)`: `ps`, `top`, `sudo`, `crontab`, `su` and `traceroute` fail
+with EPERM), so
 `/bin/ps` and `/usr/bin/top` run outside it (`with no-sandbox`); the others stay unavailable to the fenced shell.
 And JClaw's own attach socket, `.java_pid<JClaw's pid>`, takes no connection, rename or link, so `jcmd` cannot read
 from JClaw's memory what the fence hides on disk; any other JVM still attaches
@@ -284,13 +285,36 @@ Docker's socket for a member of its group; and a command still running when tmux
 then finds a server made in the new one. The home folder stays writable, so a command can also leave something a
 program of the operator's runs later, outside the fence, such as a shell's startup file.
 
-On macOS the same kind of route is open, measured on 27.2 with a profile of the fence's shape (`(allow default)` and
-the deny of a stand-in hidden folder) and the same call outside as the control: a screen session started outside ran
-`cat` of the hidden file for the fenced `screen -X screen`, and the fenced `open` of a throwaway app bundle started it
-outside the sandbox, where it read the file, since the fence carries no `(deny lsopen)`. `launchctl submit` was
-refused (exit 1, no job ran), while outside it ran the job. tmux, not installed there, listens in
-`/private/tmp/tmux-<uid>`, which the fence shares: the screen case (inferred). Closing them costs the Main Agent
-`open` of a URL or file for the operator, so it waits on the operator's decision: JF-697.
+On macOS the same kind of route was open (JF-697), measured on 27.2 with a profile of the fence's shape
+(`(allow default)` and the deny of a stand-in hidden folder) and the same call outside as the control: a screen session
+started outside ran `cat` of the hidden file for the fenced `screen -X screen`, and the fenced `open` of a throwaway app
+bundle started it outside the sandbox, where it read the file. `launchctl submit` was refused (exit 1, no job ran),
+while outside it ran the job, so it needs no rule. macOS has no mount namespace, so `mainFenceMacosProfile` refuses the
+folders instead, after every grant (`MAC_DENY_SAME_USER_SERVICES`): no read, write, link or connection in
+`/private/tmp/tmux-<uid>`, tmux's default folder, anchored since root owns `/private/tmp` and the rule keeps the
+folder itself from moving, nor in any folder named `.screen`, where macOS's screen 4.00.03 keeps its sessions' named
+pipes (`$TMPDIR/.screen`), matched by name since the command can rename the user's temp folder. Then `(deny lsopen)`,
+the operator's ruling (comment 17434): `open` of an app, a file or a URL fails with error -54 and starts nothing, the
+cost accepted; the `browser` and Chrome tools do not run through the fence. A fenced client of a screen session started
+outside gets `Cannot access $TMPDIR/.screen: Operation not permitted`. A listener standing in for tmux's server in its
+real folder took no connection at its path, through `/tmp`, a case variant, `/System/Volumes/Data/private/tmp`, a hard
+link (refused at `ln`) or a symbolic link, and the socket could not be renamed nor its folder moved (measured on
+27.2.1). The command's own tmux gets `TMUX_TMPDIR`, set through `/usr/bin/env` after `sandbox-exec`, naming
+`jclaw-fence-<JClaw's pid>` in JClaw's temp folder: private, made at each wrap and replaced where anything but a folder
+stands at its name, so tmux follows no link a command left there. A server it starts runs behind the fence and serves
+the later commands too, until JClaw restarts and names a new folder. A screen session cannot start inside any Seatbelt
+profile here, even a bare `(allow default)` (`screen -dmS` returns 0 and no session appears), so the command had none
+of its own to keep. `SandboxSameUserServiceTest.onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand` and
+`SandboxLocalServiceTest`'s `onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder`,
+`onMacTheMainAgentsFencedCommandsOwnTmuxListensInAFolderOfItsOwn` and
+`onMacTheMainAgentsFencedCommandCannotHaveLaunchServicesStartAnApp` probe each with an unfenced control, and
+`SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. No tmux was
+installed where this was measured, so the tmux tests of `SandboxSameUserServiceTest` skip there and are written from
+tmux's source, and that the command's own tmux runs in its folder is inferred (both JF-708). Left open (JF-708),
+inferred, not measured: a tmux server at a path of its own choosing (`tmux -S`, a `TMUX_TMPDIR` the operator set) or a
+screen session in a `SCREENDIR` with another name, a service on a TCP port, such as Remote Login's `sshd` taking the
+operator's key, which the fence leaves readable in `~/.ssh`, and Apple Events other than the `quit` the table below
+measured.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
@@ -302,8 +326,10 @@ the key every stored credential is encrypted under; the list is checked again at
 server as it is, for a program that cannot run in a sandbox: on macOS, Chrome's own child-process sandbox cannot start
 inside any Seatbelt profile, even a bare `(allow default)`, which is the `browser` tool's verdict below, measured again
 on chrome-devtools-mcp 1.13.0 (2026-11-17), while peekaboo and computer-use keep screen capture and accessibility under
-the fence. Only the operator sets either, and while either holds only the operator changes the server's transport,
-command, arguments or environment (`McpServerFence.changeRefusal`, `startChangeRefusal`). It fails closed: where no
+the fence. On macOS JF-697's rules reach a server too, so the Main Agent cannot add one as its route around them: a
+server cannot have LaunchServices start an app, nor reach a tmux or screen server started outside, and one that must
+needs `runUnfenced`. Only the operator sets either, and while either holds only the operator changes the server's
+transport, command, arguments or environment (`McpServerFence.changeRefusal`, `startChangeRefusal`). It fails closed: where no
 sandbox starts, the server does not start, and its error says why. `McpServerFenceTest` pins the profile and the argv
 with a listed file, and probes a real run on the host.
 
@@ -792,7 +818,9 @@ launcher that has made a session of its own and checked that it leads its group
 the path in question (`SandboxLocalServiceTest`): it never connects to a real runtime's socket and never
 starts a container. A test of a service that would run a command for the fenced shell starts its own tmux or screen
 server under a name of its own and stops it, and asks the host's systemd manager only to `cat` a file of its own in a
-unit it collects (`SandboxSameUserServiceTest`). A test that sends SIGQUIT inside a run aims it at the run's
-shell from a subshell, `(kill -QUIT $$)`: `sh` starts a background job with SIGQUIT ignored, so
-`cmd & kill -QUIT $!` ends the job only when the signal arrives before the job has set that up
-(measured under CPU load: 13 of 300 runs ignored it).
+unit it collects (`SandboxSameUserServiceTest`). A test of a socket in tmux's real folder on macOS makes that folder,
+removes it and moves it only where it was missing
+(`SandboxLocalServiceTest.onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder`): a regression would carry the
+operator's tmux sessions away. A test that sends SIGQUIT inside a run aims it at the run's shell from a subshell,
+`(kill -QUIT $$)`: `sh` starts a background job with SIGQUIT ignored, so `cmd & kill -QUIT $!` ends the job only
+when the signal arrives before the job has set that up (measured under CPU load: 13 of 300 runs ignored it).

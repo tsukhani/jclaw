@@ -25,7 +25,9 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -729,10 +731,39 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
                 (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"/\\.screen(/|$)"))
+                (deny lsopen)
                 (allow process-exec (literal "/bin/ps") (with no-sandbox))
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
                 """, HarnessSandbox.mainFenceMacosProfile(sampleFence()));
+    }
+
+    /**
+     * JF-697: on macOS the fenced command's own tmux is pointed at a private folder named for JClaw's pid in JClaw's
+     * temp folder, since the fence refuses tmux's default one. A link a command left at that name is replaced by a
+     * folder, so tmux follows nothing to wherever it led.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheFenceGivesTheCommandsOwnTmuxAPrivateFolder() throws IOException {
+        assumeTrue(HarnessSandbox.availability().available(), "no sandbox on this host");
+        var own = Path.of(System.getProperty("java.io.tmpdir")).resolve("jclaw-fence-" + ProcessHandle.current().pid());
+        if (Files.isSymbolicLink(own)) Files.delete(own);
+        else deleteDir(own);
+        var elsewhere = Files.createTempDirectory("jf697-elsewhere");
+        Files.createSymbolicLink(own, elsewhere);
+        try {
+            var argv = HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile());
+
+            assertEquals(List.of("/usr/bin/env", "TMUX_TMPDIR=" + own, "true"), argv.subList(3, argv.size()));
+            assertTrue(Files.isDirectory(own, LinkOption.NOFOLLOW_LINKS), "the link is still there");
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(own)));
+            assertTrue(Files.isDirectory(elsewhere), "what the link led to is left alone");
+        } finally {
+            if (Files.isSymbolicLink(own)) Files.delete(own);
+            Files.deleteIfExists(elsewhere);
+        }
     }
 
     private static final List<String> SAMPLE_FENCE_MOUNTS = List.of("--dev-bind", "/", "/",
@@ -1211,7 +1242,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 var probe = staging.resolve(who.name + "-" + tag);
                 probes.add(probe);
                 var result = run(who, "mkdir " + probe);
-                assertFalse(Files.exists(probe, java.nio.file.LinkOption.NOFOLLOW_LINKS), who.name + ": " + result);
+                assertFalse(Files.exists(probe, LinkOption.NOFOLLOW_LINKS), who.name + ": " + result);
             }
             var control = run(main(), "mkdir " + beside);
             assertEquals(0, control.get("exitCode").getAsInt(), "the fence still lets main write the workspace root: " + control);

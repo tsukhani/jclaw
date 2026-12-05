@@ -38,9 +38,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-684: a command behind the Main Agent's fence on Linux cannot have a service that runs as JClaw's own user start a
  * process outside the fence, where none of its limits hold: the user's systemd manager, a tmux server and a screen
- * session started outside it. Each unfenced control reads the hidden file through the same service, so the fenced
- * refusal is the fence's. Every tmux and screen server here is a throwaway the test starts and stops; the systemd
- * manager is the host's own, asked only to run {@code cat} once in a unit it then collects.
+ * session started outside it; JF-697: nor on macOS a tmux server or a screen session. Each unfenced control reads the
+ * hidden file through the same service, so the fenced refusal is the fence's. Every tmux and screen server here is a
+ * throwaway the test starts and stops; the systemd manager is the host's own, asked only to run {@code cat} once in a
+ * unit it then collects.
  */
 class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
@@ -227,6 +228,94 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-697: macOS's screen keeps its sessions' named pipes in {@code $TMPDIR/.screen}, and the fence refuses every
+     * folder of that name, so screen finds no session there for a fenced command.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("screen");
+        var tmpdir = System.getenv("TMPDIR");
+        assumeTrue(tmpdir != null && tmpdir.startsWith("/"), "with no TMPDIR this screen keeps its sessions elsewhere");
+        var session = "jf697-" + UUID.randomUUID().toString().substring(0, 8);
+        assertEquals(0, startOutside(List.of("screen", "-dmS", session, "sleep", "300")).waitFor(),
+                "the screen session outside did not start");
+        var copy = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(session + ".txt");
+        ConfigService.set("shell.allowlist", "screen");
+        var command = "screen -S %s -X screen /bin/sh -c 'cat %s > %s'".formatted(session, secret, copy);
+        try {
+            var fenced = run(command, Map.of());
+
+            assertEquals(1, exit(fenced), fenced.toString());
+            assertEquals("Cannot access %s: Operation not permitted".formatted(Path.of(tmpdir, ".screen")), output(fenced));
+            Thread.sleep(1_000);
+            assertFalse(Files.exists(copy), "the session outside ran the command");
+            unfenced();
+            var control = run(command, Map.of());
+            assertEquals(0, exit(control), control.toString());
+            for (int i = 0; i < 100 && !Files.exists(copy); i++) Thread.sleep(50);
+            assertEquals(SECRET, Files.readString(copy), "unfenced the session reads it, or the refusal proves nothing");
+        } finally {
+            startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
+            Files.deleteIfExists(copy);
+        }
+    }
+
+    /**
+     * JF-697: tmux listens in {@code /private/tmp/tmux-<uid>}, which the fence shares on macOS, and the fence refuses
+     * that folder. Written from tmux's source, since no tmux was installed where the rule was measured:
+     * {@code SandboxLocalServiceTest.onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder} measures it with a
+     * server standing in for tmux's.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacATmuxServerStartedOutsideRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("tmux");
+        var label = "jf697-" + UUID.randomUUID().toString().substring(0, 8);
+        assertEquals(0, startOutside(List.of("tmux", "-L", label, "new-session", "-d", "-s", "outside", "sleep 300"))
+                .waitFor(), "the tmux server outside did not start");
+        ConfigService.set("shell.allowlist", "tmux");
+        var socket = "/private/tmp/tmux-%d/%s".formatted(UID, label);
+        var command = "tmux -S %s run-shell 'cat %s'".formatted(socket, secret);
+        try {
+            var fenced = run(command, Map.of());
+
+            assertEquals(1, exit(fenced), fenced.toString());
+            assertEquals("error connecting to %s (Operation not permitted)".formatted(socket), output(fenced));
+            unfenced();
+            var control = run(command, Map.of());
+            assertEquals(0, exit(control), "unfenced the server reads it, or the refusal proves nothing: " + control);
+            assertEquals(SECRET, output(control));
+        } finally {
+            startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * JF-697: on macOS the fenced command's own tmux listens in a folder of its own, {@code TMUX_TMPDIR}, so it still
+     * serves the command while tmux's default folder is refused. Written from tmux's source, as above.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheFencedCommandsOwnTmuxRunsInAFolderOfItsOwn() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("tmux");
+        var label = "jf697-own-" + UUID.randomUUID().toString().substring(0, 8);
+        ConfigService.set("shell.allowlist", "tmux");
+
+        var own = run(("tmux -L %s new-session -d -s inside 'sleep 30' "
+                + "&& tmux -L %s display-message -p -t inside '#{session_name} #{session_windows}' "
+                + "&& tmux -L %s kill-server").formatted(label, label, label), Map.of());
+
+        assertEquals(0, exit(own), own.toString());
+        assertEquals("inside 1", output(own));
+        assertFalse(Files.exists(Path.of("/private/tmp/tmux-" + UID, label), LinkOption.NOFOLLOW_LINKS),
+                "the command's server listened in tmux's own folder");
+    }
+
+    /**
      * The fenced command gets the folders it hides as empty ones of its own: tmux needs its folder private, and so a
      * tmux server the command starts serves it within the command. Outside, tmux's folder is left private as tmux
      * makes it, so a server the operator starts later still trusts it.
@@ -385,10 +474,13 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertFalse(Files.exists(Path.of(folder, "own")), "the command wrote the user's runtime folder outside");
     }
 
-    /** AC 2: what JF-325 left the Main Agent's commands stays, the network, the home folder and {@code ps} included. */
+    /**
+     * JF-684's AC 2 and JF-697's AC 3: what JF-325 left the Main Agent's commands stays, the network, the home folder
+     * and {@code ps} included.
+     */
     @Test
-    @EnabledOnOs(OS.LINUX)
-    void onLinuxTheFencedCommandKeepsTheNetworkTheHomeFolderAndPs() throws Exception {
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void theFencedCommandKeepsTheNetworkTheHomeFolderAndPs() throws Exception {
         assumeWorkingSandbox();
         assumeOnPath("curl");
         var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);

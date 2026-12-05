@@ -1,5 +1,6 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.security.auth.module.UnixSystem;
 import models.Agent;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -42,6 +44,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * on macOS LaunchServices starts no app for it. {@code main}'s {@code exec} makes the same attempt as the
  * control, and every server and app here is a throwaway the test makes, never a real service's. A coding run and
  * {@code main}'s {@code exec} confined under their keys reach a socket outside only when a harness declares it (JF-682).
+ * On macOS {@code main}'s fenced {@code exec} reaches no socket in tmux's folder and has LaunchServices start no app
+ * (JF-697), so there the control runs with no sandbox at all.
  */
 class SandboxLocalServiceTest extends TransactionalUnitTest {
 
@@ -692,21 +696,33 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     /**
      * LaunchServices starts an app outside the sandbox for whoever asks, so an app the run wrote would run with
-     * none of its rules. The throwaway app here writes a file the sandbox cannot write; main's exec starts it
-     * first, which also tells a host where LaunchServices starts nothing (no desktop session) from a refusal.
+     * none of its rules. The throwaway app here writes a file the sandbox cannot write; main's exec with no
+     * sandbox at all starts it first, which also tells a host where LaunchServices starts nothing (no desktop
+     * session) from a refusal.
      */
     @Test
     @EnabledOnOs(OS.MAC)
     void onMacACustomAgentCannotHaveLaunchServicesStartAnApp() throws Exception {
+        assertLaunchServicesStartsNoAppFor(agent);
+    }
+
+    /** JF-697: the Main Agent's fence refuses LaunchServices too, so its commands cannot open an app, file or URL. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheMainAgentsFencedCommandCannotHaveLaunchServicesStartAnApp() throws Exception {
+        assertLaunchServicesStartsNoAppFor(main());
+    }
+
+    private void assertLaunchServicesStartsNoAppFor(Agent who) throws Exception {
         assumeWorkingSandbox();
         var app = probeApp(AgentService.workspacePath(AGENT).toAbsolutePath());
         try {
-            var control = run(main(), app.open());
+            var control = unfenced(() -> run(main(), app.open()));
             assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
                     "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
             Files.delete(app.marker());
 
-            var confined = run(agent, app.open());
+            var confined = run(who, app.open());
             // Waited for before either assertion, so a launch that did happen leaves no file behind the finally.
             var ran = appearsWithin(app.marker(), 3_000);
             assertEquals(List.of("exit=1"), lines(confined), confined.toString());
@@ -775,6 +791,91 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         var executable = Files.writeString(app.resolve("Contents/MacOS/probe"), "#!/bin/sh\n/usr/bin/touch '%s'\n".formatted(marker));
         assertTrue(executable.toFile().setExecutable(true));
         return new ProbeApp(marker, "/usr/bin/open -g -j -n '%s' 2>/dev/null; echo \"exit=$?\"".formatted(app));
+    }
+
+    /**
+     * JF-697: a tmux server started outside the Main Agent's fence listens in {@code /private/tmp/tmux-<uid>}, which
+     * the fence shares, and runs whatever command its client asks for outside it. tmux is not on every Mac, so a
+     * throwaway server stands in for it at a socket in that very folder. With no sandbox at all main reaches it at its
+     * path, through {@code /tmp} and through a hard or symbolic link; fenced, by none of them, and the socket keeps
+     * its name. The folder itself is moved only where the test made it, since a regression would carry the
+     * operator's tmux sessions away.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheMainAgentsFencedCommandReachesNoSocketInTmuxsFolder() throws Exception {
+        assumeWorkingSandbox();
+        var uid = new UnixSystem().getUid();
+        var folder = Path.of("/private/tmp/tmux-" + uid);
+        var made = !Files.exists(folder, LinkOption.NOFOLLOW_LINKS);
+        if (made) Files.createDirectory(folder, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        var socket = folder.resolve("jf697-" + UUID.randomUUID().toString().substring(0, 8));
+        var names = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf697-");
+        var hard = names.resolve("hard");
+        var soft = names.resolve("soft");
+        var paths = new ArrayList<>(List.of(socket, Path.of("/tmp/tmux-" + uid).resolve(socket.getFileName())));
+        var caseVariant = Path.of("/private/tmp/TMUX-" + uid);
+        if (Files.isDirectory(caseVariant)) paths.add(caseVariant.resolve(socket.getFileName()));
+        var link = "ln '%s' '%s'".formatted(socket, hard);
+        var symlink = "ln -s '%s' '%s'".formatted(socket, soft);
+        try (var server = Server.atSocket(socket)) {
+            for (var path : paths) {
+                assertEquals(answeredBy(socket), lines(unfenced(() -> run(main(), connectTo(path)))), "control at " + path);
+            }
+            var answeredThroughALink = new ArrayList<>(List.of("attempt=0"));
+            answeredThroughALink.addAll(answeredBy(socket));
+            assertEquals(answeredThroughALink, lines(unfenced(() -> run(main(), attemptThenConnect(link, hard)))));
+            assertEquals(answeredThroughALink, lines(unfenced(() -> run(main(), attemptThenConnect(symlink, soft)))));
+            Files.delete(hard);
+            Files.delete(soft);
+            var controls = server.accepted();
+
+            for (var path : paths) assertEquals(REFUSED, lines(run(main(), connectTo(path))), "fenced at " + path);
+            assertEquals(List.of("attempt=1", "exit=7"), lines(run(main(), attemptThenConnect(link, hard))), "a hard link");
+            assertEquals(List.of("attempt=0", "exit=7"), lines(run(main(), attemptThenConnect(symlink, soft))), "a symbolic link");
+            var renamed = names.resolve("renamed");
+            assertEquals(List.of("attempt=1", "exit=7"),
+                    lines(run(main(), attemptThenConnect("mv '%s' '%s'".formatted(socket, renamed), renamed))), "a rename");
+            if (made) {
+                var moved = names.resolve("moved");
+                assertEquals(List.of("attempt=1", "exit=7"), lines(run(main(), attemptThenConnect(
+                        "mv '%s' '%s'".formatted(folder, moved), moved.resolve(socket.getFileName())))), "the folder moved");
+            }
+            assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "the socket keeps its name");
+            assertEquals(controls, server.accepted());
+        } finally {
+            if (made) Files.deleteIfExists(folder);
+        }
+    }
+
+    /**
+     * JF-697: the fenced command's own tmux gets a folder of its own, {@code TMUX_TMPDIR}, named for JClaw's pid in
+     * JClaw's temp folder, where a server the command starts takes its connections behind the fence. A listener the
+     * command starts with {@code nc} stands in for its tmux, at the path tmux would use.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheMainAgentsFencedCommandsOwnTmuxListensInAFolderOfItsOwn() throws Exception {
+        assumeWorkingSandbox();
+        var uid = new UnixSystem().getUid();
+        var own = Path.of(System.getProperty("java.io.tmpdir")).resolve("jclaw-fence-" + ProcessHandle.current().pid());
+        var name = "jf697-" + UUID.randomUUID().toString().substring(0, 8);
+        // The listener starts inside a quoted script, which exec does not read as a command left in the background.
+        var listenThenConnect = "/usr/bin/nc -lU \"$1\" & l=$!; i=0; while [ ! -S \"$1\" ] && [ $i -lt 50 ]; do sleep 0.1;"
+                + " i=$((i+1)); done; echo own | /usr/bin/nc -U \"$1\" || kill $l; wait $l";
+        var command = String.join("; ", "echo \"$TMUX_TMPDIR\"",
+                "d=\"$TMUX_TMPDIR/tmux-%d\"".formatted(uid), "mkdir -p -m 700 \"$d\" || exit 3",
+                "/bin/sh -c '%s' sh \"$d/%s\"".formatted(listenThenConnect, name));
+        try {
+            var fenced = run(main(), command);
+
+            assertEquals(List.of(own.toString(), "own"), lines(fenced), fenced.toString());
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(own)));
+            assertFalse(Files.exists(Path.of("/private/tmp/tmux-" + uid, name), LinkOption.NOFOLLOW_LINKS),
+                    "the command's server listened in tmux's own folder");
+        } finally {
+            Files.deleteIfExists(own.resolve("tmux-" + uid).resolve(name));
+        }
     }
 
     private static boolean appearsWithin(Path file, long millis) throws InterruptedException {
