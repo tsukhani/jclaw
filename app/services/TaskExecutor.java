@@ -126,6 +126,7 @@ public final class TaskExecutor {
             // events COMPLETED (below) and FAILED (in JClawFailureHandler)
             // bracket the fire.
             TaskLifecycleEvents.recordStarted(task, run);
+            BackgroundWork.announceTaskRun(run.id);
 
             var sink = new TaskRunSink(run);
             sink.onStart();
@@ -233,6 +234,7 @@ public final class TaskExecutor {
             if (report != null) {
                 r.reportConversationId = report.conversationId();
                 r.reportOwnerInitiated = report.ownerInitiated();
+                r.ranFromConversationId = report.conversationId();
             }
             r.save();
             return Optional.of(r);

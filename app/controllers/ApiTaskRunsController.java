@@ -12,6 +12,7 @@ import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Controller;
 import play.mvc.With;
+import services.BackgroundWork;
 import services.EventLogger;
 import services.TaskLifecycleEvents;
 import services.TaskRunQueryService;
@@ -270,6 +271,7 @@ public class ApiTaskRunsController extends Controller {
         run.outputSummary = "Canceled by operator";
         run.save();
         TaskLifecycleEvents.publishRunCancelled(run.task.id, run.id);
+        BackgroundWork.announceTaskRun(run.id);
 
         EventLogger.info("TASK_MGMT_RUN_CANCEL",
                 run.task != null && run.task.agent != null ? run.task.agent.name : null, null,

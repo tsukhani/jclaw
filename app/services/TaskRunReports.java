@@ -81,12 +81,18 @@ public final class TaskRunReports {
                     ? em.createQuery("UPDATE Task t SET t.reportConversationId = :conversation, t.reportOwnerInitiated = :owner "
                             + "WHERE t.id = :id AND (t.reportConversationId IS NULL OR t.reportConversationId = :conversation)")
                             .setParameter("id", taskId)
-                    : em.createQuery("UPDATE TaskRun r SET r.reportConversationId = :conversation, r.reportOwnerInitiated = :owner "
+                    : em.createQuery("UPDATE TaskRun r SET r.reportConversationId = :conversation, r.reportOwnerInitiated = :owner, "
+                            + "r.ranFromConversationId = :conversation "
                             + "WHERE r.id = :id AND (r.reportConversationId IS NULL OR r.reportConversationId = :conversation)")
                             .setParameter("id", running.getFirst());
-            return update.setParameter("conversation", conversationId)
+            boolean linked = update.setParameter("conversation", conversationId)
                     .setParameter("owner", ownerInitiated)
                     .executeUpdate() == 1;
+            if (linked && !running.isEmpty()) {
+                BackgroundWork.announce(conversationId, BackgroundWork.Kind.TASK, running.getFirst(),
+                        BackgroundWork.Status.RUNNING);
+            }
+            return linked;
         });
     }
 

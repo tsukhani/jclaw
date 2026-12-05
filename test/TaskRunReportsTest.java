@@ -280,9 +280,22 @@ class TaskRunReportsTest extends UnitTest {
         var task = task(agent, "busy", null);
         var running = run(task, null, r -> r.status = TaskRun.Status.RUNNING);
 
-        assertTrue(Tx.run(() -> TaskRunReports.request(task, chat, false)));
+        var heard = new CopyOnWriteArrayList<String>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BACKGROUND_WORK.equals(type) && chat.equals(data.get("conversationId"))) {
+                heard.add(data.get("kind") + " " + data.get("id") + " " + data.get("status"));
+            }
+        });
+        try {
+            assertTrue(Tx.run(() -> TaskRunReports.request(task, chat, false)));
+        } finally {
+            unsubscribe.run();
+        }
 
         assertEquals(chat, Tx.run(() -> ((TaskRun) TaskRun.findById(running)).reportConversationId));
+        assertEquals(chat, Tx.run(() -> ((TaskRun) TaskRun.findById(running)).ranFromConversationId),
+                "the run is now the chat's background work");
+        assertEquals(List.of("TASK " + running + " RUNNING"), heard, "the chat's open pages are told");
         assertNull(Tx.run(() -> ((Task) Task.findById(task)).reportConversationId));
     }
 
@@ -303,6 +316,7 @@ class TaskRunReportsTest extends UnitTest {
 
         assertEquals(first, Tx.run(() -> ((Task) Task.findById(queued)).reportConversationId));
         assertEquals(first, Tx.run(() -> ((TaskRun) TaskRun.findById(running)).reportConversationId));
+        assertEquals(first, Tx.run(() -> ((TaskRun) TaskRun.findById(running)).ranFromConversationId));
     }
 
     @Test
@@ -385,7 +399,14 @@ class TaskRunReportsTest extends UnitTest {
         var run = Tx.run(() -> (TaskRun) TaskRun.findById(opened.id));
         assertEquals(chat, run.reportConversationId);
         assertEquals(Boolean.TRUE, run.reportOwnerInitiated);
+        assertEquals(chat, run.ranFromConversationId);
         assertNull(Tx.run(() -> ((Task) Task.findById(task)).reportConversationId));
+
+        new TaskRunSink(run).onComplete("done");
+        assertTrue(TaskRunReports.report(opened.id, recorder));
+        var reported = Tx.run(() -> (TaskRun) TaskRun.findById(opened.id));
+        assertNull(reported.reportConversationId, "the report is claimed once");
+        assertEquals(chat, reported.ranFromConversationId, "the chat still lists the run it ran once it has ended");
     }
 
     // ==================== the bus ====================

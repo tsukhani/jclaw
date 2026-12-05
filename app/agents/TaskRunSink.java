@@ -6,6 +6,7 @@ import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.AttachmentService;
+import services.BackgroundWork;
 import services.EventLogger;
 import services.TaskLifecycleEvents;
 import services.Tx;
@@ -130,6 +131,7 @@ public class TaskRunSink implements AgentExecutionSink {
     private void persistTerminalStatus(String what, Runnable write) {
         try {
             write.run();
+            BackgroundWork.announceTaskRun(taskRunId);
         } catch (RuntimeException e) {
             if (!EventLogger.isShuttingDown()) throw e;
             // play.Logger, not EventLogger: this path exists because the DB is unreachable.

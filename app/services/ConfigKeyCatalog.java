@@ -369,6 +369,7 @@ public final class ConfigKeyCatalog {
             auth.password.breach-check.enabled
             auth.password.breach-check.timeout-ms
             browser.jev.apiKey
+            conversation.background_work
             conversation.btw
             conversation.busy
             conversation.compacted

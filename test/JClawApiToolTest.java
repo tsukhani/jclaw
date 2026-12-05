@@ -904,6 +904,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             GET /api/conversations
             GET /api/conversations/channels
             GET /api/conversations/{id}
+            GET /api/conversations/{id}/background-work
             GET /api/conversations/{id}/messages
             GET /api/conversations/{id}/messages/{messageId}
             GET /api/conversations/{id}/queue

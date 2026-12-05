@@ -7,6 +7,7 @@ import models.ScrapeJob;
 import models.ScrapeJobPage;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.BackgroundWork;
 import services.EventLogger;
 import services.Tx;
 import tools.WebScrapeTool;
@@ -143,6 +144,7 @@ public final class ScrapeJobService {
             created.options = GsonHolder.GSON.toJson(request.toJson());
             created.ownerInitiated = ownerInitiated;
             created.save();
+            BackgroundWork.announce(created);
             COLLABORATORS.put(created.id, collaborators);
             // After the commit, or the thread that starts it could look for a row it cannot see yet.
             Tx.afterCommit(ScrapeJobService::dispatchSoon);
@@ -230,6 +232,7 @@ public final class ScrapeJobService {
                     .formatted(id, job.pagesRead));
         }
         job.save();
+        BackgroundWork.announce(job);
         return true;
     }
 
@@ -254,6 +257,7 @@ public final class ScrapeJobService {
                 job.state = ScrapeJob.State.PAUSED;
                 job.stopReason = PAUSED;
                 job.save();
+                BackgroundWork.announce(job);
                 return PauseResult.PAUSED;
             });
         }
@@ -274,6 +278,7 @@ public final class ScrapeJobService {
                 job.stopReason = null;
                 job.interruptions = 0;
                 job.save();
+                BackgroundWork.announce(job);
                 Tx.afterCommit(ScrapeJobService::dispatchSoon);
                 return ResumeResult.RESUMED;
             });
@@ -291,6 +296,11 @@ public final class ScrapeJobService {
             var running = ACTIVE.get(id);
             if (running != null) {
                 running.request(Stop.CANCEL);
+                // Every open page shows it stopping until the crawl winds down.
+                Tx.run(() -> {
+                    ScrapeJob job = ScrapeJob.findById(id);
+                    if (job != null) BackgroundWork.announce(job);
+                });
                 return CancelResult.STOPPING;
             }
             return Tx.run(() -> {
@@ -303,9 +313,16 @@ public final class ScrapeJobService {
                 job.completedAt = AppClock.now();
                 release(job);
                 job.save();
+                BackgroundWork.announce(job);
                 return CancelResult.CANCELLED;
             });
         }
+    }
+
+    /** Whether a cancel was asked of a job this process is running, which still finishes its fetches in flight. */
+    public static boolean stopping(Long id) {
+        var running = ACTIVE.get(id);
+        return running != null && running.stop == Stop.CANCEL;
     }
 
     public enum DeleteResult { DELETED, NOT_FINISHED, NOT_FOUND }
@@ -393,6 +410,7 @@ public final class ScrapeJobService {
         if (started == 0) return null;
         ScrapeJob job = ScrapeJob.findById(id);
         if (job == null) return null;
+        BackgroundWork.announce(job);
         var request = ScrapeJobRequest.fromJson(job.options);
         List<ScrapeJobPage> pages = ScrapeJobPage.find(PAGES_IN_ORDER, job).fetch();
         var recorded = new HashMap<String, CrawlListener.Recorded>();
@@ -427,6 +445,7 @@ public final class ScrapeJobService {
             job.stopReason = PAUSED;
             writeCombinedQuietly(job, header(job));
             job.save();
+            BackgroundWork.announce(job);
             EventLogger.info(EVENT_CATEGORY, job.agent.name, null,
                     "Scrape job %d paused after %d pages".formatted(id, job.pagesRead));
             return null;
@@ -449,6 +468,7 @@ public final class ScrapeJobService {
         job.completedAt = AppClock.now();
         release(job);
         job.save();
+        BackgroundWork.announce(job);
         EventLogger.info(EVENT_CATEGORY, job.agent.name, null, "Scrape job %d %s: %d of %d pages read"
                 .formatted(id, job.state.name().toLowerCase(Locale.ROOT), job.pagesFetched, job.pagesRead));
         return new Finished(id, job.conversation == null ? null : job.conversation.id, job.ownerInitiated,

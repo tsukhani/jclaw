@@ -1,0 +1,637 @@
+import agents.TaskRunSink;
+import com.google.gson.JsonParser;
+import models.Agent;
+import models.Conversation;
+import models.ScrapeJob;
+import models.SubagentRun;
+import models.Task;
+import models.TaskRun;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import play.test.UnitTest;
+import services.AgentService;
+import services.BackgroundWork;
+import services.BackgroundWork.Item;
+import services.BackgroundWork.Kind;
+import services.BackgroundWork.Status;
+import services.ConversationService;
+import services.NotificationBus;
+import services.SubagentRegistry;
+import services.Tx;
+import services.scrape.ScrapeJobService;
+import tools.WebScrapeTool;
+import tools.scrape.CrawlListener;
+import tools.scrape.ScrapeJobRequest;
+import utils.AppClock;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+/**
+ * A conversation's background work (JF-207): which subagent runs, coding runs, scrape jobs and task runs it lists,
+ * the status, elapsed time and reason each carries, how long an ended item stays, and the announcement each change
+ * makes. Listings are read at a fixed instant, so elapsed times are exact.
+ *
+ * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates and every listing is
+ * of a conversation it creates. Live scrape jobs run through {@link ScrapeJobService#submitForTest} with a crawler that
+ * fetches nothing; the rows seeded directly are RUNNING or finished, which no dispatch in this class starts.
+ */
+class BackgroundWorkTest extends UnitTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-05T10:00:00Z");
+    private static final Duration WAIT = Duration.ofSeconds(20);
+    private static final Predicate<Agent> EVERYONE = _ -> true;
+
+    private final List<Agent> agents = new ArrayList<>();
+    private final List<CountDownLatch> releases = new ArrayList<>();
+    /** Jobs a crawl thread runs, which must end before their agent is deleted. */
+    private final List<Long> liveJobs = new ArrayList<>();
+
+    @AfterEach
+    void cleanUp() {
+        releases.forEach(CountDownLatch::countDown);
+        for (var id : liveJobs) {
+            await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "job " + id + " ends");
+        }
+        for (var agent : agents) {
+            Tx.run(() -> {
+                Agent row = Agent.findById(agent.id);
+                if (row != null) AgentService.delete(row);
+                return null;
+            });
+        }
+    }
+
+    // ==================== the vocabulary ====================
+
+    @Test
+    void eachKindsOwnStatusReadsAsOneVocabulary() {
+        var subagent = new EnumMap<SubagentRun.Status, Status>(SubagentRun.Status.class);
+        for (var s : SubagentRun.Status.values()) subagent.put(s, BackgroundWork.statusOf(s));
+        assertEquals(Map.of(SubagentRun.Status.RUNNING, Status.RUNNING, SubagentRun.Status.COMPLETED, Status.COMPLETED,
+                SubagentRun.Status.FAILED, Status.FAILED, SubagentRun.Status.KILLED, Status.STOPPED,
+                SubagentRun.Status.TIMEOUT, Status.TIMED_OUT), subagent);
+
+        var scrape = new EnumMap<ScrapeJob.State, Status>(ScrapeJob.State.class);
+        for (var s : ScrapeJob.State.values()) scrape.put(s, BackgroundWork.statusOf(s));
+        assertEquals(Map.of(ScrapeJob.State.PENDING, Status.WAITING, ScrapeJob.State.RUNNING, Status.RUNNING,
+                ScrapeJob.State.PAUSED, Status.PAUSED, ScrapeJob.State.INTERRUPTED, Status.PAUSED,
+                ScrapeJob.State.SUCCEEDED, Status.COMPLETED, ScrapeJob.State.FAILED, Status.FAILED,
+                ScrapeJob.State.CANCELLED, Status.STOPPED), scrape);
+
+        var task = new EnumMap<TaskRun.Status, Status>(TaskRun.Status.class);
+        for (var s : TaskRun.Status.values()) task.put(s, BackgroundWork.statusOf(s));
+        assertEquals(Map.of(TaskRun.Status.RUNNING, Status.RUNNING, TaskRun.Status.COMPLETED, Status.COMPLETED,
+                TaskRun.Status.FAILED, Status.FAILED, TaskRun.Status.CANCELLED, Status.STOPPED), task);
+
+        var ended = new EnumMap<Status, Boolean>(Status.class);
+        for (var s : Status.values()) ended.put(s, s.ended());
+        assertEquals(Map.of(Status.WAITING, false, Status.RUNNING, false, Status.PAUSED, false,
+                Status.COMPLETED, true, Status.FAILED, true, Status.STOPPED, true, Status.TIMED_OUT, true), ended);
+    }
+
+    // ==================== what is listed ====================
+
+    @Test
+    void aChatsRunningWorkIsListedOldestFirstWithItsStatusAndElapsedTime() {
+        var agent = agent("bw-list");
+        var helper = agent("bw-helper");
+        var coder = agent("bw-coder");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var coderChat = chat(coder, "subagent", null);
+
+        var subagent = subagentRun(agent, helper, chat, helperChat, r -> {
+            r.label = "research";
+            r.startedAt = NOW.minusSeconds(120);
+        });
+        var coding = subagentRun(agent, coder, chat, coderChat, r -> {
+            r.runtime = "acp";
+            r.startedAt = NOW.minusSeconds(60);
+        });
+        var crawling = scrapeJob(agent, chat, "https://crawling.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.createdAt = NOW.minusSeconds(90);
+            j.startedAt = NOW.minusSeconds(30);
+            j.runtimeMillis = 45_000;
+        });
+        var paused = scrapeJob(agent, chat, "https://paused.test/", j -> {
+            j.state = ScrapeJob.State.PAUSED;
+            j.createdAt = NOW.minusSeconds(300);
+            j.startedAt = NOW.minusSeconds(200);
+            j.runtimeMillis = 12_000;
+            j.stopReason = "paused";
+        });
+        var task = task(agent, "nightly-digest", null, null);
+        var taskRun = taskRun(task, r -> {
+            r.ranFromConversationId = chat;
+            r.startedAt = NOW.minusSeconds(10);
+        });
+
+        var listing = listing(chat, EVERYONE);
+
+        assertEquals(NOW.toString(), listing.asOf());
+        assertEquals(List.of(
+                new Item(Kind.SCRAPE, paused, "https://paused.test/", Status.PAUSED, "PAUSED",
+                        NOW.minusSeconds(300).toString(), null, 12_000, "paused", false, null, null, null),
+                new Item(Kind.SUBAGENT, subagent, "research", Status.RUNNING, "RUNNING",
+                        NOW.minusSeconds(120).toString(), null, 120_000, null, false, helperChat, helper.id, null),
+                new Item(Kind.SCRAPE, crawling, "https://crawling.test/", Status.RUNNING, "RUNNING",
+                        NOW.minusSeconds(90).toString(), null, 75_000, null, false, null, null, null),
+                new Item(Kind.CODING, coding, coder.name, Status.RUNNING, "RUNNING",
+                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, coderChat, coder.id, null),
+                new Item(Kind.TASK, taskRun, "nightly-digest", Status.RUNNING, "RUNNING",
+                        NOW.minusSeconds(10).toString(), null, 10_000, null, false, null, null, task)),
+                listing.running());
+        assertEquals(List.of(), listing.ended());
+    }
+
+    @Test
+    void aChatWithNoBackgroundWorkListsNothing() {
+        var agent = agent("bw-empty");
+        var chat = chat(agent, "web", null);
+
+        var listing = listing(chat, EVERYONE);
+
+        assertEquals(new BackgroundWork.Listing(NOW.toString(), List.of(), List.of()), listing);
+    }
+
+    @Test
+    void onlyTheWorkOfThisChatIsListed() {
+        var agent = agent("bw-scope");
+        var helper = agent("bw-scope-helper");
+        var chat = chat(agent, "web", null);
+        var otherChat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var mine = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(5));
+        subagentRun(agent, helper, otherChat, helperChat, r -> r.startedAt = NOW.minusSeconds(5));
+        scrapeJob(agent, otherChat, "https://elsewhere.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.startedAt = NOW.minusSeconds(5);
+        });
+        var task = task(agent, "elsewhere", "web:" + otherChat, null);
+        taskRun(task, r -> r.ranFromConversationId = otherChat);
+        // A run a task fire started belongs to that fire, not to any chat.
+        var fire = taskRun(task(agent, "fire", null, null), r -> {});
+        Tx.run(() -> {
+            var run = newRun(agent, helper, null, helperChat);
+            run.parentTaskRun = TaskRun.findById(fire);
+            run.save();
+            return null;
+        });
+
+        assertEquals(List.of(mine), ids(listing(chat, EVERYONE).running()));
+    }
+
+    @Test
+    void aTaskRunIsListedInTheChatThatRanItAndInTheChatsItDeliversTo() {
+        var agent = agent("bw-task");
+        var other = agent("bw-task-other");
+        var ranFrom = chat(agent, "web", null);
+        var webTarget = chat(agent, "web", null);
+        var telegram = chat(agent, "telegram", "777");
+        var otherTelegram = chat(other, "telegram", "777");
+
+        var asked = taskRun(task(agent, "asked", null, null), r -> r.ranFromConversationId = ranFrom);
+        var toWeb = taskRun(task(agent, "to-web", "web:" + webTarget, null), r -> {});
+        var toTelegram = taskRun(task(agent, "to-telegram", "telegram:777", null), r -> {});
+        // The same peer id under another agent's binding is another chat.
+        var othersTelegram = taskRun(task(other, "others-telegram", "telegram:777", null), r -> {});
+        // A reminder's fire is a nudge, listed on the Reminders page rather than as work.
+        taskRun(task(agent, "reminder", "web:" + webTarget, "reminder"), r -> r.ranFromConversationId = ranFrom);
+
+        assertEquals(List.of(asked), ids(listing(ranFrom, EVERYONE).running()));
+        assertEquals(List.of(toWeb), ids(listing(webTarget, EVERYONE).running()));
+        assertEquals(List.of(toTelegram), ids(listing(telegram, EVERYONE).running()));
+        assertEquals(List.of(othersTelegram), ids(listing(otherTelegram, EVERYONE).running()));
+    }
+
+    @Test
+    void anItemWhoseAgentTheCallerCannotReachIsLeftOut() {
+        var agent = agent("bw-reach");
+        var operatorsAgent = agent("bw-reach-main");
+        var helper = agent("bw-reach-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var own = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(20));
+        // The operator pointed another agent's task at this chat.
+        var foreign = taskRun(task(operatorsAgent, "operators-task", "web:" + chat, null),
+                r -> r.startedAt = NOW.minusSeconds(10));
+
+        assertEquals(List.of(own), ids(listing(chat, a -> a != null && a.id.equals(agent.id)).running()));
+        assertEquals(List.of(own, foreign), ids(listing(chat, EVERYONE).running()));
+    }
+
+    // ==================== how ended work is shown ====================
+
+    @Test
+    void workThatEndedLeavesTheRunningListAndShowsHowItEndedLatestFirst() {
+        var agent = agent("bw-ended");
+        var helper = agent("bw-ended-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+
+        var failed = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 50,
+                "The provider refused the request.\n\tat llm.Provider.call(Provider.java:12)"));
+        var completed = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 49,
+                "Here is the summary you asked for."));
+        var killed = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.KILLED, 48,
+                "Killed by operator"));
+        var timedOut = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.TIMEOUT, 47,
+                "Timed out after 300 s"));
+        var cancelledScrape = scrapeJob(agent, chat, "https://stopped.test/", j -> ended(j, ScrapeJob.State.CANCELLED, 40,
+                "stopped on request", null));
+        var failedScrape = scrapeJob(agent, chat, "https://failed.test/", j -> ended(j, ScrapeJob.State.FAILED, 39,
+                null, "No page could be read: the starting page was blocked (TURNSTILE)."));
+        var doneScrape = scrapeJob(agent, chat, "https://done.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 38,
+                "page budget (10) reached", null));
+        var task = task(agent, "ended-task", null, null);
+        var failedRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.FAILED, 30, "Connection reset", null));
+        var cancelledRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.CANCELLED, 29, null, "Canceled by operator"));
+        var completedRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 28, null, "All good."));
+
+        var listing = listing(chat, EVERYONE);
+
+        assertEquals(List.of(), listing.running());
+        assertEquals(List.of(
+                endedRow(Kind.TASK, completedRun, Status.COMPLETED, "COMPLETED", 28, null),
+                endedRow(Kind.TASK, cancelledRun, Status.STOPPED, "CANCELLED", 29, "Canceled by operator"),
+                endedRow(Kind.TASK, failedRun, Status.FAILED, "FAILED", 30, "Connection reset"),
+                endedRow(Kind.SCRAPE, doneScrape, Status.COMPLETED, "SUCCEEDED", 38, null),
+                endedRow(Kind.SCRAPE, failedScrape, Status.FAILED, "FAILED", 39,
+                        "No page could be read: the starting page was blocked (TURNSTILE)."),
+                endedRow(Kind.SCRAPE, cancelledScrape, Status.STOPPED, "CANCELLED", 40, "stopped on request"),
+                endedRow(Kind.SUBAGENT, timedOut, Status.TIMED_OUT, "TIMEOUT", 47, "Timed out after 300 s"),
+                endedRow(Kind.SUBAGENT, killed, Status.STOPPED, "KILLED", 48, "Killed by operator"),
+                endedRow(Kind.SUBAGENT, completed, Status.COMPLETED, "COMPLETED", 49, null),
+                endedRow(Kind.SUBAGENT, failed, Status.FAILED, "FAILED", 50, "The provider refused the request.")),
+                listing.ended().stream().map(BackgroundWorkTest::endedRow).toList());
+        var subagentRow = listing.ended().stream().filter(i -> i.id().equals(failed) && i.kind() == Kind.SUBAGENT)
+                .findFirst().orElseThrow();
+        assertEquals(NOW.minusSeconds(50).toString(), subagentRow.endedAt());
+        assertEquals(10_000, subagentRow.elapsedMs(), "from its start to its end, not to now");
+    }
+
+    @Test
+    void anEndedItemIsListedForAMinuteAfterItEndsAndNotASecondLonger() {
+        var agent = agent("bw-window");
+        var helper = agent("bw-window-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var task = task(agent, "window-task", null, null);
+
+        var subagentAtEdge = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 60, "ok"));
+        subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 61, "ok"));
+        var scrapeAtEdge = scrapeJob(agent, chat, "https://edge.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 60, null, null));
+        scrapeJob(agent, chat, "https://gone.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 61, null, null));
+        var taskAtEdge = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 60, null, null));
+        taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 61, null, null));
+
+        assertEquals(Duration.ofSeconds(60), BackgroundWork.ENDED_WINDOW);
+        var ended = listing(chat, EVERYONE).ended();
+        // Ended at the same instant, so ordered by kind.
+        assertEquals(List.of(Kind.SUBAGENT + "#" + subagentAtEdge, Kind.SCRAPE + "#" + scrapeAtEdge, Kind.TASK + "#" + taskAtEdge),
+                ended.stream().map(i -> i.kind() + "#" + i.id()).toList());
+    }
+
+    @Test
+    void aReasonIsItsFirstLineMaskedAndCutTo200Characters() {
+        var agent = agent("bw-reason");
+        var helper = agent("bw-reason-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var exactly200 = "a".repeat(200);
+        var over200 = "b".repeat(201);
+
+        var masked = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 10,
+                "\n  fetch failed: https://x.example.com/api?apikey=abc123secret&page=2  \nsecond line"));
+        var fits = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 11, exactly200));
+        var cut = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 12, over200));
+        var blank = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 13, "  \n "));
+
+        var reasons = new LinkedHashMap<Long, String>();
+        for (var item : listing(chat, EVERYONE).ended()) reasons.put(item.id(), item.reason());
+        var expected = new LinkedHashMap<Long, String>();
+        expected.put(masked, "fetch failed: https://x.example.com/api?apikey=[redacted]&page=2");
+        expected.put(fits, exactly200);
+        expected.put(cut, "b".repeat(200) + "…");
+        expected.put(blank, null);
+        assertEquals(expected, reasons);
+    }
+
+    // ==================== announcements ====================
+
+    @Test
+    void aSubagentRunsStartAndEndAreAnnouncedToTheChatThatStartedIt() {
+        var agent = agent("bw-sub-bus");
+        var helper = agent("bw-sub-bus-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        var heard = listen(Set.of(chat, helperChat));
+        try {
+            var plain = subagentRun(agent, helper, chat, helperChat, r -> {});
+            var coding = subagentRun(agent, helper, chat, helperChat, r -> r.runtime = "acp");
+            for (var id : List.of(plain, coding)) {
+                SubagentRegistry.publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_STARTED,
+                        Tx.run(() -> (SubagentRun) SubagentRun.findById(id)));
+            }
+            SubagentRegistry.kill(plain, "Stopped from the chat");
+
+            assertEquals(List.of(
+                    chat + " SUBAGENT " + plain + " RUNNING",
+                    chat + " CODING " + coding + " RUNNING",
+                    chat + " SUBAGENT " + plain + " STOPPED"), heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
+    void aRunATaskFireStartedIsAnnouncedToNoChat() {
+        var agent = agent("bw-fire-bus");
+        var helper = agent("bw-fire-bus-helper");
+        var helperChat = chat(helper, "subagent", null);
+        var fire = taskRun(task(agent, "fire", null, null), r -> {});
+        var heard = listenToAll();
+        try {
+            var id = Tx.run(() -> {
+                var run = newRun(agent, helper, null, helperChat);
+                run.parentTaskRun = TaskRun.findById(fire);
+                run.save();
+                return run.id;
+            });
+            SubagentRegistry.publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_STARTED,
+                    Tx.run(() -> (SubagentRun) SubagentRun.findById(id)));
+
+            assertEquals(List.of(), heard.eventsAbout(Kind.SUBAGENT, id));
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
+    void aScrapeJobAnnouncesEachStepAndShowsItIsStoppingUntilItsCrawlWindsDown() throws Exception {
+        var agent = agent("bw-scrape-bus");
+        var chat = chat(agent, "web", null);
+        var heard = listen(Set.of(chat));
+        try {
+            var crawl = new HeldCrawl();
+            var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, chat, request("https://held.test/"), false,
+                    crawl, (a, c, n, o) -> {}).id);
+            liveJobs.add(id);
+            assertTrue(crawl.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
+            await(() -> heard.events().size() == 2, "the job is announced waiting, then running");
+
+            assertEquals(ScrapeJobService.CancelResult.STOPPING, Tx.run(() -> ScrapeJobService.cancel(id)));
+            var stopping = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), NOW, EVERYONE)).running();
+            assertEquals(List.of("SCRAPE#" + id + " RUNNING stopping=true"),
+                    stopping.stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " stopping=" + i.stopping()).toList());
+
+            crawl.release.countDown();
+            await(() -> heard.events().size() == 4, "the job is announced stopped");
+            assertEquals(List.of(
+                    chat + " SCRAPE " + id + " WAITING",
+                    chat + " SCRAPE " + id + " RUNNING",
+                    chat + " SCRAPE " + id + " RUNNING",
+                    chat + " SCRAPE " + id + " STOPPED"), heard.events());
+            var ended = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), AppClock.now(), EVERYONE));
+            assertEquals(List.of(), ended.running());
+            assertEquals(List.of("SCRAPE#" + id + " STOPPED stopped on request stopping=false"),
+                    ended.ended().stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " " + i.reason()
+                            + " stopping=" + i.stopping()).toList());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
+    void aTaskRunIsAnnouncedToEveryChatItIsWorkOfWhenItStartsAndWhenItEnds() {
+        var agent = agent("bw-task-bus");
+        var ranFrom = chat(agent, "web", null);
+        var target = chat(agent, "web", null);
+        var bystander = chat(agent, "web", null);
+        var heard = listen(Set.of(ranFrom, target, bystander));
+        try {
+            var run = taskRun(task(agent, "announced", "web:" + target, null), r -> r.ranFromConversationId = ranFrom);
+            var reminder = taskRun(task(agent, "nudge", "web:" + target, "reminder"), r -> r.ranFromConversationId = ranFrom);
+
+            BackgroundWork.announceTaskRun(run);
+            BackgroundWork.announceTaskRun(reminder);
+            new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(run))).onComplete("done");
+            BackgroundWork.announceTaskRun(999_999_999L);
+
+            assertEquals(List.of(
+                    ranFrom + " TASK " + run + " RUNNING",
+                    target + " TASK " + run + " RUNNING",
+                    ranFrom + " TASK " + reminder + " RUNNING",
+                    ranFrom + " TASK " + run + " COMPLETED",
+                    target + " TASK " + run + " COMPLETED"), heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    // ==================== fixtures ====================
+
+    private Agent agent(String prefix) {
+        var name = prefix + "-" + (System.nanoTime() % 1_000_000_000L);
+        var agent = Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+        agents.add(agent);
+        return agent;
+    }
+
+    private static Long chat(Agent agent, String channel, String peer) {
+        return Tx.run(() -> ConversationService.create(Agent.findById(agent.id), channel, peer).id);
+    }
+
+    private static BackgroundWork.Listing listing(Long chat, Predicate<Agent> reachable) {
+        return Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), NOW, reachable::test));
+    }
+
+    private static List<Long> ids(List<Item> items) {
+        return items.stream().map(Item::id).toList();
+    }
+
+    private static SubagentRun newRun(Agent parent, Agent child, Long parentChat, Long childChat) {
+        var run = new SubagentRun();
+        run.parentAgent = Agent.findById(parent.id);
+        run.childAgent = Agent.findById(child.id);
+        run.parentConversation = parentChat == null ? null : Conversation.findById(parentChat);
+        run.childConversation = Conversation.findById(childChat);
+        run.startedAt = NOW.minusSeconds(1);
+        return run;
+    }
+
+    private static Long subagentRun(Agent parent, Agent child, Long parentChat, Long childChat, Consumer<SubagentRun> setup) {
+        return Tx.run(() -> {
+            var run = newRun(parent, child, parentChat, childChat);
+            setup.accept(run);
+            run.save();
+            return run.id;
+        });
+    }
+
+    private static Long scrapeJob(Agent agent, Long chat, String url, Consumer<ScrapeJob> setup) {
+        return Tx.run(() -> {
+            var job = new ScrapeJob();
+            job.agent = Agent.findById(agent.id);
+            job.conversation = Conversation.findById(chat);
+            job.url = url;
+            job.options = request(url).toJson().toString();
+            job.createdAt = NOW.minusSeconds(100);
+            setup.accept(job);
+            job.save();
+            return job.id;
+        });
+    }
+
+    private static Long task(Agent agent, String name, String delivery, String payloadType) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = Agent.findById(agent.id);
+            task.name = name;
+            task.description = name;
+            task.type = Task.Type.CRON;
+            task.cronExpression = "0 0 9 * * *";
+            task.status = Task.Status.ACTIVE;
+            task.delivery = delivery;
+            task.payloadType = payloadType;
+            task.createdAt = NOW;
+            task.updatedAt = NOW;
+            task.save();
+            return task.id;
+        });
+    }
+
+    private static Long taskRun(Long taskId, Consumer<TaskRun> setup) {
+        return Tx.run(() -> {
+            var run = new TaskRun();
+            run.task = Task.findById(taskId);
+            run.startedAt = NOW.minusSeconds(1);
+            run.status = TaskRun.Status.RUNNING;
+            setup.accept(run);
+            run.save();
+            return run.id;
+        });
+    }
+
+    /** Ended {@code secondsAgo} before {@link #NOW}, ten seconds after it started. */
+    private static void ended(SubagentRun run, SubagentRun.Status status, int secondsAgo, String outcome) {
+        run.status = status;
+        run.startedAt = NOW.minusSeconds(secondsAgo + 10L);
+        run.endedAt = NOW.minusSeconds(secondsAgo);
+        run.outcome = outcome;
+    }
+
+    private static void ended(ScrapeJob job, ScrapeJob.State state, int secondsAgo, String stopReason, String error) {
+        job.state = state;
+        job.createdAt = NOW.minusSeconds(secondsAgo + 10L);
+        job.startedAt = job.createdAt;
+        job.completedAt = NOW.minusSeconds(secondsAgo);
+        job.runtimeMillis = 10_000;
+        job.stopReason = stopReason;
+        job.errorMessage = error;
+    }
+
+    private static void ended(TaskRun run, Long ranFrom, TaskRun.Status status, int secondsAgo, String error, String summary) {
+        run.ranFromConversationId = ranFrom;
+        run.status = status;
+        run.startedAt = NOW.minusSeconds(secondsAgo + 10L);
+        run.completedAt = NOW.minusSeconds(secondsAgo);
+        run.durationMs = 10_000L;
+        run.error = error;
+        run.outputSummary = summary;
+    }
+
+    private static String endedRow(Kind kind, Long id, Status status, String recorded, int secondsAgo, String reason) {
+        return kind + "#" + id + " " + status + "/" + recorded + " ended " + NOW.minusSeconds(secondsAgo)
+                + " after 10000 ms: " + reason;
+    }
+
+    private static String endedRow(Item item) {
+        return item.kind() + "#" + item.id() + " " + item.status() + "/" + item.recordedStatus() + " ended "
+                + item.endedAt() + " after " + item.elapsedMs() + " ms: " + item.reason();
+    }
+
+    private static ScrapeJobRequest request(String url) {
+        return ScrapeJobRequest.forOperator(JsonParser.parseString(
+                "{\"url\":\"%s\",\"maxPages\":10,\"maxDepth\":1}".formatted(url)).getAsJsonObject());
+    }
+
+    /** Holds its job RUNNING, whatever stop is asked, until the test releases it. */
+    private final class HeldCrawl implements ScrapeJobService.Crawler {
+        final CountDownLatch started = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        HeldCrawl() {
+            releases.add(release);
+        }
+
+        @Override
+        public WebScrapeTool.JobCrawl crawl(ScrapeJobRequest request, CrawlListener listener, CrawlListener.Resume resume) {
+            started.countDown();
+            try {
+                if (!release.await(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never released the crawl");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);
+        }
+    }
+
+    /** The background-work announcements about the given chats, as {@code "<chat> <kind> <id> <status>"}. */
+    private record Heard(List<String> all, Runnable stop) {
+        List<String> events() {
+            return List.copyOf(all);
+        }
+
+        List<String> eventsAbout(Kind kind, Long id) {
+            return all.stream().filter(e -> e.contains(" " + kind + " " + id + " ")).toList();
+        }
+    }
+
+    private static Heard listen(Set<Long> chats) {
+        var heard = new CopyOnWriteArrayList<String>();
+        var stop = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BACKGROUND_WORK.equals(type) && chats.contains(data.get("conversationId"))) {
+                heard.add(data.get("conversationId") + " " + data.get("kind") + " " + data.get("id") + " " + data.get("status"));
+            }
+        });
+        return new Heard(heard, stop);
+    }
+
+    private static Heard listenToAll() {
+        var heard = new CopyOnWriteArrayList<String>();
+        var stop = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BACKGROUND_WORK.equals(type)) {
+                heard.add(data.get("conversationId") + " " + data.get("kind") + " " + data.get("id") + " " + data.get("status"));
+            }
+        });
+        return new Heard(heard, stop);
+    }
+
+    private static void await(BooleanSupplier condition, String what) {
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > deadline) fail("timed out waiting until " + what);
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+}

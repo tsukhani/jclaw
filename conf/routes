@@ -309,6 +309,7 @@ GET     /api/conversations/{id}/btw/usage       ApiConversationsController.getSi
 DELETE  /api/conversations/{id}/btw             ApiConversationsController.dismissSideThread
 DELETE  /api/conversations/{id}/messages/{mid}  ApiConversationsController.deleteMessage
 GET     /api/conversations/{id}/queue           ApiConversationsController.getQueueStatus
+GET     /api/conversations/{id}/background-work ApiConversationsController.getBackgroundWork
 GET     /api/conversations/{id}/stream          ApiConversationsController.stream
 POST    /api/conversations/{id}/stop            ApiConversationsController.stopTurn
 GET     /api/conversations/{id}                 ApiConversationsController.getConversation

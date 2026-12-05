@@ -95,6 +95,13 @@ public class TaskRun extends Model {
     @Column(name = "report_owner_initiated")
     public Boolean reportOwnerInitiated;
 
+    /**
+     * The chat that ran this run, set with {@link #reportConversationId} but kept once the report is posted, so
+     * the chat's background work still lists the run after it ends (JF-207).
+     */
+    @Column(name = "ran_from_conversation_id")
+    public Long ranFromConversationId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     public Instant createdAt;
 

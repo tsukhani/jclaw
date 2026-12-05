@@ -635,6 +635,7 @@ public final class SubagentRegistry {
         data.put("status", run.status.name());
         data.put("label", run.label);
         NotificationBus.publishDetachedAfterCommit(type, data);
+        BackgroundWork.announce(run);
         if (NotificationBus.BUS_SUBAGENT_RUN_ENDED.equals(type)) publishCodingRunDone(run);
     }
 

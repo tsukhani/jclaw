@@ -80,7 +80,8 @@ public final class DeliveryResolver {
         return operatingConversation(agent).flatMap(DeliveryResolver::specFor);
     }
 
-    private static Optional<String> specFor(Conversation conv) {
+    /** The spec that delivers to {@code conv}, as {@link #inferSpec} writes it; empty when its channel takes no delivery. */
+    public static Optional<String> specFor(Conversation conv) {
         if (conv.channelType == null || !DeliveryDispatcher.isSupported(conv.channelType)) {
             return Optional.empty();
         }

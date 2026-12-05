@@ -27,6 +27,7 @@ import play.mvc.Controller;
 import play.mvc.SseStream;
 import play.mvc.With;
 import services.AttachmentService;
+import services.BackgroundWork;
 import services.ConversationOutline;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -41,6 +42,7 @@ import services.search.MessageSearch;
 import tools.CheckListTool;
 import tools.JClawApiTool;
 import utils.ApiResponses;
+import utils.AppClock;
 import utils.JpqlFilter;
 import utils.JsonArgs;
 import utils.Strings;
@@ -880,6 +882,18 @@ public class ApiConversationsController extends Controller {
         var queue = ConversationQueue.snapshot(id, conversation.channelType);
         renderJSON(gson.toJson(new QueueStatusResponse(queue.busy(), queue.queueSize(), queue.stoppable(),
                 queue.stopDropsQueue(), queue.pending(), queue.clears())));
+    }
+
+    /** GET /api/conversations/{id}/background-work */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = BackgroundWork.Listing.class)))
+    @Operation(summary = "List a conversation's background work: its subagent and coding runs, scrape jobs and task "
+            + "runs, those not yet ended and those ended in the last minute, each with its status and elapsed time")
+    @AgentAccess(value = OWN_ONLY,
+            reason = "the work of one conversation the calling agent owns, leaving out any item another agent owns; "
+                    + "main reaches every agent's")
+    public static void getBackgroundWork(Long id) {
+        var conversation = requireConversation(id);
+        renderJSON(gson.toJson(BackgroundWork.of(conversation, AppClock.now(), RequestPrincipal::mayReachAgentScopedRow)));
     }
 
     /**
