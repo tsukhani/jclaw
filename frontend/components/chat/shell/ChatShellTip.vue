@@ -2,6 +2,7 @@
 // A reka tooltip that stays inside the slot its trigger sits in, docked or overlay, else inside the overlay host, so
 // from a docked slot that runs beside the composer it never lands on the composer.
 import { computed, inject, onMounted, ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka-ui'
 import { CHAT_SHELL } from '~/composables/useChatShell'
 
@@ -43,6 +44,35 @@ defineExpose({
 function onTap(e: MouseEvent) {
   if (props.info && (e as PointerEvent).pointerType === 'touch') shown.value = !shown.value
 }
+
+// reka closes a tip on any scroll of an element holding its trigger, so the scroll that brings a control reached by Tab
+// into view would close the tip its focus opens, and the description with it. A trigger that keeps keyboard focus and
+// stays in view keeps its tip (WCAG 1.4.13); one scrolled out of view still closes. Registered in setup, this runs
+// ahead of the listener reka's content adds once open, and marks the close that listener then asks for.
+let keepThroughScroll = false
+useEventListener(window, 'scroll', (e: Event) => {
+  const el = triggerEl.value
+  const scroller = e.target
+  if (!shown.value || !el || !(scroller instanceof Node) || !scroller.contains(el)) return
+  keepThroughScroll = document.activeElement === el && el.matches(':focus-visible') && inView(el, scroller)
+  if (keepThroughScroll) {
+    setTimeout(() => {
+      keepThroughScroll = false
+    })
+  }
+}, { capture: true, passive: true })
+function inView(el: Element, scroller: Node) {
+  const box = scroller instanceof Element ? scroller.getBoundingClientRect() : new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  const r = el.getBoundingClientRect()
+  return r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right
+}
+function onOpenChange(open: boolean) {
+  if (!open && keepThroughScroll) {
+    keepThroughScroll = false
+    return
+  }
+  shown.value = open
+}
 </script>
 
 <template>
@@ -50,7 +80,7 @@ function onTap(e: MouseEvent) {
     :open="shown"
     :delay-duration="100"
     disable-closing-trigger
-    @update:open="(v: boolean) => (shown = v)"
+    @update:open="onOpenChange"
   >
     <TooltipTrigger
       ref="trigger"

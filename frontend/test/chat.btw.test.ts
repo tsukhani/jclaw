@@ -142,6 +142,14 @@ const entries = (c: VueWrapper) => c.findAll('[data-testid="chat-btw-entry"]')
 const text = (c: VueWrapper, selector: string) => c.find(selector).text().replace(/\s+/g, ' ').trim()
 const announced = (c: VueWrapper) => text(c, '[data-testid="chat-progress-announcer"]')
 const transcript = (c: VueWrapper) => text(c, '[data-testid="chat-messages-scroll"]')
+const rail = (c: VueWrapper) => c.find<HTMLElement>('[data-testid="chat-rail"]').element
+const describedAs = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent ?? null
+
+/** The rail column's scroll as the browser dispatches it once the column moved; jsdom neither lays out nor scrolls. */
+async function scrollRail(c: VueWrapper) {
+  rail(c).dispatchEvent(new Event('scroll'))
+  await flushPromises()
+}
 
 /** A turn route that holds each `/btw` until the test answers it. */
 function holdTurns() {
@@ -457,6 +465,89 @@ describe('By the way (JF-213)', () => {
     await flushPromises()
 
     expect(description()).toBe('Copied')
+  })
+
+  it('keeps Copy\'s tip and description through the rail scroll its keyboard focus causes', async () => {
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const copy = component.find<HTMLButtonElement>('[data-testid="chat-btw-copy"]')
+    copy.element.focus()
+    await flushPromises()
+
+    await scrollRail(component)
+
+    expect(copy.attributes('data-state')).toMatch(/^(delayed|instant)-open$/)
+    expect(describedAs(copy.element)).toBe('Copy answer as Markdown')
+  })
+
+  it('keeps Dismiss\'s tip and description through the rail scroll its keyboard focus causes', async () => {
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const dismiss = component.find<HTMLButtonElement>('[data-testid="chat-btw-dismiss"]')
+    dismiss.element.focus()
+    await flushPromises()
+
+    await scrollRail(component)
+
+    expect(dismiss.attributes('data-state')).toMatch(/^(delayed|instant)-open$/)
+    expect(describedAs(dismiss.element)).toBe('Dismiss side answers (every tab)')
+  })
+
+  it('closes a kept tip on Escape, as any other', async () => {
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const copy = component.find<HTMLButtonElement>('[data-testid="chat-btw-copy"]')
+    copy.element.focus()
+    await flushPromises()
+    await scrollRail(component)
+
+    await copy.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+
+    expect(copy.attributes('data-state')).toBe('closed')
+    expect(copy.attributes('aria-describedby')).toBeUndefined()
+    expect(document.activeElement).toBe(copy.element)
+  })
+
+  it('closes a focused Copy\'s tip once a scroll takes Copy out of the rail\'s view', async () => {
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const copy = component.find<HTMLButtonElement>('[data-testid="chat-btw-copy"]')
+    copy.element.focus()
+    await flushPromises()
+    vi.spyOn(rail(component), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 288, 400))
+    vi.spyOn(copy.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(240, 76, 24, 24))
+
+    await scrollRail(component)
+
+    expect(copy.attributes('data-state')).toBe('closed')
+    expect(copy.attributes('aria-describedby')).toBeUndefined()
+  })
+
+  it('keeps a focused Copy\'s tip while a scroll leaves Copy in the rail\'s view', async () => {
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const copy = component.find<HTMLButtonElement>('[data-testid="chat-btw-copy"]')
+    copy.element.focus()
+    await flushPromises()
+    vi.spyOn(rail(component), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 288, 400))
+    vi.spyOn(copy.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(240, 100, 24, 24))
+
+    await scrollRail(component)
+
+    expect(describedAs(copy.element)).toBe('Copy answer as Markdown')
+  })
+
+  it('closes a tip the pointer opened when the rail scrolls', async () => {
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+    const dismiss = component.find<HTMLButtonElement>('[data-testid="chat-btw-dismiss"]')
+    dismiss.element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await vi.waitFor(() => expect(dismiss.attributes('data-state')).toBe('delayed-open'))
+
+    await scrollRail(component)
+
+    expect(dismiss.attributes('data-state')).toBe('closed')
   })
 
   it('sends a bare /btw to the server as a command, whose reply shows in the transcript as before', async () => {
