@@ -135,7 +135,7 @@ Only for rows judged a finding:
 2. **Checks table:** every check from Phase 3, passed or not: `Area | Check | Measured | Verdict` (OK / Finding / Not measured).
 3. **Findings, only if any:** `# | Area | Evidence | Why it is JClaw's | Site (file:line) | Severity`.
 4. **Provider context, one line:** the real pass's ttft mean, tokens/s, and any provider-side errors with their class.
-5. **Caveats:** host load, if Phase 2 flagged it, and what this harness does not exercise: it drives `/api/chat/stream` through the `__loadtest__` agent only, with no tools, no channels (Telegram, Slack, WhatsApp), no sidecars, and vector recall switched off for the run by the endpoint (the keyword leg still runs). The prompts are short, so compaction and context-window trimming are barely exercised.
+5. **Caveats:** host load, if Phase 2 flagged it, and what this harness does not exercise: it drives the chat page's path (`POST /api/chat/turn`, read from the conversation stream) through the `__loadtest__` agent only, with no tools, no channels (Telegram, Slack, WhatsApp), no sidecars, and vector recall switched off for the run by the endpoint (the keyword leg still runs). The prompts are short, so compaction and context-window trimming are barely exercised.
 6. **Artifacts:** `$OUT`, including `digest.md` and the three `.jfr` files, which open in JDK Mission Control.
 
 Then **stop and ask which findings to pursue.** Make no edits until the user chooses.
@@ -143,6 +143,8 @@ Then **stop and ask which findings to pursue.** Make no edits until the user cho
 ---
 
 ## Reference: past runs on this codebase (mock c = 100 × 50, 2026-06 to 2026-09)
+
+These ran on `/api/chat/stream`, the harness's only path before JF-211; `--path stream` repeats them, and `--path compare` measures the chat page's path against it.
 
 - Mock: 5000/0 in 44.7–44.9 s; per-turn duration flat at 873–892 ms against the 880 ms stub; `prologue` 0.3–0.8 ms per request.
 - This command's first run (v0.19.3, 2026-09-25): mean request +2 to +3 ms above the stub; wall clock 1.016–1.018× ideal; last-5-turns / turn-2 duration 0.99–1.01×; `queue_wait` and `dispatcher_wait` ≤ 0.3 ms.

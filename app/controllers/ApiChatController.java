@@ -374,7 +374,8 @@ public class ApiChatController extends Controller {
      * disconnect and {@code POST /api/conversations/{id}/stop} (which flips the same
      * flag via {@link services.ConversationQueue#stopOperatorTurn}) reach AgentRunner through one signal.
      * The turn is tied to this request; {@link #startTurn} starts one that is not (JF-202).
-     * This route stays as it is while the load-test harness drives it.
+     * Its callers are the harness benchmark's JClaw adapter ({@code bench/harness-compare}) and the load test's
+     * {@code stream} path, the run with no subscriber that the chat page's path is measured against (JF-211).
      *
      * <p>JCLAW-199: {@code @NoTransaction} opts out of Play 1.x's per-request
      * JPA transaction wrapper. Without this, the framework's TransactionalFilter

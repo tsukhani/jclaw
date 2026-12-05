@@ -92,7 +92,7 @@ The **config store is the live source for operator settings** — not `conf/appl
 { "agentId": 12, "message": "Draft a release note.", "conversationId": 345 }
 ```
 
-**Streaming event contract.** `/api/chat/stream` emits seven event types, consumed by `app/services/LoadTestRunner.java`; the chat page (`frontend/composables/useChatStream.ts`) reads them from `GET /api/conversations/{id}/stream`, where two more frames come, `stopped` and `resync`. On both streams `init` also carries `startedAt` and `turn` once the turn has the conversation; a queued request's `init` on `/api/chat/stream` has neither:
+**Streaming event contract.** `/api/chat/stream` emits seven event types, consumed by the load test's `stream` path (`app/services/LoadTestRunner.java`) and the harness benchmark (`bench/harness-compare`); the chat page (`frontend/composables/useChatStream.ts`) reads them from `GET /api/conversations/{id}/stream`, where two more frames come, `stopped` and `resync`. On both streams `init` also carries `startedAt` and `turn` once the turn has the conversation; a queued request's `init` on `/api/chat/stream` has neither:
 
 | Event | Meaning |
 |---|---|

@@ -4,7 +4,8 @@ import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.semconv.HttpAttributes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
@@ -20,10 +21,11 @@ import java.util.function.Function;
 
 
 /**
- * A real streaming turn — the loadtest harness driving {@code POST /api/chat/stream}
- * against the in-process mock provider — produces the full chain
- * {@code POST /api/chat/stream} ← {@code turn} ← {@code chat mock-model} ← HTTP client
- * (JCLAW-34). The two hops that matter cross thread boundaries: the turn runs on
+ * A real streaming turn — the loadtest harness driving the chat routes against the
+ * in-process mock provider — produces the full chain
+ * {@code POST <route>} ← {@code turn} ← {@code chat mock-model} ← HTTP client
+ * (JCLAW-34), on {@code /api/chat/turn}, the chat page's, as on {@code /api/chat/stream}.
+ * The two hops that matter cross thread boundaries: the turn runs on
  * {@code StreamingAgentRunner}'s virtual thread and the model call on the LLM stream
  * thread, and neither inherits an OpenTelemetry context unless it is carried across.
  */
@@ -56,14 +58,15 @@ class StreamingTurnSpanTest extends FunctionalTest {
         return req;
     }
 
-    @Test
-    void aStreamingTurnNestsUnderItsRequestAndItsModelCallUnderTheTurn() {
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"turn, /api/chat/turn", "stream, /api/chat/stream"})
+    void aStreamingTurnNestsUnderItsRequestAndItsModelCallUnderTheTurn(String path, String route) {
         var report = new String[1];
         var spans = OtelRuntime.captureForTest(() -> {
             var response = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json",
                     """
-                    {"concurrency":1,"turns":1,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5}
-                    """);
+                    {"concurrency":1,"turns":1,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5,"path":"%s"}
+                    """.formatted(path));
             report[0] = getContent(response);
             assertEquals(200, response.status.intValue(), () -> "loadtest run: " + report[0]);
         });
@@ -90,8 +93,8 @@ class StreamingTurnSpanTest extends FunctionalTest {
             var server = parentOf.apply(turn);
             assertNotNull(server, "the turn was started on a thread that inherited the request's span");
             assertEquals(SpanKind.SERVER, server.getKind());
-            assertEquals("POST /api/chat/stream", server.getName());
-            assertEquals("/api/chat/stream", server.getAttributes().get(HttpAttributes.HTTP_ROUTE));
+            assertEquals("POST " + route, server.getName());
+            assertEquals(route, server.getAttributes().get(HttpAttributes.HTTP_ROUTE));
 
             var http = spans.stream()
                     .filter(s -> s.getKind() == SpanKind.CLIENT

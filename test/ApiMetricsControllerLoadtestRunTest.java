@@ -3,6 +3,7 @@ import com.google.gson.JsonParser;
 import llm.LlmResilience;
 import models.Agent;
 import models.Conversation;
+import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,22 +17,31 @@ import services.LoadTestHarness;
 import services.LoadTestRunner;
 import services.Tx;
 import utils.CircuitBreakers;
+import utils.HttpFactories;
 
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * End-to-end success path of POST /api/metrics/loadtest in mock mode: the
  * controller enables the in-process mock provider, LoadTestRunner drives real
- * HTTP against this test JVM's own /api/chat/stream (the fork's virtual-thread
+ * HTTP against this test JVM's own chat routes (the fork's virtual-thread
  * Invoker makes the nested requests deadlock-free), and the response reports
  * the aggregate counts. Existing ApiMetricsControllerTest covers the auth gate
  * and every body-validation rejection; this class covers the run itself and
  * the shape/math of the JSON the dashboard consumes.
  */
 class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
+
+    /** The one number each recorded request names: its conversation. */
+    private static final Pattern NUMBER = Pattern.compile("\\d+");
 
     @BeforeEach
     void setup() {
@@ -45,6 +55,8 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
     void releaseHarness() {
         AuthFixture.clearAdminPassword();
         LoadTestHarness.stop();
+        LoadTestRunner.cleanupConversations();
+        LoadTestRunner.forgetMockBreaker();
     }
 
     /** Loopback origin + X-Loadtest-Auth carrying application.secret — the
@@ -78,6 +90,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         // 200 is itself the regression pin for the promptless-mock-mode 400
         // (validateLoadtestInput rejected the parsePromptsField empty-list
         // default).
+        assertEquals("turn", json.get("path").getAsString(), "a run with no path takes the chat page's: " + json);
         assertEquals(2, json.get("totalRequests").getAsInt());
         assertEquals(2, json.get("successCount").getAsInt(), "every turn must succeed: " + json);
         assertEquals(0, json.get("errorCount").getAsInt(), json.toString());
@@ -112,11 +125,145 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         assertEquals(1, turn1.get("count").getAsInt());
         assertEquals(2, turn2.get("turn").getAsInt());
         assertEquals(1, turn2.get("count").getAsInt());
+        assertTrue(json.get("clientTtftMeanMs").getAsLong() <= json.get("clientDurationMeanMs").getAsLong(),
+                json.toString());
 
         // JCLAW-1194: the run minted the mock provider's breaker; teardown must not leave it
         // on the dashboard as a row for a provider that no longer exists.
         assertFalse(CircuitBreakers.snapshot().containsKey(LlmResilience.breakerName(LoadTestRunner.LOADTEST_PROVIDER)),
                 "mock breaker must be gone after the run: " + CircuitBreakers.snapshot().keySet());
+    }
+
+    /**
+     * AC1 of JF-211, against this JVM's own server: at the default concurrency and turns, every turn starts with
+     * POST /api/chat/turn after its client subscribed to its conversation's stream, nothing goes to /api/chat/stream,
+     * and the report carries each turn position's latency and TTFT. Run in-thread rather than through the endpoint so
+     * the requests the clients send can be recorded on their way out.
+     */
+    @Test
+    void aDefaultRunStartsEveryTurnThroughChatTurnAndReadsItFromItsConversationStream() throws Exception {
+        var sent = Collections.synchronizedList(new ArrayList<String>());
+        var recording = HttpFactories.llmSingleShot().newBuilder().addInterceptor(chain -> {
+            var request = chain.request();
+            var line = request.method() + " " + request.url().encodedPath();
+            if (request.body() != null) {
+                var body = new Buffer();
+                request.body().writeTo(body);
+                var json = JsonParser.parseString(body.readUtf8()).getAsJsonObject();
+                if (json.has("conversationId")) line += " " + json.get("conversationId").getAsLong();
+            }
+            sent.add(line);
+            return chain.proceed(request);
+        }).build();
+        var req = new LoadTestRunner.Request(10, 5, false, new LoadTestHarness.Scenario(1, 200, 5),
+                false, false, null, null, null, List.of(), null, LoadTestRunner.Path.TURN);
+
+        var result = HttpFactories.callWith(recording, () -> {
+            try {
+                return LoadTestRunner.run(req);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(50, result.totalRequests(), result::toString);
+        assertEquals(50, result.successCount(), result::toString);
+        assertEquals(0, result.errorCount(), result::toString);
+        var buckets = result.turnBuckets();
+        assertNotNull(buckets, result::toString);
+        assertEquals(List.of(1, 2, 3, 4, 5), buckets.stream().map(LoadTestRunner.TurnBucket::turn).toList());
+        for (var bucket : buckets) {
+            assertEquals(10, bucket.count(), bucket::toString);
+            // A turn sent before the last one released its conversation queues, and a drained turn streams no tokens.
+            assertTrue(bucket.ttftCount() >= 1 && bucket.ttftCount() <= 10, bucket::toString);
+            assertTrue(bucket.ttftMeanMs() <= bucket.durationMeanMs(), bucket::toString);
+        }
+
+        var lines = List.copyOf(sent);
+        assertFalse(lines.stream().anyMatch(l -> l.contains("/api/chat/stream")), lines::toString);
+        var byConversation = new TreeMap<Long, List<String>>();
+        for (var line : lines) {
+            var id = NUMBER.matcher(line);
+            assertTrue(id.find(), line);
+            byConversation.computeIfAbsent(Long.parseLong(id.group()), _ -> new ArrayList<>()).add(line);
+        }
+        // Ten workers' conversations, then the warmup's: each subscribed once, then its turns, all through chat/turn.
+        assertEquals(11, byConversation.size(), byConversation::toString);
+        var ids = List.copyOf(byConversation.keySet());
+        for (int i = 0; i < ids.size(); i++) {
+            long id = ids.get(i);
+            var expected = new ArrayList<String>();
+            expected.add("GET /api/conversations/" + id + "/stream");
+            for (int t = 0; t < (i < 10 ? 5 : 1); t++) expected.add("POST /api/chat/turn " + id);
+            assertEquals(expected, byConversation.get(id));
+        }
+    }
+
+    @Test
+    void aStreamPathRunReportsItsPathAndCounts() {
+        var body = """
+                {"concurrency":2,"turns":2,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5,"path":"stream"}
+                """;
+        var response = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json", body);
+        assertEquals(200, response.status.intValue(), getContent(response));
+        var json = JsonParser.parseString(getContent(response)).getAsJsonObject();
+
+        assertEquals("stream", json.get("path").getAsString(), json.toString());
+        assertEquals(4, json.get("totalRequests").getAsInt(), json.toString());
+        assertEquals(4, json.get("successCount").getAsInt(), json.toString());
+        assertFalse(json.has("baseline"), json.toString());
+        assertFalse(json.has("subscriberCost"), json.toString());
+    }
+
+    /**
+     * AC2 of JF-211: one run on each path at the same settings, the stream run as the baseline without a subscriber,
+     * and the cost of a subscriber reported measure by measure from the two runs' own figures.
+     */
+    @Test
+    void aCompareRunReportsTheSubscriberCostAgainstTheRunWithNoSubscriber() {
+        var body = """
+                {"concurrency":2,"turns":2,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5,"path":"compare"}
+                """;
+        var response = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json", body);
+        assertEquals(200, response.status.intValue(), getContent(response));
+        var json = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        var baseline = json.getAsJsonObject("baseline");
+
+        assertEquals("turn", json.get("path").getAsString(), json.toString());
+        assertEquals("stream", baseline.get("path").getAsString(), json.toString());
+        assertEquals(4, json.get("successCount").getAsInt(), json.toString());
+        assertEquals(4, baseline.get("successCount").getAsInt(), json.toString());
+
+        var costs = json.getAsJsonArray("subscriberCost");
+        var ttft = costs.get(0).getAsJsonObject();
+        var duration = costs.get(1).getAsJsonObject();
+        assertEquals("client.ttft", ttft.get("measure").getAsString());
+        assertEquals(baseline.get("clientTtftMeanMs").getAsLong(), ttft.get("withoutSubscriberMs").getAsLong());
+        assertEquals(json.get("clientTtftMeanMs").getAsLong(), ttft.get("withSubscriberMs").getAsLong());
+        assertEquals("client.duration", duration.get("measure").getAsString());
+        assertEquals(baseline.get("clientDurationMeanMs").getAsLong(), duration.get("withoutSubscriberMs").getAsLong());
+        assertEquals(json.get("clientDurationMeanMs").getAsLong(), duration.get("withSubscriberMs").getAsLong());
+        for (var element : costs) {
+            var cost = element.getAsJsonObject();
+            assertEquals(cost.get("withSubscriberMs").getAsLong() - cost.get("withoutSubscriberMs").getAsLong(),
+                    cost.get("costMs").getAsLong(), cost.toString());
+        }
+        // Each server measure is the two runs' own segment means.
+        var server = costs.asList().stream().skip(2).map(e -> e.getAsJsonObject()).toList();
+        assertFalse(server.isEmpty(), json.toString());
+        for (var cost : server) {
+            var segment = cost.get("measure").getAsString().substring("server.".length());
+            assertEquals(segmentMean(baseline, segment), cost.get("withoutSubscriberMs").getAsLong(), cost.toString());
+            assertEquals(segmentMean(json, segment), cost.get("withSubscriberMs").getAsLong(), cost.toString());
+        }
+    }
+
+    private static long segmentMean(JsonObject run, String segment) {
+        for (var element : run.getAsJsonArray("serverSegments")) {
+            var s = element.getAsJsonObject();
+            if (segment.equals(s.get("segment").getAsString())) return s.get("meanMs").getAsLong();
+        }
+        throw new AssertionError("no segment " + segment + " in " + run);
     }
 
     @Test

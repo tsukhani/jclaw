@@ -619,7 +619,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
      * branches: invalid concurrency, invalid turns, prompts-shorter-than-
      * turns, conflicting prompts+userMessage, provider/model XOR, helper
      * type-coercion paths (non-int concurrency, non-bool compress, non-array
-     * prompts).
+     * prompts, non-string path), and a path that is not turn, stream or compare.
      */
     @ParameterizedTest(name = "loadtestRejects[{0}]")
     @CsvSource(delimiter = '|', value = {
@@ -631,7 +631,9 @@ class ApiMetricsControllerTest extends FunctionalTest {
             "ModelWithoutProvider           | {\"concurrency\":1,\"turns\":1,\"model\":\"gpt-4.1\"}",
             "NonIntegerConcurrency          | {\"concurrency\":\"abc\",\"turns\":1}",
             "NonBoolCompress                | {\"concurrency\":1,\"turns\":1,\"compress\":[1,2,3]}",
-            "NonArrayPrompts                | {\"concurrency\":1,\"turns\":1,\"prompts\":\"not-an-array\"}"
+            "NonArrayPrompts                | {\"concurrency\":1,\"turns\":1,\"prompts\":\"not-an-array\"}",
+            "UnknownPath                    | {\"concurrency\":1,\"turns\":1,\"path\":\"websocket\"}",
+            "NonStringPath                  | {\"concurrency\":1,\"turns\":1,\"path\":{\"name\":\"turn\"}}"
     })
     void loadtestRejectsInvalidBody(String label, String body) {
         var response = POST(authedLoadtestRequest(),

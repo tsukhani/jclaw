@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
+import models.ChannelType;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.RequestBody;
@@ -26,6 +27,7 @@ import utils.HttpKeys;
 import utils.LatencyStats;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,15 +36,17 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntFunction;
 
 /**
- * Drives concurrent HTTP traffic against /api/chat/stream for load testing.
- * Exercises the full pipeline (Netty → Invoker pool → controller → AgentRunner →
- * provider HTTP client → SSE response → persist) so the LatencyTrace histograms
+ * Drives concurrent chat turns over HTTP for load testing, by default as the chat page sends and reads them
+ * ({@link Path#TURN}). Exercises the full pipeline (Netty → Invoker pool → controller → AgentRunner →
+ * provider HTTP client → frames to the client → persist) so the LatencyTrace histograms
  * populate with realistic numbers, including {@code queue_wait}.
  *
  * <p>Uses a local {@link LoadTestHarness} mock provider unless
@@ -78,7 +82,11 @@ public final class LoadTestRunner {
      */
     public static final String LOADTEST_PROVIDER = "loadtest-mock";
     private static final String LOADTEST_MODEL = "mock-model";
+    /** The username {@link #mintAdminSessionCookie} signs in as, which a web turn takes as its conversation's peer. */
+    private static final String LOADTEST_USERNAME = "admin";
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get(HttpKeys.APPLICATION_JSON);
+    private static final Duration TURN_TIMEOUT = Duration.ofSeconds(120);
+    private static final Duration WARMUP_TIMEOUT = Duration.ofSeconds(60);
 
     /**
      * Default real-provider name when {@link Request#realProvider} is true and
@@ -106,6 +114,14 @@ public final class LoadTestRunner {
      */
     public static final String DEFAULT_TOOL_USER_MESSAGE =
             "Call the loadtest_sleep tool with ms=200 to pause, then reply with only: done";
+
+    /**
+     * How a simulated client runs a turn. {@code TURN} is the chat page's way (JF-202): {@code POST /api/chat/turn},
+     * read from the client's subscription to its conversation's stream. {@code STREAM} is {@code POST /api/chat/stream},
+     * whose own response carries the turn's frames with no subscriber attached: the baseline a {@code TURN} run is
+     * compared with to see what delivering frames to a subscriber costs (JF-211).
+     */
+    public enum Path { TURN, STREAM }
 
     /**
      * Loadtest run shape.
@@ -146,6 +162,7 @@ public final class LoadTestRunner {
      *                     provider and model are overridden for the run and
      *                     restored afterwards, so point it at a disposable
      *                     agent rather than one serving live traffic.
+     * @param path         how each turn is started and read
      */
     public record Request(int concurrency, int turns, boolean compress,
                           LoadTestHarness.Scenario scenario,
@@ -153,7 +170,8 @@ public final class LoadTestRunner {
                           @Nullable String provider, @Nullable String model,
                           @Nullable String userMessage,
                           List<String> prompts,
-                          @Nullable String agentName) {
+                          @Nullable String agentName,
+                          Path path) {
 
         /** True when this run drives an existing agent rather than a benchmark twin. */
         public boolean hasNamedAgent() {
@@ -187,6 +205,9 @@ public final class LoadTestRunner {
      *                           histogram delta. For reasoning models, TTFT includes
      *                           the time the model spent thinking before emitting
      *                           the first visible token.
+     * @param clientTtftMeanMs   Mean client-measured TTFT, in ms, over the successful turns that
+     *                           showed a {@code token} frame.
+     * @param clientDurationMeanMs Mean client-measured duration of the successful turns, in ms.
      * @param avgResponseTokens  Mean visible response tokens (provider-reported
      *                           {@code completion} minus {@code reasoning}) per
      *                           assistant message persisted by the loadtest
@@ -227,6 +248,8 @@ public final class LoadTestRunner {
             long minPerRequestMs,
             long maxPerRequestMs,
             long avgTtftMs,
+            long clientTtftMeanMs,
+            long clientDurationMeanMs,
             long avgResponseTokens,
             long avgReasoningTokens,
             double avgTokensPerSec,
@@ -245,14 +268,16 @@ public final class LoadTestRunner {
      * @param turn           turn position (1-indexed)
      * @param count          successful turns at this position (excludes
      *                       errors / timeouts)
-     * @param ttftMeanMs     mean TTFT in ms across the {@code count} successful turns
+     * @param ttftCount      those of them that showed a {@code token} frame: a turn that queued runs on the sync
+     *                       path when it drains, which sends no tokens to the conversation stream
+     * @param ttftMeanMs     mean TTFT in ms across the {@code ttftCount} turns
      * @param ttftP50Ms      median TTFT in ms
      * @param ttftP95Ms      95th-percentile TTFT in ms
      * @param durationMeanMs mean total turn duration in ms
      * @param durationP50Ms  median total turn duration in ms
      * @param durationP95Ms  95th-percentile total turn duration in ms
      */
-    public record TurnBucket(int turn, int count,
+    public record TurnBucket(int turn, int count, int ttftCount,
                              long ttftMeanMs, long ttftP50Ms, long ttftP95Ms,
                              long durationMeanMs, long durationP50Ms, long durationP95Ms) {}
 
@@ -271,6 +296,38 @@ public final class LoadTestRunner {
      *                {@code count == 0}
      */
     public record SegmentBreakdown(String segment, long count, long sumMs, long meanMs) {}
+
+    /**
+     * One measure of what delivering a turn's frames to a conversation-stream subscriber costs (JF-211): its mean in a
+     * {@link Path#STREAM} run, which has no subscriber, and in a {@link Path#TURN} run at the same settings.
+     *
+     * @param measure             {@code client.ttft} or {@code client.duration}, the clients' own timings, or
+     *                            {@code server.<segment>} for a server-side segment either run recorded
+     * @param withoutSubscriberMs the {@code STREAM} run's mean
+     * @param withSubscriberMs    the {@code TURN} run's mean
+     * @param costMs              {@code withSubscriberMs - withoutSubscriberMs}
+     */
+    public record SubscriberCost(String measure, long withoutSubscriberMs, long withSubscriberMs, long costMs) {}
+
+    /** The cost of a subscriber, measure by measure, from one run on each {@link Path} at the same settings. */
+    public static List<SubscriberCost> subscriberCost(Result withoutSubscriber, Result withSubscriber) {
+        var costs = new ArrayList<SubscriberCost>();
+        costs.add(cost("client.ttft", withoutSubscriber.clientTtftMeanMs(), withSubscriber.clientTtftMeanMs()));
+        costs.add(cost("client.duration", withoutSubscriber.clientDurationMeanMs(),
+                withSubscriber.clientDurationMeanMs()));
+        var with = new LinkedHashMap<String, SegmentBreakdown>();
+        for (var segment : withSubscriber.serverSegments()) with.put(segment.segment(), segment);
+        for (var without : withoutSubscriber.serverSegments()) {
+            var other = with.get(without.segment());
+            if (without.count() == 0 && (other == null || other.count() == 0)) continue;
+            costs.add(cost("server." + without.segment(), without.meanMs(), other == null ? 0 : other.meanMs()));
+        }
+        return costs;
+    }
+
+    private static SubscriberCost cost(String measure, long withoutSubscriberMs, long withSubscriberMs) {
+        return new SubscriberCost(measure, withoutSubscriberMs, withSubscriberMs, withSubscriberMs - withoutSubscriberMs);
+    }
 
     /**
      * Server-side trace segments captured for the loadtest result. Subset
@@ -318,50 +375,92 @@ public final class LoadTestRunner {
 
         // Same OkHttp tuning as the production LLM stack (virtual-thread dispatcher, 64-slot
         // ConnectionPool) so workers exercise the connection-pooling and threading model real
-        // chat traffic does. The 120s timeout is set per Call below.
+        // chat traffic does. Each call sets its own timeout.
         var client = HttpFactories.llmSingleShot();
 
-        runWarmup(client, baseUrl, sessionCookie, agentId, messageFor, req.compress());
+        var deadlines = new ScheduledThreadPoolExecutor(1,
+                Thread.ofPlatform().daemon().name("loadtest-deadline").factory());
+        deadlines.setRemoveOnCancelPolicy(true);
+        try {
+            var metrics = new RunMetrics(req.concurrency(), req.turns());
+            var ctx = new WorkerCtx(req, baseUrl, sessionCookie, agentId, messageFor, client, metrics, deadlines);
+            var conversationIds = createConversations(agentId, req.concurrency());
 
-        var metrics = new RunMetrics(req.concurrency(), req.turns());
-        var segmentsBefore = snapshotTrackedSegments();
-        long persistMarker = AppClock.now().toEpochMilli();
+            runWarmup(ctx);
 
-        long startNs = System.nanoTime();
-        runConcurrentWorkers(req, baseUrl, sessionCookie, agentId, messageFor, client, metrics);
-        long wall = (System.nanoTime() - startNs) / 1_000_000L;
+            var segmentsBefore = snapshotTrackedSegments();
+            long persistMarker = AppClock.now().toEpochMilli();
 
-        var serverSegments = computeSegmentDeltas(segmentsBefore);
-        long avgTtftMs = extractServerTtftMs(serverSegments);
+            long startNs = System.nanoTime();
+            runConcurrentWorkers(ctx, conversationIds);
+            long wall = (System.nanoTime() - startNs) / 1_000_000L;
 
-        // Per-row tokens/s averaged across rows — "average generation speed observed", not
-        // the aggregate-throughput ratio (which biases toward longer responses).
-        var tokenStats = perRequestTokenStats(agentId, persistMarker);
+            var serverSegments = computeSegmentDeltas(segmentsBefore);
+            long avgTtftMs = extractServerTtftMs(serverSegments);
 
-        // Per-turn breakdown only when there's something to distribute over.
-        // Single-turn runs collapse to a 1-row table that adds noise, not signal.
-        var turnBuckets = req.turns() > 1
-                ? buildTurnBuckets(metrics.turnTtftMs, metrics.turnDurationMs)
-                : null;
+            // Per-row tokens/s averaged across rows — "average generation speed observed", not
+            // the aggregate-throughput ratio (which biases toward longer responses).
+            var tokenStats = perRequestTokenStats(agentId, persistMarker);
 
-        int total = req.concurrency() * req.turns();
-        return new Result(
-                total,
-                metrics.success.get(),
-                metrics.error.get(),
-                wall,
-                total > 0 ? metrics.totalDuration.get() / total : 0,
-                metrics.minDur.get() == Long.MAX_VALUE ? 0 : metrics.minDur.get(),
-                metrics.maxDur.get() == Long.MIN_VALUE ? 0 : metrics.maxDur.get(),
-                avgTtftMs,
-                tokenStats.avgVisibleTokens(),
-                tokenStats.avgReasoningTokens(),
-                tokenStats.avgRate(),
-                tokenStats.promptTokens(),
-                tokenStats.completionTokens(),
-                tokenStats.costUsd(),
-                turnBuckets,
-                serverSegments);
+            // Per-turn breakdown only when there's something to distribute over.
+            // Single-turn runs collapse to a 1-row table that adds noise, not signal.
+            var turnBuckets = req.turns() > 1
+                    ? buildTurnBuckets(metrics.turnTtftMs, metrics.turnDurationMs)
+                    : null;
+
+            int total = req.concurrency() * req.turns();
+            return new Result(
+                    total,
+                    metrics.success.get(),
+                    metrics.error.get(),
+                    wall,
+                    total > 0 ? metrics.totalDuration.get() / total : 0,
+                    metrics.minDur.get() == Long.MAX_VALUE ? 0 : metrics.minDur.get(),
+                    metrics.maxDur.get() == Long.MIN_VALUE ? 0 : metrics.maxDur.get(),
+                    avgTtftMs,
+                    meanOfRecorded(metrics.turnTtftMs),
+                    meanOfRecorded(metrics.turnDurationMs),
+                    tokenStats.avgVisibleTokens(),
+                    tokenStats.avgReasoningTokens(),
+                    tokenStats.avgRate(),
+                    tokenStats.promptTokens(),
+                    tokenStats.completionTokens(),
+                    tokenStats.costUsd(),
+                    turnBuckets,
+                    serverSegments);
+        } finally {
+            deadlines.shutdownNow();
+        }
+    }
+
+    /**
+     * The conversations a run's clients talk in, made before its clock starts: a client on {@link Path#TURN}
+     * subscribes to its conversation before its first turn, and one on {@link Path#STREAM} names its own too, so a
+     * run on each path does the same work but for how the frames travel.
+     */
+    private static long[] createConversations(long agentId, int count) {
+        return Tx.run(() -> {
+            var agent = AgentService.findById(agentId);
+            var ids = new long[count];
+            for (int i = 0; i < count; i++) {
+                ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id;
+            }
+            return ids;
+        });
+    }
+
+    /** Mean of the entries a successful turn recorded ({@code >= 0}), or 0 when none did. */
+    private static long meanOfRecorded(long[][] perWorkerTurn) {
+        long sum = 0;
+        long count = 0;
+        for (var worker : perWorkerTurn) {
+            for (long value : worker) {
+                if (value < 0) continue;
+                sum += value;
+                count++;
+            }
+        }
+        return count > 0 ? sum / count : 0;
     }
 
     /**
@@ -483,24 +582,24 @@ public final class LoadTestRunner {
     }
 
     /**
-     * Single sequential request: stabilizes agent lookup, provider cache,
-     * session affinity, and JIT before concurrent workers start. Snapshot
+     * Single sequential turn, in a conversation of its own, on the run's path: stabilizes agent lookup, provider
+     * cache, session affinity, and JIT before concurrent workers start. Snapshot
      * before/restore after so only the warmup sample is dropped — data
      * accumulated by prior runs (or by real chat traffic the operator cares
      * about) survives.
      */
-    private static void runWarmup(OkHttpClient client, String baseUrl, String sessionCookie,
-                                   long agentId, IntFunction<String> messageFor,
-                                   boolean compress) {
-        // Warmup body uses the first prompt (or the single message). Any
-        // valid request shape works for warmup since its purpose is JIT/cache
-        // warming, not measurement; the result is discarded by resetPoint.
-        var warmupBodyObj = new JsonObject();
-        warmupBodyObj.addProperty("agentId", agentId);
-        warmupBodyObj.addProperty("message", messageFor.apply(0));
-        var warmupBody = warmupBodyObj.toString();
+    private static void runWarmup(WorkerCtx ctx) {
+        long conversationId = createConversations(ctx.agentId(), 1)[0];
         var resetPoint = LatencyStats.captureResetPoint();
-        warmupRequest(client, baseUrl, sessionCookie, warmupBody, compress);
+        // Its outcome is discarded: a failure here surfaces in the run itself.
+        try (var driver = openDriver(ctx, conversationId, WARMUP_TIMEOUT)) {
+            driver.run(turnBody(ctx.agentId(), ctx.messageFor().apply(0), conversationId));
+        }
+        // Give the LatencyStats recording path a beat to complete before the
+        // real run starts, so the warmup sample doesn't race with the reset.
+        try { Thread.sleep(50); } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
         resetPoint.run();
     }
 
@@ -576,116 +675,129 @@ public final class LoadTestRunner {
      */
     private record WorkerCtx(Request req, String baseUrl, String sessionCookie,
                               long agentId, IntFunction<String> messageFor,
-                              OkHttpClient client, RunMetrics metrics) {}
+                              OkHttpClient client, RunMetrics metrics,
+                              ScheduledExecutorService deadlines) {}
 
-    private static void runConcurrentWorkers(Request req, String baseUrl, String sessionCookie,
-                                              long agentId, IntFunction<String> messageFor,
-                                              OkHttpClient client, RunMetrics metrics)
-            throws InterruptedException {
-        var ctx = new WorkerCtx(req, baseUrl, sessionCookie, agentId, messageFor, client, metrics);
-        var latch = new CountDownLatch(req.concurrency());
+    private static void runConcurrentWorkers(WorkerCtx ctx, long[] conversationIds) throws InterruptedException {
+        var latch = new CountDownLatch(ctx.req().concurrency());
         try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (int w = 0; w < req.concurrency(); w++) {
+            for (int w = 0; w < ctx.req().concurrency(); w++) {
                 final int workerIdx = w;
-                exec.submit(() -> runWorker(workerIdx, ctx, latch));
+                exec.submit(() -> runWorker(workerIdx, conversationIds[workerIdx], ctx, latch));
             }
             latch.await();
         }
     }
 
-    private static void runWorker(int workerIdx, WorkerCtx ctx, CountDownLatch latch) {
-        // Captured from turn 1's SSE init event; subsequent turns
-        // POST it back so the server resumes the same conversation
-        // (loading prior messages, growing the assembled prompt,
-        // hitting any provider-side prompt cache).
-        Long conversationId = null;
-        try {
+    /**
+     * One simulated client: its turns in order, in one conversation, so each resumes the
+     * conversation the last one grew (loading prior messages, growing the assembled prompt,
+     * hitting any provider-side prompt cache).
+     */
+    private static void runWorker(int workerIdx, long conversationId, WorkerCtx ctx, CountDownLatch latch) {
+        try (var driver = openDriver(ctx, conversationId, TURN_TIMEOUT)) {
             for (int t = 0; t < ctx.req().turns(); t++) {
-                conversationId = runTurn(workerIdx, t, ctx, conversationId);
+                runTurn(workerIdx, t, ctx, driver, conversationId);
             }
         } finally {
             latch.countDown();
         }
     }
 
-    /**
-     * Send one turn for a worker; updates metrics + returns the (possibly
-     * newly-discovered) conversationId for the next turn.
-     */
-    private static @Nullable Long runTurn(int workerIdx, int t, WorkerCtx ctx, @Nullable Long conversationId) {
-        // conversationId is set from turn 2 onward so the server resumes the same row.
-        var turnBodyObj = new JsonObject();
-        turnBodyObj.addProperty("agentId", ctx.agentId());
-        turnBodyObj.addProperty("message", ctx.messageFor().apply(t));
-        if (conversationId != null) {
-            turnBodyObj.addProperty(FIELD_CONVERSATION_ID, conversationId);
+    /** One simulated client's way of running a turn, on its run's {@link Path}. */
+    private interface TurnDriver extends AutoCloseable {
+        LoadTestTurnClient.Outcome run(String body);
+
+        @Override
+        default void close() {}
+    }
+
+    private static TurnDriver openDriver(WorkerCtx ctx, long conversationId, Duration timeout) {
+        if (ctx.req().path() == Path.STREAM) {
+            return body -> streamTurn(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), body, ctx.req().compress(),
+                    timeout);
         }
-        String turnBody = turnBodyObj.toString();
+        var turnClient = new LoadTestTurnClient(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
+                ctx.req().compress(), ctx.deadlines(), timeout);
+        return new TurnDriver() {
+            @Override
+            public LoadTestTurnClient.Outcome run(String body) {
+                return turnClient.runTurn(body);
+            }
+
+            @Override
+            public void close() {
+                turnClient.close();
+            }
+        };
+    }
+
+    private static String turnBody(long agentId, String message, long conversationId) {
+        var body = new JsonObject();
+        body.addProperty("agentId", agentId);
+        body.addProperty("message", message);
+        body.addProperty(FIELD_CONVERSATION_ID, conversationId);
+        return body.toString();
+    }
+
+    /** Run one turn for a worker and record it in the run's metrics. */
+    private static void runTurn(int workerIdx, int t, WorkerCtx ctx, TurnDriver driver, long conversationId) {
+        var body = turnBody(ctx.agentId(), ctx.messageFor().apply(t), conversationId);
         long t0 = System.nanoTime();
-        Long newConversationId = conversationId;
-        var metrics = ctx.metrics();
-        boolean succeeded = false;
+        LoadTestTurnClient.Outcome outcome;
         try {
-            var resolved = executeChatRequest(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(),
-                    turnBody, ctx.req().compress(), t0);
-            if (resolved != null && newConversationId == null && resolved.conversationId() != null) {
-                newConversationId = resolved.conversationId();
-            }
-            // A failed turn is still HTTP 200: the chat stream reports it as an error frame and never
-            // sends the complete frame.
-            if (resolved != null && resolved.completed()) {
-                succeeded = true;
-                if (resolved.ttftMs() >= 0) {
-                    metrics.turnTtftMs[workerIdx][t] = resolved.ttftMs();
-                }
-                metrics.success.incrementAndGet();
-            } else {
-                metrics.error.incrementAndGet();
-            }
-        } catch (Exception _) {
-            metrics.error.incrementAndGet();
-        } finally {
-            long d = (System.nanoTime() - t0) / 1_000_000L;
-            metrics.totalDuration.addAndGet(d);
-            updateMinMax(metrics.minDur, metrics.maxDur, d);
-            if (succeeded) {
-                metrics.turnDurationMs[workerIdx][t] = d;
-            }
+            outcome = driver.run(body);
+        } catch (RuntimeException _) {
+            outcome = new LoadTestTurnClient.Outcome(false, -1, (System.nanoTime() - t0) / 1_000_000L);
         }
-        return newConversationId;
+        var metrics = ctx.metrics();
+        long d = outcome.durationMs();
+        metrics.totalDuration.addAndGet(d);
+        updateMinMax(metrics.minDur, metrics.maxDur, d);
+        if (outcome.completed()) {
+            metrics.success.incrementAndGet();
+            metrics.turnDurationMs[workerIdx][t] = d;
+            if (outcome.ttftMs() >= 0) metrics.turnTtftMs[workerIdx][t] = outcome.ttftMs();
+        } else {
+            metrics.error.incrementAndGet();
+        }
     }
 
     /**
-     * Send one /api/chat/stream request and parse the SSE response. Returns
-     * the SSE result on 200, null on any non-200 status (caller increments
-     * error counter). Throws on socket errors / timeouts (caller catches).
+     * One turn on {@link Path#STREAM}: send the /api/chat/stream request and read its SSE
+     * response to the end. A failed turn is still HTTP 200: the chat stream reports it as an
+     * error frame and never sends the complete frame.
      */
-    private static @Nullable SseConsumeResult executeChatRequest(OkHttpClient client, String baseUrl,
-                                                        String sessionCookie, String turnBody,
-                                                        boolean compress, long t0) throws IOException {
-        var builder = new okhttp3.Request.Builder()
-                .url(baseUrl + "/api/chat/stream")
-                .header("Cookie", sessionCookie)
-                .post(RequestBody.create(turnBody, JSON_MEDIA_TYPE));
-        if (compress) builder.header("Accept-Encoding", "br, gzip");
-        var call = client.newCall(builder.build());
-        call.timeout().timeout(120, TimeUnit.SECONDS);
-        try (var resp = call.execute()) {
-            if (resp.code() == 200) {
-                return consumeSseStream(resp.body(), t0);
+    private static LoadTestTurnClient.Outcome streamTurn(OkHttpClient client, String baseUrl, String sessionCookie,
+                                                         String turnBody, boolean compress, Duration timeout) {
+        long t0 = System.nanoTime();
+        boolean completed = false;
+        long ttftMs = -1;
+        try {
+            var builder = new okhttp3.Request.Builder()
+                    .url(baseUrl + "/api/chat/stream")
+                    .header("Cookie", sessionCookie)
+                    .post(RequestBody.create(turnBody, JSON_MEDIA_TYPE));
+            if (compress) builder.header("Accept-Encoding", "br, gzip");
+            var call = client.newCall(builder.build());
+            call.timeout().timeout(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            try (var resp = call.execute()) {
+                if (resp.code() == 200) {
+                    var read = consumeSseStream(resp.body(), t0);
+                    completed = read.completed();
+                    ttftMs = read.ttftMs();
+                } else {
+                    resp.body().bytes();
+                }
             }
-            resp.body().bytes();
-            return null;
+        } catch (IOException _) {
+            // No answer, or the stream broke off before its complete frame: a failed turn.
         }
+        return new LoadTestTurnClient.Outcome(completed, ttftMs, (System.nanoTime() - t0) / 1_000_000L);
     }
 
     /**
      * Result of streaming-parsing one SSE response body.
-     *
-     * <p>{@code conversationId} is captured from the {@code type:"init"} frame
-     * the server emits at the start of every chat-stream response (see
-     * {@code ApiChatController.streamChat}); {@code null} means the frame was
-     * absent or malformed (server error / non-streaming response).
      *
      * <p>{@code ttftMs} is the client-side wall-clock from request-send to the
      * first {@code type:"token"} frame. {@code -1} means no token frame was
@@ -696,11 +808,10 @@ public final class LoadTestRunner {
      * <p>{@code completed} is whether the {@code type:"complete"} frame arrived — the only
      * signal that the turn succeeded.
      */
-    private record SseConsumeResult(@Nullable Long conversationId, long ttftMs, boolean completed) {}
+    private record SseConsumeResult(long ttftMs, boolean completed) {}
 
     /**
-     * Read the SSE response body line-by-line, capturing the conversationId
-     * from the init frame and timestamping the first token frame for TTFT.
+     * Read the SSE response body line-by-line, timestamping the first token frame for TTFT.
      * Drains to EOF so the request timing covers the full round-trip.
      *
      * <p>Uses substring matching on the raw {@code data:} line as a cheap
@@ -710,7 +821,6 @@ public final class LoadTestRunner {
      */
     private static SseConsumeResult consumeSseStream(ResponseBody body, long t0Nanos)
             throws IOException {
-        Long conversationId = null;
         long ttftMs = -1L;
         boolean completed = false;
         try (var source = body.source()) {
@@ -721,26 +831,12 @@ public final class LoadTestRunner {
                 if (ttftMs < 0 && jsonStr.contains("\"type\":\"token\"")) {
                     ttftMs = (System.nanoTime() - t0Nanos) / 1_000_000L;
                 }
-                if (conversationId == null && jsonStr.contains("\"type\":\"init\"")) {
-                    conversationId = tryParseConversationId(jsonStr);
-                }
                 if (jsonStr.contains("\"type\":\"complete\"")) {
                     completed = true;
                 }
             }
         }
-        return new SseConsumeResult(conversationId, ttftMs, completed);
-    }
-
-    /** Parse the conversationId out of an init frame; null on any parse error. */
-    private static @Nullable Long tryParseConversationId(String jsonStr) {
-        try {
-            var json = JsonParser.parseString(jsonStr).getAsJsonObject();
-            if (json.has(FIELD_CONVERSATION_ID)) {
-                return json.get(FIELD_CONVERSATION_ID).getAsLong();
-            }
-        } catch (Exception _) { /* malformed init — skip, keep draining */ }
-        return null;
+        return new SseConsumeResult(ttftMs, completed);
     }
 
     /**
@@ -765,7 +861,7 @@ public final class LoadTestRunner {
             var ttftStats = computeStats(ttfts);
             var durStats = computeStats(durations);
             buckets.add(new TurnBucket(
-                    t + 1, durations.size(),
+                    t + 1, durations.size(), ttfts.size(),
                     ttftStats[0], ttftStats[1], ttftStats[2],
                     durStats[0], durStats[1], durStats[2]));
         }
@@ -941,29 +1037,6 @@ public final class LoadTestRunner {
         return 0L;
     }
 
-    private static void warmupRequest(OkHttpClient client, String baseUrl,
-                                       String sessionCookie, String body, boolean compress) {
-        try {
-            var builder = new okhttp3.Request.Builder()
-                    .url(baseUrl + "/api/chat/stream")
-                    .header("Cookie", sessionCookie)
-                    .post(RequestBody.create(body, JSON_MEDIA_TYPE));
-            if (compress) builder.header("Accept-Encoding", "br, gzip");
-            var call = client.newCall(builder.build());
-            call.timeout().timeout(60, TimeUnit.SECONDS);
-            try (var resp = call.execute()) {
-                resp.body().bytes();  // drain
-            }
-        } catch (Exception _) {
-            // Warmup failures are ignored: the real run will surface them.
-        }
-        // Give the LatencyStats recording path a beat to complete before the
-        // real run starts, so the warmup sample doesn't race with the reset.
-        try { Thread.sleep(50); } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
     private static void updateMinMax(AtomicLong minA, AtomicLong maxA, long v) {
         long cur;
         do { cur = minA.get(); if (v >= cur) break; } while (!minA.compareAndSet(cur, v));
@@ -1040,8 +1113,7 @@ public final class LoadTestRunner {
      * Mint a PLAY_SESSION cookie value server-side with admin credentials,
      * matching the format {@link play.mvc.CookieSessionStore#save} produces
      * after a successful login. Used by the loadtest workers to drive
-     * authenticated traffic at /api/chat/stream without an HTTP login
-     * round-trip.
+     * authenticated chat traffic without an HTTP login round-trip.
      *
      * <p>Minted in-process rather than via {@code POST /api/auth/login} (JCLAW-181): the
      * admin password is a PBKDF2 hash in the Config DB (commit caf9422), so there is no
@@ -1054,7 +1126,7 @@ public final class LoadTestRunner {
     private static String mintAdminSessionCookie() throws Exception {
         var data = new LinkedHashMap<String, String>();
         data.put("authenticated", "true");
-        data.put("username", "admin");
+        data.put("username", LOADTEST_USERNAME);
         // Play's CookieSessionStore.restore discards the ENTIRE session when
         // application.session.maxAge is set and the cookie carries no timestamp, so
         // "authenticated" never survives and every request 401s with nothing logged

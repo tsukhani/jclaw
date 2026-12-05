@@ -192,7 +192,7 @@ A few more developer commands sit beside it:
 ```bash
 ./jclaw.sh diagnostics [--tests]   # compile errors (and test failures) as one JSON array
 ./jclaw.sh e2e                     # Playwright UAT suite against an already-running server
-./jclaw.sh loadtest                # in-process load-test harness against /api/chat/stream
+./jclaw.sh loadtest                # in-process load-test harness, turns started as the chat page starts them
 ./jclaw.sh scrapetest              # scrape-ladder access rates over the CF-100 corpus (needs the backend)
 ./jclaw.sh grapheval run           # certify local Ollama decision models for graph extraction (needs the backend)
 ```

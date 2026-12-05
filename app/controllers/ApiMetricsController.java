@@ -40,6 +40,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeSet;
 
@@ -139,9 +140,10 @@ public class ApiMetricsController extends Controller {
     /**
      * Loadtest response schema descriptor (JCLAW-278). Used solely for OpenAPI
      * spec generation — the actual response is built as a JsonObject below so
-     * the conditional fields (turnBuckets, serverSegments, provider, model)
-     * are emitted only when populated, matching the historical wire format.
+     * the conditional fields (turnBuckets, serverSegments, provider, model,
+     * baseline, subscriberCost) are emitted only when populated, matching the historical wire format.
      *
+     * @param path               {@code turn} or {@code stream}, the path this run's turns took
      * @param totalRequests      total requests issued in the run
      * @param successCount       requests that returned a successful response
      * @param errorCount         requests that errored
@@ -150,6 +152,8 @@ public class ApiMetricsController extends Controller {
      * @param minPerRequestMs    fastest per-request duration in ms
      * @param maxPerRequestMs    slowest per-request duration in ms
      * @param avgTtftMs          average time-to-first-token in ms
+     * @param clientTtftMeanMs   mean client-measured time-to-first-token in ms
+     * @param clientDurationMeanMs mean client-measured duration of a successful turn in ms
      * @param avgResponseTokens  mean completion-token count per request
      * @param avgReasoningTokens mean reasoning-token count per request
      * @param avgTokensPerSec    mean throughput (tokens/sec)
@@ -160,14 +164,20 @@ public class ApiMetricsController extends Controller {
      * @param turnBuckets        per-turn breakdown buckets used by the chart UI
      * @param serverSegments     server-side segment breakdown (queue wait,
      *                           prompt build, etc.) when available
+     * @param baseline           with {@code "path":"compare"}, the run on {@code stream} this one is compared with
+     * @param subscriberCost     with {@code "path":"compare"}, what delivering frames to a subscriber cost, measure by
+     *                           measure
      */
-    public record LoadtestResponse(int totalRequests, int successCount, int errorCount,
+    public record LoadtestResponse(String path, int totalRequests, int successCount, int errorCount,
                                    long wallClockMs, long avgPerRequestMs, long minPerRequestMs,
-                                   long maxPerRequestMs, long avgTtftMs, int avgResponseTokens,
+                                   long maxPerRequestMs, long avgTtftMs, long clientTtftMeanMs,
+                                   long clientDurationMeanMs, int avgResponseTokens,
                                    int avgReasoningTokens, double avgTokensPerSec,
                                    String provider, String model,
                                    List<LoadTestRunner.TurnBucket> turnBuckets,
-                                   List<LoadTestRunner.SegmentBreakdown> serverSegments) {}
+                                   List<LoadTestRunner.SegmentBreakdown> serverSegments,
+                                   @Nullable LoadtestResponse baseline,
+                                   List<LoadTestRunner.SubscriberCost> subscriberCost) {}
 
     /** GET /api/metrics/latency — JSON snapshot of segment histograms.
      *  Returns the raw {@code LatencyStats.snapshot()} JSON tree which has a
@@ -795,16 +805,27 @@ public class ApiMetricsController extends Controller {
         return rows;
     }
 
-    /** Parsed loadtest request — collapses the body-parsing branch tower into one record carrier. */
+    /**
+     * Parsed loadtest request — collapses the body-parsing branch tower into one record carrier. With
+     * {@code compare}, {@code path} is {@code TURN} and a {@code STREAM} run goes first at the same settings.
+     */
     private record LoadtestInput(int concurrency, int turns, int ttftMs, int tokensPerSecond,
                                  int responseTokens, int simulatedToolCalls, int toolSleepMs,
                                  boolean compress, @Nullable String provider, @Nullable String model,
                                  boolean real, boolean toolAgent, @Nullable String userMessage,
-                                 List<String> prompts, @Nullable String agentName) {}
+                                 List<String> prompts, @Nullable String agentName,
+                                 LoadTestRunner.Path path, boolean compare) {
+
+        LoadTestRunner.Request request(LoadTestRunner.Path on) {
+            return new LoadTestRunner.Request(concurrency, turns, compress,
+                    new LoadTestHarness.Scenario(ttftMs, tokensPerSecond, responseTokens, simulatedToolCalls, toolSleepMs),
+                    real, toolAgent, provider, model, userMessage, prompts, agentName, on);
+        }
+    }
 
     /**
-     * POST /api/metrics/loadtest — run a synchronous load test against
-     * /api/chat/stream using the in-process mock provider.
+     * POST /api/metrics/loadtest — run a synchronous load test of chat turns,
+     * against the in-process mock provider unless a provider and model are named.
      *
      * <p>Request body (all fields optional, shown with defaults):
      * <pre>{
@@ -813,13 +834,20 @@ public class ApiMetricsController extends Controller {
      *   "ttftMs": 100,
      *   "tokensPerSecond": 50,
      *   "responseTokens": 40,
-     *   "compress": false
+     *   "compress": false,
+     *   "path": "turn"
      * }</pre>
      *
+     * <p>{@code path} is how each turn is started and read ({@link LoadTestRunner.Path}): {@code turn}, as the chat
+     * page does, through {@code POST /api/chat/turn} and a subscription to the conversation's stream; {@code stream},
+     * through {@code POST /api/chat/stream}, with no subscriber; or {@code compare}, a run on {@code stream} and then
+     * one on {@code turn} at the same settings, each after its own warmup turn, answered with the {@code turn} run,
+     * the {@code stream} run as its {@code baseline}, and the {@code subscriberCost} between them (JF-211).
+     *
      * <p>{@code turns} is the number of sequential chat requests each worker
-     * sends *within the same conversation* — turn 1 starts a fresh conversation,
-     * turn 2..N reuse the {@code conversationId} the server returned for turn
-     * 1. This shape exercises growing-history behavior (system-prompt
+     * sends *within the same conversation*, which the run creates empty before
+     * turn 1 and every turn names by its {@code conversationId}. This shape
+     * exercises growing-history behavior (system-prompt
      * assembly cost, provider prompt-cache hits, model recall on repeated
      * questions) under load. To simulate N independent fresh-conversation
      * starts instead, set {@code turns=1} and crank {@code concurrency}.
@@ -881,18 +909,25 @@ public class ApiMetricsController extends Controller {
             MemoryStoreFactory.reset();
         }
 
-        long toolInvocationsBefore = LoadTestSleepTool.invocations();
         try {
-            var result = LoadTestRunner.run(new LoadTestRunner.Request(
-                    input.concurrency(), input.turns(), input.compress(),
-                    new LoadTestHarness.Scenario(input.ttftMs(), input.tokensPerSecond(), input.responseTokens(),
-                            input.simulatedToolCalls(), input.toolSleepMs()),
-                    input.real(), input.toolAgent(), input.provider(), input.model(), input.userMessage(), input.prompts(),
-                    input.agentName()));
-
-            long toolInvocations = LoadTestSleepTool.invocations() - toolInvocationsBefore;
+            LoadTestRunner.Result baseline = null;
+            long baselineTools = 0;
+            if (input.compare()) {
+                long toolsBefore = LoadTestSleepTool.invocations();
+                baseline = LoadTestRunner.run(input.request(LoadTestRunner.Path.STREAM));
+                baselineTools = LoadTestSleepTool.invocations() - toolsBefore;
+                // The second run starts from the database the first one did.
+                LoadTestRunner.cleanupConversations();
+            }
+            long toolsBefore = LoadTestSleepTool.invocations();
+            var result = LoadTestRunner.run(input.request(input.path()));
+            var out = buildLoadtestResponse(result, input, input.path(), LoadTestSleepTool.invocations() - toolsBefore);
+            if (baseline != null) {
+                out.add("baseline", buildLoadtestResponse(baseline, input, LoadTestRunner.Path.STREAM, baselineTools));
+                out.add("subscriberCost", GSON.toJsonTree(LoadTestRunner.subscriberCost(baseline, result)));
+            }
             teardownLoadtest(input);
-            renderJSON(GSON.toJson(buildLoadtestResponse(result, input, toolInvocations)));
+            renderJSON(GSON.toJson(out));
         } catch (Result r) {
             throw r;
         } catch (Exception e) {
@@ -972,6 +1007,17 @@ public class ApiMetricsController extends Controller {
         // a real tool array. Both twins pin their tool surface by name, which is
         // right for model-speed benchmarks and useless for measuring anything
         // about the tools array itself (JCLAW-840).
+        String pathName = readString(body, "path", "turn");
+        boolean compare = "compare".equals(pathName);
+        LoadTestRunner.Path path = switch (pathName == null ? "" : pathName) {
+            case "turn", "compare" -> LoadTestRunner.Path.TURN;
+            case "stream" -> LoadTestRunner.Path.STREAM;
+            default -> {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "path must be turn, stream or compare");
+                throw ApiResponses.unreachable();
+            }
+        };
+
         String agentName = readString(body, "agentName", null);
         if (agentName != null && !agentName.isBlank() && !real) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
@@ -984,7 +1030,7 @@ public class ApiMetricsController extends Controller {
 
         return new LoadtestInput(concurrency, turns, ttftMs, tokensPerSecond, responseTokens,
                 simulatedToolCalls, toolSleepMs, compress, provider, model, real, toolAgent, userMessage, prompts,
-                agentName);
+                agentName, path, compare);
     }
 
     /**
@@ -1061,8 +1107,9 @@ public class ApiMetricsController extends Controller {
     }
 
     private static JsonObject buildLoadtestResponse(LoadTestRunner.Result result, LoadtestInput input,
-                                                    long toolInvocations) {
+                                                    LoadTestRunner.Path path, long toolInvocations) {
         var out = new JsonObject();
+        out.addProperty("path", path.name().toLowerCase(Locale.ROOT));
         out.addProperty("totalRequests", result.totalRequests());
         out.addProperty("successCount", result.successCount());
         out.addProperty("errorCount", result.errorCount());
@@ -1076,6 +1123,9 @@ public class ApiMetricsController extends Controller {
         // performance (the mock-shape ttftMs / tokensPerSecond inputs are
         // ignored by the runner once it routes to a real provider).
         out.addProperty("avgTtftMs", result.avgTtftMs());
+        // Measured by the clients over their successful turns, so a run on each path compares like for like.
+        out.addProperty("clientTtftMeanMs", result.clientTtftMeanMs());
+        out.addProperty("clientDurationMeanMs", result.clientDurationMeanMs());
         out.addProperty("avgResponseTokens", result.avgResponseTokens());
         // Reasoning tokens are surfaced separately so cross-model
         // comparisons see the full picture: a "70 visible / 3000 reasoning"

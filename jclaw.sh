@@ -178,7 +178,7 @@ Commands:
   restart   Stop and start (combines stop + start)
   status    Show whether backend and frontend are running
   logs      Tail the production application log
-  loadtest  Drive the in-process load-test harness against /api/chat/stream
+  loadtest  Drive chat turns through the in-process load-test harness
   scrapetest
             Run the scrape corpus against one rung of the fetch ladder and
             report access rates. Needs the backend running.
@@ -268,13 +268,21 @@ Environment:
                           must be rebuilt.
 
 Load-test options (only used with the 'loadtest' command):
+  --path <turn|stream|compare>
+                          How each turn is sent (default: turn). turn: as the
+                          chat page does, POST /api/chat/turn read from the
+                          conversation's stream, which each worker subscribes
+                          to before its first turn. stream: POST
+                          /api/chat/stream, with no subscriber. compare: one
+                          run on each at the same settings, reporting what
+                          delivering frames to a subscriber costs.
   --concurrency <n>       Parallel workers (default: 10). Each worker drives
                           a single conversation across <turns> sequential
                           chat requests, so total requests = concurrency * turns.
   --turns <n>             Sequential chat requests per worker, all within the
-                          same conversation (default: 5). Turn 1 starts a
-                          fresh conversation; turns 2..N reuse the
-                          conversationId, so growing-history behavior
+                          same conversation (default: 5). Each conversation
+                          is created empty before the run; every turn uses
+                          its conversationId, so growing-history behavior
                           (system-prompt assembly cost, provider prompt-cache
                           hits, model recall) gets exercised under load. To
                           simulate N independent fresh-conversation starts
@@ -977,19 +985,27 @@ usage_loadtest() {
         cat <<EOF
 Usage: ${INVOKE} [options] loadtest
 
-Drive the in-process load-test harness against /api/chat/stream. The
-harness simulates LLM streaming with controllable TTFT and throughput
-so you can measure serving overhead, queueing, and latency percentiles
-without spinning up a real upstream.
+Drive chat turns through the in-process load-test harness, by default
+as the chat page sends them. The harness simulates LLM streaming with
+controllable TTFT and throughput so you can measure serving overhead,
+queueing, and latency percentiles without spinning up a real upstream.
 
 Options:
+  --path <turn|stream|compare>
+                          How each turn is sent (default: turn). turn: as the
+                          chat page does, POST /api/chat/turn read from the
+                          conversation's stream, which each worker subscribes
+                          to before its first turn; a turn that queues is read
+                          when it drains. stream: POST /api/chat/stream, with
+                          no subscriber. compare: a stream run, then a turn
+                          run at the same settings, reporting per measure what
+                          delivering frames to a subscriber costs.
   --concurrency <n>       Parallel workers (default: 10). Each worker drives
                           one conversation across <turns> sequential requests.
   --turns <n>             Sequential chat requests per worker, all within the
-                          same conversation (default: 5). Turn 1 starts a
-                          fresh conversation; turns 2..N reuse the assigned
-                          conversationId. Use --turns 1 with high --concurrency
-                          to simulate cold-start at scale.
+                          same conversation (default: 5). Each conversation
+                          is created empty before the run. Use --turns 1 with
+                          high --concurrency to simulate cold-start at scale.
   --ttft-ms <n>           Simulated time-to-first-token in ms (default: 100)
   --tokens-per-second <n> Simulated token throughput (default: 50)
   --response-tokens <n>   Tokens per simulated response (default: 40)
@@ -1039,6 +1055,7 @@ Options:
 
 Examples:
   ${INVOKE} loadtest                                                                                # 10 workers x 5-turn conversations, mock
+  ${INVOKE} --path compare loadtest                                                                 # what a stream subscriber costs, mock
   ${INVOKE} --concurrency 50 --turns 1 loadtest                                                     # 50 cold starts in parallel, mock
   ${INVOKE} --concurrency 5 --turns 50 loadtest                                                     # 5 deep conversations, mock
   ${INVOKE} --provider ollama-local --model gemma4:latest loadtest                                  # local real provider
@@ -1053,7 +1070,7 @@ EOF
 Usage: ${INVOKE} loadtest
 
 Not available in this distribution. The 'loadtest' command is a
-developer/operator tool that exercises /api/chat/stream with a
+developer/operator tool that drives chat turns against a
 synthetic LLM stream — it lives in the dev workflow, not the
 end-user runtime.
 
@@ -1610,6 +1627,7 @@ UPGRADE_SWAPPED=false
 UPGRADE_PREV=""
 UPGRADE_DB_BACKUP=""
 UPGRADE_STAGING=""
+LT_PATH="turn"
 LT_CONCURRENCY="10"
 LT_TURNS="5"
 LT_TTFT_MS="100"
@@ -1669,6 +1687,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --frontend-port)
             FRONTEND_PORT="$2"
+            shift 2
+            ;;
+        --path)
+            LT_PATH="$2"
             shift 2
             ;;
         --concurrency)
@@ -1948,6 +1970,13 @@ if [[ "$LT_TOOL_AGENT" == true && "$LT_REAL" != true ]]; then
     echo "Error: --tool-agent needs --provider and --model: a real model must choose to call the tool."
     exit 1
 fi
+case "$LT_PATH" in
+    turn|stream|compare) ;;
+    *)
+        echo "Error: --path must be turn, stream or compare (got '$LT_PATH')."
+        exit 1
+        ;;
+esac
 
 # --prompts validation. Resolve and read the file once here, so a missing
 # file or short file fails fast before do_loadtest does anything (no
@@ -4689,7 +4718,7 @@ do_loadtest() {
                  "(only the in-process mock harness reads them)."
         fi
     fi
-    echo "==> Running load test: concurrency=$LT_CONCURRENCY turns=$LT_TURNS$lt_extra"
+    echo "==> Running load test: path=$LT_PATH concurrency=$LT_CONCURRENCY turns=$LT_TURNS$lt_extra"
     # Mock-only knobs: ttft / tokens-per-second / response-tokens drive the
     # in-process LoadTestHarness scenario and have no effect when routing
     # through an external provider. Hide them in real-provider mode so the
@@ -4722,8 +4751,8 @@ do_loadtest() {
     # $LT_MODEL because Ollama tags carry a colon (`gemma4:latest`) which
     # would otherwise look like a JSON struct.
     local body
-    body=$(printf '{"concurrency":%s,"turns":%s,"ttftMs":%s,"tokensPerSecond":%s,"responseTokens":%s,"compress":%s' \
-        "$LT_CONCURRENCY" "$LT_TURNS" "$LT_TTFT_MS" "$LT_TOKENS_PER_SECOND" "$LT_RESPONSE_TOKENS" "$LT_COMPRESS")
+    body=$(printf '{"path":"%s","concurrency":%s,"turns":%s,"ttftMs":%s,"tokensPerSecond":%s,"responseTokens":%s,"compress":%s' \
+        "$LT_PATH" "$LT_CONCURRENCY" "$LT_TURNS" "$LT_TTFT_MS" "$LT_TOKENS_PER_SECOND" "$LT_RESPONSE_TOKENS" "$LT_COMPRESS")
     if [[ "$LT_REAL" == true ]]; then
         body="$body,\"provider\":\"$LT_PROVIDER\",\"model\":\"$LT_MODEL\""
     fi
@@ -4750,6 +4779,8 @@ do_loadtest() {
     # accordingly. Default 300s stays for the existing mock path.
     local lt_max_time=300
     if [[ "$LT_REAL" == true ]]; then lt_max_time=1800; fi
+    # compare makes two runs in one request.
+    if [[ "$LT_PATH" == compare ]]; then lt_max_time=$((lt_max_time * 2)); fi
 
     local response http_code
     response=$(curl -s \
@@ -4794,14 +4825,15 @@ buckets = data.get("turnBuckets") or []
 if buckets:
     print()
     print("Per-turn breakdown (TTFT and duration are client-measured, ms):")
-    headers = ("Turn", "N", "TTFT mean", "TTFT p50", "TTFT p95",
+    # A turn that queued streams no token when it drains, so TTFT counts only the turns that did.
+    headers = ("Turn", "N", "TTFT N", "TTFT mean", "TTFT p50", "TTFT p95",
                "Dur mean", "Dur p50", "Dur p95")
-    fmt = "  {:>4}  {:>3}  {:>9}  {:>8}  {:>8}  {:>8}  {:>7}  {:>7}"
+    fmt = "  {:>4}  {:>3}  {:>6}  {:>9}  {:>8}  {:>8}  {:>8}  {:>7}  {:>7}"
     print(fmt.format(*headers))
     print(fmt.format(*("-" * len(h) for h in headers)))
     for b in buckets:
         print(fmt.format(
-            b["turn"], b["count"],
+            b["turn"], b["count"], b.get("ttftCount", b["count"]),
             b["ttftMeanMs"], b["ttftP50Ms"], b["ttftP95Ms"],
             b["durationMeanMs"], b["durationP50Ms"], b["durationP95Ms"]))
 segs = data.get("serverSegments") or []
@@ -4815,6 +4847,16 @@ if segs:
     print(fmt.format(*("-" * len(h) for h in headers)))
     for s in segs:
         print(fmt.format(s["segment"], s["count"], s["meanMs"], s["sumMs"]))
+costs = data.get("subscriberCost") or []
+if costs:
+    print()
+    print("Subscriber cost (mean ms; the stream run has no subscriber, the turn run one per client):")
+    headers = ("Measure", "Stream", "Turn", "Cost")
+    fmt = "  {:>24}  {:>8}  {:>8}  {:>6}"
+    print(fmt.format(*headers))
+    print(fmt.format(*("-" * len(h) for h in headers)))
+    for c in costs:
+        print(fmt.format(c["measure"], c["withoutSubscriberMs"], c["withSubscriberMs"], "%+d" % c["costMs"]))
 '
     else
         echo "$json"

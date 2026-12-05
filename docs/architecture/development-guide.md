@@ -108,7 +108,7 @@ Every code change goes through this order — do not skip steps:
 - **SQL logging:** uncomment `jpa.default.debugSQL=true` in `application.conf`.
 - **Structured events:** `EventLogger` → `event_log` table → `/api/logs` (and `pages/logs.vue`).
 - **Latency metrics:** `/api/metrics/latency` returns HdrHistogram buckets per segment; `/api/metrics/cost` is durable.
-- **Load testing:** `./jclaw.sh loadtest` drives the in-process harness against `/api/chat/stream` (mock or a real `--provider`/`--model`).
+- **Load testing:** `./jclaw.sh loadtest` drives the in-process harness the way the chat page does, starting each turn with `POST /api/chat/turn` and reading it from `GET /api/conversations/{id}/stream` (mock or a real `--provider`/`--model`).
 
 ## Gotchas
 
