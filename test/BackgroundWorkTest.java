@@ -17,6 +17,7 @@ import services.BackgroundWork.Status;
 import services.ConversationService;
 import services.NotificationBus;
 import services.SubagentRegistry;
+import services.TaskFireDeadline;
 import services.Tx;
 import services.scrape.ScrapeJobService;
 import tools.WebScrapeTool;
@@ -41,7 +42,7 @@ import java.util.function.Predicate;
 
 /**
  * A conversation's background work (JF-207): which subagent runs, coding runs, scrape jobs and task runs it lists,
- * the status, elapsed time and reason each carries, how long an ended item stays, and the announcement each change
+ * the status, elapsed time and outcome each carries, how long an ended item stays, and the announcement each change
  * makes. Listings are read at a fixed instant, so elapsed times are exact.
  *
  * <p>No {@code Fixtures.deleteDatabase()}: every row here belongs to an agent this class creates and every listing is
@@ -92,9 +93,28 @@ class BackgroundWorkTest extends UnitTest {
                 ScrapeJob.State.CANCELLED, Status.STOPPED), scrape);
 
         var task = new EnumMap<TaskRun.Status, Status>(TaskRun.Status.class);
-        for (var s : TaskRun.Status.values()) task.put(s, BackgroundWork.statusOf(s));
+        for (var s : TaskRun.Status.values()) task.put(s, BackgroundWork.statusOf(taskRunOf(s, "Canceled by operator")));
         assertEquals(Map.of(TaskRun.Status.RUNNING, Status.RUNNING, TaskRun.Status.COMPLETED, Status.COMPLETED,
                 TaskRun.Status.FAILED, Status.FAILED, TaskRun.Status.CANCELLED, Status.STOPPED), task);
+
+        // A task run records a cut by its fire's deadline only as canceled, with the deadline's note as its summary.
+        var canceled = new LinkedHashMap<String, Status>();
+        for (var note : List.of(TaskFireDeadline.ceilingNote(Duration.ofMinutes(30)),
+                TaskFireDeadline.idleNote(Duration.ofSeconds(1)), "Canceled by operator",
+                "Canceled: exceeded max run duration of 30 minutes", "")) {
+            canceled.put(note, BackgroundWork.statusOf(taskRunOf(TaskRun.Status.CANCELLED, note)));
+        }
+        canceled.put("null", BackgroundWork.statusOf(taskRunOf(TaskRun.Status.CANCELLED, null)));
+        var expected = new LinkedHashMap<String, Status>();
+        expected.put("Canceled: exceeded max run duration of 1800 seconds", Status.TIMED_OUT);
+        expected.put("Canceled: no activity for 1 seconds", Status.TIMED_OUT);
+        expected.put("Canceled by operator", Status.STOPPED);
+        expected.put("Canceled: exceeded max run duration of 30 minutes", Status.STOPPED);
+        expected.put("", Status.STOPPED);
+        expected.put("null", Status.STOPPED);
+        assertEquals(expected, canceled);
+        assertEquals(Status.COMPLETED, BackgroundWork.statusOf(taskRunOf(TaskRun.Status.COMPLETED,
+                TaskFireDeadline.idleNote(Duration.ofSeconds(5)))), "a completed run's output may read like a note");
 
         var ended = new EnumMap<Status, Boolean>(Status.class);
         for (var s : Status.values()) ended.put(s, s.ended());
@@ -144,15 +164,15 @@ class BackgroundWorkTest extends UnitTest {
 
         assertEquals(NOW.toString(), listing.asOf());
         assertEquals(List.of(
-                new Item(Kind.SCRAPE, paused, "https://paused.test/", Status.PAUSED, "PAUSED",
+                new Item(Kind.SCRAPE, paused, "https://paused.test/", agent.name, Status.PAUSED, "PAUSED",
                         NOW.minusSeconds(300).toString(), null, 12_000, "paused", false, null, null, null),
-                new Item(Kind.SUBAGENT, subagent, "research", Status.RUNNING, "RUNNING",
+                new Item(Kind.SUBAGENT, subagent, "research", helper.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(120).toString(), null, 120_000, null, false, helperChat, helper.id, null),
-                new Item(Kind.SCRAPE, crawling, "https://crawling.test/", Status.RUNNING, "RUNNING",
+                new Item(Kind.SCRAPE, crawling, "https://crawling.test/", agent.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(90).toString(), null, 75_000, null, false, null, null, null),
-                new Item(Kind.CODING, coding, coder.name, Status.RUNNING, "RUNNING",
+                new Item(Kind.CODING, coding, coder.name, coder.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(60).toString(), null, 60_000, null, false, coderChat, coder.id, null),
-                new Item(Kind.TASK, taskRun, "nightly-digest", Status.RUNNING, "RUNNING",
+                new Item(Kind.TASK, taskRun, "nightly-digest", agent.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(10).toString(), null, 10_000, null, false, null, null, task)),
                 listing.running());
         assertEquals(List.of(), listing.ended());
@@ -255,27 +275,34 @@ class BackgroundWorkTest extends UnitTest {
                 "stopped on request", null));
         var failedScrape = scrapeJob(agent, chat, "https://failed.test/", j -> ended(j, ScrapeJob.State.FAILED, 39,
                 null, "No page could be read: the starting page was blocked (TURNSTILE)."));
-        var doneScrape = scrapeJob(agent, chat, "https://done.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 38,
-                "page budget (10) reached", null));
+        var doneScrape = scrapeJob(agent, chat, "https://done.test/", j -> {
+            ended(j, ScrapeJob.State.SUCCEEDED, 38, "page budget (10) reached", null);
+            j.summary = "Scraped 10 pages from https://done.test/ (depth \u2264 1, same host only)\nRefused 1 link:\n";
+        });
         var task = task(agent, "ended-task", null, null);
         var failedRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.FAILED, 30, "Connection reset", null));
         var cancelledRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.CANCELLED, 29, null, "Canceled by operator"));
-        var completedRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 28, null, "All good."));
+        var completedRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 28, null, "All good.\nThree checks ran."));
+        var timedOutRun = taskRun(task, r -> ended(r, chat, TaskRun.Status.CANCELLED, 27, null,
+                TaskFireDeadline.ceilingNote(Duration.ofMinutes(5))));
 
         var listing = listing(chat, EVERYONE);
 
         assertEquals(List.of(), listing.running());
         assertEquals(List.of(
-                endedRow(Kind.TASK, completedRun, Status.COMPLETED, "COMPLETED", 28, null),
+                endedRow(Kind.TASK, timedOutRun, Status.TIMED_OUT, "CANCELLED", 27,
+                        "Canceled: exceeded max run duration of 300 seconds"),
+                endedRow(Kind.TASK, completedRun, Status.COMPLETED, "COMPLETED", 28, "All good."),
                 endedRow(Kind.TASK, cancelledRun, Status.STOPPED, "CANCELLED", 29, "Canceled by operator"),
                 endedRow(Kind.TASK, failedRun, Status.FAILED, "FAILED", 30, "Connection reset"),
-                endedRow(Kind.SCRAPE, doneScrape, Status.COMPLETED, "SUCCEEDED", 38, null),
+                endedRow(Kind.SCRAPE, doneScrape, Status.COMPLETED, "SUCCEEDED", 38,
+                        "Scraped 10 pages from https://done.test/ (depth \u2264 1, same host only)"),
                 endedRow(Kind.SCRAPE, failedScrape, Status.FAILED, "FAILED", 39,
                         "No page could be read: the starting page was blocked (TURNSTILE)."),
                 endedRow(Kind.SCRAPE, cancelledScrape, Status.STOPPED, "CANCELLED", 40, "stopped on request"),
                 endedRow(Kind.SUBAGENT, timedOut, Status.TIMED_OUT, "TIMEOUT", 47, "Timed out after 300 s"),
                 endedRow(Kind.SUBAGENT, killed, Status.STOPPED, "KILLED", 48, "Killed by operator"),
-                endedRow(Kind.SUBAGENT, completed, Status.COMPLETED, "COMPLETED", 49, null),
+                endedRow(Kind.SUBAGENT, completed, Status.COMPLETED, "COMPLETED", 49, "Here is the summary you asked for."),
                 endedRow(Kind.SUBAGENT, failed, Status.FAILED, "FAILED", 50, "The provider refused the request.")),
                 listing.ended().stream().map(BackgroundWorkTest::endedRow).toList());
         var subagentRow = listing.ended().stream().filter(i -> i.id().equals(failed) && i.kind() == Kind.SUBAGENT)
@@ -285,21 +312,21 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
-    void anEndedItemIsListedForAMinuteAfterItEndsAndNotASecondLonger() {
+    void anEndedItemIsListedForTenMinutesAfterItEndsAndNotASecondLonger() {
         var agent = agent("bw-window");
         var helper = agent("bw-window-helper");
         var chat = chat(agent, "web", null);
         var helperChat = chat(helper, "subagent", null);
         var task = task(agent, "window-task", null, null);
 
-        var subagentAtEdge = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 60, "ok"));
-        subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 61, "ok"));
-        var scrapeAtEdge = scrapeJob(agent, chat, "https://edge.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 60, null, null));
-        scrapeJob(agent, chat, "https://gone.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 61, null, null));
-        var taskAtEdge = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 60, null, null));
-        taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 61, null, null));
+        var subagentAtEdge = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 600, "ok"));
+        subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.COMPLETED, 601, "ok"));
+        var scrapeAtEdge = scrapeJob(agent, chat, "https://edge.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 600, null, null));
+        scrapeJob(agent, chat, "https://gone.test/", j -> ended(j, ScrapeJob.State.SUCCEEDED, 601, null, null));
+        var taskAtEdge = taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 600, null, null));
+        taskRun(task, r -> ended(r, chat, TaskRun.Status.COMPLETED, 601, null, null));
 
-        assertEquals(Duration.ofSeconds(60), BackgroundWork.ENDED_WINDOW);
+        assertEquals(Duration.ofMinutes(10), BackgroundWork.ENDED_WINDOW);
         var ended = listing(chat, EVERYONE).ended();
         // Ended at the same instant, so ordered by kind.
         assertEquals(List.of(Kind.SUBAGENT + "#" + subagentAtEdge, Kind.SCRAPE + "#" + scrapeAtEdge, Kind.TASK + "#" + taskAtEdge),
@@ -307,9 +334,43 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
-    void aReasonIsItsFirstLineMaskedAndCutTo200Characters() {
-        var agent = agent("bw-reason");
-        var helper = agent("bw-reason-helper");
+    void eachKindListsItsHundredLatestEndedItemsAndNoEndedItemCrowdsOutRunningWork() {
+        var agent = agent("bw-limit");
+        var helper = agent("bw-limit-helper");
+        var chat = chat(agent, "web", null);
+        var helperChat = chat(helper, "subagent", null);
+        // Started before the running run, so a cap applied to every item in start order would keep them and drop it.
+        var endedLatestFirst = Tx.run(() -> {
+            var ids = new ArrayList<Long>();
+            for (int i = 0; i < BackgroundWork.MAX_PER_KIND; i++) {
+                var run = newRun(agent, helper, chat, helperChat);
+                run.status = SubagentRun.Status.COMPLETED;
+                run.startedAt = NOW.minusSeconds(300);
+                run.endedAt = NOW.minusMillis(10_000L + i * 100L);
+                run.save();
+                ids.add(run.id);
+            }
+            return ids;
+        });
+        var running = subagentRun(agent, helper, chat, helperChat, r -> r.startedAt = NOW.minusSeconds(5));
+
+        var atCap = listing(chat, EVERYONE);
+        assertEquals(List.of(running), ids(atCap.running()));
+        assertEquals(endedLatestFirst, ids(atCap.ended()));
+
+        var latest = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 1, "no"));
+        var overCap = listing(chat, EVERYONE);
+        assertEquals(List.of(running), ids(overCap.running()));
+        var expected = new ArrayList<Long>();
+        expected.add(latest);
+        expected.addAll(endedLatestFirst.subList(0, BackgroundWork.MAX_PER_KIND - 1));
+        assertEquals(expected, ids(overCap.ended()), "the earliest ended leaves first");
+    }
+
+    @Test
+    void anOutcomeIsItsFirstLineMaskedAndCutTo200Characters() {
+        var agent = agent("bw-outcome");
+        var helper = agent("bw-outcome-helper");
         var chat = chat(agent, "web", null);
         var helperChat = chat(helper, "subagent", null);
         var exactly200 = "a".repeat(200);
@@ -321,14 +382,14 @@ class BackgroundWorkTest extends UnitTest {
         var cut = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 12, over200));
         var blank = subagentRun(agent, helper, chat, helperChat, r -> ended(r, SubagentRun.Status.FAILED, 13, "  \n "));
 
-        var reasons = new LinkedHashMap<Long, String>();
-        for (var item : listing(chat, EVERYONE).ended()) reasons.put(item.id(), item.reason());
+        var outcomes = new LinkedHashMap<Long, String>();
+        for (var item : listing(chat, EVERYONE).ended()) outcomes.put(item.id(), item.outcome());
         var expected = new LinkedHashMap<Long, String>();
         expected.put(masked, "fetch failed: https://x.example.com/api?apikey=[redacted]&page=2");
         expected.put(fits, exactly200);
         expected.put(cut, "b".repeat(200) + "…");
         expected.put(blank, null);
-        assertEquals(expected, reasons);
+        assertEquals(expected, outcomes);
     }
 
     // ==================== announcements ====================
@@ -409,7 +470,7 @@ class BackgroundWorkTest extends UnitTest {
             var ended = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), AppClock.now(), EVERYONE));
             assertEquals(List.of(), ended.running());
             assertEquals(List.of("SCRAPE#" + id + " STOPPED stopped on request stopping=false"),
-                    ended.ended().stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " " + i.reason()
+                    ended.ended().stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " " + i.outcome()
                             + " stopping=" + i.stopping()).toList());
         } finally {
             heard.stop();
@@ -426,10 +487,13 @@ class BackgroundWorkTest extends UnitTest {
         try {
             var run = taskRun(task(agent, "announced", "web:" + target, null), r -> r.ranFromConversationId = ranFrom);
             var reminder = taskRun(task(agent, "nudge", "web:" + target, "reminder"), r -> r.ranFromConversationId = ranFrom);
+            var cut = taskRun(task(agent, "cut-off", null, null), r -> r.ranFromConversationId = ranFrom);
 
             BackgroundWork.announceTaskRun(run);
             BackgroundWork.announceTaskRun(reminder);
             new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(run))).onComplete("done");
+            new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(cut)))
+                    .onCancelled(TaskFireDeadline.idleNote(Duration.ofMinutes(10)), true);
             BackgroundWork.announceTaskRun(999_999_999L);
 
             assertEquals(List.of(
@@ -437,7 +501,8 @@ class BackgroundWorkTest extends UnitTest {
                     target + " TASK " + run + " RUNNING",
                     ranFrom + " TASK " + reminder + " RUNNING",
                     ranFrom + " TASK " + run + " COMPLETED",
-                    target + " TASK " + run + " COMPLETED"), heard.events());
+                    target + " TASK " + run + " COMPLETED",
+                    ranFrom + " TASK " + cut + " TIMED_OUT"), heard.events());
         } finally {
             heard.stop();
         }
@@ -527,6 +592,13 @@ class BackgroundWorkTest extends UnitTest {
         });
     }
 
+    private static TaskRun taskRunOf(TaskRun.Status status, String summary) {
+        var run = new TaskRun();
+        run.status = status;
+        run.outputSummary = summary;
+        return run;
+    }
+
     /** Ended {@code secondsAgo} before {@link #NOW}, ten seconds after it started. */
     private static void ended(SubagentRun run, SubagentRun.Status status, int secondsAgo, String outcome) {
         run.status = status;
@@ -555,14 +627,14 @@ class BackgroundWorkTest extends UnitTest {
         run.outputSummary = summary;
     }
 
-    private static String endedRow(Kind kind, Long id, Status status, String recorded, int secondsAgo, String reason) {
+    private static String endedRow(Kind kind, Long id, Status status, String recorded, int secondsAgo, String outcome) {
         return kind + "#" + id + " " + status + "/" + recorded + " ended " + NOW.minusSeconds(secondsAgo)
-                + " after 10000 ms: " + reason;
+                + " after 10000 ms: " + outcome;
     }
 
     private static String endedRow(Item item) {
         return item.kind() + "#" + item.id() + " " + item.status() + "/" + item.recordedStatus() + " ended "
-                + item.endedAt() + " after " + item.elapsedMs() + " ms: " + item.reason();
+                + item.endedAt() + " after " + item.elapsedMs() + " ms: " + item.outcome();
     }
 
     private static ScrapeJobRequest request(String url) {

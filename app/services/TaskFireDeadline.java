@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * JCLAW-803 / JCLAW-1567: bounds a single {@link models.Task} fire. It is cut after
@@ -53,6 +54,10 @@ public final class TaskFireDeadline {
 
     private static final Duration CHECK_EVERY = Duration.ofSeconds(15);
 
+    /** Matches what {@link #ceilingNote} and {@link #idleNote} write, and nothing an operator's cancel writes. */
+    private static final Pattern TIME_LIMIT_NOTE =
+            Pattern.compile("Canceled: (?:exceeded max run duration of|no activity for) \\d+ seconds");
+
     private static final ScheduledExecutorService SCHEDULER =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 var t = new Thread(r, "jclaw-task-fire-deadline");
@@ -88,9 +93,9 @@ public final class TaskFireDeadline {
         try {
             if (TIMED_OUT.containsKey(taskRunId)) return;
             if (ceiling.isPositive() && System.nanoTime() - startNanos >= ceiling.toNanos()) {
-                fire(taskRunId, "Canceled: exceeded max run duration of %d seconds".formatted(ceiling.toSeconds()));
+                fire(taskRunId, ceilingNote(ceiling));
             } else if (idle.isPositive() && idleNanos(taskRunId, idle) >= idle.toNanos()) {
-                fire(taskRunId, "Canceled: no activity for %d seconds".formatted(idle.toSeconds()));
+                fire(taskRunId, idleNote(idle));
             }
         } catch (RuntimeException e) {
             EventLogger.warn("task", null, null,
@@ -134,6 +139,24 @@ public final class TaskFireDeadline {
      */
     public static boolean wasTimedOut(@Nullable Long taskRunId) {
         return taskRunId != null && TIMED_OUT.containsKey(taskRunId);
+    }
+
+    /** The close-out note of a fire that ran past {@code ceiling}, which a canceled run keeps as its summary. */
+    public static String ceilingNote(Duration ceiling) {
+        return "Canceled: exceeded max run duration of %d seconds".formatted(ceiling.toSeconds());
+    }
+
+    /** The close-out note of a fire that went {@code idle} without activity. */
+    public static String idleNote(Duration idle) {
+        return "Canceled: no activity for %d seconds".formatted(idle.toSeconds());
+    }
+
+    /**
+     * Whether a canceled run's {@code summary} is a note {@link #ceilingNote} or {@link #idleNote} wrote: the
+     * run ended on a time limit, since {@link models.TaskRun.Status} records it only as canceled.
+     */
+    public static boolean isTimeLimitNote(@Nullable String summary) {
+        return summary != null && TIME_LIMIT_NOTE.matcher(summary).matches();
     }
 
     /** The close-out note for a fire the watchdog canceled, or null when it did not. */

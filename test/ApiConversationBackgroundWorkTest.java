@@ -104,47 +104,47 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
 
         var all = work(chat);
         assertEquals(List.of(
-                "SUBAGENT#" + subagent + " research RUNNING/RUNNING reason=null stopping=false",
-                "SCRAPE#" + scrape + " https://held.test/ RUNNING/RUNNING reason=null stopping=false",
-                "TASK#" + taskRun + " nightly-digest RUNNING/RUNNING reason=null stopping=false"),
+                "SUBAGENT#" + subagent + " research (" + helper.name + ") RUNNING/RUNNING outcome=null stopping=false",
+                "SCRAPE#" + scrape + " https://held.test/ (" + agent.name + ") RUNNING/RUNNING outcome=null stopping=false",
+                "TASK#" + taskRun + " nightly-digest (" + agent.name + ") RUNNING/RUNNING outcome=null stopping=false"),
                 rows(all.getAsJsonArray("running")));
         assertEquals(List.of(), rows(all.getAsJsonArray("ended")));
 
         assertIsOk(POST("/api/scrape-jobs/" + scrape + "/cancel", "application/json", "{}"));
         var stopping = work(chat);
         assertEquals(List.of(
-                "SUBAGENT#" + subagent + " research RUNNING/RUNNING reason=null stopping=false",
-                "SCRAPE#" + scrape + " https://held.test/ RUNNING/RUNNING reason=null stopping=true",
-                "TASK#" + taskRun + " nightly-digest RUNNING/RUNNING reason=null stopping=false"),
+                "SUBAGENT#" + subagent + " research (" + helper.name + ") RUNNING/RUNNING outcome=null stopping=false",
+                "SCRAPE#" + scrape + " https://held.test/ (" + agent.name + ") RUNNING/RUNNING outcome=null stopping=true",
+                "TASK#" + taskRun + " nightly-digest (" + agent.name + ") RUNNING/RUNNING outcome=null stopping=false"),
                 rows(stopping.getAsJsonArray("running")), "the job finishes the fetches in flight before it ends");
 
         release.countDown();
         await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(scrape)).state.terminal()), "the job ends");
         var afterScrape = work(chat);
         assertEquals(List.of(
-                "SUBAGENT#" + subagent + " research RUNNING/RUNNING reason=null stopping=false",
-                "TASK#" + taskRun + " nightly-digest RUNNING/RUNNING reason=null stopping=false"),
+                "SUBAGENT#" + subagent + " research (" + helper.name + ") RUNNING/RUNNING outcome=null stopping=false",
+                "TASK#" + taskRun + " nightly-digest (" + agent.name + ") RUNNING/RUNNING outcome=null stopping=false"),
                 rows(afterScrape.getAsJsonArray("running")));
-        assertEquals(List.of("SCRAPE#" + scrape + " https://held.test/ STOPPED/CANCELLED reason=stopped on request stopping=false"),
+        assertEquals(List.of("SCRAPE#" + scrape + " https://held.test/ (" + agent.name + ") STOPPED/CANCELLED outcome=stopped on request stopping=false"),
                 rows(afterScrape.getAsJsonArray("ended")));
 
         assertIsOk(POST("/api/subagent-runs/" + subagent + "/kill", "application/json",
                 "{\"reason\":\"Stopped from the chat\"}"));
         var afterKill = work(chat);
-        assertEquals(List.of("TASK#" + taskRun + " nightly-digest RUNNING/RUNNING reason=null stopping=false"),
+        assertEquals(List.of("TASK#" + taskRun + " nightly-digest (" + agent.name + ") RUNNING/RUNNING outcome=null stopping=false"),
                 rows(afterKill.getAsJsonArray("running")));
         assertEquals(List.of(
-                "SUBAGENT#" + subagent + " research STOPPED/KILLED reason=Stopped from the chat stopping=false",
-                "SCRAPE#" + scrape + " https://held.test/ STOPPED/CANCELLED reason=stopped on request stopping=false"),
+                "SUBAGENT#" + subagent + " research (" + helper.name + ") STOPPED/KILLED outcome=Stopped from the chat stopping=false",
+                "SCRAPE#" + scrape + " https://held.test/ (" + agent.name + ") STOPPED/CANCELLED outcome=stopped on request stopping=false"),
                 rows(afterKill.getAsJsonArray("ended")));
 
         assertIsOk(POST("/api/task-runs/" + taskRun + "/cancel", "application/json", "{}"));
         var afterCancel = work(chat);
         assertEquals(List.of(), rows(afterCancel.getAsJsonArray("running")));
         assertEquals(List.of(
-                "TASK#" + taskRun + " nightly-digest STOPPED/CANCELLED reason=Canceled by operator stopping=false",
-                "SUBAGENT#" + subagent + " research STOPPED/KILLED reason=Stopped from the chat stopping=false",
-                "SCRAPE#" + scrape + " https://held.test/ STOPPED/CANCELLED reason=stopped on request stopping=false"),
+                "TASK#" + taskRun + " nightly-digest (" + agent.name + ") STOPPED/CANCELLED outcome=Canceled by operator stopping=false",
+                "SUBAGENT#" + subagent + " research (" + helper.name + ") STOPPED/KILLED outcome=Stopped from the chat stopping=false",
+                "SCRAPE#" + scrape + " https://held.test/ (" + agent.name + ") STOPPED/CANCELLED outcome=stopped on request stopping=false"),
                 rows(afterCancel.getAsJsonArray("ended")));
     }
 
@@ -172,10 +172,11 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
         var rows = new ArrayList<String>();
         for (var element : items) {
             var item = element.getAsJsonObject();
-            var reason = item.get("reason");
+            var outcome = item.get("outcome");
             rows.add(item.get("kind").getAsString() + "#" + item.get("id").getAsLong() + " " + item.get("name").getAsString()
+                    + " (" + item.get("agentName").getAsString() + ")"
                     + " " + item.get("status").getAsString() + "/" + item.get("recordedStatus").getAsString()
-                    + " reason=" + (reason == null || reason.isJsonNull() ? "null" : reason.getAsString())
+                    + " outcome=" + (outcome == null || outcome.isJsonNull() ? "null" : outcome.getAsString())
                     + " stopping=" + item.get("stopping").getAsBoolean());
         }
         return rows;

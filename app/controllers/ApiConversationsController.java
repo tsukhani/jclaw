@@ -887,7 +887,8 @@ public class ApiConversationsController extends Controller {
     /** GET /api/conversations/{id}/background-work */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = BackgroundWork.Listing.class)))
     @Operation(summary = "List a conversation's background work: its subagent and coding runs, scrape jobs and task "
-            + "runs, those not yet ended and those ended in the last minute, each with its status and elapsed time")
+            + "runs, those not yet ended and those ended in the last ten minutes, each with its status, elapsed time and "
+            + "a one-line outcome")
     @AgentAccess(value = OWN_ONLY,
             reason = "the work of one conversation the calling agent owns, leaving out any item another agent owns; "
                     + "main reaches every agent's")

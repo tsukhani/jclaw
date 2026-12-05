@@ -16,13 +16,13 @@ import utils.Strings;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -36,12 +36,16 @@ import java.util.function.Predicate;
  */
 public final class BackgroundWork {
 
-    /** How long an ended item stays listed, so a page opened or refreshed just after it ended can show how it ended. */
-    public static final Duration ENDED_WINDOW = Duration.ofSeconds(60);
-    /** Most items of one kind a listing carries; each kind's own page lists the rest. */
+    /**
+     * How long an ended item stays listed. The panel shows an ended row only once the operator has it in view, then
+     * drops it, so this has to outlast the operator being in another chat or having the panel closed; past it, the
+     * transcript's own cards are the record.
+     */
+    public static final Duration ENDED_WINDOW = Duration.ofMinutes(10);
+    /** Most items of one kind each list carries; each kind's own page lists the rest. */
     public static final int MAX_PER_KIND = 100;
-    /** Longest {@link Item#reason}, cut to one line. */
-    public static final int REASON_CHARS = 200;
+    /** Longest {@link Item#outcome}, cut to one line. */
+    public static final int OUTCOME_CHARS = 200;
 
     private static final String REMINDER = "reminder";
     private static final String WEB = "web";
@@ -60,8 +64,9 @@ public final class BackgroundWork {
         PAUSED,
         COMPLETED,
         FAILED,
-        /** Killed or canceled, by the operator, an agent or a time limit the kind counts as a cancel. */
+        /** Killed or canceled, by the operator or an agent. */
         STOPPED,
+        /** Ended by its time limit: a subagent run's timeout, or a task run its fire deadline canceled. */
         TIMED_OUT;
 
         public boolean ended() {
@@ -74,12 +79,16 @@ public final class BackgroundWork {
 
     /**
      * @param id                  what the kind's own routes take: the subagent run's, the scrape job's or the task run's id
-     * @param name                the spawn's label (else its agent's name), the scrape's URL or the task's name
+     * @param name                the spawn's label (else {@code agentName}), the scrape's URL or the task's name
+     * @param agentName           the agent doing the work: a run's child agent, as the Subagents page names a run
+     *                            beside its label, or the scrape job's or the task's agent
      * @param recordedStatus      the kind's own status, as its page and its routes name it
      * @param startedAt           when the work was started; a scrape job's is when it was asked for
      * @param elapsedMs           time spent on it as of {@link Listing#asOf}; it grows only while {@code status} is
      *                            {@link Status#RUNNING}, and a scrape job's leaves out the time it waited or was paused
-     * @param reason              one line on why it did not complete, or why it is paused; null otherwise
+     * @param outcome             one line on how it ended: the first line of a completed item's result (a run's
+     *                            reply, a scrape's summary, a task run's output), else why it did not complete; while
+     *                            it is paused, why; null while it runs or when its kind recorded nothing
      * @param stopping            a stop was asked for and the work is winding down: a scrape job finishes the
      *                            fetches in flight
      * @param childConversationId the run's transcript, for a subagent or coding run
@@ -88,14 +97,17 @@ public final class BackgroundWork {
      */
     // S107: each component is one field of the item's JSON view; nesting them would change the wire shape.
     @SuppressWarnings("java:S107")
-    public record Item(Kind kind, Long id, String name, Status status, String recordedStatus, String startedAt,
-                       @Nullable String endedAt, long elapsedMs, @Nullable String reason, boolean stopping,
+    public record Item(Kind kind, Long id, String name, @Nullable String agentName, Status status,
+                       String recordedStatus, String startedAt, @Nullable String endedAt, long elapsedMs,
+                       @Nullable String outcome, boolean stopping,
                        @Nullable Long childConversationId, @Nullable Long childAgentId, @Nullable Long taskId) {}
 
     /**
      * @param asOf    the server's time the listing was read at, which {@link Item#elapsedMs} counts to
-     * @param running work that has not ended: running, waiting or paused, oldest start first
-     * @param ended   work that ended within {@link #ENDED_WINDOW} of {@code asOf}, latest end first
+     * @param running work that has not ended: running, waiting or paused, oldest start first; never crowded out
+     *                by ended work, each kind keeping its {@link #MAX_PER_KIND} oldest
+     * @param ended   work that ended within {@link #ENDED_WINDOW} of {@code asOf}, latest end first, each kind
+     *                keeping its {@link #MAX_PER_KIND} latest
      */
     public record Listing(String asOf, List<Item> running, List<Item> ended) {}
 
@@ -105,16 +117,21 @@ public final class BackgroundWork {
      */
     public static Listing of(Conversation conversation, Instant now, Predicate<@Nullable Agent> reachable) {
         var since = now.minus(ENDED_WINDOW);
-        var entries = new ArrayList<Entry>();
-        for (var run : subagentRuns(conversation.id, since)) {
-            if (reachable.test(run.parentAgent)) entries.add(entry(run, now));
+        // Keyed by item, the ended read last: work that ends between the two reads is listed once, as ended.
+        var byItem = new LinkedHashMap<String, Entry>();
+        Consumer<Entry> add = e -> byItem.put(e.item().kind() + "#" + e.item().id(), e);
+        for (var ended : List.of(false, true)) {
+            for (var run : subagentRuns(conversation.id, ended, since)) {
+                if (reachable.test(run.parentAgent)) add.accept(entry(run, now));
+            }
+            for (var job : scrapeJobs(conversation.id, ended, since)) {
+                if (reachable.test(job.agent)) add.accept(entry(job, now));
+            }
+            for (var run : taskRuns(conversation, ended, since)) {
+                if (reachable.test(run.task.agent)) add.accept(entry(run, now));
+            }
         }
-        for (var job : scrapeJobs(conversation.id, since)) {
-            if (reachable.test(job.agent)) entries.add(entry(job, now));
-        }
-        for (var run : taskRuns(conversation, since)) {
-            if (reachable.test(run.task.agent)) entries.add(entry(run, now));
-        }
+        var entries = byItem.values();
         var tiebreak = Comparator.comparing((Entry e) -> e.item().kind()).thenComparing(e -> e.item().id());
         var running = entries.stream().filter(e -> e.ended() == null)
                 .sorted(Comparator.comparing(Entry::started).thenComparing(tiebreak))
@@ -162,7 +179,7 @@ public final class BackgroundWork {
                 TaskRun run = TaskRun.findById(runId);
                 if (run == null || run.task == null) return null;
                 for (var conversationId : conversationsOf(run)) {
-                    announce(conversationId, Kind.TASK, run.id, statusOf(run.status));
+                    announce(conversationId, Kind.TASK, run.id, statusOf(run));
                 }
                 return null;
             });
@@ -210,31 +227,36 @@ public final class BackgroundWork {
 
     // ==================== the queries ====================
 
-    private static List<SubagentRun> subagentRuns(Long conversationId, Instant since) {
-        return JPA.em().createQuery("SELECT r FROM SubagentRun r JOIN FETCH r.parentAgent JOIN FETCH r.childAgent "
-                        + "JOIN FETCH r.childConversation WHERE r.parentConversation.id = :conversation "
-                        + "AND (r.status = :running OR r.endedAt >= :since) ORDER BY r.startedAt ASC, r.id ASC",
+    // Each kind reads its running and its ended work apart, so that however much ended in the window, a cap counted
+    // over both never drops work still running.
+
+    private static List<SubagentRun> subagentRuns(Long conversationId, boolean ended, Instant since) {
+        var which = ended ? "r.status <> :running AND r.endedAt >= :since ORDER BY r.endedAt DESC, r.id DESC"
+                : "r.status = :running ORDER BY r.startedAt ASC, r.id ASC";
+        var query = JPA.em().createQuery("SELECT r FROM SubagentRun r JOIN FETCH r.parentAgent JOIN FETCH r.childAgent "
+                        + "JOIN FETCH r.childConversation WHERE r.parentConversation.id = :conversation AND " + which,
                         SubagentRun.class)
                 .setParameter("conversation", conversationId)
                 .setParameter("running", SubagentRun.Status.RUNNING)
-                .setParameter("since", since)
-                .setMaxResults(MAX_PER_KIND)
-                .getResultList();
+                .setMaxResults(MAX_PER_KIND);
+        if (ended) query.setParameter("since", since);
+        return query.getResultList();
     }
 
-    private static List<ScrapeJob> scrapeJobs(Long conversationId, Instant since) {
-        return JPA.em().createQuery("SELECT j FROM ScrapeJob j JOIN FETCH j.agent WHERE j.conversation.id = :conversation "
-                        + "AND (j.state IN :unfinished OR j.completedAt >= :since) ORDER BY j.createdAt ASC, j.id ASC",
-                        ScrapeJob.class)
+    private static List<ScrapeJob> scrapeJobs(Long conversationId, boolean ended, Instant since) {
+        var which = ended ? "j.state NOT IN :unfinished AND j.completedAt >= :since ORDER BY j.completedAt DESC, j.id DESC"
+                : "j.state IN :unfinished ORDER BY j.createdAt ASC, j.id ASC";
+        var query = JPA.em().createQuery("SELECT j FROM ScrapeJob j JOIN FETCH j.agent "
+                        + "WHERE j.conversation.id = :conversation AND " + which, ScrapeJob.class)
                 .setParameter("conversation", conversationId)
                 .setParameter("unfinished", List.of(ScrapeJob.State.PENDING, ScrapeJob.State.RUNNING,
                         ScrapeJob.State.PAUSED, ScrapeJob.State.INTERRUPTED))
-                .setParameter("since", since)
-                .setMaxResults(MAX_PER_KIND)
-                .getResultList();
+                .setMaxResults(MAX_PER_KIND);
+        if (ended) query.setParameter("since", since);
+        return query.getResultList();
     }
 
-    private static List<TaskRun> taskRuns(Conversation conversation, Instant since) {
+    private static List<TaskRun> taskRuns(Conversation conversation, boolean ended, Instant since) {
         var spec = DeliveryResolver.specFor(conversation).orElse(null);
         var linked = "r.ranFromConversationId = :conversation";
         if (spec != null) {
@@ -242,15 +264,16 @@ public final class BackgroundWork {
                     ? "(" + linked + " OR :spec = t.delivery)"
                     : "(" + linked + " OR (:spec = t.delivery AND t.agent = :agent))";
         }
+        var which = ended ? "r.status <> :running AND r.completedAt >= :since ORDER BY r.completedAt DESC, r.id DESC"
+                : "r.status = :running ORDER BY r.startedAt ASC, r.id ASC";
         var query = JPA.em().createQuery("SELECT r FROM TaskRun r JOIN FETCH r.task t LEFT JOIN FETCH t.agent "
-                        + "WHERE " + linked + " AND (t.payloadType IS NULL OR t.payloadType <> :reminder) "
-                        + "AND (r.status = :running OR r.completedAt >= :since) ORDER BY r.startedAt ASC, r.id ASC",
+                        + "WHERE " + linked + " AND (t.payloadType IS NULL OR t.payloadType <> :reminder) AND " + which,
                         TaskRun.class)
                 .setParameter("conversation", conversation.id)
                 .setParameter("reminder", REMINDER)
                 .setParameter("running", TaskRun.Status.RUNNING)
-                .setParameter("since", since)
                 .setMaxResults(MAX_PER_KIND);
+        if (ended) query.setParameter("since", since);
         if (spec != null) {
             query.setParameter("spec", spec);
             if (!WEB.equals(conversation.channelType)) query.setParameter("agent", conversation.agent);
@@ -264,9 +287,9 @@ public final class BackgroundWork {
         var status = statusOf(run.status);
         var ended = status.ended() ? run.endedAt : null;
         var name = run.label != null && !run.label.isBlank() ? run.label : run.childAgent.name;
-        var item = new Item(kindOf(run), run.id, name, status, run.status.name(), run.startedAt.toString(),
-                iso(ended), Duration.between(run.startedAt, ended != null ? ended : now).toMillis(),
-                status == Status.COMPLETED || !status.ended() ? null : oneLine(run.outcome), false,
+        var item = new Item(kindOf(run), run.id, name, run.childAgent.name, status, run.status.name(),
+                run.startedAt.toString(), iso(ended), Duration.between(run.startedAt, ended != null ? ended : now).toMillis(),
+                status.ended() ? oneLine(run.outcome) : null, false,
                 run.childConversation.id, run.childAgent.id, null);
         return new Entry(item, run.startedAt, ended);
     }
@@ -279,29 +302,31 @@ public final class BackgroundWork {
             // The row holds the time earlier runs took until this one finishes.
             elapsed += Duration.between(job.startedAt, now).toMillis();
         }
-        var reason = switch (job.state) {
+        var outcome = switch (job.state) {
+            case SUCCEEDED -> oneLine(job.summary);
             case FAILED -> oneLine(job.errorMessage);
             case CANCELLED, PAUSED, INTERRUPTED -> oneLine(job.stopReason);
-            case PENDING, RUNNING, SUCCEEDED -> null;
+            case PENDING, RUNNING -> null;
         };
-        var item = new Item(Kind.SCRAPE, job.id, job.url, status, job.state.name(), job.createdAt.toString(),
-                iso(ended), elapsed, reason, ScrapeJobService.stopping(job.id), null, null, null);
+        var item = new Item(Kind.SCRAPE, job.id, job.url, job.agent.name, status, job.state.name(),
+                job.createdAt.toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);
         return new Entry(item, job.createdAt, ended);
     }
 
     private static Entry entry(TaskRun run, Instant now) {
-        var status = statusOf(run.status);
+        var status = statusOf(run);
         var ended = status.ended() ? run.completedAt : null;
         long elapsed = ended != null && run.durationMs != null ? run.durationMs
                 : Duration.between(run.startedAt, ended != null ? ended : now).toMillis();
-        var reason = switch (run.status) {
+        var outcome = switch (run.status) {
             case FAILED -> oneLine(run.error);
-            // The executor writes who canceled it, or the time limit it hit, as the run's summary.
-            case CANCELLED -> oneLine(run.outputSummary);
-            case RUNNING, COMPLETED -> null;
+            // A completed run's summary is its output; a canceled one's says who canceled it, or the limit it hit.
+            case COMPLETED, CANCELLED -> oneLine(run.outputSummary);
+            case RUNNING -> null;
         };
-        var item = new Item(Kind.TASK, run.id, run.task.name, status, run.status.name(), run.startedAt.toString(),
-                iso(ended), elapsed, reason, false, null, null, run.task.id);
+        var agent = run.task.agent;
+        var item = new Item(Kind.TASK, run.id, run.task.name, agent == null ? null : agent.name, status,
+                run.status.name(), run.startedAt.toString(), iso(ended), elapsed, outcome, false, null, null, run.task.id);
         return new Entry(item, run.startedAt, ended);
     }
 
@@ -331,22 +356,22 @@ public final class BackgroundWork {
         };
     }
 
-    public static Status statusOf(TaskRun.Status status) {
-        return switch (status) {
+    public static Status statusOf(TaskRun run) {
+        return switch (run.status) {
             case RUNNING -> Status.RUNNING;
             case COMPLETED -> Status.COMPLETED;
             case FAILED -> Status.FAILED;
-            case CANCELLED -> Status.STOPPED;
+            case CANCELLED -> TaskFireDeadline.isTimeLimitNote(run.outputSummary) ? Status.TIMED_OUT : Status.STOPPED;
         };
     }
 
-    /** The first line of {@code text}, masked and cut to {@link #REASON_CHARS}; null when it has none. */
+    /** The first line of {@code text}, masked and cut to {@link #OUTCOME_CHARS}; null when it has none. */
     static @Nullable String oneLine(@Nullable String text) {
         if (text == null || text.isBlank()) return null;
         var stripped = text.strip();
         int newline = stripped.indexOf('\n');
         var line = (newline < 0 ? stripped : stripped.substring(0, newline)).strip();
-        return Strings.truncate(SecretRedactor.redact(line), REASON_CHARS);
+        return Strings.truncate(SecretRedactor.redact(line), OUTCOME_CHARS);
     }
 
     private static @Nullable String iso(@Nullable Instant instant) {
