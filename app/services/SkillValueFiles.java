@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -24,10 +25,10 @@ import java.util.regex.Pattern;
  * folder holding values and nothing else. It names each value as the operator ruled on JF-410: a {@code NAME=value} or
  * {@code NAME: value} line by its name, with its section in front where two sections of an INI or TOML file share it,
  * a top-level JSON or YAML key by the key, prefixed with the file's stem unless the stem is {@code config},
- * {@code credentials} or {@code secrets}, and a file with no plain top-level value (string, number or boolean) as one
- * whole value named after the file. A nested key beside plain ones is one value holding its JSON. The values are read
- * only to tell a secret from a setting and one file's value from another's; none is returned to a caller that writes
- * or logs.
+ * {@code credentials} or {@code secrets}, and a file with no plain top-level value (string, number or boolean), or
+ * whose key, section or name is itself a value, as one whole value named after the file. A nested key beside plain
+ * ones is one value holding its JSON. The values are read only to tell a secret from a setting and one file's value
+ * from another's; none is returned to a caller that writes or logs.
  */
 final class SkillValueFiles {
 
@@ -59,6 +60,23 @@ final class SkillValueFiles {
     private static final Pattern VALUES_STEM = Pattern.compile("(?i)(?:config|settings|secrets?+|credentials?+)(?:[._-].*+)?");
     private static final Set<String> VALUES_EXTENSIONS = Set.of(".json", ".yaml", ".yml", ".properties", ".ini", ".toml",
             ".cfg", ".conf");
+    /**
+     * Name parts that make a text file a values file by its name alone, as {@code password.txt}, {@code api_key} or
+     * {@code auth.json}: the redactor leaves a password of letters and digits unmasked, so the name is what catches
+     * it. Narrower than {@link SkillSecrets#looksLikeCredential}, which also reads AUTHORS, {@code tokenizer.json} and a
+     * design system's {@code tokens.json} as keys; a file of plural tokens is left to the check of what it holds.
+     */
+    private static final Pattern CREDENTIAL_STEM_PART = Pattern.compile("[A-Z0-9]*PASSWORDS?|PASSWD|PASSPHRASE|PASS|PWD"
+            + "|[A-Z0-9]*TOKEN|SECRETS?|CREDENTIALS?|CREDS|AUTH|COOKIES?"
+            + "|(?:API|ACCESS|SECRET|PRIVATE|SIGNING|MASTER|ENCRYPTION|LICENSE|SSH|GPG|PGP)?KEYS?");
+    /** Text formats such a file comes in; a document or a script named so is prose or code, not a value. */
+    private static final Set<String> CREDENTIAL_EXTENSIONS = Set.of("", ".txt", ".text", ".json", ".yaml", ".yml",
+            ".properties", ".ini", ".toml", ".cfg", ".conf", ".xml", ".csv", ".tsv", ".dat", ".pem");
+    /** Files a tool keeps its sign-in in, by name; a {@code config} with no extension is AWS's or kubectl's. */
+    private static final Set<String> CREDENTIAL_FILES = Set.of(".netrc", "_netrc", ".pgpass", ".git-credentials",
+            ".pypirc", "config");
+    private static final Pattern UUID = Pattern.compile(
+            "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     /** A PuTTY key's first line: the key is text the redactor has no shape for. */
     static final String PUTTY_KEY = "PuTTY-User-Key-File-";
     private static final Gson GSON = new Gson();
@@ -104,7 +122,9 @@ final class SkillValueFiles {
         }
         // A credentials file of sections, as AWS writes one, splits as an INI file does.
         var assignments = assignments(text, Colons.ANY, true, isSectioned(path));
-        if (assignments != null) return assignments;
+        if (assignments != null && assignments.stream().noneMatch(v -> keyHoldsAValue(Objects.requireNonNull(v.key())))) {
+            return assignments;
+        }
         return List.of(new Value(wholeFileName(path), null, stripped));
     }
 
@@ -135,18 +155,41 @@ final class SkillValueFiles {
     }
 
     /**
-     * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}), or a
-     * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema. The
-     * caller sets a template such as {@code .env.example} aside.
+     * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}); a
+     * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema; a text
+     * file named for a credential ({@code password.txt}, {@code github-token.json}, {@code api_key}); or a file a tool
+     * keeps its sign-in in ({@code .netrc}, {@code .pgpass}, {@code .git-credentials}, {@code .pypirc}, and a
+     * {@code credentials} or {@code config} with no extension). The caller sets a template such as
+     * {@code .env.example} aside.
      */
     static boolean isNamedValuesFile(String path) {
         var name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
         if (name.equals(".env") || name.startsWith(".env.") || name.endsWith(".env")) return true;
+        if (CREDENTIAL_FILES.contains(name)) return true;
         int dot = name.lastIndexOf('.');
-        if (dot <= 0 || !VALUES_EXTENSIONS.contains(name.substring(dot))) return false;
-        var stem = name.substring(0, dot);
+        var extension = dot > 0 ? name.substring(dot) : "";
+        var stem = dot > 0 ? name.substring(0, dot) : name.replaceFirst("^\\.", "");
         // config.schema.json describes a config's keys and holds none of its values.
-        return VALUES_STEM.matcher(stem).matches() && !stem.contains("schema");
+        if (stem.contains("schema")) return false;
+        if (VALUES_EXTENSIONS.contains(extension) && VALUES_STEM.matcher(stem).matches()) return true;
+        return CREDENTIAL_EXTENSIONS.contains(extension) && namesACredential(stem);
+    }
+
+    private static boolean namesACredential(String stem) {
+        for (var part : name(stem).split("_")) {
+            if (CREDENTIAL_STEM_PART.matcher(part).matches()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a key, a section or the name of a {@code NAME=value} line is itself a value, as a token used as a JSON
+     * key is: it has a key's shape, holds a run of 20 or more letters and digits mixing both, or is a UUID. Such a key
+     * can name nothing, since a name and its origin reach SKILL.md, so its file is one whole value. A password of
+     * plain words used as a key is not caught: nothing tells it from a key's name.
+     */
+    static boolean keyHoldsAValue(String key) {
+        return !SecretRedactor.redactShapes(key).equals(key) || SkillKeyFinder.holdsAKeyRun(key) || UUID.matcher(key).find();
     }
 
     private static boolean isSectioned(String path) {
@@ -190,9 +233,12 @@ final class SkillValueFiles {
 
     /**
      * An object's values by top-level key, a nested one as its JSON, or the whole file ({@code text}) when no key
-     * holds a plain value. A null is no value, so its key is not declared.
+     * holds a plain value or a key is itself a value. A null is no value, so its key is not declared.
      */
     private static List<Value> objectValues(String path, String stem, JsonObject object, String text) {
+        if (object.keySet().stream().anyMatch(SkillValueFiles::keyHoldsAValue)) {
+            return List.of(new Value(wholeFileName(path), null, text));
+        }
         var keys = object.entrySet().stream().filter(e -> !e.getValue().isJsonNull()).toList();
         if (keys.isEmpty()) return List.of();
         if (keys.stream().noneMatch(e -> e.getValue().isJsonPrimitive())) {
@@ -274,8 +320,9 @@ final class SkillValueFiles {
         for (var a : found) {
             boolean shared = sharedBy.getOrDefault(name(a.key()), Set.of()).size() > 1;
             var key = a.section() == null ? a.key() : a.section() + "." + a.key();
-            out.add(new Value(shared && a.section() != null ? name(a.section() + "_" + a.key()) : name(a.key()), key,
-                    a.value()));
+            // USER or PWD as written is a name the environment holds, which SKILL.md's secrets block skips.
+            out.add(new Value(valid(shared && a.section() != null ? name(a.section() + "_" + a.key()) : name(a.key()), ""),
+                    key, a.value()));
         }
         return out;
     }

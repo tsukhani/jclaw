@@ -549,10 +549,10 @@ class SkillVaultConverterTest extends UnitTest {
 
         var c = converted.conversion();
         assertEquals(List.of(new Declared("PASSWORD", SECRET, "config.ini (db.password)"),
-                new Declared("USER", SETTING, "config.ini (db.user)"),
+                new Declared("SKILL_USER", SETTING, "config.ini (db.user)"),
                 new Declared("API_API_KEY", SECRET, "tools/settings.toml (api.api_key)"),
                 new Declared("BACKUP_API_API_KEY", SECRET, "tools/settings.toml (backup.api.api_key)")), c.declared());
-        assertEquals(List.of(new ValueFile("config.ini", "removed", List.of("PASSWORD", "USER"), null),
+        assertEquals(List.of(new ValueFile("config.ini", "removed", List.of("PASSWORD", "SKILL_USER"), null),
                 new ValueFile("tools/settings.toml", "removed", List.of("API_API_KEY", "BACKUP_API_API_KEY"), null)),
                 c.valueFiles());
         assertEquals(List.of(Check.script("tools/sync.py", "tools/settings.toml", List.of("API_API_KEY", "BACKUP_API_API_KEY"))),
@@ -955,6 +955,153 @@ class SkillVaultConverterTest extends UnitTest {
                 + " than 2 MB: check that it holds none.")), converted.conversion().checks());
         assertEquals(List.of("SKILL.md", "tools/at-limit.csv", "tools/over-limit.csv"),
                 List.copyOf(converted.files().keySet()));
+    }
+
+    /**
+     * A file of named values or a key file is never published unread, however large: one over the 2 MB JClaw reads is
+     * dropped with its check line wherever it sits, tools/ included, and one at the limit is read. A data file as large
+     * is still kept, with a check that it went unread.
+     */
+    @Test
+    void aNamedValuesOrKeyFileOverTheReadLimitIsDroppedWhereverItSitsAndADataFileAsLargeIsKept() throws Exception {
+        var limit = 2 * 1024 * 1024;
+        var dir = skill("SKILL.md", HEAD,
+                "config.json", "{\"a\": \"" + "b".repeat(limit) + "\"}",
+                "password.txt", "p".repeat(limit + 1),
+                "tools/.env", "API_TOKEN=" + "b".repeat(limit),
+                "tools/at-limit.env", "API_KEY=" + "c".repeat(limit - 9) + "\n",
+                "tools/data.json", "{\"a\": \"" + "b".repeat(limit) + "\"}",
+                "tools/deploy.key", "k".repeat(limit + 1));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var tooLarge = "too large to read";
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/at-limit.env (API_KEY)")), c.declared());
+        assertEquals(List.of(new ValueFile("config.json", "removed-undeclared", List.of(), tooLarge),
+                new ValueFile("password.txt", "removed-undeclared", List.of(), tooLarge),
+                new ValueFile("tools/.env", "removed-undeclared", List.of(), tooLarge),
+                new ValueFile("tools/at-limit.env", "removed", List.of("API_KEY"), null),
+                new ValueFile("tools/deploy.key", "removed-undeclared", List.of(), tooLarge)), c.valueFiles());
+        var dropped = "JClaw does not read a file this large";
+        assertEquals(List.of(Check.dropped("config.json", dropped), Check.dropped("password.txt", dropped),
+                Check.dropped("tools/.env", dropped), Check.dropped("tools/deploy.key", dropped),
+                Check.warning("JClaw did not read tools/data.json for keys, since it is larger than 2 MB: check that it"
+                        + " holds none.")), c.checks());
+        assertEquals(List.of("SKILL.md", "tools/data.json"), List.copyOf(converted.files().keySet()));
+    }
+
+    /**
+     * A text file named for a credential is a values file wherever it sits, whatever its value looks like, and so are
+     * the files a tool keeps its sign-in in (.netrc, .pgpass, .git-credentials, an AWS credentials file): a password
+     * of letters and digits the redactor leaves alone never reaches the library, and a script reading one is named.
+     */
+    @Test
+    void aFileNamedForACredentialGoesToTheVaultWhereverItSitsWhateverItHolds() throws Exception {
+        var password = "Tr0ub4dor3xyz";
+        var dir = skill("SKILL.md", HEAD,
+                ".netrc", "machine api.example.com\n  login bot\n  password " + password + "\n",
+                "aws/credentials", "[default]\naws_access_key_id = AKIAQ3EGRT5HXZ7KLM2P\nregion = eu-west-1\n",
+                "credentials.txt", "user: bot\npass: " + password + "\n",
+                "password.txt", password + "\n",
+                "tools/.pgpass", "db.example.com:5432:app:bot:" + password + "\n",
+                "tools/.pypirc", "[distutils]\nindex-servers =\n    pypi\n[pypi]\nusername = bot\npassword = " + password + "\n",
+                "tools/api_key", password + "\n",
+                "tools/run.py", "open(HERE / 'password.txt').read()\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("NETRC", SECRET, ".netrc (the whole file)"),
+                new Declared("AWS_ACCESS_KEY_ID", SECRET, "aws/credentials (default.aws_access_key_id)"),
+                new Declared("REGION", SETTING, "aws/credentials (default.region)"),
+                new Declared("SKILL_USER", SETTING, "credentials.txt (user)"),
+                new Declared("PASS", SECRET, "credentials.txt (pass)"),
+                new Declared("PASSWORD", SECRET, "password.txt (the whole file)"),
+                new Declared("PGPASS", SECRET, "tools/.pgpass (the whole file)"),
+                new Declared("PYPIRC", SECRET, "tools/.pypirc (the whole file)"),
+                new Declared("API_KEY", SECRET, "tools/api_key (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile(".netrc", "removed", List.of("NETRC"), null),
+                new ValueFile("aws/credentials", "removed", List.of("AWS_ACCESS_KEY_ID", "REGION"), null),
+                new ValueFile("credentials.txt", "removed", List.of("SKILL_USER", "PASS"), null),
+                new ValueFile("password.txt", "removed", List.of("PASSWORD"), null),
+                new ValueFile("tools/.pgpass", "removed", List.of("PGPASS"), null),
+                new ValueFile("tools/.pypirc", "removed", List.of("PYPIRC"), null),
+                new ValueFile("tools/api_key", "removed", List.of("API_KEY"), null)), c.valueFiles());
+        assertEquals(List.of(Check.script("tools/run.py", "password.txt", List.of("PASSWORD"))), c.checks());
+        assertEquals(List.of(), c.moved());
+        assertEquals(List.of("SKILL.md", "tools/run.py"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains(password), allText(converted));
+        assertEquals(List.of("NETRC", "AWS_ACCESS_KEY_ID", "PASS", "PASSWORD", "PGPASS", "PYPIRC", "API_KEY"),
+                SkillSecrets.declaredIn(written(converted).get("SKILL.md")).stream().map(SkillSecrets.Declared::name).toList());
+        assertEquals(List.of("REGION", "SKILL_USER"),
+                SkillSecrets.settingsIn(written(converted).get("SKILL.md")).stream().map(d -> d.name()).toList());
+    }
+
+    /**
+     * Only a credential's own names make a file a values file by its name: AUTHORS, a tokenizer, a design system's
+     * tokens, a document about passwords, a script that fetches a token and a template of one all stay.
+     */
+    @Test
+    void aFileWhoseNameOnlyResemblesACredentialsStays() throws Exception {
+        var tokens = "{\"color\": {\"primary\": \"#0af\"}, \"spacing\": {\"sm\": \"4px\"}}";
+        var dir = skill("SKILL.md", HEAD,
+                "AUTHORS", "Ada Lovelace\n",
+                "references/passwords.md", "Rotate passwords monthly.\n",
+                "tools/get_token.py", "print(fetch())\n",
+                "tools/password.example.txt", "changeme\n",
+                "tools/tokenizer.json", "{\"model\": {\"vocab\": {\"a\": 0}}}",
+                "tools/tokens.json", tokens);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD,
+                "references/AUTHORS.md", "Ada Lovelace\n",
+                "references/passwords.md", "Rotate passwords monthly.\n",
+                "tools/get_token.py", "print(fetch())\n",
+                "tools/password.example.txt", "changeme\n",
+                "tools/tokenizer.json", "{\"model\": {\"vocab\": {\"a\": 0}}}",
+                "tools/tokens.json", tokens), written(converted));
+    }
+
+    /**
+     * A key that is itself a value, as a token used as a JSON key or an INI section is, never becomes a name or an
+     * origin: its file is one whole-file value. A key that only holds a digit, as oauth2_scope does, still splits.
+     */
+    @Test
+    void aKeyThatIsItselfAValueMakesItsFileOneWholeFileValue() throws Exception {
+        var token = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/bots.env", token + "=ci-bot\nREGION=eu\n",
+                "credentials/hosts.ini", "[" + token + "]\nuser = bot\n",
+                "credentials/keys.yaml", STRIPE_KEY + ": live\nmode: test\n",
+                "credentials/scopes.json", "{\"oauth2_scope\": \"read\", \"api_key\": \"" + STRIPE_KEY + "\"}",
+                "credentials/tokens.json", "{\"" + token + "\": \"ci-bot\", \"region\": \"eu\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("BOTS", SECRET, "credentials/bots.env (the whole file)"),
+                new Declared("HOSTS", SECRET, "credentials/hosts.ini (the whole file)"),
+                new Declared("KEYS", SECRET, "credentials/keys.yaml (the whole file)"),
+                new Declared("SCOPES_OAUTH2_SCOPE", SECRET, "credentials/scopes.json (oauth2_scope)"),
+                new Declared("SCOPES_API_KEY", SECRET, "credentials/scopes.json (api_key)"),
+                new Declared("TOKENS", SECRET, "credentials/tokens.json (the whole file)")), c.declared());
+        assertEquals(HEAD + SECTION
+                + "BOTS=   # From credentials/bots.env (the whole file)\n"
+                + "HOSTS=   # From credentials/hosts.ini (the whole file)\n"
+                + "KEYS=   # From credentials/keys.yaml (the whole file)\n"
+                + "SCOPES_OAUTH2_SCOPE=   # From credentials/scopes.json (oauth2_scope)\n"
+                + "SCOPES_API_KEY=   # From credentials/scopes.json (api_key)\n"
+                + "TOKENS=   # From credentials/tokens.json (the whole file)\n```\n", written(converted).get("SKILL.md"));
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        var record = (c + allText(converted)).toUpperCase(java.util.Locale.ROOT);
+        assertFalse(record.contains("0123456789ABCDEFGHIJ"), record);
+        assertFalse(record.contains("51HXQK2EZVKYLO2C0ABCDEFGH"), record);
     }
 
     @Test

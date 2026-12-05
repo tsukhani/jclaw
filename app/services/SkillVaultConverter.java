@@ -642,18 +642,22 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * A file outside {@code credentials/} JClaw cannot read as text is never published unread without a word: a key
-         * file is dropped, as is a file whose name says it is text, since its encoding hid whatever it holds; a
-         * text larger than JClaw reads, an archive, a database and any other file that is not binary are kept with a
-         * check that JClaw did not read them. A picture, a font or a program says nothing.
+         * A file outside {@code credentials/} JClaw cannot read as text is never published unread without a word: a
+         * file of named values or a key file is dropped however large, as is a file whose name says it is text, since
+         * its encoding hid whatever it holds; another text larger than JClaw reads, an archive, a database and any
+         * other file that is not binary are kept with a check that JClaw did not read them. A picture, a font or a
+         * program says nothing.
          */
         private void unreadable(String path, boolean code) throws IOException {
             var file = dir.resolve(path);
             var lower = fileName(path).toLowerCase(Locale.ROOT);
-            if (tooLargeToRead(path)) {
+            boolean keynote = lower.endsWith(".key") && startsWith(head(file, 4), 'P', 'K', 3, 4);
+            if (!code && !keynote && isNamedValuesFile(path)) {
+                readValuesFile(path);
+            } else if (tooLargeToRead(path)) {
                 unread.put(path, "it is larger than %d MB".formatted(MAX_SCANNED_BYTES / (1024 * 1024)));
             } else if (!code && isKeyFileName(path)) {
-                if (lower.endsWith(".key") && startsWith(head(file, 4), 'P', 'K', 3, 4)) unread.put(path, ARCHIVE);
+                if (keynote) unread.put(path, ARCHIVE);
                 else readValuesFile(path);
             } else if (SkillLoader.isTextFile(path) || endsWithAny(lower, TEXT_DOCUMENTS)
                     || endsWithAny(lower, MARKDOWN_EXTENSIONS)) {

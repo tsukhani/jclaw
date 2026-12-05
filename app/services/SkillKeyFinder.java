@@ -173,7 +173,7 @@ final class SkillKeyFinder {
     }
 
     /** Whether {@code v} holds a run of 20 or more letters and digits mixing both, as a webhook URL's token does. */
-    private static boolean holdsAKeyRun(String v) {
+    static boolean holdsAKeyRun(String v) {
         for (var part : NOT_ALPHANUMERIC.split(v)) {
             if (part.length() >= 20 && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit)) {
                 return true;

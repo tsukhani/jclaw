@@ -2120,6 +2120,73 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 "setting LEDGER_EMAIL # From credentials/config.json (ledger_email)"), declaredLines("ledger"));
     }
 
+    /**
+     * A token used as a JSON key is a value, not a name: the upload declares its file whole, and the token reaches
+     * neither the stored SKILL.md, the answer nor an event.
+     */
+    @Test
+    void anUploadsKeyThatIsItselfATokenIsDeclaredAsItsWholeFileAndNeverWritten() throws Exception {
+        login();
+        var token = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        var upload = zipFile(
+                "ci/SKILL.md", "---\nname: ci\ndescription: Runs the build.\nmetadata:\n  jclaw-tools: \"\"\n---\n# CI\n",
+                "ci/credentials/tokens.json", "{\"" + token + "\": \"ci-bot\", \"region\": \"eu\"}");
+        java.util.function.Predicate<String> leaks = text -> text.toUpperCase(java.util.Locale.ROOT).contains("0123456789ABCDEFGHIJ");
+        var answer = new String[1];
+
+        var logged = services.EventLogger.captureMatchingForTest(
+                e -> e.message().contains("'ci'") || leaks.test(e.message() + e.details()),
+                _ -> answer[0] = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload))));
+
+        var body = com.google.gson.JsonParser.parseString(answer[0]).getAsJsonObject();
+        assertEquals("imported", body.get("status").getAsString(), answer[0]);
+        assertEquals("[{\"name\":\"TOKENS\",\"kind\":\"secret\",\"origin\":\"credentials/tokens.json (the whole file)\"}]",
+                conversion(body, "declared"));
+        assertEquals("[{\"path\":\"credentials/tokens.json\",\"outcome\":\"removed\",\"names\":[\"TOKENS\"],\"why\":null}]",
+                conversion(body, "valueFiles"));
+        assertFalse(leaks.test(answer[0]), answer[0]);
+        assertEquals(java.util.List.of("SKILL.md"), libraryFiles("ci"));
+        var stored = Files.readString(globalSkillsDir.resolve("ci/SKILL.md"));
+        assertFalse(leaks.test(stored), stored);
+        assertEquals(java.util.List.of("TOKENS [] # From credentials/tokens.json (the whole file)"), declaredLines("ci"));
+        assertTrue(logged.stream().anyMatch(e -> e.message().startsWith("Imported skill 'ci' from an uploaded zip")),
+                "the upload's own events were read: " + logged);
+        assertEquals(java.util.List.of(), logged.stream().filter(e -> leaks.test(e.message() + e.details())).toList());
+    }
+
+    /**
+     * A values or key file in tools/ over the 2 MB JClaw reads is dropped with its check line, never published unread,
+     * while a data file as large is kept with a check that it went unread.
+     */
+    @Test
+    void anUploadsValuesFileTooLargeToReadIsDroppedAndADataFileAsLargeIsKept() throws Exception {
+        login();
+        var over = "b".repeat(2 * 1024 * 1024 + 1);
+        var upload = zipFile(
+                "large/SKILL.md", "---\nname: large\ndescription: Reads a large table.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Large\n",
+                "large/tools/.env", "API_TOKEN=" + over + "\n",
+                "large/tools/config.json", "{\"a\": \"" + over + "\"}",
+                "large/tools/data.json", "{\"a\": \"" + over + "\"}");
+
+        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+
+        assertIsOk(response);
+        var body = jsonBody(response);
+        assertEquals("imported", body.get("status").getAsString(), body.toString());
+        assertEquals("[]", conversion(body, "declared"));
+        assertEquals("[{\"path\":\"tools/.env\",\"outcome\":\"removed-undeclared\",\"names\":[],\"why\":\"too large to read\"},"
+                + "{\"path\":\"tools/config.json\",\"outcome\":\"removed-undeclared\",\"names\":[],\"why\":\"too large to read\"}]",
+                conversion(body, "valueFiles"));
+        assertEquals("[{\"kind\":\"dropped\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,"
+                + "\"file\":\"tools/.env\",\"reason\":\"JClaw does not read a file this large\",\"text\":null},"
+                + "{\"kind\":\"dropped\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,"
+                + "\"file\":\"tools/config.json\",\"reason\":\"JClaw does not read a file this large\",\"text\":null},"
+                + "{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,\"file\":null,"
+                + "\"reason\":null,\"text\":\"JClaw did not read tools/data.json for keys, since it is larger than 2 MB:"
+                + " check that it holds none.\"}]", conversion(body, "checks"));
+        assertEquals(java.util.List.of("SKILL.md", "tools/data.json"), libraryFiles("large"));
+    }
+
     /** JF-353: a SKILL.md's secrets block names secrets by design, so naming one is not "holding a key". */
     @Test
     void anUploadThatDeclaresItsSecretsIsNotChangedByConverting() throws Exception {
