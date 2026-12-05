@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: twenty-seven methods `app/` may never call, enforced by
+holds them too: twenty-eight methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -41,7 +41,9 @@ stores a captured value, so a test can fail either (JF-374); `SecretGrants.openF
 `SecretProxy.portForTest` and `caForTest` open a grant with no agent and read the proxy's port and CA, and
 `SkillLoader.callWithScanHookForTest` runs a hook in each skill scan once it has read the config, so a test can change
 what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and `AtomicDirSwap.callWithMoveHookForTest`
-run a hook before each kept file opens and each swap's move (JF-389).
+run a hook before each kept file opens and each swap's move (JF-389). `SpeechEngines.callWithStubsForTest` binds
+the transcriber and synthesizer a voice turn uses, so a test drives `VoiceController.runTurn` with no ASR or TTS
+sidecar (JF-221).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

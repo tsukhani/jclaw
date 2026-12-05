@@ -28,6 +28,7 @@ import services.tts.TtsEngine;
 import services.tts.TtsException;
 import services.tts.TtsRouter;
 import services.tts.TtsSidecarManager;
+import services.voice.SpeechEngines;
 import services.voice.TextTurnConfirmer;
 import services.voice.TurnEndpointer;
 import services.voice.VoiceSession;
@@ -366,7 +367,7 @@ public class VoiceController extends WebSocketController {
                     int turnId = turnSeq.incrementAndGet();
                     send(out, writeLock, Map.of("type", "state", "value", "thinking"));
                     Thread.ofVirtual().name("voice-turn-" + turnId).start(() ->
-                            runTurn(binding, asr, wav, cancel, current, turnId, out, writeLock));
+                            runTurn(binding, asr, wav, cancel, current, turnId, sinkFor(out, writeLock)));
                 }
             }, partialSink, ConfigService.getInt(VoiceSettings.PARTIALS_INTERVAL_MS,
                     VoiceSettings.DEFAULT_PARTIALS_INTERVAL_MS));
@@ -403,12 +404,12 @@ public class VoiceController extends WebSocketController {
     /** One voice turn: STT → agent → sentence-chunked streaming TTS. Bails at each
      *  step if superseded (barge-in), and never emits {@code turn_complete} for a
      *  canceled turn; an operator stop's {@link VoiceTurnSpeaker#endOnStop} sends it instead. */
-    @SuppressWarnings("java:S107") // the utterance, its turn's flag and id, the overlay's current turn, and its socket
     private static void runTurn(VoiceBinding binding, AsrSidecarClient asr, byte[] wav, AtomicBoolean cancel,
-                                AtomicReference<AtomicBoolean> current, int turnId, Http.Outbound out, Object lock) {
+                                AtomicReference<AtomicBoolean> current, int turnId, VoiceTurnSpeaker.Sink sink) {
         var agent = binding.agent();
         var username = binding.username();
-        var sink = sinkFor(out, lock);
+        var engines = SpeechEngines.orStubs(
+                new SpeechEngines(utterance -> transcribe(asr, utterance), TtsRouter::synthesizeForVoice));
         try (var _ = VoiceTurnSpeaker.endOnStop(current, cancel, turnId, sink)) {
             long t0 = System.nanoTime(); // ≈ endpoint: the utterance is now in hand
             // Per-stage voice latency (JCLAW-800): STT, first-chunk TTS synth, and the
@@ -432,7 +433,7 @@ public class VoiceController extends WebSocketController {
             }
             if (cancel.get()) return;
 
-            var input = resolveInput(agent, asr, wav, plan.nativeAudio(), cancel, turnId, sink);
+            var input = resolveInput(agent, engines.stt(), wav, plan.nativeAudio(), cancel, turnId, sink);
             if (input.isEmpty()) return; // canceled, or nothing was said
 
             long inputMs = (System.nanoTime() - t0) / 1_000_000L; // STT / attachment staging
@@ -451,8 +452,7 @@ public class VoiceController extends WebSocketController {
             // Consumer: speak each sentence as it arrives. The loop and its
             // degradation rules live in VoiceTurnSpeaker (JCLAW-869), where they are
             // reachable by a test — they encode four separate bug fixes.
-            var speaker = new VoiceTurnSpeaker(sink, turnId, cancel,
-                    TtsRouter::synthesizeForVoice);
+            var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts());
             boolean ended = speaker.speakAll(sentences, synthMs -> {
                 // First audio out — the voice-to-voice metric that matters most.
                 metrics.ttsSynth(synthMs);
@@ -491,7 +491,7 @@ public class VoiceController extends WebSocketController {
      * intelligible was said — in which case {@code turn_complete} has been sent, since
      * the floor still has to go back to the mic.
      */
-    private static Optional<TurnInput> resolveInput(Agent agent, AsrSidecarClient asr, byte[] wav,
+    private static Optional<TurnInput> resolveInput(Agent agent, SpeechEngines.Transcriber stt, byte[] wav,
                                                     boolean nativeAudio, AtomicBoolean cancel,
                                                     int turnId, VoiceTurnSpeaker.Sink sink) {
         if (nativeAudio) {
@@ -501,7 +501,7 @@ public class VoiceController extends WebSocketController {
             sink.send(Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", VOICE_ATTACHMENT_LABEL));
             return Optional.of(new TurnInput("", staged));
         }
-        var transcript = transcribe(asr, wav);
+        var transcript = stt.transcribe(wav);
         if (cancel.get()) return Optional.empty();
         sink.send(Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", transcript));
         if (transcript.isBlank()) {

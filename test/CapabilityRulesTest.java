@@ -682,6 +682,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("agents.SkillLoader", Set.of("callWithScanHookForTest")),
             Map.entry("services.KeptSkillFiles", Set.of("callWithOpenHookForTest")),
             Map.entry("services.AtomicDirSwap", Set.of("callWithMoveHookForTest")),
+            Map.entry("services.voice.SpeechEngines", Set.of("callWithStubsForTest")),
             Map.entry("services.secrets.SecretProxy", Set.of("portForTest", "caForTest")));
 
     private static final DescribedPredicate<JavaAccess<?>> TEST_SEAM_ACCESS = seamAccess(TEST_SEAMS);

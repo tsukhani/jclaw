@@ -19,10 +19,9 @@ import java.util.function.LongConsumer;
  * decomposition out of {@code VoiceController.runTurn} — and anything later —
  * has something to fail against. Each test names the failure it guards.
  *
- * <p>Written against {@link VoiceTurnSpeaker} rather than {@code runTurn} itself
- * because runTurn also drives STT and the agent, both reached through statics,
- * and the build excludes Mockito. Extracting the speaker is what made these
- * behaviors reachable at all; all four of the behaviors worth pinning live here.
+ * <p>Written against {@link VoiceTurnSpeaker} rather than through {@code runTurn},
+ * which {@code ChannelTurnStopTest} drives: here each sentence's synthesis can fail
+ * on demand without a model turn around it.
  */
 class VoiceTurnSpeakerTest extends UnitTest {
 
