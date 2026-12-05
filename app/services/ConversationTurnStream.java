@@ -64,6 +64,8 @@ public final class ConversationTurnStream {
 
     private static final byte[] STOPPED = TurnFrames.json(TurnFrames.stopped());
     private static final byte[] RESYNC = TurnFrames.json(TurnFrames.resync());
+    /** Without an id line, so the client's last id still names the last frame it got, and a reconnect resumes there. */
+    private static final byte[] CAUGHT_UP = dataOnly(TurnFrames.json(TurnFrames.caughtUp()));
 
     /**
      * Past this, a run of deltas goes on in a new kept frame of its kind, so a long reply is evicted from its oldest
@@ -254,6 +256,14 @@ public final class ConversationTurnStream {
      * handle, which is idempotent.
      */
     public static Runnable subscribe(Long conversationId, @Nullable Long lastEventId, Sink sink) {
+        return subscribe(conversationId, lastEventId, sink, false);
+    }
+
+    /**
+     * As {@link #subscribe(Long, Long, Sink)}; with {@code markCaughtUp}, a {@code caught_up} frame with no id follows the
+     * kept frames, ahead of any live one, so the client can tell the turn it missed from what happens from now on.
+     */
+    public static Runnable subscribe(Long conversationId, @Nullable Long lastEventId, Sink sink, boolean markCaughtUp) {
         var subscriber = new Subscriber(sink);
         var channel = lockChannel(conversationId);
         List<Snapshot> catchUp;
@@ -263,7 +273,7 @@ public final class ConversationTurnStream {
         } finally {
             channel.lock.unlock();
         }
-        VirtualThreads.startUnbound("turn-stream-writer", () -> write(subscriber, catchUp));
+        VirtualThreads.startUnbound("turn-stream-writer", () -> write(subscriber, catchUp, markCaughtUp));
         return () -> unsubscribe(channel, subscriber);
     }
 
@@ -782,12 +792,13 @@ public final class ConversationTurnStream {
     }
 
     /** The subscriber's writer thread: its catch-up frames, then its queue until the pill. Never interrupted. */
-    private static void write(Subscriber subscriber, List<Snapshot> catchUp) {
+    private static void write(Subscriber subscriber, List<Snapshot> catchUp, boolean markCaughtUp) {
         try {
             for (var frame : catchUp) {
                 if (subscriber.closed) return;
                 subscriber.sink.write(event(frame.id(), frame.bytes()));
             }
+            if (markCaughtUp && !subscriber.closed) subscriber.sink.write(CAUGHT_UP);
             while (true) {
                 var frame = subscriber.queue.take();
                 if (frame == POISON || subscriber.closed) return;
@@ -803,12 +814,20 @@ public final class ConversationTurnStream {
         }
     }
 
+    private static byte[] dataOnly(byte[] json) {
+        return withHead("data: ", json);
+    }
+
     /** {@code id: N\ndata: <json>\n\n} in one array, so the id and its data reach the client in one chunk. */
     private static byte[] event(long id, byte[] json) {
-        var head = ("id: " + id + "\ndata: ").getBytes(StandardCharsets.UTF_8);
-        var event = new byte[head.length + json.length + 2];
-        System.arraycopy(head, 0, event, 0, head.length);
-        System.arraycopy(json, 0, event, head.length, json.length);
+        return withHead("id: " + id + "\ndata: ", json);
+    }
+
+    private static byte[] withHead(String head, byte[] json) {
+        var headBytes = head.getBytes(StandardCharsets.UTF_8);
+        var event = new byte[headBytes.length + json.length + 2];
+        System.arraycopy(headBytes, 0, event, 0, headBytes.length);
+        System.arraycopy(json, 0, event, headBytes.length, json.length);
         event[event.length - 2] = '\n';
         event[event.length - 1] = '\n';
         return event;

@@ -368,5 +368,33 @@ describe('ChatChecklistSection', () => {
       expect(w.get('[data-testid="chat-checklist-done-toggle"]').attributes('aria-expanded')).toBe('false')
       expect(shownRows(w)).toEqual(['Doing step 14(in progress)', 'Step 15(to do)', 'Step 16(to do)'])
     })
+
+    it('hands focus to the section\'s disclosure when a list that no longer folds takes the focused row away', async () => {
+      stubObservers()
+      const w = await mountSection({ items: steps(15, 12) })
+      await layOut(w, 477)
+      ;(w.get('[data-testid="chat-checklist-done-toggle"]').element as HTMLElement).focus()
+
+      await w.setProps({ items: steps(15, 1) })
+      await layOut(w, 477)
+
+      expect(w.find('[data-testid="chat-checklist-done-toggle"]').exists()).toBe(false)
+      expect(document.activeElement).toBe(toggle(w).element)
+    })
+
+    it('leaves focus where it is when the row goes while focus is elsewhere', async () => {
+      stubObservers()
+      const w = await mountSection({ items: steps(15, 12) })
+      await layOut(w, 477)
+      const outside = document.createElement('button')
+      document.body.appendChild(outside)
+      outside.focus()
+
+      await w.setProps({ items: steps(15, 1) })
+      await layOut(w, 477)
+
+      expect(document.activeElement).toBe(outside)
+      outside.remove()
+    })
   })
 })

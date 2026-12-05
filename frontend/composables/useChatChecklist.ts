@@ -18,6 +18,8 @@ export interface ChatChecklistOptions {
   /** The conversation row's list, which /reset and abandonment clear. */
   stored: Readonly<Ref<readonly ChecklistItem[] | null | undefined>>
   streaming: Readonly<Ref<boolean>>
+  /** The conversation stream is replaying the running turn's past after an open: its lists arrive as a load does. */
+  replaying?: Readonly<Ref<boolean>>
   shell: ChatShellApi
   /** Says it through the page's polite live region. */
   announce: (text: string) => void
@@ -57,7 +59,16 @@ function changed(a: readonly ChecklistItem[] | null, b: readonly ChecklistItem[]
 
 export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
   const now = o.now ?? (() => new Date())
-  const source = computed(() => o.live.value ?? o.stored.value ?? null)
+  const replaying = o.replaying ?? ref(false)
+  const lastDone = shallowRef<{ id: number | null, items: readonly ChecklistItem[] } | null>(null)
+  // A stored row read mid-turn, as a queued send's answer is, can trail the list this page saw finish: the same steps
+  // with some still open. It is the older record, so the finished list stands until the row catches up.
+  const stored = computed(() => {
+    const row = o.stored.value ?? null
+    const done = lastDone.value?.id === o.conversationId.value ? lastDone.value?.items : null
+    return row && done && hasOpenItem(row) && !replaced(row, done) ? done : row
+  })
+  const source = computed(() => o.live.value ?? stored.value)
   const open = computed(() => (hasOpenItem(source.value) ? source.value : null))
   const held = shallowRef<{ items: readonly ChecklistItem[], at: string } | null>(null)
   const items = computed(() => open.value ?? held.value?.items ?? null)
@@ -66,15 +77,18 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
 
   watch([o.conversationId, source], ([id, list], [idBefore, listBefore]) => {
     const shownBefore = hasOpenItem(listBefore) ? listBefore : held.value?.items ?? null
-    if (id !== idBefore) {
-      // A conversation loading or opening with a list is no list starting: nothing to announce or to hold (C4).
-      held.value = null
-      changedWhileHidden.value = false
-      return
-    }
     // Annotated, so the guard's false branch does not narrow `list` away.
     const wasOpen: boolean = hasOpenItem(listBefore)
     const isOpen: boolean = hasOpenItem(list)
+    if (list?.length && !isOpen) lastDone.value = { id, items: list }
+    else if (isOpen && o.live.value) lastDone.value = null
+    if (id !== idBefore || replaying.value) {
+      // A conversation loading or opening with a list, or the replay of its running turn's past, is no list starting
+      // or changing: nothing to announce, hold or count (C4). A list done by the end of the replay was done at load.
+      held.value = null
+      if (id !== idBefore) changedWhileHidden.value = false
+      return
+    }
     if (!list?.length) held.value = null
     else if (isOpen) {
       if (!wasOpen && o.live.value) o.announce(`Checklist started: ${list.length} steps`)
@@ -94,9 +108,20 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
     if (shown) changedWhileHidden.value = false
   }, { flush: 'post' })
 
-  // Reported again for each conversation, since the frame forgets every report when another opens.
+  // Reported again for each conversation, since the frame forgets every report when another opens. No list is said only
+  // to take back a list: the frame counts a report of none as the whole rail's, which would dock an outline it holds for
+  // the rail before the Queue or Background, still reading, could say they have content.
+  let reportedIn: number | null = null
   watch([o.conversationId, () => items.value !== null], ([id, has]) => {
-    if (id != null) o.shell.setAvailable('rail', has, 'checklist')
+    if (id == null) return
+    if (has) {
+      o.shell.setAvailable('rail', true, 'checklist')
+      reportedIn = id
+    }
+    else if (reportedIn === id) {
+      o.shell.setAvailable('rail', false, 'checklist')
+      reportedIn = null
+    }
   }, { immediate: true })
 
   return {

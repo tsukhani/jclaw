@@ -239,6 +239,8 @@ export async function fakeChatTurns(page: Page, conversationId: number, turns: o
       setTimeout(() => {
         held.readyState = 1
         held.onopen?.(new Event('open'))
+        // As the server answers `caughtUp=true`: no turn was in progress to replay, so what follows is live.
+        held.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'caught_up' }) }))
       }, 0)
       return held
     }

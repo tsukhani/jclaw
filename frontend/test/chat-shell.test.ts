@@ -1108,6 +1108,18 @@ describe('ChatShell', () => {
   })
 })
 
+describe('ChatRail', () => {
+  it('lays out its sections as Checklist, Queue, Background, By the way, whatever order they are given in (D52)', async () => {
+    const section = (name: string) => () => h('section', { 'data-testid': name })
+    const wrapper = await mountSuspended(ChatRail, {
+      props: { mode: 'docked' },
+      slots: { btw: section('btw'), background: section('background'), queue: section('queue'), checklist: section('checklist') },
+    })
+
+    expect(wrapper.findAll('section').map(s => s.attributes('data-testid'))).toEqual(['checklist', 'queue', 'background', 'btw'])
+  })
+})
+
 describe('ChatShell with the agent\'s checklist (M1C)', () => {
   const closedRail = () => localStorage.setItem('jclaw-chat-rail', 'closed')
   const checklistIn = (shell: ChatShellFrame) => shell.setAvailable('rail', true, 'checklist')

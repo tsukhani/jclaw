@@ -132,12 +132,42 @@ describe('useChatStream', () => {
     })
   })
 
+  it('says the stream is replaying the running turn\'s past until the server\'s caught_up frame, which is no frame of the turn', async () => {
+    vi.useFakeTimers()
+    try {
+      const streamReplaying = ref(false)
+      const deps = onConversation(42, { streamReplaying })
+      await mountStream(deps)
+      const stream = streamOn(42)
+      expect(streamReplaying.value).toBe(true)
+
+      stream.send({ type: 'init', conversationId: 42, startedAt: '2026-11-07T10:00:00Z' }, '7')
+      stream.send({ type: 'token', content: 'Hi ' }, '8')
+      expect(streamReplaying.value).toBe(true)
+      stream.send({ type: 'caught_up' }, '')
+      stream.send({ type: 'complete', content: 'Hi back' }, '9')
+      await flushPromises()
+
+      expect(streamReplaying.value).toBe(false)
+      expect(contents(deps)).toEqual([['assistant', 'Hi back']])
+
+      // A reopen after a drop resumes from the last id: what it replays is what the drop missed, not the turn's past.
+      stream.fail()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(openStreamsOn(42).map(s => s.url)).toEqual(['/api/conversations/42/stream?caughtUp=true&lastEventId=9'])
+      expect(streamReplaying.value).toBe(false)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('sends through POST /api/chat/turn and renders the turn once, from the stream', async () => {
     const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
     const deps = onConversation(42)
     const { api } = await mountStream(deps)
     const stream = streamOn(42)
-    expect(stream.url).toBe('/api/conversations/42/stream')
+    expect(stream.url).toBe('/api/conversations/42/stream?caughtUp=true')
 
     await send(api, deps, 'hello there')
     expect(bodies).toEqual([{ agentId: 1, conversationId: 42, message: 'hello there', attachments: [] }])
@@ -759,7 +789,7 @@ describe('useChatStream', () => {
     await send(api, deps, 'hello')
 
     expect(deps.followedConvoId.value).toBe(5)
-    expect(streamOn(5).url).toBe('/api/conversations/5/stream')
+    expect(streamOn(5).url).toBe('/api/conversations/5/stream?caughtUp=true')
   })
 
   it('switches to the conversation /new made, showing what it holds (JCLAW-26)', async () => {
@@ -777,7 +807,7 @@ describe('useChatStream', () => {
     expect(openConversation).toHaveBeenCalledWith(77)
     expect(contents(deps)).toEqual([['assistant', 'New conversation started.']])
     expect(openStreamsOn(42)).toEqual([])
-    expect(streamOn(77).url).toBe('/api/conversations/77/stream')
+    expect(streamOn(77).url).toBe('/api/conversations/77/stream?caughtUp=true')
   })
 
   it('places nothing from a command when the operator opens another conversation while its conversation loads', async () => {
@@ -1411,7 +1441,7 @@ describe('useChatStream', () => {
           expect(openStreamsOn(42)).toEqual([])
           await vi.advanceTimersByTimeAsync(1)
           const retry = streamOn(42)
-          expect(retry.url).toBe('/api/conversations/42/stream?lastEventId=1700000000000002')
+          expect(retry.url).toBe('/api/conversations/42/stream?caughtUp=true&lastEventId=1700000000000002')
           delays.push(delay)
           retry.fail()
         }

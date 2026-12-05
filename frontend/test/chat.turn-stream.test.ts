@@ -205,7 +205,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await type(component, 'first question')
     await vi.waitFor(() => expect(useRouter().currentRoute.value.query.conversation).toBe('42'))
     const stream = streamOn(42)
-    expect(stream.url).toBe('/api/conversations/42/stream')
+    expect(stream.url).toBe('/api/conversations/42/stream?caughtUp=true')
     stream.open()
     stream.send({ type: 'init', conversationId: 42 })
     stream.send({ type: 'token', content: 'An answer' })
@@ -297,7 +297,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     serveConversation(5, [row(1, 'user', 'write a long story')])
     serveQueue(5, { busy: true, stoppable: true })
     const { component, stream } = await openConversation(5)
-    expect(stream.url).toBe('/api/conversations/5/stream')
+    expect(stream.url).toBe('/api/conversations/5/stream?caughtUp=true')
 
     // The server replays the turn to a subscriber that names no last id: its init, then its text merged.
     stream.send({ type: 'init', conversationId: 5 }, '100')
@@ -553,7 +553,8 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
 
     await vi.waitFor(() => expect(shown(component)).toEqual(['user: /new', 'assistant: What would you like to discuss?',
       'assistant: Error: The conversation could not load.']))
-    expect(vmOf(component).messages[1]!.id).toBe(1)
+    // The row's id comes from the merge read after the failed load, which lands after the text above.
+    await vi.waitFor(() => expect(vmOf(component).messages[1]!.id).toBe(1))
     expect(times(component, 'What would you like to discuss?')).toBe(1)
     expect(openStreamsOn(5)).toHaveLength(1)
   })
@@ -1601,7 +1602,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await flushPromises()
     expect(stream.closed).toBe(true)
     expect(progressLine(component).exists()).toBe(false)
-    expect(streamOn(6).url).toBe('/api/conversations/6/stream')
+    expect(streamOn(6).url).toBe('/api/conversations/6/stream?caughtUp=true')
 
     await component.find('button[title="New conversation"]').trigger('click')
     await flushPromises()
@@ -1618,9 +1619,9 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     // Only the conversations' streams: the app-wide /api/events stream outlives a page, and opens in whichever test
     // mounts the page first.
     expect(FakeEventSource.all.filter(s => s.url.startsWith('/api/conversations/')).map(s => [s.url, s.closed])).toEqual([
-      ['/api/conversations/5/stream', true],
-      ['/api/conversations/6/stream', true],
-      ['/api/conversations/5/stream', true],
+      ['/api/conversations/5/stream?caughtUp=true', true],
+      ['/api/conversations/6/stream?caughtUp=true', true],
+      ['/api/conversations/5/stream?caughtUp=true', true],
     ])
   })
 
@@ -1644,7 +1645,7 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     await flushPromises()
 
     expect(vmOf(component).messages.map(m => m.content)).toEqual(['kept open'])
-    expect(openStreamsOn(5).map(s => s.url)).toEqual(['/api/conversations/5/stream'])
+    expect(openStreamsOn(5).map(s => s.url)).toEqual(['/api/conversations/5/stream?caughtUp=true'])
     await vi.waitFor(() => expect(useRouter().currentRoute.value.query.conversation).toBe('5'))
   })
 

@@ -42,6 +42,7 @@ class ApiConversationStreamTest extends FunctionalTest {
     private static final String INIT = "{\"type\":\"init\",\"conversationId\":1}";
     private static final String COMPLETE = "{\"type\":\"complete\",\"content\":\"done\"}";
     private static final String RESYNC = "{\"type\":\"resync\"}";
+    private static final String CAUGHT_UP = "data: {\"type\":\"caught_up\"}\n\n";
 
     private Map<String, Http.Cookie> session;
 
@@ -128,6 +129,36 @@ class ApiConversationStreamTest extends FunctionalTest {
 
             var all = ids.awaitData(COMPLETE);
             assertEquals(List.of(OPEN, event(all.get(1)), event(all.get(2)), event(all.get(3)), event(all.get(4))),
+                    chunks);
+            join(publisher);
+        } finally {
+            turn.end(bytes(COMPLETE));
+            unsubscribeIds.run();
+        }
+        awaitNoSubscriber(conversation);
+    }
+
+    @Test
+    void caughtUpTrueMarksWhereTheReplayedTurnEndsAndTheLiveFramesBegin() {
+        login();
+        var conversation = seedConversation();
+        var ids = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribeIds = ConversationTurnStream.subscribe(conversation, null, ids);
+        var turn = ConversationTurnStream.begin(conversation, ConversationTurnStreamTest.generation());
+        try {
+            turn.publish(bytes(INIT));
+            turn.publish(bytes(token("a")));
+            ids.awaitData(token("a"));
+            var publisher = Thread.ofPlatform().start(() -> {
+                awaitSubscribers(conversation, 2);
+                turn.publish(bytes(token("b")));
+                turn.end(bytes(COMPLETE));
+            });
+
+            var chunks = read(conversation, "caughtUp=true", Map.of(), heard -> heard.getLast().contains(COMPLETE));
+
+            var all = ids.awaitData(COMPLETE);
+            assertEquals(List.of(OPEN, event(all.get(0)), event(all.get(1)), CAUGHT_UP, event(all.get(2)), event(all.get(3))),
                     chunks);
             join(publisher);
         } finally {

@@ -157,6 +157,14 @@ public final class TurnFrames {
     }
 
     /**
+     * {@code caught_up}: what the conversation stream kept of the turn in progress has all been sent, and every frame
+     * after this one happens live. Sent only to a subscriber that asks for it.
+     */
+    public static Map<String, Object> caughtUp() {
+        return Map.of(TYPE, "caught_up");
+    }
+
+    /**
      * A frame's JSON as the chat stream writes it: {@code SseStream.send} serializes with a default {@link
      * com.google.gson.Gson}, which {@link GsonHolder#SCRIPT_SAFE} is.
      */

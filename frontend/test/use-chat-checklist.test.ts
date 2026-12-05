@@ -19,6 +19,7 @@ function setup({ stored = null as ChecklistItem[] | null, conversationId = 1 as 
   const live = ref<ChecklistItem[] | null>(null)
   const storedRef = ref<ChecklistItem[] | null>(stored)
   const streaming = ref(false)
+  const replaying = ref(false)
   const shell = createChatShell({ settleMs: 0 })
   shell.width.value = width
   shell.hostHeight.value = 600
@@ -30,14 +31,96 @@ function setup({ stored = null as ChecklistItem[] | null, conversationId = 1 as 
     live,
     stored: storedRef,
     streaming,
+    replaying,
     shell,
     announce: text => said.push(text),
     now: () => new Date(2026, 11, 5, 15, 44),
   }))!
-  return { ids, live, stored: storedRef, streaming, shell, said, checklist }
+  return { ids, live, stored: storedRef, streaming, replaying, shell, said, checklist }
 }
 
 describe('useChatChecklist', () => {
+  it('takes the lists a replay brings as the load, nothing said or counted, then counts from the last one', async () => {
+    const t = setup()
+    t.replaying.value = true
+    t.streaming.value = true
+    await nextTick()
+
+    t.live.value = list('in_progress', 'pending')
+    await nextTick()
+    t.live.value = list('completed', 'in_progress')
+    await nextTick()
+
+    expect(t.checklist.items.value).toEqual(list('completed', 'in_progress'))
+    expect(t.checklist.changes.value).toBe(0)
+    expect(t.checklist.changedWhileHidden.value).toBe(false)
+    expect(t.said).toEqual([])
+
+    t.replaying.value = false
+    t.live.value = list('completed', 'completed')
+    await nextTick()
+
+    expect(t.said).toEqual(['Checklist done: all 2 steps'])
+    expect(t.checklist.changes.value).toBe(1)
+  })
+
+  it('holds no list a replay brings already finished: it was done when the page opened it', async () => {
+    const t = setup({ stored: list('completed', 'completed') })
+    t.replaying.value = true
+    t.streaming.value = true
+    await nextTick()
+
+    t.live.value = list('in_progress', 'pending')
+    await nextTick()
+    t.live.value = list('completed', 'completed')
+    await nextTick()
+    t.replaying.value = false
+    await nextTick()
+
+    expect(t.checklist.items.value).toBeNull()
+    expect(t.checklist.finishedAt.value).toBeNull()
+    expect(t.shell.rail.value.reachable).toBe(false)
+    expect(t.said).toEqual([])
+  })
+
+  it('keeps a finished list, and says nothing more, over a stored row that trails it with the same steps open', async () => {
+    const t = setup({ stored: list('completed', 'in_progress') })
+    t.streaming.value = true
+    await nextTick()
+    t.live.value = list('completed', 'completed')
+    await nextTick()
+    const finishedAt = t.checklist.finishedAt.value
+
+    t.live.value = null
+    await nextTick()
+    expect(t.checklist.items.value).toEqual(list('completed', 'completed'))
+    expect(t.checklist.finishedAt.value).toBe(finishedAt)
+
+    t.stored.value = list('completed', 'completed')
+    await nextTick()
+    t.checklist.leave()
+    t.stored.value = list('completed', 'in_progress')
+    await nextTick()
+
+    expect(t.checklist.items.value).toBeNull()
+    expect(t.said).toEqual(['Checklist done: all 2 steps'])
+    expect(t.checklist.changes.value).toBe(1)
+  })
+
+  it('shows a stored row with other steps than the finished list, which is a new list and no trailing copy', async () => {
+    const t = setup({ stored: list('completed', 'in_progress') })
+    t.streaming.value = true
+    await nextTick()
+    t.live.value = list('completed', 'completed')
+    await nextTick()
+
+    t.live.value = null
+    t.stored.value = [step('Other', 'in_progress')]
+    await nextTick()
+
+    expect(t.checklist.items.value).toEqual([step('Other', 'in_progress')])
+  })
+
   it('shows a stored list with an open step, reports the rail available for it, and gives the toggle its progress', async () => {
     const t = setup({ stored: list('completed', 'in_progress', 'pending') })
     await nextTick()
@@ -58,6 +141,30 @@ describe('useChatChecklist', () => {
       expect(t.checklist.progress.value).toBeNull()
       expect(t.shell.rail.value.reachable).toBe(false)
     }
+  })
+
+  it('says nothing to the frame with no list, so an outline it holds for the rail waits out the load for the other sections', async () => {
+    const t = setup({ width: 784 })
+    await nextTick()
+
+    t.shell.setAvailable('outline', true, 'outline')
+    await nextTick()
+    expect(t.shell.outline.value.shown).toBe(false)
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await nextTick()
+    expect(t.shell.outline.value).toMatchObject({ mode: 'docked', shown: true })
+  })
+
+  it('takes its list back from the frame once the list is gone, and the rail with it', async () => {
+    const t = setup({ stored: list('completed', 'in_progress') })
+    await nextTick()
+    expect(t.shell.rail.value.reachable).toBe(true)
+
+    t.stored.value = null
+    await nextTick()
+
+    expect(t.shell.rail.value.reachable).toBe(false)
   })
 
   it('runs only while a turn streams a list of its own', async () => {

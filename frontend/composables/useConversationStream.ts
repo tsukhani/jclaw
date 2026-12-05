@@ -1,4 +1,4 @@
-import { onUnmounted, readonly, ref, type Ref } from 'vue'
+import { computed, onUnmounted, readonly, ref, type Ref } from 'vue'
 
 /** One frame of `GET /api/conversations/{id}/stream`: the JSON the chat stream sends, `type` naming its kind. */
 export type TurnFrame = { type?: string } & Record<string, unknown>
@@ -17,6 +17,11 @@ export interface UseConversationStream {
   conversationId: Readonly<Ref<number | null>>
   /** Following a conversation and not given up, so its turns arrive, after any retry under way. */
   up: Readonly<Ref<boolean>>
+  /**
+   * Since the last open, the frames are the running turn's past, replayed, rather than happening now: true until the
+   * server's `caught_up` frame, which follows the kept frames, says what comes next is live.
+   */
+  replaying: Readonly<Ref<boolean>>
   /** Follow `conversationId`, from its running turn's start: a new subscription names no last id, so the turn is replayed. */
   open: (conversationId: number) => void
   /** Stop following; the turn on the server keeps running. */
@@ -40,6 +45,7 @@ const MAX_ATTEMPTS = 10
 export function useConversationStream(handlers: ConversationStreamHandlers): UseConversationStream {
   const conversationId = ref<number | null>(null)
   const up = ref(false)
+  const caughtUp = ref(false)
   let source: EventSource | null = null
   let lastEventId = ''
   let attempts = 0
@@ -48,8 +54,8 @@ export function useConversationStream(handlers: ConversationStreamHandlers): Use
   function connect() {
     const id = conversationId.value
     if (id == null) return
-    const query = lastEventId ? `?lastEventId=${encodeURIComponent(lastEventId)}` : ''
-    const es = new EventSource(`/api/conversations/${id}/stream${query}`)
+    const query = lastEventId ? `&lastEventId=${encodeURIComponent(lastEventId)}` : ''
+    const es = new EventSource(`/api/conversations/${id}/stream?caughtUp=true${query}`)
     source = es
     es.onopen = () => {
       if (source !== es) return
@@ -65,6 +71,10 @@ export function useConversationStream(handlers: ConversationStreamHandlers): Use
         frame = JSON.parse(e.data) as TurnFrame
       }
       catch {
+        return
+      }
+      if (frame.type === 'caught_up') {
+        caughtUp.value = true
         return
       }
       handlers.onFrame(frame, e.lastEventId ?? '')
@@ -100,6 +110,7 @@ export function useConversationStream(handlers: ConversationStreamHandlers): Use
     close()
     conversationId.value = id
     lastEventId = ''
+    caughtUp.value = false
     attempts = 0
     up.value = true
     connect()
@@ -114,5 +125,6 @@ export function useConversationStream(handlers: ConversationStreamHandlers): Use
 
   onUnmounted(close)
 
-  return { conversationId: readonly(conversationId), up: readonly(up), open, close, reopen }
+  const replaying = computed(() => conversationId.value != null && !caughtUp.value)
+  return { conversationId: readonly(conversationId), up: readonly(up), replaying, open, close, reopen }
 }

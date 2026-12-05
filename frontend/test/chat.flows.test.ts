@@ -3,6 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import ChatChecklistSection from '~/components/chat/panels/ChatChecklistSection.vue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
 
@@ -383,24 +384,30 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     { content: 'Fix the parser', status: statuses[1]!, activeForm: 'Fixing the parser' },
   ]
 
+  /** Serves conversation 99 with `checklist` stored on its row; `server` changes the row and the queue from then on. */
+  const server = { stored: undefined as object[] | undefined, busy: false }
   function serve99(checklist: object[] | undefined) {
     setupChatApi()
+    server.stored = checklist
+    server.busy = false
     registerEndpoint('/api/conversations', () => [
       { id: 99, agentId: 1, agentName: 'vision-agent', channelType: 'web', peerId: null, preview: 'plan',
         messageCount: 2, createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:01Z',
-        ...(checklist ? { checklist } : {}) },
+        ...(server.stored ? { checklist: server.stored } : {}) },
     ])
     registerEndpoint('/api/conversations/99/messages', () => [
       { id: 7000, role: 'user', content: 'plan it', createdAt: '2026-10-18T10:00:00Z' },
     ])
+    registerEndpoint('/api/conversations/99/queue', () => ({ busy: server.busy, queueSize: 0, pending: [] }))
     return serveTurnStart(() => ({ status: 'started', conversationId: 99 }))
   }
 
   /**
    * Mounts the page with conversation 99 open. jsdom lays nothing out, so the frame is given the size a 1440 px window
-   * measures, where the rail docks beside the conversation, or a phone's, where it never docks.
+   * measures, where the rail docks beside the conversation, or a phone's, where it never docks. The stream then says it
+   * caught up, as the server does once it has replayed the turn in progress, here none, unless `replay` holds it back.
    */
-  async function open99(width = 1200) {
+  async function open99(width = 1200, { replay = false } = {}) {
     const component = await mountSuspended(Chat)
     await flushPromises()
     const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
@@ -408,6 +415,7 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     shell.hostHeight.value = 600
     await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(99)
     await flushPromises()
+    if (!replay) await caughtUp()
     return component
   }
 
@@ -419,6 +427,12 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
 
   async function push(frame: object) {
     streamOn(99).send(frame)
+    await flushPromises()
+  }
+
+  /** The server's marker after the replay: it carries no id, so the stream's last id stays the last frame's. */
+  async function caughtUp() {
+    streamOn(99).send({ type: 'caught_up' }, '')
     await flushPromises()
   }
 
@@ -441,6 +455,21 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     expect(rows.map(r => r.text())).toEqual(['Run tests(done)', 'Fix the parser(not finished)'])
     expect(panel.find('.animate-spin').exists()).toBe(false)
     expect(component.get('#chat-rail-toggle').attributes('aria-label')).toBe('Hide activity')
+    expect(announced(component)).toBe('')
+  })
+
+  it('docks the rail with the stored list when the page loads at the conversation\'s address, with nothing else in the rail', async () => {
+    serve99(steps('completed', 'in_progress'))
+
+    const component = await mountSuspended(Chat, { route: '/chat?conversation=99' })
+    await flushPromises()
+
+    expect(component.get('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: checklist 1 of 2 done')
+    const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+    shell.width.value = 1200
+    shell.hostHeight.value = 600
+    await flushPromises()
+    expect(component.get('aside#chat-rail-panel [data-testid="chat-checklist"] h3').text()).toBe('Checklist1 of 2 done')
     expect(announced(component)).toBe('')
   })
 
@@ -475,11 +504,13 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     expect(component.find('#chat-rail-toggle').exists()).toBe(false)
 
     await startTurn(component)
+    const focused = document.activeElement
+
     await push(checklistCall(steps('in_progress', 'pending')))
 
     expect(component.get('aside#chat-rail-panel [data-testid="chat-checklist"] h3').text()).toBe('Checklist0 of 2 done')
     expect(announced(component)).toBe('Checklist started: 2 steps')
-    expect(document.activeElement?.id).not.toBe('chat-rail-title')
+    expect(document.activeElement).toBe(focused)
   })
 
   it('leaves the rail closed on a phone, its toggle carrying the progress', async () => {
@@ -497,16 +528,23 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
   })
 
   it('keeps a list the turn finished as All done, with when it finished, and says it is done', async () => {
-    serve99(steps('completed', 'in_progress'))
-    const component = await open99()
-    await startTurn(component)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 5, 15, 44))
+    try {
+      serve99(steps('completed', 'in_progress'))
+      const component = await open99()
+      await startTurn(component)
 
-    await push(checklistCall(steps('completed', 'completed')))
+      await push(checklistCall(steps('completed', 'completed')))
 
-    const panel = component.get('aside#chat-rail-panel [data-testid="chat-checklist"]')
-    expect(panel.get('h3').text()).toBe('ChecklistAll 2 done')
-    expect(panel.get('[data-testid="chat-checklist-finished"]').text()).toMatch(/^Completed· \d{1,2}:\d{2} [ap]m$/)
-    expect(announced(component)).toBe('Checklist done: all 2 steps')
+      const panel = component.get('aside#chat-rail-panel [data-testid="chat-checklist"]')
+      expect(panel.get('h3').text()).toBe('ChecklistAll 2 done')
+      expect(panel.get('[data-testid="chat-checklist-finished"]').text()).toBe('Completed· 3:44 pm')
+      expect(announced(component)).toBe('Checklist done: all 2 steps')
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps saying the list is done when the turn ends on the frame after it', async () => {
@@ -530,5 +568,94 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     await push({ type: 'init', conversationId: 99 })
 
     expect(announced(component)).toBe('Generating…')
+  })
+
+  it('takes the lists a running turn replays on open as the load, then says what happens live', async () => {
+    serve99(undefined)
+    const component = await open99(1200, { replay: true })
+    const section = () => component.findComponent(ChatChecklistSection)
+
+    await push({ type: 'init', conversationId: 99 })
+    await push(checklistCall(steps('in_progress', 'pending')))
+    await push(checklistCall(steps('completed', 'in_progress')))
+
+    expect(component.get('aside#chat-rail-panel [data-testid="chat-checklist"] h3').text()).toBe('Checklist1 of 2 done')
+    expect(announced(component)).toBe('Generating…')
+    expect(section().props('changes')).toBe(0)
+    expect(component.find('[data-testid="chat-rail-section-checklist-unseen"]').exists()).toBe(false)
+
+    await caughtUp()
+    await push(checklistCall(steps('completed', 'completed')))
+
+    expect(announced(component)).toBe('Checklist done: all 2 steps')
+    expect(section().props('changes')).toBe(1)
+  })
+
+  it('shows nothing for a list the replayed turn had already finished before the page opened it', async () => {
+    serve99(steps('completed', 'completed'))
+    const component = await open99(1200, { replay: true })
+
+    await push({ type: 'init', conversationId: 99 })
+    await push(checklistCall(steps('in_progress', 'pending')))
+    await push(checklistCall(steps('completed', 'completed')))
+    await caughtUp()
+
+    expect(component.find('[data-testid="chat-checklist"]').exists()).toBe(false)
+    expect(component.find('#chat-rail-toggle').exists()).toBe(false)
+    expect(announced(component)).toBe('Generating…')
+  })
+
+  it('keeps the finished list, and says nothing again, when a queued turn starts before the row has caught up', async () => {
+    serve99(steps('completed', 'in_progress'))
+    const component = await open99()
+    const section = () => component.findComponent(ChatChecklistSection)
+    await startTurn(component)
+    await push(checklistCall(steps('completed', 'completed')))
+    const finishedAt = component.get('[data-testid="chat-checklist-finished"]').text()
+    await push({ type: 'complete', content: 'Parser fixed.' })
+
+    // The queued message's turn starts while the stored row is still the one its send's answer brought, list open.
+    await push({ type: 'init', conversationId: 99 })
+
+    expect(component.get('aside#chat-rail-panel [data-testid="chat-checklist"] h3').text()).toBe('ChecklistAll 2 done')
+    expect(component.get('[data-testid="chat-checklist-finished"]').text()).toBe(finishedAt)
+    expect(section().props('changes')).toBe(1)
+
+    server.stored = steps('completed', 'completed')
+    await push({ type: 'complete', content: 'Committed.' })
+
+    expect(announced(component)).toBe('')
+    expect(component.get('[data-testid="chat-checklist-finished"]').text()).toBe(finishedAt)
+    expect(section().props('changes')).toBe(1)
+  })
+
+  it('gives the live region to the Working… line when work the stream does not report starts after the turn', async () => {
+    serve99(steps('completed', 'in_progress'))
+    const component = await open99()
+    await startTurn(component)
+    await push(checklistCall(steps('completed', 'completed')))
+
+    server.busy = true
+    await push({ type: 'complete', content: 'Parser fixed.' })
+    await vi.waitFor(() => expect(component.find('[data-testid="background-turn-progress"]').exists()).toBe(true))
+
+    expect(announced(component)).toBe('Working…')
+  })
+
+  it('lights the unseen dot on the folded section when a step changed while the rail was closed', async () => {
+    serve99(steps('in_progress', 'pending'))
+    const component = await open99()
+    await startTurn(component)
+    await component.get('[data-testid="chat-rail-section-checklist-toggle"]').trigger('click')
+    await component.get('#chat-rail-toggle').trigger('click')
+    await flushPromises()
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(false)
+
+    await push(checklistCall(steps('completed', 'in_progress')))
+    await component.get('#chat-rail-toggle').trigger('click')
+    await flushPromises()
+
+    expect(component.get('aside#chat-rail-panel [data-testid="chat-rail-section-checklist-count"]').text()).toBe('1 of 2 done')
+    expect(component.find('[data-testid="chat-rail-section-checklist-unseen"]').exists()).toBe(true)
   })
 })

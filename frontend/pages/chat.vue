@@ -142,6 +142,8 @@ const convHooks: ChatConversationLoadHooks = {}
 const followedConvoId = ref<number | null>(null)
 // Whether that stream is up, which useChatStream keeps; the queue read's hold rule needs it.
 const conversationStreamUp = ref(false)
+// Whether that stream is still replaying the running turn's past, which useChatStream also keeps; the checklist reads it.
+const conversationStreamReplaying = ref(false)
 const {
   messages,
   selectedConvoId,
@@ -372,8 +374,9 @@ watch(selectedConvoId, () => {
   checklistAnnouncement.value = null
 })
 // The page stays mounted across conversations, so the side panels' order and the rail the operator opened belong to
-// the one they were opened in.
-watch(selectedConvoId, () => chatShell.reset())
+// the one they were opened in. Sync, so the reset lands before any panel reports for the new id: a deep link opens the
+// conversation during setup, ahead of a panel's immediate report, and a queued reset then wiped that report for good.
+watch(selectedConvoId, () => chatShell.reset(), { flush: 'sync' })
 
 const {
   chips: subagentChips,
@@ -640,6 +643,7 @@ const {
   followToBottom,
   openConversation: loadConversation,
   streamUp: conversationStreamUp,
+  streamReplaying: conversationStreamReplaying,
   focusInput,
   imageGenTurnKey,
   startImageProgressPolling,
@@ -796,6 +800,7 @@ const {
   live: liveChecklist,
   stored: computed(() => currentConversation.value?.checklist),
   streaming,
+  replaying: conversationStreamReplaying,
   shell: chatShell,
   announce: (text) => {
     queuedAnnouncement.value = ''
@@ -804,6 +809,10 @@ const {
 })
 watch(streamProgressLabel, (label) => {
   if (streaming.value && checklistAnnouncement.value && checklistAnnouncement.value.label !== label) checklistAnnouncement.value = null
+})
+// Work the stream does not report, starting once the turn has ended, is news; the list's start or finish was said.
+watch(backgroundBusy, (busy) => {
+  if (busy && !streaming.value) checklistAnnouncement.value = null
 })
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.

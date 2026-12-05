@@ -7,11 +7,11 @@ import { test, expect } from './helpers'
  *
  * What only a browser can show: jsdom lays nothing out, so the unit tests (test/chat-shell.test.ts) feed the frame
  * the sizes a browser measures and cannot see what covers what. Here the hit tests read the element on top at each
- * point of the message box, the docked checklist and the composer's "/" list, and the geometry checks read each
+ * point of the message box, the docked question and the composer's "/" list, and the geometry checks read each
  * slot's box against the conversation column.
  *
  * Every /api request is answered in the page, so the spec reads nothing from the instance it runs against and writes
- * nothing to it: one conversation with a checklist, which docks above the composer as a card. No panel has landed
+ * nothing to it: one conversation with an MCP server's question, which docks above the composer as a card. No panel has landed
  * yet (JF-228, JF-232, JF-207 and JF-213 fill the slots), so the spec reports content for them through the frame's
  * own API, the calls those panels will make, and its init script puts placeholder rows into each slot body.
  *
@@ -19,7 +19,7 @@ import { test, expect } from './helpers'
  * motion back on. Every check runs in light and in dark, the schemes M1's shots were taken in.
  */
 const CONVERSATION_ID = 999_676_001
-/** No checklist, so nothing docks above the composer: the 390×400 host alone is all the room an overlay has. */
+/** No question, so nothing docks above the composer: the 390×400 host alone is all the room an overlay has. */
 const PLAIN_ID = 999_676_002
 /** A transcript that scrolls at 1024×768, for where a slot docking mid-session leaves the reader. */
 const LONG_ID = 999_676_003
@@ -30,22 +30,34 @@ const agent = (id: number, name: string, isMain: boolean, modelId: string) => ({
   compressionEnabled: false, acpAllowed: false, serviceAgent: false, createdAt: NOW, updatedAt: NOW,
 })
 
-const CHECKLIST = [
-  { content: 'Pull the channel log for the outage window', activeForm: 'Pulling the channel log', status: 'completed' },
-  { content: 'Rebuild the timeline from the WARN events', activeForm: 'Rebuilding the timeline', status: 'in_progress' },
-  { content: 'Add the timeline table to the incident note', activeForm: 'Adding the table', status: 'pending' },
-]
-
-const conversation = (id: number, checklist: typeof CHECKLIST | null) => ({
+// ApiConversationsController's row: the server leaves out `checklist` and `parentConversationId` when null.
+const conversation = (id: number) => ({
   id, agentId: 1, agentName: 'main', channelType: 'web', peerId: null, createdAt: NOW, updatedAt: NOW,
   messageCount: 8, preview: 'Summarize last night’s webhook failures', starred: false, pinned: false,
-  modelProviderOverride: null, modelIdOverride: null, thinkingModeOverride: null, parentConversationId: null,
-  compactionCount: 0, messageRowCount: 8, userPromptCount: 4, checklist,
+  modelProviderOverride: null, modelIdOverride: null, thinkingModeOverride: null,
+  compactionCount: 0, messageRowCount: 8, userPromptCount: 4,
 })
 const conversations: Record<number, ReturnType<typeof conversation>> = {
-  [CONVERSATION_ID]: conversation(CONVERSATION_ID, CHECKLIST),
-  [PLAIN_ID]: conversation(PLAIN_ID, null),
-  [LONG_ID]: conversation(LONG_ID, null),
+  [CONVERSATION_ID]: conversation(CONVERSATION_ID),
+  [PLAIN_ID]: conversation(PLAIN_ID),
+  [LONG_ID]: conversation(LONG_ID),
+}
+
+// ApiMcpServersController.elicitations: the one question waiting in CONVERSATION_ID, far from expiring.
+const QUESTION = {
+  id: 'el-uat27', conversationId: CONVERSATION_ID, server: 'grafana',
+  message: 'Which Loki data source holds the nginx access logs?',
+  requestedSchema: {
+    type: 'object',
+    properties: {
+      datasource: {
+        type: 'string', title: 'Data source',
+        oneOf: [{ const: 'loki-edge', title: 'loki-edge (nginx)' }, { const: 'loki-prod', title: 'loki-prod (application logs)' }],
+      },
+    },
+    required: ['datasource'],
+  },
+  expiresAt: '2099-01-01T00:00:00Z',
 }
 
 const messages = Array.from({ length: 8 }, (_, i) => ({
@@ -107,6 +119,9 @@ async function serveChat(page: Page) {
       return route.fulfill({ json: later ? [] : transcripts[convo.id] })
     }
     if (convo && own![2] === '/queue') return route.fulfill({ json: { busy: false, queueSize: 0, stoppable: false, pending: [] } })
+    if (url.pathname === '/api/mcp-servers/elicitations') {
+      return route.fulfill({ json: Number(url.searchParams.get('conversationId')) === CONVERSATION_ID ? [QUESTION] : [] })
+    }
     if (url.pathname in ANSWERS) return route.fulfill({ json: ANSWERS[url.pathname] })
     const listy = /\/(notifications|elicitations|compactions|subagent-runs|tools|skills|prompts|channels|bindings|tasks|memories|mcp-servers)(\/|$)/
     return route.fulfill({ json: listy.test(url.pathname) ? [] : {} })
@@ -225,7 +240,7 @@ async function openConversation(page: Page, id: number, size: { width: number, h
   await expect(page.locator('[data-testid="chat-messages-scroll"]')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'the page follows the emulated color scheme')
     .toBe(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches))
-  if (conversations[id]!.checklist) await expect(page.locator('[data-testid="chat-dock"]')).toContainText('Rebuild the timeline')
+  if (id === CONVERSATION_ID) await expect(dock(page)).toContainText(QUESTION.message)
   if (reports.length) await report(page, ...reports)
 }
 
@@ -271,11 +286,11 @@ async function expectOpen(open: Locator) {
   await expect(open).not.toHaveClass(/(^|\s)-?translate-x-full(\s|$)/)
 }
 
-/** The message box and the docked checklist are on top at every point, and nothing scrolls sideways. */
+/** The message box and the docked question are on top at every point, and nothing scrolls sideways. */
 async function expectComposerAndCardsUncovered(page: Page, { sheet = false } = {}) {
   expect(await coveredPoints(composer(page)), 'points of the message box under something else').toEqual([])
   if (!sheet && (await box(dock(page))).height > 0) {
-    expect(await coveredPoints(dock(page)), 'points of the docked checklist under something else').toEqual([])
+    expect(await coveredPoints(dock(page)), 'points of the docked question under something else').toEqual([])
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'the page scrolls sideways').toBe(false)
 }
@@ -431,7 +446,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
 
     await report(page, 'rail')
 
-    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity, 5 items: 2 waiting, 3 running')
+    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity: 5 items (2 waiting, 3 running)')
     await expect(docked(page, 'rail')).toHaveCount(0)
     await expect(overlay(page, 'rail')).toHaveCount(0)
     expect((await box(docked(page, 'outline'))).width).toBe(256)
@@ -637,7 +652,7 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect(page.locator('[data-testid="chat-messages-scroll"]')).toBeFocused()
   })
 
-  test('at 1024×600 the host is under 200 px, so the outline runs on over the checklist to the composer\'s top as a sheet (§10.14)', async ({ page }) => {
+  test('at 1024×600 the host is under 200 px, so the outline runs on over the docked question to the composer\'s top as a sheet (§10.14)', async ({ page }) => {
     await openChat(page, { width: 1024, height: 600 }, 'rail', 'outline')
     await expect(docked(page, 'rail')).toBeVisible()
     expect((await box(host(page))).height).toBeLessThan(200)

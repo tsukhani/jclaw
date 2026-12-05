@@ -845,14 +845,15 @@ public class ApiConversationsController extends Controller {
      * {@code resync} frame stands where they were, after the turn's {@code init} when that precedes them: the client
      * reloads the conversation's rows and rebuilds the turn from that {@code init} and the frames after the resync. The
      * id comes in the {@code Last-Event-ID} header an EventSource sends on reconnect, or in the {@code lastEventId}
-     * parameter, since a new EventSource cannot set headers; the header wins.
+     * parameter, since a new EventSource cannot set headers; the header wins. With {@code caughtUp=true}, a
+     * {@code caught_up} frame with no id comes after what the client missed and before the first live frame.
      *
      * <p>{@code @NoTransaction}: the subscription lasts as long as the page stays open, and the request's
      * transaction would hold a connection for all of it.
      */
     @NoTransaction
     @AgentAccess(OPERATOR_ONLY)
-    public static void stream(Long id, @Nullable String lastEventId) {
+    public static void stream(Long id, @Nullable String lastEventId, boolean caughtUp) {
         Tx.run(() -> requireConversation(id));
         var header = request.headers.get("last-event-id");
         var lastSeen = parseEventId(header != null ? header.value() : lastEventId);
@@ -860,7 +861,7 @@ public class ApiConversationsController extends Controller {
         SseStream sse = openSSE().heartbeat(Duration.ofSeconds(15)).timeout(Duration.ofHours(24));
         // The fork sends the response headers with the first chunk, so without this the browser's open event waits for a heartbeat.
         sse.sendComment("open");
-        sse.onClose(ConversationTurnStream.subscribe(id, lastSeen, new SseSink(sse)));
+        sse.onClose(ConversationTurnStream.subscribe(id, lastSeen, new SseSink(sse), caughtUp));
         // A delete committed since the check above may have run its forget before this subscribe, which would then keep
         // the stream open until its 24 h timeout.
         if (Tx.run(() -> ConversationService.findById(id)) == null) sse.close();

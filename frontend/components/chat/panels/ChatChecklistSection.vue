@@ -2,7 +2,7 @@
 // The agent's checklist as the Activity rail's first section (M1C-01 to M1C-06), on the rail's section frame: sticky
 // header, remembered collapse, unseen dot. A finished list stays until it has been in view for 10 s, held while the
 // pointer or focus is in it, as Background's Just ended rows do (F5).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ListChecks } from '@lucide/vue'
 import { CheckCircleIcon } from '@heroicons/vue/16/solid'
 import { ChevronDownIcon } from '@heroicons/vue/24/outline'
@@ -54,6 +54,13 @@ const doneShown = ref(false)
 const foldsDone = computed(() => doneCount.value >= 2 && railHeight.value > 0
   && stepsHeight.value > railHeight.value - ROOM_BESIDE_LIST)
 const hidden = (item: ChecklistItem) => foldsDone.value && !doneShown.value && item.status === 'completed'
+const doneToggle = ref<HTMLButtonElement | null>(null)
+// A list that stops folding takes the row away; focus on it would drop to the page's body (WCAG 2.4.3), so it goes to
+// the section's disclosure, the control before it.
+watch(foldsDone, (folds) => {
+  if (folds || !doneToggle.value || document.activeElement !== doneToggle.value) return
+  void nextTick(() => root.value?.querySelector<HTMLElement>('[data-testid="chat-rail-section-checklist-toggle"]')?.focus())
+})
 
 function measure() {
   const rail = root.value?.closest<HTMLElement>('[data-testid="chat-rail"]')
@@ -152,11 +159,12 @@ onBeforeUnmount(() => {
           class="flex"
         >
           <button
+            ref="doneToggle"
             type="button"
             data-testid="chat-checklist-done-toggle"
             :aria-expanded="doneShown"
             aria-controls="chat-checklist-items"
-            class="flex items-center gap-2 min-h-6 -my-0.5 pr-1.5 rounded-md text-sm leading-5 text-fg-muted hover:text-fg-strong hover:bg-muted
+            class="flex items-center gap-2 min-h-6 -my-0.5 -ml-1.5 px-1.5 rounded-md text-sm leading-5 text-fg-muted hover:text-fg-strong hover:bg-muted
                    focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
             @click="doneShown = !doneShown"
           >

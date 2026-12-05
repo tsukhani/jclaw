@@ -32,6 +32,7 @@ class ConversationTurnStreamTest extends UnitTest {
     private static final String STOPPED = "{\"type\":\"stopped\"}";
     private static final String RESYNC = "{\"type\":\"resync\"}";
     private static final String MARK = "{\"type\":\"status\",\"content\":\"next turn\"}";
+    private static final String CAUGHT_UP = "data: {\"type\":\"caught_up\"}\n\n";
 
     private static final Pattern EVENT = Pattern.compile("\\Aid: (\\d+)\ndata: ([^\n]*)\n\n\\z");
 
@@ -73,6 +74,61 @@ class ConversationTurnStreamTest extends UnitTest {
         assertEquals(List.of("id: " + heard.get(0).id() + "\ndata: " + INIT + "\n\n",
                 "id: " + heard.get(1).id() + "\ndata: " + COMPLETE + "\n\n"), raw);
         unsubscribe.run();
+    }
+
+    @Test
+    void aViewerThatAsksIsToldWhereTheKeptFramesEndAndTheLiveOnesBegin() {
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publish(json(INIT));
+        turn.publish(json(STATUS));
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink, true);
+        turn.end(json(COMPLETE));
+
+        var raw = sink.awaitRaw(4);
+        assertEquals(List.of(INIT, STATUS), data(List.of(parse(raw.get(0)), parse(raw.get(1)))));
+        assertEquals(CAUGHT_UP, raw.get(2), "no id, so the client's last id still names the last kept frame");
+        assertEquals(COMPLETE, parse(raw.get(3)).data());
+        assertEquals(4, sink.raw().size());
+        unsubscribe.run();
+    }
+
+    @Test
+    void aViewerThatAsksWithNoTurnRunningIsToldAtOnceThatWhatFollowsIsLive() {
+        long conversation = conversation();
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink, true);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publish(json(INIT));
+        turn.end(json(COMPLETE));
+
+        var raw = sink.awaitRaw(3);
+        assertEquals(CAUGHT_UP, raw.get(0));
+        assertEquals(List.of(INIT, COMPLETE), data(List.of(parse(raw.get(1)), parse(raw.get(2)))));
+        unsubscribe.run();
+    }
+
+    @Test
+    void aViewerThatAsksAfterALastIdIsToldOnceTheFramesItMissedAreIn() {
+        long conversation = conversation();
+        var ids = new RecordingSink();
+        var unsubscribeIds = ConversationTurnStream.subscribe(conversation, null, ids);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publish(json(INIT));
+        turn.publish(json(STATUS));
+        var seen = ids.awaitData(STATUS);
+
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, seen.getFirst().id(), sink, true);
+        turn.end(json(COMPLETE));
+
+        var raw = sink.awaitRaw(3);
+        assertEquals("id: " + seen.get(1).id() + "\ndata: " + STATUS + "\n\n", raw.get(0));
+        assertEquals(CAUGHT_UP, raw.get(1));
+        assertEquals(COMPLETE, parse(raw.get(2)).data());
+        unsubscribe.run();
+        unsubscribeIds.run();
     }
 
     @Test
@@ -1400,6 +1456,22 @@ class ConversationTurnStreamTest extends UnitTest {
 
         synchronized List<String> raw() {
             return List.copyOf(raw);
+        }
+
+        /** The first {@code count} writes as they came, an event without an id among them. */
+        synchronized List<String> awaitRaw(int count) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            try {
+                while (raw.size() < count) {
+                    long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remainingMs <= 0) throw new AssertionError("heard " + raw.size() + " of " + count + " write(s): " + raw);
+                    wait(remainingMs);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            return List.copyOf(raw.subList(0, count));
         }
 
         /** The events up to and including the first whose data is {@code last}. */

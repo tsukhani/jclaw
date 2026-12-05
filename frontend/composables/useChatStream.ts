@@ -144,6 +144,8 @@ export interface UseChatStreamDeps {
   openConversation?: (id: number) => Promise<void>
   /** Written here: whether the conversation stream is up, which the queue read's hold rule needs. */
   streamUp?: Ref<boolean>
+  /** Mirrors the stream's `replaying`: its frames are the running turn's past until the server says it caught up. */
+  streamReplaying?: Ref<boolean>
   focusInput: () => void
   imageGenTurnKey: Ref<string | null>
   startImageProgressPolling: () => void
@@ -335,6 +337,9 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   const stream = useConversationStream({ onFrame: dispatchFrame, onOpen: () => void settleIfIdle(), onGiveUp: giveUpTurn })
   watch(stream.up, (up) => {
     if (deps.streamUp) deps.streamUp.value = up
+  }, { flush: 'sync', immediate: true })
+  watch(stream.replaying, (replaying) => {
+    if (deps.streamReplaying) deps.streamReplaying.value = replaying
   }, { flush: 'sync', immediate: true })
   // A stream that gave up tries again once the event bus is back.
   useEventBus().onOpen(() => stream.reopen())
