@@ -8,8 +8,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Embedded HTTP mock of the Telegram Bot API for integration tests (JCLAW-96).
@@ -52,6 +55,7 @@ public final class MockTelegramServer implements AutoCloseable {
     // any) and then the default response.
     private final ConcurrentHashMap<String, java.util.Queue<CannedResponse>> sequences =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, java.util.Queue<CountDownLatch>> holds = new ConcurrentHashMap<>();
     private volatile long globalDelayMs = 0;
 
     public MockTelegramServer() throws IOException {
@@ -138,6 +142,14 @@ public final class MockTelegramServer implements AutoCloseable {
                 .add(new CannedResponse(statusCode, body, 0));
     }
 
+    /**
+     * Hold the next request to {@code methodName}, already recorded, until {@code release} opens, for up to 30 s, then
+     * answer it as usual: the caller's send is still in flight meanwhile.
+     */
+    public void holdNext(String methodName, CountDownLatch release) {
+        holds.computeIfAbsent(methodName.toLowerCase(), _ -> new ConcurrentLinkedQueue<>()).add(release);
+    }
+
     /** Global delay injected into every response. Use for the parallelism timing test. */
     public void delay(long delayMs) {
         this.globalDelayMs = delayMs;
@@ -207,6 +219,16 @@ public final class MockTelegramServer implements AutoCloseable {
             String apiMethod = methodNameFromPath(path);
 
             requests.add(new RecordedRequest(apiMethod, path, body));
+
+            var held = holds.get(apiMethod.toLowerCase());
+            var release = held != null ? held.poll() : null;
+            if (release != null) {
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+            }
 
             // JCLAW-359: a scripted sequence (if present and non-empty) wins over
             // the static override for this request; once drained, fall back to it.

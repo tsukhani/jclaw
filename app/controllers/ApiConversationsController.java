@@ -799,10 +799,11 @@ public class ApiConversationsController extends Controller {
     /**
      * POST /api/conversations/{id}/stop — the chat's Stop button (GH-12). Cancels the in-flight turn at once, and the next
      * queued message takes the conversation, or with none queued the conversation is released, so the next send starts a
-     * fresh run instead of being queued behind a turn that only notices the stop later (JF-227). On a Telegram, Slack or
-     * WhatsApp conversation the person who sent the stopped message is told (JF-197b). On a voice conversation it drops
-     * the utterances queued behind the turn, whose replies would never be spoken (JF-222). An app conversation has no
-     * Stop: 400.
+     * fresh run instead of being queued behind a turn that only notices the stop later (JF-227). A request the turn is
+     * still writing first gets its stop marker, once it commits, and a send made meanwhile waits behind it (JF-225). On a
+     * Telegram, Slack or WhatsApp conversation the person who sent the stopped message is told (JF-197b). On a voice
+     * conversation it drops the utterances queued behind the turn, whose replies would never be spoken (JF-222). An app
+     * conversation has no Stop: 400.
      *
      * <p>A body naming the {@code turn} the page shows stops only that turn: once it has ended, the stop answers
      * {@code stopped:false} and changes nothing, whatever runs now (JF-226).

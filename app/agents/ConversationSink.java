@@ -66,7 +66,10 @@ public class ConversationSink implements AgentExecutionSink {
     private final @Nullable AtomicBoolean turnCancel;
     private final List<Long> pendingIds;
     private final boolean announces;
-    /** Sticky: once a commit is refused, every later write of this turn is counted, not made. */
+    /**
+     * Sticky: once a write is refused, a commit or the request's USER row, every later one of this turn is counted, not
+     * made.
+     */
     private volatile boolean discarding;
     private final AtomicInteger droppedRows = new AtomicInteger();
 
@@ -148,7 +151,7 @@ public class ConversationSink implements AgentExecutionSink {
         }
     }
 
-    /** Whether a commit of this turn was refused: it lost the conversation before that write. */
+    /** Whether a write of this turn, a commit or its request's USER row, was refused: it lost the conversation first. */
     boolean refused() {
         return discarding;
     }

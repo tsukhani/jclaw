@@ -163,6 +163,101 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     @Test
+    void onTelegramTheMessageQueuedBehindTheStoppedRequestWaitsForTheNoticeStillSendingAfterTheMarker()
+            throws Exception {
+        try (var telegram = new MockTelegramServer()) {
+            var convo = seedConversation("telegram", PEER);
+            var token = bindTelegram(telegram, convo.agent);
+            var noticeSent = new CountDownLatch(1);
+            telegram.holdNext("sendMessage", noticeSent);
+            try {
+                whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+                    assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                            "test precondition: the next message queues behind the running turn");
+                    assertEquals(OperatorStop.STOPPED, readingCommittedRowsOnly(
+                            () -> ConversationQueue.stopOperatorTurn(convo.id, "telegram")));
+                });
+                awaitCommitted(convo.id, MARKER);
+                awaitSentTexts(telegram, 1);
+                // The marker's thread hands the conversation on as soon as the marker commits: 500 ms lets that show.
+                Thread.sleep(500);
+
+                assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram),
+                        "no reply goes out while the notice is still being sent");
+                assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the next message waits for the notice");
+                assertEquals(1, modelCalled.getCount(), "the next message has not run");
+                noticeSent.countDown();
+                assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the notice was sent");
+                awaitIdle(convo.id);
+                awaitSentTexts(telegram, 2);
+
+                assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), sentTexts(telegram));
+                var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+                assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+                assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+            } finally {
+                noticeSent.countDown();
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    @Test
+    void onTelegramTheMessageQueuedBehindTheStoppedRequestWaitsForTheMarkerOwedOnceTheNoticeIsSent()
+            throws Exception {
+        try (var telegram = new MockTelegramServer()) {
+            var convo = seedConversation("telegram", PEER);
+            var token = bindTelegram(telegram, convo.agent);
+            try {
+                whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+                    assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                            "test precondition: the next message queues behind the running turn");
+                    assertEquals(OperatorStop.STOPPED, readingCommittedRowsOnly(
+                            () -> ConversationQueue.stopOperatorTurn(convo.id, "telegram")));
+                    awaitSentTexts(telegram, 1);
+                    // The notice's thread hands the conversation on as soon as the send returns: 500 ms lets that show.
+                    Thread.sleep(500);
+
+                    assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
+                    assertEquals(1, ConversationQueue.getQueueSize(convo.id),
+                            "the next message waits for the marker of the request still being written");
+                    assertEquals(1, modelCalled.getCount(), "the next message has not run");
+                });
+                assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the marker was written");
+                awaitIdle(convo.id);
+                awaitSentTexts(telegram, 2);
+
+                assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), sentTexts(telegram));
+                var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+                assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+                assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    @Test
+    void aVoiceStopWhileTheRequestIsUncommittedDropsTheQueuedUtteranceAndLeavesTheMarkerUnderTheRequest()
+            throws Exception {
+        var convo = seedConversation("voice", "voice-" + UUID.randomUUID());
+
+        whileTheDrainedPrologueHoldsItsRequest(convo, ASK, () -> {
+            assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                    "test precondition: the utterance queues behind the running turn");
+            assertEquals(OperatorStop.STOPPED,
+                    readingCommittedRowsOnly(() -> ConversationQueue.stopOperatorTurn(convo.id, "voice")));
+            assertEquals(0, ConversationQueue.getQueueSize(convo.id), "the stop dropped the queued utterance");
+            assertTrue(ConversationQueue.isBusy(convo.id), "the conversation waits for the request's marker");
+        });
+        awaitIdle(convo.id);
+
+        assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"),
+                "the dropped utterance never ran");
+        assertEquals(1, modelCalled.getCount(), "nothing reached the model");
+    }
+
+    @Test
     void aRequestWrittenAfterTheStopThatTookTheConversationIsNotSaved() throws Exception {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
         long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, ASK), null);
@@ -199,23 +294,93 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         ConversationQueue.releaseOwnership(convo.id);
     }
 
+    @Test
+    void aStoppedRequestWhoseTransactionRollsBackHandsTheConversationToTheQueuedMessage() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+
+        stopWhileTheRequestIsWritten(convo, true, NEXT, () -> { });
+        assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the queued message ran");
+        awaitIdle(convo.id);
+
+        assertEquals(rows(EARLIER_ROWS, "user: " + NEXT, "assistant: " + NEXT_REPLY), committedRows(convo.id, "id"));
+    }
+
+    @Test
+    void aConversationDeletedOnceTheStoppedRequestCommitsGetsNoMarkerAndIsFreed() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+
+        // Not while the request's transaction is open: that transaction holds the conversation row, so a delete waits
+        // for its commit. This one lands between the commit and the marker.
+        stopWhileTheRequestIsWritten(convo, false, null, () -> onItsOwnThread(
+                () -> assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id))))));
+        awaitIdle(convo.id);
+
+        assertNull(Tx.run(() -> ConversationService.findById(convo.id)));
+        assertEquals(List.of(), committedRows(convo.id, "id"));
+    }
+
+    @Test
+    void aStopMarkerThatCannotBeWrittenStillHandsTheConversationToTheQueuedMessage() throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+        var markerFailed = new CountDownLatch(1);
+        var failure = "Stop marker not written for conversation " + convo.id + ":";
+
+        var heard = EventLogger.captureMatchingForTest(e -> {
+            if (!e.message().startsWith(failure)) return false;
+            markerFailed.countDown();
+            return true;
+        }, _ -> {
+            try {
+                stopWhileTheRequestIsWritten(convo, false, NEXT, () -> lockTheConversationUntil(convo.id, markerFailed));
+                assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the queued message ran");
+                awaitIdle(convo.id);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+
+        assertEquals(1, heard.size(), "the failed marker write was logged");
+        assertEquals(rows(EARLIER_ROWS, "user: " + ASK, "user: " + NEXT, "assistant: " + NEXT_REPLY),
+                committedRows(convo.id, "id"));
+    }
+
     // --- helpers ---
 
+    private void stopWhileTheRequestIsWritten(Conversation convo, boolean rollBack) throws InterruptedException {
+        stopWhileTheRequestIsWritten(convo, rollBack, null, () -> { });
+    }
+
     /**
-     * Owns {@code convo} with {@code text} as the request, through a fenced sink on a thread of its own whose
+     * Owns {@code convo} with {@link #ASK} as the request, through a fenced sink on a thread of its own whose
      * transaction writes the request and then waits: the stop runs while it waits, and the transaction then commits, or
-     * rolls back when {@code rollBack}.
+     * rolls back when {@code rollBack}. {@code queued}, when set, waits behind the request. {@code onceCommitted} runs
+     * once the request commits and before the stop's marker is written.
      */
-    private void stopWhileTheRequestIsWritten(Conversation convo, boolean rollBack) throws Exception {
+    private void stopWhileTheRequestIsWritten(Conversation convo, boolean rollBack, String queued,
+                                              Body onceCommitted) throws InterruptedException {
         long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, ASK), null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
+        if (queued != null) {
+            assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, queued)),
+                    "test precondition: the message queues behind the request");
+        }
         var sink = ConversationSink.announcing(convo, true, generation,
                 ConversationQueue.ownerCancel(convo.id, generation), List.of());
         var written = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var hookFailure = new AtomicReference<Throwable>();
         var writer = Thread.ofPlatform().start(() -> {
             try {
                 Tx.run(() -> {
+                    // Registered ahead of the sink's, so it runs first: Hibernate calls them in registration order.
+                    Tx.afterCompletion(committed -> {
+                        if (!committed) return;
+                        try {
+                            onceCommitted.run();
+                        } catch (Throwable t) {
+                            hookFailure.set(t);
+                        }
+                    });
                     sink.appendUserMessage(ASK, null);
                     written.countDown();
                     awaitQuietly(release, 30);
@@ -234,6 +399,36 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         }
         writer.join(30_000);
         assertFalse(writer.isAlive(), "the request's transaction ended");
+        if (hookFailure.get() instanceof AssertionError e) throw e;
+        if (hookFailure.get() != null) throw new AssertionError(hookFailure.get());
+    }
+
+    /**
+     * Locks the conversation's row from a transaction of its own until {@code until} opens, up to 30 s, so a write to
+     * it, the stop marker's, waits out the database's lock timeout and fails. Returns once the row is locked.
+     */
+    private static void lockTheConversationUntil(Long conversationId, CountDownLatch until) throws InterruptedException {
+        var locked = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        Thread.ofPlatform().start(() -> {
+            try (var connection = DB.getDataSource().getConnection()) {
+                connection.setAutoCommit(false);
+                try (var update = connection.prepareStatement(
+                        "UPDATE conversation SET message_count = message_count + 1 WHERE id = ?")) {
+                    update.setLong(1, conversationId);
+                    update.executeUpdate();
+                    locked.countDown();
+                    awaitQuietly(until, 30);
+                } finally {
+                    connection.rollback();
+                }
+            } catch (Throwable t) {
+                failure.set(t);
+                locked.countDown();
+            }
+        });
+        assertTrue(locked.await(30, TimeUnit.SECONDS), "test precondition: the row was locked");
+        if (failure.get() != null) throw new AssertionError(failure.get());
     }
 
     /**
@@ -242,7 +437,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
      * prompt before it commits. {@code body} runs while that transaction holds the written request uncommitted; the
      * prologue then goes on.
      */
-    private void whileTheDrainedPrologueHoldsItsRequest(Conversation convo, String text, Runnable body)
+    private void whileTheDrainedPrologueHoldsItsRequest(Conversation convo, String text, Body body)
             throws InterruptedException {
         long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "running"), null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
@@ -363,6 +558,11 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                 .toList();
     }
 
+    /** Waits, up to 10 s, until the mock Telegram server has received {@code count} messages. */
+    private static void awaitSentTexts(MockTelegramServer telegram, int count) throws InterruptedException {
+        for (int i = 0; i < 200 && sentTexts(telegram).size() < count; i++) Thread.sleep(50);
+    }
+
     /** Whether {@code latch} opened within {@code seconds}. */
     private static boolean awaitQuietly(CountDownLatch latch, int seconds) {
         try {
@@ -373,7 +573,13 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         }
     }
 
-    private static void onItsOwnThread(Runnable body) throws InterruptedException {
+    /** A test step that may throw, as an assertion or a wait does. */
+    @FunctionalInterface
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    private static void onItsOwnThread(Body body) throws InterruptedException {
         var failure = new AtomicReference<Throwable>();
         var thread = Thread.ofPlatform().start(() -> {
             try {
