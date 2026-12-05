@@ -1,0 +1,17 @@
+/* List markers and gutters for every surface that renders Markdown lists: Chat, the agent editor's preview, the
+ * skills page and the user guide. Each surface keeps its own list margins and spacing. One class inside :is(), so
+ * a surface's two-class rule, such as Chat's visual legend, still outranks these. */
+
+/* Tailwind's preflight sets list-style: none on every list, so Markdown lists get their markers back here. */
+:is(.prose-chat, .md-preview, .prose-skill, .guide-section) :is(ul, ol) { padding-left: 1.5em; }
+:is(.prose-chat, .md-preview, .prose-skill, .guide-section) ul { list-style-type: disc; }
+:is(.prose-chat, .md-preview, .prose-skill, .guide-section) :is(ul, ol) ul { list-style-type: circle; }
+:is(.prose-chat, .md-preview, .prose-skill, .guide-section) :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+
+/* 1.5em is narrower than a "10." marker (21 px against 22.1 px at 14 px text), and Chat's unpadded reply box clips it. */
+:is(.prose-chat, .md-preview, .prose-skill, .guide-section) ol { list-style-type: decimal; padding-left: 2.25em; }
+
+/* A GFM task item: marked puts its checkbox first, in the item or in a loose item's paragraph, and gives it no class. */
+:is(.prose-chat, .md-preview, .prose-skill, .guide-section) li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) {
+  list-style-type: none;
+}

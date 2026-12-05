@@ -4069,9 +4069,8 @@ const agentKinds = [
 .md-preview h3 { font-size: 1em; }
 .md-preview h4 { font-size: 0.9em; }
 
-.md-preview ul, .md-preview ol { margin: 0.5em 0; padding-left: 1.5em; }
-.md-preview ul { list-style: disc; }
-.md-preview ol { list-style: decimal; }
+/* Markers and gutters: assets/css/markdown-lists.css. */
+.md-preview ul, .md-preview ol { margin: 0.5em 0; }
 .md-preview li { margin: 0.25em 0; line-height: 1.6; }
 
 .md-preview strong { color: var(--fg-strong); font-weight: 600; }

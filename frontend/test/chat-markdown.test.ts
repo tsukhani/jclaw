@@ -129,7 +129,7 @@ describe('formatTokensPerSec', () => {
   })
 })
 
-// prose-chat.css hides a task item's marker by its shape: the checkbox first in the item, or first in its paragraph.
+// markdown-lists.css hides a task item's marker by its shape: the checkbox first in the item, or first in its paragraph.
 describe('renderMarkdown task lists', () => {
   it('puts a tight task item\'s checkbox first in the item', () => {
     expect(renderMarkdown('- [ ] open\n- [x] done')).toBe(

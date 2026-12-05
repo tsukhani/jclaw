@@ -2147,10 +2147,11 @@ function totalSkillCount(agentId: number) {
 .prose-skill p { margin: 0.6em 0; }
 .prose-skill p:first-child { margin-top: 0; }
 .prose-skill p:last-child { margin-bottom: 0; }
-.prose-skill ul, .prose-skill ol { padding-left: 1.5em; margin: 0.5em 0; }
-.prose-skill ul { list-style-type: disc; }
-.prose-skill ol { list-style-type: decimal; }
+
+/* Markers and gutters: assets/css/markdown-lists.css. */
+.prose-skill ul, .prose-skill ol { margin: 0.5em 0; }
 .prose-skill li { margin: 0.25em 0; }
+
 .prose-skill h1, .prose-skill h2, .prose-skill h3 { font-weight: 600; margin: 1em 0 0.4em; }
 .prose-skill h1 { font-size: 1.4em; }
 .prose-skill h2 { font-size: 1.2em; }

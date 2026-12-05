@@ -342,13 +342,11 @@ function onClick(event: MouseEvent) {
   margin: 0.75rem 0;
 }
 
+/* Markers and gutters: assets/css/markdown-lists.css. */
 .guide-section ul, .guide-section ol {
   font-size: 0.875rem;
   margin: 0.75rem 0;
-  padding-left: 1.5rem;
 }
-.guide-section ul { list-style: disc; }
-.guide-section ol { list-style: decimal; }
 .guide-section li { line-height: 1.6; margin: 0.25rem 0; }
 
 /* Bold every link so inline-paragraph references read with the same
