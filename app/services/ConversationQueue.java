@@ -675,8 +675,9 @@ public class ConversationQueue {
     }
 
     /**
-     * {@code /stop} on a conversation the operator's Stop does not apply to, an app's: signal the in-flight turn through
-     * the conversation's cancel flag and run its cancel actions.
+     * Signal the in-flight turn through the conversation's shared cancel flag, the one a Telegram, Slack or WhatsApp turn
+     * streams on, and run its cancel actions; unlike {@link #stop}, the turn writes its own stop marker. A sync turn,
+     * an app's included, polls only its own flag, so this never reaches one (JF-224).
      */
     public static void cancelTurn(Long conversationId) {
         var state = queues.get(conversationId);

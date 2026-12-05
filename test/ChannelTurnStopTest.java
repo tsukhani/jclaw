@@ -52,7 +52,8 @@ import java.util.function.Consumer;
  * JF-197b: the operator's Stop, and a {@code /stop}, on a Telegram, Slack, WhatsApp or voice conversation. The stopped
  * turn keeps what it streamed, its channel's sink is told once, the next queued message runs, and a stop during
  * {@code subagent_yield} kills the runs the turn waited on. Each channel's sink turns the stop into its own wire calls,
- * which its own test pins; here a recording sink stands in for it.
+ * which its own test pins; here a recording sink stands in for it. An app's turn stays unstoppable, and {@code /stop}
+ * says so (JF-224).
  */
 class ChannelTurnStopTest extends TransactionalUnitTest {
 
@@ -289,6 +290,56 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         assertEquals("Stopped.", reply.get());
         assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
+    }
+
+    @Test
+    void aStopTypedInChatOnABusyAppConversationSaysItCannotBeStoppedAndTheTurnStillReplies() throws Exception {
+        var convo = seedConversation("app");
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = exchange -> {
+            reached.countDown();
+            release.await(30, TimeUnit.SECONDS);
+            LlmReplyFixture.send(exchange, FINAL_REPLY);
+        };
+        var result = new AtomicReference<AgentRunner.RunResult>();
+        // As ApiAppInvokeController runs an invoke: a sync turn on a thread that holds no transaction.
+        var run = Thread.ofVirtual().start(() -> result.set(AgentRunner.run(convo.agent, convo, ASK, List.of())));
+        var reply = new AtomicReference<String>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            onFreshThread(() -> reply.set(Commands.execute(Commands.Command.STOP, convo.agent, "web", "admin", convo,
+                    null, true).responseText()));
+        } finally {
+            release.countDown();
+        }
+        run.join(60_000);
+        assertFalse(run.isAlive(), "the app's turn never ended");
+
+        assertEquals("This turn can't be stopped.", reply.get());
+        assertEquals(REPLY, result.get().response());
+        assertFalse(result.get().stopped());
+        assertEquals(List.of("user " + ASK, "assistant " + REPLY), rows(convo.id));
+        assertEquals(1, calls.get());
+        awaitIdle(convo.id);
+    }
+
+    @Test
+    void aStopTypedInChatOnAnAppConversationWhoseTurnRepliedSaysThereIsNothingToStopAndTheNextTurnReplies()
+            throws Exception {
+        var convo = seedConversation("app");
+        onFreshThread(() -> AgentRunner.run(convo.agent, convo, ASK, List.of()));
+        var reply = new AtomicReference<String>();
+        var next = new AtomicReference<AgentRunner.RunResult>();
+
+        onFreshThread(() -> reply.set(Commands.execute(Commands.Command.STOP, convo.agent, "web", "admin", convo,
+                null, true).responseText()));
+        onFreshThread(() -> next.set(AgentRunner.run(convo.agent, convo, NEXT, List.of())));
+
+        assertEquals(Commands.NOTHING_TO_STOP, reply.get());
+        assertEquals(REPLY, next.get().response());
+        assertEquals(List.of("user " + ASK, "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY),
+                rows(convo.id));
     }
 
     // --- a Stop names the turn the page shows (JF-226) ---

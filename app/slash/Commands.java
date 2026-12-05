@@ -613,11 +613,10 @@ public final class Commands {
     }
 
     /**
-     * {@code /stop} — interrupt an in-flight assistant turn for this conversation.
-     *
-     * <p>On a conversation the chat's Stop button applies to ({@link ConversationQueue#operatorStoppable}), it is that
-     * stop ({@link #executeOperatorStop}, JF-202, JF-197b). Elsewhere, on an app conversation, it sets
-     * {@link services.ConversationQueue#cancellationFlag}, which the turn's cancel checkpoints poll.
+     * {@code /stop} — the chat's Stop button (JF-202): typed in Chat, it tells the person on a channel conversation, as
+     * the button does; sent on the channel, its own "Stopped." is their answer, so the stop adds none (JF-197b). On a
+     * conversation the button does not apply to ({@link ConversationQueue#operatorStoppable}), an app's, whose turn
+     * stays unstoppable, it stops nothing and says so.
      *
      * <p>Like {@code /reset}, the ack is delivered via the channel transport
      * (SSE complete frame on web, sink.seal on Telegram) but NOT persisted
@@ -633,27 +632,6 @@ public final class Commands {
                     "/stop with no current conversation");
             return new Result(null, "No active conversation. Nothing to stop.", Command.STOP);
         }
-        if (ConversationQueue.operatorStoppable(current.channelType)) {
-            return executeOperatorStop(agent, channelType, current, stopTurn, ownMessageOnly);
-        }
-        if (!ConversationQueue.isBusy(current.id)) {
-            EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
-                    "/stop for conversation %d — nothing in flight".formatted(current.id));
-            return new Result(current, NOTHING_TO_STOP, Command.STOP);
-        }
-        ConversationQueue.cancelTurn(current.id);
-        EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
-                "/stop signaled cancellation for conversation %d".formatted(current.id));
-        return new Result(current, "Stopped.", Command.STOP);
-    }
-
-    /**
-     * {@code /stop} as the chat's Stop button stops: typed in Chat, it tells the person on a channel conversation, as
-     * the button does; sent on the channel, its own "Stopped." is their answer, so the stop adds none (JF-197b).
-     */
-    private static Result executeOperatorStop(Agent agent, String channelType, Conversation current,
-                                              @Nullable Long stopTurn,
-                                              ConversationQueue.@Nullable OwnMessageOnly ownMessageOnly) {
         boolean typedInChat = ChannelType.WEB.value.equals(channelType);
         var outcome = ConversationQueue.stopOperatorTurn(current.id, current.channelType, typedInChat, stopTurn,
                 ownMessageOnly);

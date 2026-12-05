@@ -748,19 +748,20 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void stopOnABusyAppConversationSetsItsCancellationFlag() {
-        // An app conversation has no Stop button, so /stop signals the flag the turn's checkpoints poll.
+    void stopOnABusyAppConversationSaysItsTurnCannotBeStoppedAndLeavesItRunning() {
         var convo = ConversationService.findOrCreate(agent, "app", "admin");
-        var acquired = services.ConversationQueue.tryAcquire(convo.id,
-                new services.ConversationQueue.QueuedMessage("in-flight prompt", "app", "admin", agent));
-        assertTrue(acquired, "tryAcquire on a fresh conversation should succeed");
+        var turnFlag = new java.util.concurrent.atomic.AtomicBoolean();
+        long generation = services.ConversationQueue.tryAcquireOwnership(convo.id,
+                new services.ConversationQueue.QueuedMessage("in-flight prompt", "app", "admin", agent), turnFlag);
         try {
             var result = Commands.execute(Commands.Command.STOP, agent, "web", "admin", convo);
 
-            assertEquals("Stopped.", result.responseText());
-            assertTrue(services.ConversationQueue.cancellationFlag(convo.id).get(),
-                    "/stop on a busy app conversation must set the cancellation flag");
-            assertTrue(services.ConversationQueue.isBusy(convo.id), "the turn ends when it sees the flag, not now");
+            assertEquals(Commands.Command.STOP, result.command());
+            assertEquals(convo.id, result.conversation().id);
+            assertEquals("This turn can't be stopped.", result.responseText());
+            assertFalse(turnFlag.get(), "the turn was not told to stop");
+            assertFalse(services.ConversationQueue.cancellationFlag(convo.id).get());
+            assertEquals(generation, services.ConversationQueue.currentGeneration(convo.id), "the turn still owns it");
         } finally {
             services.ConversationQueue.forgetForTest(convo.id);
         }
