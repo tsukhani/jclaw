@@ -217,8 +217,8 @@ Left open (JF-686), documented by the same ruling:
   another thread's id signals that thread alone, which for HotSpot's VM Thread, the one thread HotSpot leaves SIGQUIT
   unblocked in, for the JVM's whole life, starts the listener too (inferred from HotSpot's per-thread signal masks, not
   measured): the program checks `tkill` against the pid alone. So a command that knows this still restarts the
-  listener once the socket is gone, and the filter alone does not close the route JF-686's fourth criterion names
-  (JF-706).
+  listener once the socket is gone: the filter closes only the `kill` of JClaw's pid, and the operator's ruling of
+  2026-12-06 left the thread-id route to JF-706.
 - The socket can still go some other way: the operator removes it, or a cleaner ages by birth time alone or by an age
   under an hour. The listener JClaw's next fenced run (`OwnAttachListener.own()`) or the operator's `jcmd` then starts
   is in reach of every fenced command still running, signal or none (inferred from the measured route).
