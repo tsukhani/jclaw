@@ -10,6 +10,7 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.ConversationService;
 import services.ConversationTurnStream;
 import services.Tx;
 import tools.SubagentSpawnTool;
@@ -322,6 +323,215 @@ class ApiConversationStreamTest extends FunctionalTest {
         } finally {
             unsubscribeWatching.run();
         }
+    }
+
+    // --- the web turn's own stream, and deletes (JF-209) ---
+
+    @Test
+    void aWebTurnsChatStreamSendsTheVeryFramesItsConversationsWatchersGet() throws Exception {
+        login();
+        var watching = new ConversationTurnStreamTest.RecordingSink();
+        Runnable unsubscribeWatching = () -> { };
+        try (var model = HeldModel.answering()) {
+            long[] ids = seedTurnConversation(model.provider);
+            unsubscribeWatching = ConversationTurnStream.subscribe(ids[1], null, watching);
+
+            var response = send("POST", "/api/chat/stream",
+                    "{\"agentId\": " + ids[0] + ", \"conversationId\": " + ids[1] + ", \"message\": \"What time is it?\"}");
+
+            assertEquals(200, response.status.intValue());
+            var sent = new java.util.ArrayList<String>();
+            for (var chunk : response.chunks) {
+                assertTrue(chunk.startsWith("data: ") && chunk.indexOf('\n') == chunk.length() - 2
+                        && chunk.endsWith("\n\n"), "one whole frame a chunk: " + chunk);
+                sent.add(chunk.substring("data: ".length(), chunk.length() - 2));
+            }
+            var types = sent.stream().map(ApiConversationStreamTest::type).toList();
+            assertTrue("init".equals(types.getFirst()) && types.contains("token") && "complete".equals(types.getLast()),
+                    "test precondition: the stream carried the whole turn: " + types);
+            assertEquals(sent, ConversationTurnStreamTest.data(watching.awaitData(sent.getLast())),
+                    "the same bytes, the init's start and the first token's stamp included");
+        } finally {
+            unsubscribeWatching.run();
+        }
+    }
+
+    @Test
+    void deletingAConversationClosesItsOpenStreamsAndItsChildsAndForgetsBoth() {
+        login();
+        long[] ids = seedConversationWithChild();
+        var parent = OpenStream.on(ids[1]);
+        var child = OpenStream.on(ids[2]);
+
+        assertEquals(200, send("DELETE", "/api/conversations/" + ids[1], "").status.intValue());
+
+        parent.assertClosedAndForgotten();
+        child.assertClosedAndForgotten();
+    }
+
+    @Test
+    void deletingConversationsByIdClosesTheirOpenStreamsAndForgetsThem() {
+        login();
+        long first = seedConversation();
+        long second = seedConversation();
+        var firstStream = OpenStream.on(first);
+        var secondStream = OpenStream.on(second);
+
+        var response = send("DELETE", "/api/conversations", "{\"ids\": [" + first + ", " + second + "]}");
+
+        assertEquals(200, response.status.intValue());
+        assertEquals("{\"deleted\":2}", response.body());
+        firstStream.assertClosedAndForgotten();
+        secondStream.assertClosedAndForgotten();
+    }
+
+    @Test
+    void deletingConversationsByFilterClosesTheirOpenStreamsAndForgetsThem() {
+        login();
+        long[] ids = seedConversationWithChild();
+        var stream = OpenStream.on(ids[1]);
+        var child = OpenStream.on(ids[2]);
+
+        var response = send("DELETE", "/api/conversations", "{\"filter\": {\"agentId\": " + ids[0] + "}}");
+
+        assertEquals(200, response.status.intValue());
+        assertEquals("{\"deleted\":1}", response.body(), "the child goes with its parent, uncounted");
+        stream.assertClosedAndForgotten();
+        child.assertClosedAndForgotten();
+    }
+
+    @Test
+    void deletingAnAgentClosesEachOfItsConversationsOpenStreamsAndForgetsThem() {
+        login();
+        long[] ids = seedConversationWithChild();
+        var stream = OpenStream.on(ids[1]);
+        var child = OpenStream.on(ids[2]);
+
+        assertEquals(200, send("DELETE", "/api/agents/" + ids[0], "").status.intValue());
+
+        stream.assertClosedAndForgotten();
+        child.assertClosedAndForgotten();
+    }
+
+    @Test
+    void aDeleteThatRollsBackLeavesTheConversationsStreamOpen() {
+        long conversation = seedConversation();
+        var stream = OpenStream.on(conversation);
+        try {
+            var failure = assertThrows(IllegalStateException.class,
+                    () -> Tx.run(() -> deleteThenFail(conversation)));
+
+            assertEquals("the transaction rolls back", failure.getMessage());
+            assertNotNull(Tx.run(() -> ConversationService.findById(conversation)), "test precondition: rolled back");
+            assertEquals(1, ConversationTurnStream.subscriberCount(conversation));
+            assertTrue(stream.turn.isOpen());
+            assertEquals(1, stream.sink.closed.getCount(), "the stream is still open");
+        } finally {
+            stream.turn.end(bytes(COMPLETE));
+            stream.unsubscribe.run();
+        }
+        assertFalse(ConversationTurnStream.holdsState(conversation));
+    }
+
+    private static Integer deleteThenFail(long conversation) {
+        assertEquals(1, ConversationService.deleteByIds(List.of(conversation)), "test precondition: it deleted");
+        throw new IllegalStateException("the transaction rolls back");
+    }
+
+    /** A turn open in a conversation and a stream open on it, as a page watching it holds. */
+    private record OpenStream(long conversation, ConversationTurnStreamTest.RecordingSink sink,
+                              ConversationTurnStream.Turn turn, Runnable unsubscribe) {
+        static OpenStream on(long conversation) {
+            var sink = new ConversationTurnStreamTest.RecordingSink();
+            var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
+            var turn = ConversationTurnStream.begin(conversation, ConversationTurnStreamTest.generation());
+            turn.publishInit(bytes(INIT));
+            sink.awaitData(INIT);
+            return new OpenStream(conversation, sink, turn, unsubscribe);
+        }
+
+        void assertClosedAndForgotten() {
+            try {
+                assertTrue(sink.closed.await(5, TimeUnit.SECONDS), "the stream on " + conversation + " closed");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            assertFalse(turn.isOpen(), "its turn ended");
+            assertFalse(ConversationTurnStream.holdsState(conversation), "and the conversation holds no state");
+            turn.publish(bytes(COMPLETE));
+            assertEquals(List.of(INIT), ConversationTurnStreamTest.data(sink.awaitData(INIT)),
+                    "nothing reached the stream after it");
+            assertEquals(1, sink.raw().size());
+        }
+    }
+
+    private record Sent(Integer status, List<String> chunks, String body) {}
+
+    /** {@code method} on {@code path} with {@code json} in the operator's session; a stream's chunks come apart. */
+    private Sent send(String method, String path, String json) {
+        var request = newRequest();
+        request.method = method;
+        request.path = path;
+        request.url = path;
+        request.querystring = "";
+        request.contentType = "application/json";
+        request.body = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8));
+        request.cookies = session;
+        var response = new Http.Response();
+        response.out = new ByteArrayOutputStream();
+        var chunks = new CopyOnWriteArrayList<String>();
+        response.onWriteChunk(chunk -> chunks.add(new String((byte[]) chunk, StandardCharsets.UTF_8)));
+
+        makeRequest(request, response);
+
+        return new Sent(response.status, List.copyOf(chunks), response.out.toString());
+    }
+
+    private static String type(String frame) {
+        return JsonParser.parseString(frame).getAsJsonObject().get("type").getAsString();
+    }
+
+    /** An agent on {@code provider}'s model and a web conversation of it, committed: {agent, conversation}. */
+    private static long[] seedTurnConversation(String provider) {
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "tab-agent-" + UUID.randomUUID().toString().substring(0, 8);
+            agent.modelProvider = provider;
+            agent.modelId = HeldModel.MODEL;
+            agent.enabled = true;
+            agent.save();
+            var row = new Conversation();
+            row.agent = agent;
+            row.channelType = "web";
+            row.peerId = "admin";
+            row.save();
+            return new long[] {agent.id, row.id};
+        });
+    }
+
+    /** An agent with a conversation and that conversation's subagent child, committed: {agent, parent, child}. */
+    private static long[] seedConversationWithChild() {
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "deleted-agent-" + UUID.randomUUID().toString().substring(0, 8);
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var parent = new Conversation();
+            parent.agent = agent;
+            parent.channelType = "web";
+            parent.peerId = "admin";
+            parent.save();
+            var child = new Conversation();
+            child.agent = agent;
+            child.channelType = "web";
+            child.peerId = "admin";
+            child.parentConversation = parent;
+            child.save();
+            return new long[] {agent.id, parent.id, child.id};
+        });
     }
 
     private static byte[] deltaChunk(String content) {

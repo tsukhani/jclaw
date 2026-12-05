@@ -687,7 +687,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("tools.PlaywrightBrowserTool", Set.of("callWithFailingScreenForTest")),
             Map.entry("tools.SubagentSpawnTool", Set.of("callWithModelChoiceForTest")),
             Map.entry("services.EventLogger", Set.of("captureForTest", "captureMatchingForTest")),
-            Map.entry("services.ConversationTurnStream", Set.of("observeTerminalFramesForTest")),
+            Map.entry("services.ConversationTurnStream", Set.of("observeTerminalFramesForTest", "shutdownForTest")),
             Map.entry("services.OperatorAlerts",
                     Set.of("captureMcpAlertsForTest", "capturePersonaAlertsForTest", "captureTaskAlertsForTest")),
             Map.entry("services.secrets.SecretGrants",

@@ -31,8 +31,10 @@ matches, for a background-thread logger; listener-based, not a `ScopedValue`),
 `OperatorAlerts.captureMcpAlertsForTest`, `capturePersonaAlertsForTest` and `captureTaskAlertsForTest`
 (the MCP protocol-switch, withheld persona-file and failed-task alerts any thread decides, with or
 without a destination set; listener-based too), and `ConversationTurnStream.observeTerminalFramesForTest` (each
-turn's terminal frame, on the thread that publishes it, so a test reads what was committed when a watcher got it,
-JF-216; listener-based too). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
+turn's terminal frame, on the thread that publishes it just before it does, so a test reads what was committed before
+a watcher can get it, JF-216, or holds the thread there, JF-209; listener-based too), and
+`ConversationTurnStream.shutdownForTest` (the shutdown hook's close of every stream, for one conversation, so a test
+closes no other class's streams, JF-209). `SubagentSpawnTool.callWithModelChoiceForTest` binds the
 model choice a spawn reads, and `SecretGrants.callWithUpstreamForTest` the client every grant it opens
 reaches a service through, so a stub with its own certificate stands in (JF-324), and `SecretGrants.callWithChosenHookForTest`
 a hook each grant runs once its command's secrets are read and before it is live, so a test can commit a capture in

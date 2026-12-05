@@ -57,7 +57,6 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     private static final String MODEL = "turn-stream-model";
     private static final String REPLY = "It is now.";
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
-    private static final byte[] NONE = new byte[0];
     private static final String MARK = "{\"type\":\"status\",\"content\":\"marker turn\"}";
 
     private final AtomicInteger calls = new AtomicInteger();
@@ -352,8 +351,8 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         streamAndAwait(convo, "web", new AtomicBoolean(), tab);
 
         var expected = tab.frames();
-        assertTrue(expected.contains(new String(TurnFrames.chunk(NONE, TurnFrames.Chunk.REASONING, "Checking the clock.",
-                NONE), StandardCharsets.UTF_8)), "test precondition: the tab got the reasoning: " + expected);
+        assertTrue(expected.contains(new String(TurnFrames.chunk(TurnFrames.Chunk.REASONING, "Checking the clock."),
+                StandardCharsets.UTF_8)), "test precondition: the tab got the reasoning: " + expected);
         assertEquals(normalized(expected), normalized(ConversationTurnStreamTest.data(sink.awaitData(expected.getLast()))));
         unsubscribe.run();
     }
@@ -465,6 +464,168 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertEquals(normalized(streamed.frames()), normalized(heard.subList(0, firstComplete + 1)));
         assertEquals(List.of("init", "status", "tool_call", "complete"), types.subList(secondInit, types.size()),
                 "the drained turn is a background turn: its start, its tool round and its end, no token");
+        unsubscribe.run();
+    }
+
+    @Test
+    void aStreamedTurnHeldAtItsEndReleasesNothingSoTheDrainedTurnBeginsOnlyAfterItsTerminal() throws Exception {
+        var hold = new CountDownLatch(1);
+        var firstRequest = new CountDownLatch(1);
+        responder = (exchange, request) -> {
+            firstRequest.countDown();
+            hold.await(30, TimeUnit.SECONDS);
+            toolRoundsThenReply(exchange, request);
+        };
+        var convo = seedConversation("web", "web-held-end-" + UUID.randomUUID());
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var overtaken = new AtomicReference<Boolean>();
+        var stopHolding = holdFirstTerminal(convo.id, sink, overtaken);
+        var streamed = new Tab(convo.agent);
+        var queued = new Tab(convo.agent);
+        try {
+            AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "What time is it?",
+                    new AtomicBoolean(), streamed.callbacks(), null);
+            assertTrue(firstRequest.await(30, TimeUnit.SECONDS));
+            AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "And now?",
+                    new AtomicBoolean(), queued.callbacks(), null);
+            assertTrue(queued.ended.await(30, TimeUnit.SECONDS));
+            assertEquals(json(TurnFrames.complete(QUEUED)), queued.frames().getLast(), "test precondition: it queued");
+            hold.countDown();
+            assertTrue(streamed.ended.await(30, TimeUnit.SECONDS));
+            var heard = ConversationTurnStreamTest.data(sink.awaitUntil(
+                    events -> events.stream().filter(e -> "complete".equals(type(e.data()))).count() == 2,
+                    "heard both turns end"));
+            awaitIdle(convo.id);
+
+            assertEquals(Boolean.FALSE, overtaken.get(), "no turn began while the first one's end was held");
+            var types = heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList();
+            int firstComplete = types.indexOf("complete");
+            assertEquals(normalized(streamed.frames()), normalized(heard.subList(0, firstComplete + 1)),
+                    "the streamed turn ended on its own reply: " + types);
+            assertEquals(List.of("init", "status", "tool_call", "complete"), types.subList(firstComplete + 1, types.size()),
+                    "and the drained turn began after it");
+        } finally {
+            hold.countDown();
+            stopHolding.run();
+            unsubscribe.run();
+        }
+    }
+
+    @Test
+    void aSyncTurnHeldAtItsEndReleasesNothingSoTheDrainedTurnBeginsOnlyAfterItsTerminal() throws Exception {
+        var hold = new CountDownLatch(1);
+        var firstRequest = new CountDownLatch(1);
+        responder = (exchange, request) -> {
+            firstRequest.countDown();
+            hold.await(30, TimeUnit.SECONDS);
+            toolRoundsThenReply(exchange, request);
+        };
+        var convo = seedConversation("web", "web-sync-held-end-" + UUID.randomUUID());
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var overtaken = new AtomicReference<Boolean>();
+        var stopHolding = holdFirstTerminal(convo.id, sink, overtaken);
+        var result = new AtomicReference<AgentRunner.RunResult>();
+        var run = Thread.ofVirtual().start(() -> result.set(AgentRunner.run(convo.agent, convo, "What time is it?")));
+        try {
+            assertTrue(firstRequest.await(30, TimeUnit.SECONDS));
+            assertFalse(ConversationQueue.tryAcquire(convo.id,
+                    new ConversationQueue.QueuedMessage("And now?", "web", convo.peerId, convo.agent)),
+                    "test precondition: the next message queues behind the turn");
+            hold.countDown();
+            run.join(60_000);
+            var heard = ConversationTurnStreamTest.data(sink.awaitUntil(
+                    events -> events.stream().filter(e -> "complete".equals(type(e.data()))).count() == 2,
+                    "heard both turns end"));
+            awaitIdle(convo.id);
+
+            assertEquals(REPLY, result.get().response());
+            assertEquals(Boolean.FALSE, overtaken.get(), "no turn began while the first one's end was held");
+            assertEquals(List.of("init", "status", "tool_call", "complete", "init", "status", "tool_call", "complete"),
+                    heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
+            assertEquals(json(TurnFrames.complete(REPLY)), heard.get(3), "the first turn ended on its own reply");
+        } finally {
+            hold.countDown();
+            stopHolding.run();
+            unsubscribe.run();
+        }
+    }
+
+    // --- the web turn's own stream (JF-209) ---
+
+    @Test
+    void aWebTurnsTabGetsTheVeryBytesItsWatchersGetAndItsTerminalOnlyOnceItsCallbackSendsIt() throws Exception {
+        var convo = seedConversation("web", "web-one-build-" + UUID.randomUUID());
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var sent = new java.util.concurrent.CopyOnWriteArrayList<byte[]>();
+        var tab = new TurnBroadcast.Tab(sent::add);
+        var published = new AtomicReference<byte[]>();
+        var stopObserving = ConversationTurnStream.observeTerminalFramesForTest((id, frame) -> {
+            if (id.equals(convo.id)) published.set(frame);
+        });
+        var sentBeforeTerminal = new AtomicReference<List<byte[]>>();
+        var ended = new CountDownLatch(1);
+        try {
+            AgentRunner.runStreamingToTab(convo.agent, convo.id, convo.peerId, "What time is it?", new AtomicBoolean(),
+                    new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                            _ -> {
+                                sentBeforeTerminal.set(List.copyOf(sent));
+                                tab.sendTerminal();
+                                ended.countDown();
+                            },
+                            _ -> ended.countDown(), ended::countDown),
+                    tab, null, null);
+            assertTrue(ended.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
+            awaitIdle(convo.id);
+        } finally {
+            stopObserving.run();
+        }
+
+        var frames = sent.stream().map(frame -> new String(frame, StandardCharsets.UTF_8)).toList();
+        assertEquals(json(TurnFrames.complete(REPLY)), frames.getLast(), "test precondition: the tab got the reply");
+        var types = frames.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList();
+        assertTrue("init".equals(types.getFirst()) && types.containsAll(List.of("status", "tool_call", "token")),
+                "test precondition: the turn sent each kind of frame: " + types);
+        assertEquals(frames, ConversationTurnStreamTest.data(sink.awaitData(frames.getLast())),
+                "the tab and the watchers get the same bytes, the init's start and the first token's stamp included");
+        assertSame(published.get(), sent.getLast(), "the terminal is one array, built once");
+        assertEquals(sent.subList(0, sent.size() - 1), sentBeforeTerminal.get(),
+                "the tab's terminal waited for its callback");
+        unsubscribe.run();
+    }
+
+    @Test
+    void aQueuedWebRequestsTabHearsItQueuedThoughItsTurnNeverOpens() throws Exception {
+        var convo = seedConversation("web", "web-queued-tab-" + UUID.randomUUID());
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var held = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("holding", "web", convo.peerId, convo.agent), null);
+        assertTrue(held >= 0, "test precondition: the test holds the conversation");
+        var sent = new java.util.concurrent.CopyOnWriteArrayList<byte[]>();
+        var tab = new TurnBroadcast.Tab(sent::add);
+        var ended = new CountDownLatch(1);
+        try {
+            AgentRunner.runStreamingToTab(convo.agent, convo.id, convo.peerId, "What time is it?", new AtomicBoolean(),
+                    new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                            _ -> {
+                                tab.sendTerminal();
+                                ended.countDown();
+                            },
+                            _ -> ended.countDown(), ended::countDown),
+                    tab, null, null);
+            assertTrue(ended.await(30, TimeUnit.SECONDS));
+        } finally {
+            ConversationQueue.forgetForTest(convo.id);
+        }
+        marker(convo.id);
+
+        assertEquals(List.of(json(TurnFrames.init(convo.agent, convo)), json(TurnFrames.complete(QUEUED))),
+                sent.stream().map(frame -> new String(frame, StandardCharsets.UTF_8)).toList());
+        assertEquals(List.of(MARK), ConversationTurnStreamTest.data(sink.awaitData(MARK)), "its watchers hear nothing");
+        assertEquals(0, calls.get(), "the queued turn never reached the model");
         unsubscribe.run();
     }
 
@@ -682,7 +843,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
         var turn = ConversationTurnStream.begin(conversation, ConversationTurnStreamTest.generation());
         var tab = new Tab(new Agent());
-        var bridge = TurnBroadcast.alsoPublishing(conversation, tab.callbacks());
+        var bridge = TurnBroadcast.alsoPublishing(conversation, tab.callbacks(), null);
         var toolCall = new AgentRunner.ToolCallEvent(null, "edit_file", "harness", "{}", "", null, null, List.of());
 
         bridge.onToken().accept("harness says");
@@ -796,15 +957,12 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
     @Test
     void theChatStreamsDeltaFramesAreTheBytesItAlwaysSent() {
-        var data = "data: ".getBytes(StandardCharsets.UTF_8);
-        var end = "\n\n".getBytes(StandardCharsets.UTF_8);
-
-        assertEquals("data: {\"type\":\"token\",\"content\":\"a \\\"b\\\"\\n<c> é\"}\n\n",
-                new String(TurnFrames.chunk(data, TurnFrames.Chunk.TOKEN, "a \"b\"\n<c> é", end), StandardCharsets.UTF_8));
-        assertEquals("data: {\"type\":\"reasoning\",\"content\":\"\"}\n\n",
-                new String(TurnFrames.chunk(data, TurnFrames.Chunk.REASONING, "", end), StandardCharsets.UTF_8));
+        assertEquals("{\"type\":\"token\",\"content\":\"a \\\"b\\\"\\n<c> é\"}",
+                new String(TurnFrames.chunk(TurnFrames.Chunk.TOKEN, "a \"b\"\n<c> é"), StandardCharsets.UTF_8));
+        assertEquals("{\"type\":\"reasoning\",\"content\":\"\"}",
+                new String(TurnFrames.chunk(TurnFrames.Chunk.REASONING, ""), StandardCharsets.UTF_8));
         assertEquals("{\"type\":\"token\",\"content\":\"x\"}",
-                new String(TurnFrames.chunk(NONE, TurnFrames.Chunk.TOKEN, "x", NONE), StandardCharsets.UTF_8));
+                new String(TurnFrames.chunk(TurnFrames.Chunk.TOKEN, "x"), StandardCharsets.UTF_8));
     }
 
     @Test
@@ -821,6 +979,33 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     // --- helpers ---
 
     /** A turn after the test's, newer than any generation the queue issues, whose one frame closes what a test waits on. */
+    /**
+     * Hold the thread that ends {@code conversationId}'s first turn just before it publishes the turn's terminal, for
+     * as long as a turn drained behind it would need to begin, then record whether one did: a second {@code init}.
+     */
+    private static Runnable holdFirstTerminal(Long conversationId, ConversationTurnStreamTest.RecordingSink sink,
+                                              AtomicReference<Boolean> overtaken) {
+        var held = new AtomicBoolean();
+        return ConversationTurnStream.observeTerminalFramesForTest((id, frame) -> {
+            if (!id.equals(conversationId) || !held.compareAndSet(false, true)) return;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (inits(sink) < 2 && System.nanoTime() < deadline) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            overtaken.set(inits(sink) >= 2);
+        });
+    }
+
+    private static long inits(ConversationTurnStreamTest.RecordingSink sink) {
+        return sink.raw().stream().map(raw -> ConversationTurnStreamTest.parse(raw).data())
+                .filter(frame -> "init".equals(type(frame))).count();
+    }
+
     private static void marker(long conversationId) {
         ConversationTurnStream.begin(conversationId, Long.MAX_VALUE).end(MARK.getBytes(StandardCharsets.UTF_8));
     }
@@ -883,7 +1068,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     }
 
     private static String tokenFrame(String content) {
-        return new String(TurnFrames.chunk(NONE, TurnFrames.Chunk.TOKEN, content, NONE), StandardCharsets.UTF_8);
+        return new String(TurnFrames.chunk(TurnFrames.Chunk.TOKEN, content), StandardCharsets.UTF_8);
     }
 
     private static String type(String frame) {
@@ -1064,7 +1249,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
                         }
                         record(first ? json(TurnFrames.firstToken(token)) : tokenFrame(token));
                     },
-                    reasoning -> record(new String(TurnFrames.chunk(NONE, TurnFrames.Chunk.REASONING, reasoning, NONE),
+                    reasoning -> record(new String(TurnFrames.chunk(TurnFrames.Chunk.REASONING, reasoning),
                             StandardCharsets.UTF_8)),
                     status -> record(json(TurnFrames.status(status))),
                     toolCall -> record(json(TurnFrames.toolCall(toolCall))),

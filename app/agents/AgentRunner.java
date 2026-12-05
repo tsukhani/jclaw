@@ -1046,6 +1046,20 @@ public class AgentRunner {
     }
 
     /**
+     * A web turn {@code tab}, the chat stream that sent it, streams: it gets each frame the conversation's watchers get,
+     * the same bytes, built once (JF-209), and its terminal once {@code cb}'s terminal callback sends it
+     * ({@link TurnBroadcast.Tab#sendTerminal}). {@code cb} gets every callback, as {@link #runStreaming}'s does.
+     */
+    @SuppressWarnings("java:S107") // runStreaming's surface plus the request's stream
+    public static void runStreamingToTab(Agent agent, @Nullable Long conversationId, String peerId, String userMessage,
+                                         AtomicBoolean isCancelled, StreamingCallbacks cb, TurnBroadcast.Tab tab,
+                                         @Nullable Long acceptedAtNs,
+                                         @Nullable List<AttachmentService.Input> attachments) {
+        StreamingAgentRunner.runStreaming(agent, conversationId, ChannelType.WEB.value, peerId, userMessage,
+                isCancelled, cb, acceptedAtNs, attachments, null, null, tab);
+    }
+
+    /**
      * Start a web chat turn that no request holds (JF-202). It runs as {@link #runStreaming} runs a web turn, and its
      * frames reach its conversation's {@link services.ConversationTurnStream} the same way, but its cancel flag is its
      * own, so only an operator stop ({@link ConversationQueue#stopOperatorTurn}) ends it early. The future completes

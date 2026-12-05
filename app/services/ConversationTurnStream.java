@@ -36,9 +36,12 @@ import java.util.function.BiConsumer;
  * delta merges into the kept frame before it when that frame is a delta of the same kind (JF-202), up to 64 KiB a
  * frame, so a long reply is kept as a few frames per run of text and a late view can rebuild it; a live subscriber
  * still gets every delta. The turn's {@code init} is kept however long the turn runs; past {@link #MAX_REPLAY_FRAMES} or
- * {@link #MAX_REPLAY_BYTES}, the oldest other frames go. A client whose last id is no longer kept, because its frame
- * went or merged into a later one, gets a {@code resync} frame where the frames it cannot have went, then the kept
- * frames. A conversation with no turn running and no subscriber holds no state.
+ * {@link #MAX_REPLAY_BYTES}, the oldest other frames go. Every conversation's replay together stays within
+ * {@link #MAX_TOTAL_REPLAY_BYTES}: a frame that would pass it first evicts the oldest frame any conversation keeps, its
+ * newest included, and is not kept when only {@code init}s are left. A client whose last id is no longer kept, because
+ * its frame went or merged into a later one, gets a {@code resync} frame where the frames it cannot have went, then the
+ * kept frames. A conversation with no turn running and no subscriber holds no state, and a deleted one none at all
+ * ({@link #forget}).
  *
  * <p>A publish never waits on a client: it numbers the frame, keeps it and offers it to each subscriber's bounded
  * queue under the lock, and a subscriber whose queue is full is closed and dropped. Each subscriber's frames are
@@ -52,6 +55,8 @@ public final class ConversationTurnStream {
     public static final int MAX_REPLAY_FRAMES = 8_192;
     /** Bytes of the turn in progress kept for a reconnecting client. */
     public static final long MAX_REPLAY_BYTES = 2L * 1024 * 1024;
+    /** Bytes every conversation's replay holds together: 32 turns at {@link #MAX_REPLAY_BYTES}. */
+    public static final long MAX_TOTAL_REPLAY_BYTES = 64L * 1024 * 1024;
     /** Frames one subscriber may fall behind before it is dropped. */
     public static final int MAX_QUEUED_FRAMES = 4_096;
     /** Bytes one subscriber may fall behind before it is dropped; a single larger frame still goes to an empty queue. */
@@ -59,7 +64,6 @@ public final class ConversationTurnStream {
 
     private static final byte[] STOPPED = TurnFrames.json(TurnFrames.stopped());
     private static final byte[] RESYNC = TurnFrames.json(TurnFrames.resync());
-    private static final byte[] NO_BYTES = new byte[0];
 
     /**
      * Past this, a run of deltas goes on in a new kept frame of its kind, so a long reply is evicted from its oldest
@@ -68,6 +72,9 @@ public final class ConversationTurnStream {
     private static final long MAX_MERGED_FRAME_BYTES = 64L * 1024;
 
     private static final AtomicLong IDS = new AtomicLong(AppClock.now().toEpochMilli() * 1_000L);
+
+    /** What every channel's {@code replayBytes} sums to, and the room a publish has reserved and not yet kept. */
+    private static final AtomicLong REPLAY_HELD = new AtomicLong();
 
     private static final ConcurrentHashMap<Long, Channel> CHANNELS = new ConcurrentHashMap<>();
 
@@ -92,6 +99,8 @@ public final class ConversationTurnStream {
      */
     private static final class Kept {
         long id;
+        /** The id it was kept under, before any delta merged into it: its age against other conversations' frames. */
+        final long firstId;
         private final byte @Nullable [] json;
         private final TurnFrames.@Nullable Chunk kind;
         private final @Nullable StringBuilder text;
@@ -100,6 +109,7 @@ public final class ConversationTurnStream {
 
         private Kept(Frame frame, TurnFrames.@Nullable Chunk kind, @Nullable String content) {
             this.id = frame.id();
+            this.firstId = frame.id();
             this.json = kind == null ? frame.json() : null;
             this.kind = kind;
             this.text = content == null ? null : new StringBuilder(content);
@@ -131,7 +141,7 @@ public final class ConversationTurnStream {
     private record Snapshot(long id, byte @Nullable [] json, TurnFrames.@Nullable Chunk kind, @Nullable String text) {
         byte[] bytes() {
             return json != null ? json
-                    : TurnFrames.chunk(NO_BYTES, Objects.requireNonNull(kind), Objects.requireNonNull(text), NO_BYTES);
+                    : TurnFrames.chunk(Objects.requireNonNull(kind), Objects.requireNonNull(text));
         }
     }
 
@@ -272,31 +282,61 @@ public final class ConversationTurnStream {
     }
 
     /**
-     * Test-only: call {@code observer} with the conversation's id and the frame each time {@link Turn#end} publishes a
-     * turn's terminal frame, on the publishing thread before it goes on, so a test can read what the database holds
-     * when a watcher gets that frame (JF-216). Process-global: it hears every conversation, so it must keep to the
-     * caller's own. Returns the handle that removes it.
+     * Test-only: call {@code observer} with the conversation's id and the frame each time {@link Turn#end} is about to
+     * publish an open turn's terminal frame, on the publishing thread before it does. A test reads there what the
+     * database holds before any watcher can get that frame (JF-216), or holds the thread there to show that nothing the
+     * turn does after its end, such as releasing its conversation, can overtake it (JF-209). Process-global: it hears
+     * every conversation, so it must keep to the caller's own. Returns the handle that removes it.
      */
     public static Runnable observeTerminalFramesForTest(BiConsumer<Long, byte[]> observer) {
         TERMINAL_OBSERVERS.add(observer);
         return () -> TERMINAL_OBSERVERS.remove(observer);
     }
 
+    /** Bytes the replay holds across every conversation, never more than {@link #MAX_TOTAL_REPLAY_BYTES}. */
+    public static long replayBytes() {
+        return REPLAY_HELD.get();
+    }
+
+    /**
+     * Forget a deleted conversation: its turn ends with no frame, so nothing the turn still publishes reaches anyone or
+     * is kept, and every subscriber's stream closes. The conversation then holds no state.
+     */
+    public static void forget(Long conversationId) {
+        var channel = CHANNELS.get(conversationId);
+        if (channel == null) return;
+        List<Subscriber> closing;
+        channel.lock.lock();
+        try {
+            var open = channel.turn;
+            if (open != null) open.closeLocked();
+            closing = channel.releaseSubscribers();
+        } finally {
+            channel.lock.unlock();
+        }
+        for (var subscriber : closing) closeQuietly(subscriber.sink);
+    }
+
     /** Close every subscriber at shutdown; their writers end at the poison pill. */
     public static void shutdown() {
-        for (var channel : CHANNELS.values()) {
-            List<Subscriber> closing;
-            channel.lock.lock();
-            try {
-                closing = List.copyOf(channel.subscribers);
-                for (var subscriber : closing) subscriber.release();
-                channel.subscribers.clear();
-                channel.retireIfIdle();
-            } finally {
-                channel.lock.unlock();
-            }
-            for (var subscriber : closing) closeQuietly(subscriber.sink);
+        for (var channel : CHANNELS.values()) closeSubscribers(channel);
+    }
+
+    /** Test-only: {@link #shutdown} for {@code conversationId} alone, so a test closes no other class's subscribers. */
+    public static void shutdownForTest(Long conversationId) {
+        var channel = CHANNELS.get(conversationId);
+        if (channel != null) closeSubscribers(channel);
+    }
+
+    private static void closeSubscribers(Channel channel) {
+        List<Subscriber> closing;
+        channel.lock.lock();
+        try {
+            closing = channel.releaseSubscribers();
+        } finally {
+            channel.lock.unlock();
         }
+        for (var subscriber : closing) closeQuietly(subscriber.sink);
     }
 
     /** One turn's handle: it publishes frames until its single terminal frame, and drops every frame after that. */
@@ -340,22 +380,14 @@ public final class ConversationTurnStream {
         }
 
         /**
-         * Publish one token or reasoning delta. Every subscriber gets it as its own frame; the replay merges it into
-         * the frame before it when that is a delta of the same kind.
+         * Publish one token or reasoning delta, {@code json} being {@link TurnFrames#chunk} of {@code kind} and
+         * {@code content}. Every subscriber gets it as its own frame; the replay merges it into the frame before it when
+         * that is a delta of the same kind. {@code own} is for the turn's own output rather than a joining broadcast's
+         * relay: what it shows is what the turn's stop saves.
          */
-        public void publishDelta(TurnFrames.Chunk kind, String content) {
-            publishDelta(kind, content, false);
-        }
-
-        /**
-         * {@link #publishDelta(TurnFrames.Chunk, String)}, with {@code own} for the turn's own output rather than a
-         * joining broadcast's relay: what it shows is what the turn's stop saves.
-         */
-        public void publishDelta(TurnFrames.Chunk kind, String content, boolean own) {
-            if (!open) return;
+        public void publishDelta(TurnFrames.Chunk kind, String content, byte[] json, boolean own) {
             var kept = !own ? null : kind == TurnFrames.Chunk.TOKEN ? reply : reasoning;
-            append(TurnFrames.chunk(NO_BYTES, kind, content, NO_BYTES), false, kind, content,
-                    kept == null ? null : () -> kept.append(content));
+            append(json, false, kind, content, kept == null ? null : () -> kept.append(content));
         }
 
         /** Publish the first token of the turn's own reply, {@code json} its frame carrying {@code content}. */
@@ -381,11 +413,16 @@ public final class ConversationTurnStream {
         private void append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content,
                             @Nullable Runnable own) {
             if (!open) return;
+            // Made before the lock: room can come from another conversation, and no thread holds two channels' locks.
+            boolean room = reserve(json.length);
             List<Subscriber> dropped;
             channel.lock.lock();
             try {
-                if (!open || stopping) return;
-                dropped = channel.append(json, pinned, delta, content);
+                if (!open || stopping) {
+                    if (room) REPLAY_HELD.addAndGet(-json.length);
+                    return;
+                }
+                dropped = channel.append(json, pinned, delta, content, room);
                 if (own != null) own.run();
             } finally {
                 channel.lock.unlock();
@@ -396,6 +433,8 @@ public final class ConversationTurnStream {
         /** Publish the turn's terminal frame and end it; a second terminal is dropped. */
         public void end(byte[] json) {
             if (!open) return;
+            // Outside the lock: an observer that holds the thread must not hold up another turn's begin.
+            for (var observer : TERMINAL_OBSERVERS) observer.accept(channel.conversationId, json);
             List<Subscriber> dropped;
             channel.lock.lock();
             try {
@@ -405,7 +444,6 @@ public final class ConversationTurnStream {
             } finally {
                 channel.lock.unlock();
             }
-            for (var observer : TERMINAL_OBSERVERS) observer.accept(channel.conversationId, json);
             closeDropped(channel, dropped);
         }
 
@@ -415,15 +453,16 @@ public final class ConversationTurnStream {
 
         /** Under the channel's lock. The replay goes with the turn; retiring the channel is the caller's call. */
         private List<Subscriber> endLocked(byte[] json) {
-            var dropped = channel.append(json, false, null, null);
+            var dropped = channel.fanOut(channel.number(json));
+            closeLocked();
+            return dropped;
+        }
+
+        /** Under the channel's lock: the turn ends where it stands, publishing nothing. */
+        private void closeLocked() {
             open = false;
             channel.turn = null;
-            channel.replay.clear();
-            channel.init = null;
-            channel.newest = null;
-            channel.replayBytes = 0;
-            channel.coveredFrom = channel.lastIssued;
-            return dropped;
+            channel.clearReplay();
         }
     }
 
@@ -442,6 +481,8 @@ public final class ConversationTurnStream {
         /** The frame kept last, the only one a delta can merge into. */
         @Nullable Kept newest;
         long replayBytes;
+        /** The {@link Kept#firstId} of the oldest frame in {@link #replay}; read without the lock to pick what to evict. */
+        volatile long oldestKept = Long.MAX_VALUE;
         /**
          * Every frame of this conversation with a larger id is kept, in {@link #replay} or as {@link #init}, or merged
          * into a later frame there.
@@ -459,12 +500,25 @@ public final class ConversationTurnStream {
 
         /**
          * Number, keep and fan out one frame: {@code pinned} for the turn's {@code init}, a {@code delta} of that kind
-         * carrying {@code content}, or neither. Returns the subscribers it dropped, still to be closed.
+         * carrying {@code content}, or neither. {@code room} is whether the frame's length was reserved against
+         * {@link #MAX_TOTAL_REPLAY_BYTES}. Returns the subscribers it dropped, still to be closed.
          */
-        List<Subscriber> append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content) {
+        List<Subscriber> append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content,
+                                boolean room) {
+            var frame = number(json);
+            if (room) keep(frame, pinned, delta, content);
+            else lose(frame);
+            return fanOut(frame);
+        }
+
+        Frame number(byte[] json) {
             var frame = new Frame(IDS.incrementAndGet(), json);
             lastIssued = frame.id();
-            keep(frame, pinned, delta, content);
+            return frame;
+        }
+
+        /** Offer {@code frame} to every subscriber; returns those it dropped, still to be closed. */
+        List<Subscriber> fanOut(Frame frame) {
             List<Subscriber> dropped = null;
             for (var it = subscribers.iterator(); it.hasNext(); ) {
                 var subscriber = it.next();
@@ -481,25 +535,70 @@ public final class ConversationTurnStream {
             return dropped == null ? List.of() : dropped;
         }
 
+        /** Keep {@code frame}, whose whole length is reserved; a merged delta returns what it did not take. */
         private void keep(Frame frame, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content) {
             var last = newest;
+            long added;
             if (delta != null && content != null && last != null && last.takes(delta)
                     && last.bytes < MAX_MERGED_FRAME_BYTES) {
-                replayBytes += last.merge(frame, content);
+                added = last.merge(frame, content);
             } else {
                 var kept = new Kept(frame, delta, content);
                 if (pinned && init == null) init = kept;
                 else replay.addLast(kept);
                 newest = kept;
-                replayBytes += kept.bytes;
+                added = kept.bytes;
             }
-            // The newest frame always stays, and init is never in the replay to be evicted.
+            replayBytes += added;
+            long unused = frame.json().length - added;
+            if (unused > 0) REPLAY_HELD.addAndGet(-unused);
+            // Under the per-conversation caps the newest frame always stays, and init is never in the replay to go.
             while (replay.size() > 1
                     && (replay.size() + (init == null ? 0 : 1) > MAX_REPLAY_FRAMES || replayBytes > MAX_REPLAY_BYTES)) {
-                var evicted = replay.removeFirst();
-                replayBytes -= evicted.bytes;
-                coveredFrom = evicted.id;
+                evictOldest();
             }
+            headChanged();
+        }
+
+        /** {@code frame} found no room under the process-wide budget: what was kept before it serves no client now. */
+        private void lose(Frame frame) {
+            while (!replay.isEmpty()) evictOldest();
+            newest = null;
+            coveredFrom = frame.id();
+        }
+
+        /** Under the lock: drop the oldest frame in the replay, whichever conversation's publish needs the room. */
+        void evictOldest() {
+            var evicted = replay.removeFirst();
+            replayBytes -= evicted.bytes;
+            REPLAY_HELD.addAndGet(-evicted.bytes);
+            coveredFrom = evicted.id;
+            if (evicted == newest) newest = null;
+            headChanged();
+        }
+
+        private void headChanged() {
+            var head = replay.peekFirst();
+            oldestKept = head == null ? Long.MAX_VALUE : head.firstId;
+        }
+
+        void clearReplay() {
+            REPLAY_HELD.addAndGet(-replayBytes);
+            replay.clear();
+            init = null;
+            newest = null;
+            replayBytes = 0;
+            coveredFrom = lastIssued;
+            headChanged();
+        }
+
+        /** Under the lock: every subscriber, released and gone, for the caller to close outside it. */
+        List<Subscriber> releaseSubscribers() {
+            var released = List.copyOf(subscribers);
+            for (var subscriber : released) subscriber.release();
+            subscribers.clear();
+            retireIfIdle();
+            return released;
         }
 
         /** The frames a new subscriber starts with: what it missed of the turn in progress, with a resync if needed. */
@@ -590,6 +689,44 @@ public final class ConversationTurnStream {
             queuedBytes.set(0);
             while (!queue.offer(POISON)) queue.poll();
         }
+    }
+
+    /**
+     * Reserve {@code bytes} under {@link #MAX_TOTAL_REPLAY_BYTES}, evicting the oldest frame any conversation keeps until
+     * they fit; false, with nothing reserved, when they cannot. Called holding no channel's lock.
+     */
+    private static boolean reserve(long bytes) {
+        if (bytes > MAX_TOTAL_REPLAY_BYTES) return false;
+        while (true) {
+            long held = REPLAY_HELD.get();
+            if (held + bytes <= MAX_TOTAL_REPLAY_BYTES) {
+                if (REPLAY_HELD.compareAndSet(held, held + bytes)) return true;
+            } else if (!evictOldestKept()) {
+                return false;
+            }
+        }
+    }
+
+    /** Evict the oldest frame kept in any conversation's replay; false when no replay keeps one. */
+    private static boolean evictOldestKept() {
+        Channel oldest = null;
+        long oldestId = Long.MAX_VALUE;
+        for (var channel : CHANNELS.values()) {
+            long id = channel.oldestKept;
+            if (id < oldestId) {
+                oldestId = id;
+                oldest = channel;
+            }
+        }
+        if (oldest == null) return false;
+        oldest.lock.lock();
+        try {
+            // Another publish may have emptied it since the scan; the caller looks again.
+            if (!oldest.replay.isEmpty()) oldest.evictOldest();
+        } finally {
+            oldest.lock.unlock();
+        }
+        return true;
     }
 
     private static Channel lockChannel(Long conversationId) {

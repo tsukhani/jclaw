@@ -87,27 +87,19 @@ public class ApiChatController extends Controller {
     private static final String KEY_MIME_TYPE = "mimeType";
     private static final String KEY_SIZE_BYTES = "sizeBytes";
 
-    /**
-     * Pre-built SSE-frame fragments for the per-chunk callbacks fired by
-     * the streaming pipeline. The token + reasoning frames fire 50-200
-     * times per second per active stream; at modest concurrency the prior
-     * {@code sse.send(Map.of(...))} path was the dominant allocator on
-     * the hot path (one HashMap per chunk, plus Gson's StringBuilder /
-     * JsonWriter / intermediate strings, plus a fresh byte[] for the
-     * formatted frame). These bytes and {@link TurnFrames.Chunk}'s openings
-     * are immutable shared prefixes; the only per-frame allocation is the
-     * JSON-escaped content string and the final concatenated byte array.
-     *
-     * <p>Newlines in the token content are NOT a framing hazard:
-     * {@code gson.toJson(String)} escapes {@code \n} to {@code \\n}, so
-     * the resulting JSON is a single line and the only literal newlines
-     * in the frame are the spec-mandated {@code \n\n} terminator.
-     */
     private static final byte[] SSE_DATA = "data: ".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] SSE_FRAME_END = "\n\n".getBytes(StandardCharsets.UTF_8);
 
-    private static void sendChunkFrame(SseStream sse, TurnFrames.Chunk kind, String content) {
-        sse.sendRaw(TurnFrames.chunk(SSE_DATA, kind, content, SSE_FRAME_END));
+    /**
+     * {@code data: <json>\n\n} in one array, one write, so a heartbeat never lands inside a frame. A frame's JSON is one
+     * line: Gson escapes a newline in its content.
+     */
+    private static void sendFrame(SseStream sse, byte[] json) {
+        var frame = new byte[SSE_DATA.length + json.length + 2];
+        System.arraycopy(SSE_DATA, 0, frame, 0, SSE_DATA.length);
+        System.arraycopy(json, 0, frame, SSE_DATA.length, json.length);
+        frame[frame.length - 2] = '\n';
+        frame[frame.length - 1] = '\n';
+        sse.sendRaw(frame);
     }
 
     /**
@@ -441,9 +433,10 @@ public class ApiChatController extends Controller {
         }
         close.finished().set(false);
 
-        var callbacks = buildStreamingCallbacks(sse, agent, idle, close);
-        AgentRunner.runStreaming(agent, conversationId, "web", username, messageText,
-                cancelled, callbacks, acceptedAtNs, ctx.attachments());
+        var tab = new TurnBroadcast.Tab(json -> sendFrame(sse, json));
+        var callbacks = buildStreamingCallbacks(sse, agent, idle, close, tab);
+        AgentRunner.runStreamingToTab(agent, conversationId, username, messageText, cancelled, callbacks, tab,
+                acceptedAtNs, ctx.attachments());
 
         // Suspend this invocation until the SSE stream closes (terminal frame,
         // disconnect, or the inactivity timeout). The Play worker thread returns to
@@ -624,69 +617,43 @@ public class ApiChatController extends Controller {
     /** Why a stream closed: the turn finished normally, or the inactivity timer closed it. Anything else is the client. */
     private record StreamCloseState(AtomicBoolean finished, AtomicBoolean idleTimedOut) {}
 
+    /** The turn's callbacks for its stream; its frames reach the stream through {@code tab}, built once (JF-209). */
     private static AgentRunner.StreamingCallbacks buildStreamingCallbacks(SseStream sse, Agent agent,
-                                                                          InactivityTimer idle, StreamCloseState close) {
-        // Switch SSE payload shape on the first token only (includes a timestamp
-        // field the frontend uses for TTFT visualization). Subsequent tokens take
-        // a leaner shape. This is purely a wire-format decision — trace-side
-        // FIRST_TOKEN marking is handled inside AgentRunner now.
-        var firstToken = new AtomicBoolean(true);
-
+                                                                          InactivityTimer idle, StreamCloseState close,
+                                                                          TurnBroadcast.Tab tab) {
         // JCLAW-661: bridge this SSE to any acp coding run spawned during the turn.
         // Register the callbacks under the resolved conversation id (known only once
         // onInit fires) so SubagentSpawnTool can promote them onto the run's id, and
         // unregister on completion/error. convIdRef also gates the unregister; cbRef
         // threads the record's self-reference into its own onInit handler. What reaches
         // the tab through that registration bypasses the turn's own callbacks, so the
-        // registered set also publishes it to the turn's watchers (JF-200).
+        // registered set publishes it to the turn's watchers and sends it to the tab (JF-200).
         var convIdRef = new AtomicReference<Long>();
         var cbRef = new AtomicReference<AgentRunner.StreamingCallbacks>();
         var bridgeRef = new AtomicReference<AgentRunner.StreamingCallbacks>();
         var callbacks = new AgentRunner.StreamingCallbacks(
                 conversation -> {
                     idle.touch();
-                    sse.send(TurnFrames.init(agent, conversation));
                     convIdRef.set(conversation.id);
-                    var bridge = TurnBroadcast.alsoPublishing(conversation.id, Objects.requireNonNull(cbRef.get()));
+                    var bridge = TurnBroadcast.alsoPublishing(conversation.id, Objects.requireNonNull(cbRef.get()), tab);
                     bridgeRef.set(bridge);
                     SubagentSpawnTool.registerChatCallbacks(conversation.id, bridge);
                 },
-                token -> {
-                    idle.touch();
-                    if (firstToken.compareAndSet(true, false)) {
-                        // First-token path keeps the timestamp field for TTFT
-                        // visualization. Fires once per turn, so the extra
-                        // HashMap allocation isn't worth the pre-built-frame
-                        // dance the steady-state path uses.
-                        sse.send(TurnFrames.firstToken(token));
-                    } else if (!token.isEmpty()) {
-                        // A cut-off reply that is already whole closes with an empty token.
-                        sendChunkFrame(sse, TurnFrames.Chunk.TOKEN, token);
-                    }
-                },
-                reasoning -> {
-                    idle.touch();
-                    if (!reasoning.isEmpty()) sendChunkFrame(sse, TurnFrames.Chunk.REASONING, reasoning);
-                },
-                status -> {
-                    idle.touch();
-                    sse.send(TurnFrames.status(status));
-                },
-                ev -> {
-                    idle.touch();
-                    sse.send(TurnFrames.toolCall(ev));
-                },
-                content -> {
+                _ -> idle.touch(),
+                _ -> idle.touch(),
+                _ -> idle.touch(),
+                _ -> idle.touch(),
+                _ -> {
                     SubagentSpawnTool.unregisterChatCallbacks(convIdRef.get(), bridgeRef.get());
                     close.finished().set(true);
-                    sse.send(TurnFrames.complete(content));
+                    tab.sendTerminal();
                     sse.close();
                 },
                 error -> {
                     SubagentSpawnTool.unregisterChatCallbacks(convIdRef.get(), bridgeRef.get());
                     close.finished().set(true);
                     // JCLAW-1133: the raw throwable text goes only to the EventLogger line below.
-                    sse.send(webErrorFrame(error));
+                    tab.sendTerminal();
                     sse.close();
                     EventLogger.error("channel", agent.name, "web",
                             "SSE stream error: %s".formatted(error.getMessage()));
@@ -704,9 +671,9 @@ public class ApiChatController extends Controller {
     }
 
     /**
-     * The SSE frame a web reader sees when a turn fails (JCLAW-1133): {@link TurnFrames#error}.
-     * Extracted so the choice is testable without driving a real LLM stream, which this
-     * controller's tests deliberately avoid.
+     * The SSE frame a web reader sees when a turn fails (JCLAW-1133): {@link TurnFrames#error}, which the turn's
+     * broadcast builds for the stream and its watchers alike. Kept so the choice is testable without driving a real
+     * LLM stream, which this controller's tests deliberately avoid.
      */
     public static Map<String, Object> webErrorFrame(Throwable error) {
         return TurnFrames.error(error);

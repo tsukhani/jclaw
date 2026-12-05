@@ -245,7 +245,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var turn = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
         var tabStatuses = new CopyOnWriteArrayList<String>();
         var tab = TurnBroadcast.alsoPublishing(conversationId, new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { },
-                _ -> { }, tabStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }));
+                _ -> { }, tabStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }), null);
         SubagentSpawnTool.registerChatCallbacks(conversationId, tab);
         SubagentRegistry.register(runId, new CompletableFuture<Void>());
         var relay = ToolContext.withScope(conversationId, null,
@@ -280,8 +280,8 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var sink = new ConversationTurnStreamTest.RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(conversationId, null, sink);
         var turn = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
-        var running = TurnBroadcast.alsoPublishing(conversationId, callbacks("running tab"));
-        var queued = TurnBroadcast.alsoPublishing(conversationId, callbacks("queued tab"));
+        var running = TurnBroadcast.alsoPublishing(conversationId, callbacks("running tab"), null);
+        var queued = TurnBroadcast.alsoPublishing(conversationId, callbacks("queued tab"), null);
         SubagentSpawnTool.registerChatCallbacks(conversationId, running);
         // A second chat stream request that queued registers at its init and drops its own entry at its canned end.
         SubagentSpawnTool.registerChatCallbacks(conversationId, queued);
@@ -455,7 +455,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var waiting = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
         var waitingStatuses = new CopyOnWriteArrayList<String>();
         var waitingTab = TurnBroadcast.alsoPublishing(conversationId, new AgentRunner.StreamingCallbacks(_ -> { },
-                _ -> { }, _ -> { }, waitingStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }));
+                _ -> { }, _ -> { }, waitingStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }), null);
         SubagentSpawnTool.registerChatCallbacks(conversationId, waitingTab);
         SubagentRegistry.register(runId, new CompletableFuture<Void>());
         var relay = ToolContext.withScope(conversationId, null,
@@ -474,7 +474,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
             SubagentSpawnTool.unregisterChatCallbacks(conversationId, waitingTab);
             var next = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
             nextTab = TurnBroadcast.alsoPublishing(conversationId, new AgentRunner.StreamingCallbacks(_ -> { },
-                    _ -> { }, _ -> { }, nextStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }));
+                    _ -> { }, _ -> { }, nextStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }), null);
             SubagentSpawnTool.registerChatCallbacks(conversationId, nextTab);
             for (int i = 0; i < 30; i++) {
                 SubagentRegistry.touch(runId);
@@ -570,7 +570,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     }
 
     private static String delta(String content) {
-        return new String(TurnFrames.chunk(new byte[0], TurnFrames.Chunk.TOKEN, content, new byte[0]), StandardCharsets.UTF_8);
+        return new String(TurnFrames.chunk(TurnFrames.Chunk.TOKEN, content), StandardCharsets.UTF_8);
     }
 
     private static String complete(String content) {

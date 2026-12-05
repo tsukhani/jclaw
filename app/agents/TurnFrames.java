@@ -85,21 +85,15 @@ public final class TurnFrames {
     }
 
     /**
-     * {@code lead}, the {@code kind} frame's JSON for {@code content}, then {@code tail}, in one array: the chat stream
-     * sends 50–200 of these a second, and a shared prefix keeps each to one escaped string and one copy.
+     * The {@code kind} frame's JSON for {@code content}: a turn streams 50–200 of these a second, and a shared prefix
+     * keeps each to one escaped string and one copy.
      */
-    public static byte[] chunk(byte[] lead, Chunk kind, String content, byte[] tail) {
+    public static byte[] chunk(Chunk kind, String content) {
         var json = GSON.toJson(content).getBytes(StandardCharsets.UTF_8);
-        var frame = new byte[lead.length + kind.open.length + json.length + 1 + tail.length];
-        int at = 0;
-        System.arraycopy(lead, 0, frame, at, lead.length);
-        at += lead.length;
-        System.arraycopy(kind.open, 0, frame, at, kind.open.length);
-        at += kind.open.length;
-        System.arraycopy(json, 0, frame, at, json.length);
-        at += json.length;
-        frame[at++] = '}';
-        System.arraycopy(tail, 0, frame, at, tail.length);
+        var frame = new byte[kind.open.length + json.length + 1];
+        System.arraycopy(kind.open, 0, frame, 0, kind.open.length);
+        System.arraycopy(json, 0, frame, kind.open.length, json.length);
+        frame[frame.length - 1] = '}';
         return frame;
     }
 

@@ -875,7 +875,322 @@ class ConversationTurnStreamTest extends UnitTest {
         assertEquals(List.of("terminal-publisher " + COMPLETE, Thread.currentThread().getName() + " " + STOPPED), heard);
     }
 
+    // --- the process-wide replay budget (JF-209) ---
+
+    @Test
+    void theReplayKeptAcrossConversationsStaysWithinTheBudgetByEvictingTheOldestFramesFirst() {
+        int frameBytes = 64 * 1024;
+        int perConversation = (int) (ConversationTurnStream.MAX_REPLAY_BYTES / frameBytes) - 1;
+        // Twice the budget, so even a budget full of an earlier class's frames, which are older, cannot spare the first.
+        int conversations = (int) (2 * ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES / ((long) perConversation * frameBytes)) + 1;
+        var ids = new ArrayList<Long>();
+        var turns = new ArrayList<ConversationTurnStream.Turn>();
+        try {
+            for (int c = 0; c < conversations; c++) {
+                long conversation = conversation();
+                var turn = ConversationTurnStream.begin(conversation, generation());
+                ids.add(conversation);
+                turns.add(turn);
+                turn.publishInit(json(INIT));
+                var frame = sized(status("c" + c), frameBytes);
+                for (int i = 0; i < perConversation; i++) turn.publish(frame);
+                assertTrue(ConversationTurnStream.replayBytes() <= ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES,
+                        "held " + ConversationTurnStream.replayBytes() + " after conversation " + c);
+            }
+            assertTrue(ConversationTurnStream.replayBytes() > ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES - frameBytes,
+                    "only what the budget needed went: " + ConversationTurnStream.replayBytes());
+
+            var kept = new ArrayList<Integer>();
+            for (int c = 0; c < conversations; c++) {
+                var heard = data(caughtUp(ids.get(c)));
+                assertEquals(INIT, heard.getFirst(), "conversation " + c + " keeps its init whatever goes");
+                var frames = heard.stream().filter(f -> !INIT.equals(f) && !RESYNC.equals(f)).toList();
+                assertEquals(perConversation != frames.size(), heard.contains(RESYNC),
+                        "conversation " + c + " resyncs exactly when it lost a frame: " + frames.size());
+                kept.add(frames.size());
+            }
+            assertEquals(0, kept.getFirst(), "the first conversation's frames, the oldest, went: " + kept);
+            assertEquals(perConversation, kept.getLast(), "the newest conversation kept every frame: " + kept);
+            for (int c = 1; c < conversations; c++) {
+                assertTrue(kept.get(c - 1) == 0 || kept.get(c) == perConversation,
+                        "frames go oldest first, across conversations: " + kept);
+            }
+        } finally {
+            for (var turn : turns) turn.end(json(COMPLETE));
+        }
+    }
+
+    @Test
+    void manyConcurrentTurnsWithNoSubscriberNeverHoldMoreReplayThanTheBudget() throws Exception {
+        long before = ConversationTurnStream.replayBytes();
+        int publishers = 8;
+        int perPublisher = 8;
+        int framesEach = 48;
+        var turns = new CopyOnWriteArrayList<ConversationTurnStream.Turn>();
+        var running = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var most = new AtomicLong();
+        var sampler = Thread.ofPlatform().start(() -> {
+            while (running.get()) most.accumulateAndGet(ConversationTurnStream.replayBytes(), Math::max);
+        });
+        var go = new CountDownLatch(1);
+        var threads = new ArrayList<Thread>();
+        try {
+            for (int p = 0; p < publishers; p++) {
+                int publisher = p;
+                threads.add(Thread.ofPlatform().start(() -> {
+                    awaitQuietly(go);
+                    var mine = new ArrayList<ConversationTurnStream.Turn>();
+                    for (int c = 0; c < perPublisher; c++) {
+                        var turn = ConversationTurnStream.begin(conversation(), generation());
+                        turn.publishInit(json(INIT));
+                        mine.add(turn);
+                        turns.add(turn);
+                    }
+                    var frame = sized(status("p" + publisher), 64 * 1024);
+                    var delta = "y".repeat(8 * 1024);
+                    for (int i = 0; i < framesEach; i++) {
+                        for (var turn : mine) {
+                            turn.publish(frame);
+                            turn.publishDelta(TurnFrames.Chunk.TOKEN, delta, TurnFrames.chunk(TurnFrames.Chunk.TOKEN, delta), false);
+                        }
+                    }
+                }));
+            }
+            go.countDown();
+            for (var thread : threads) thread.join(60_000);
+        } finally {
+            running.set(false);
+            sampler.join(10_000);
+            for (var turn : turns) turn.end(json(COMPLETE));
+        }
+
+        assertEquals(publishers * perPublisher, turns.size(), "test precondition: every turn ran");
+        assertTrue(most.get() > ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES / 2,
+                "test precondition: the turns pressed on the budget: " + most.get());
+        assertTrue(most.get() <= ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES, "the most ever held: " + most.get());
+        assertTrue(ConversationTurnStream.replayBytes() <= before,
+                "the ended turns gave back all they held: " + ConversationTurnStream.replayBytes() + " > " + before);
+    }
+
+    @Test
+    void theReplayCountsEachKeptFrameAndAMergedDeltaByItsTextAndGivesItAllBackWhenTheTurnEnds() {
+        long before = ConversationTurnStream.replayBytes();
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        turn.publish(json(STATUS));
+        var first = TurnFrames.chunk(TurnFrames.Chunk.TOKEN, "It ");
+        turn.publishDelta(TurnFrames.Chunk.TOKEN, "It ", first, false);
+        turn.publishDelta(TurnFrames.Chunk.TOKEN, "is", TurnFrames.chunk(TurnFrames.Chunk.TOKEN, "is"), false);
+
+        assertEquals(first.length + "is".length(), delta(TurnFrames.Chunk.TOKEN, "It is").length(),
+                "test precondition: the merged frame is as long as the first plus the second's text");
+        assertEquals(before + INIT.length() + STATUS.length() + delta(TurnFrames.Chunk.TOKEN, "It is").length(),
+                ConversationTurnStream.replayBytes());
+        turn.end(json(COMPLETE));
+        assertEquals(before, ConversationTurnStream.replayBytes());
+    }
+
+    @Test
+    void aFrameLargerThanTheWholeBudgetIsNotKeptAndCostsNoOtherConversationItsFrames() throws Exception {
+        long other = conversation();
+        var otherTurn = ConversationTurnStream.begin(other, generation());
+        otherTurn.publishInit(json(INIT));
+        otherTurn.publish(json(STATUS));
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        turn.publish(json(MARK));
+        var huge = sized(status("huge"), (int) ConversationTurnStream.MAX_TOTAL_REPLAY_BYTES + 1);
+        // Compared in place: the frame is 64 MiB, and a test JVM holds only so many copies of it.
+        var liveData = new CopyOnWriteArrayList<String>();
+        var liveHeardHuge = new CountDownLatch(3);
+        var liveHeard = new CountDownLatch(4);
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, new ConversationTurnStream.Sink() {
+            @Override
+            public void write(byte[] event) {
+                int data = indexOf(event, (byte) '\n') + 1 + "data: ".length();
+                boolean whole = event.length - data - 2 == huge.length
+                        && java.util.Arrays.equals(event, data, event.length - 2, huge, 0, huge.length);
+                liveData.add(whole ? "the huge frame" : parse(new String(event, StandardCharsets.UTF_8)).data());
+                liveHeardHuge.countDown();
+                liveHeard.countDown();
+            }
+
+            @Override
+            public void close() {
+                // nothing to release
+            }
+        });
+        try {
+            long before = ConversationTurnStream.replayBytes();
+            turn.publish(huge);
+            // Queued behind it, any frame would pass the subscriber's queue cap and drop it.
+            assertTrue(liveHeardHuge.await(10, TimeUnit.SECONDS), "the live subscriber heard " + liveData);
+            turn.publish(json(STATUS));
+
+            assertTrue(liveHeard.await(10, TimeUnit.SECONDS), "the live subscriber heard " + liveData);
+            assertEquals(List.of(INIT, MARK, "the huge frame", STATUS), liveData, "a live subscriber still gets it");
+            assertEquals(List.of(INIT, RESYNC, STATUS), data(caughtUp(conversation)),
+                    "a late one resyncs past it and what came before it");
+            assertEquals(List.of(INIT, STATUS), data(caughtUp(other)), "another conversation keeps its frames");
+            assertEquals(before - MARK.length() + STATUS.length(), ConversationTurnStream.replayBytes(),
+                    "the frame took no room, and what it cost its own replay went");
+        } finally {
+            unsubscribe.run();
+            turn.end(json(COMPLETE));
+            otherTurn.end(json(COMPLETE));
+        }
+    }
+
+    // --- forget and shutdown (JF-209) ---
+
+    @Test
+    void forgettingAConversationClosesEveryStreamEndsItsTurnAndLeavesNoState() throws Exception {
+        long before = ConversationTurnStream.replayBytes();
+        long conversation = conversation();
+        var first = new RecordingSink();
+        var second = new RecordingSink();
+        ConversationTurnStream.subscribe(conversation, null, first);
+        ConversationTurnStream.subscribe(conversation, null, second);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        first.awaitData(INIT);
+        second.awaitData(INIT);
+
+        ConversationTurnStream.forget(conversation);
+
+        assertTrue(first.closed.await(5, TimeUnit.SECONDS), "the first stream closed");
+        assertTrue(second.closed.await(5, TimeUnit.SECONDS), "the second stream closed");
+        assertFalse(turn.isOpen());
+        assertNull(ConversationTurnStream.current(conversation));
+        assertFalse(ConversationTurnStream.holdsState(conversation));
+        assertEquals(before, ConversationTurnStream.replayBytes());
+        turn.publish(json(STATUS));
+        turn.end(json(COMPLETE));
+        assertFalse(ConversationTurnStream.holdsState(conversation), "the forgotten turn publishes nothing more");
+        assertEquals(List.of(INIT), data(first.raw().stream().map(ConversationTurnStreamTest::parse).toList()),
+                "the stream got nothing after it closed");
+    }
+
+    @Test
+    void forgettingAConversationWithOnlyAStreamClosesItAndOneWithNothingIsANoOp() throws Exception {
+        long watched = conversation();
+        var sink = new RecordingSink();
+        ConversationTurnStream.subscribe(watched, null, sink);
+        long untouched = conversation();
+
+        ConversationTurnStream.forget(watched);
+        ConversationTurnStream.forget(untouched);
+
+        assertTrue(sink.closed.await(5, TimeUnit.SECONDS));
+        assertFalse(ConversationTurnStream.holdsState(watched));
+        assertFalse(ConversationTurnStream.holdsState(untouched));
+        var next = ConversationTurnStream.begin(untouched, generation());
+        assertSame(next, ConversationTurnStream.current(untouched), "a later turn there begins as on any conversation");
+        next.end(json(COMPLETE));
+    }
+
+    @Test
+    void shutdownClosesEveryStreamAndEndsEveryWriterWhereverItStands() throws Exception {
+        long conversation = conversation();
+        var idle = new RecordingSink();
+        var release = new CountDownLatch(1);
+        var stalled = new StallingSink(release);
+        var unsubscribeIdle = ConversationTurnStream.subscribe(conversation, null, idle);
+        var unsubscribeStalled = ConversationTurnStream.subscribe(conversation, null, stalled);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        try {
+            turn.publishInit(json(INIT));
+            idle.awaitData(INIT);
+            assertTrue(stalled.stalled.await(5, TimeUnit.SECONDS), "test precondition: one writer is mid-write");
+            turn.publish(json(STATUS));
+            idle.awaitData(STATUS);
+
+            ConversationTurnStream.shutdownForTest(conversation);
+
+            assertTrue(idle.closed.await(5, TimeUnit.SECONDS), "the idle stream closed");
+            assertTrue(stalled.closed.await(5, TimeUnit.SECONDS), "the stalled stream closed while its write was blocked");
+            assertEquals(0, ConversationTurnStream.subscriberCount(conversation));
+            var idleWriter = idle.writer.get();
+            idleWriter.join(5_000);
+            assertFalse(idleWriter.isAlive(), "the idle writer ended at its pill");
+            // Stands in for the closed socket failing the write blocked on it.
+            release.countDown();
+            stalled.writer.get().join(5_000);
+            assertFalse(stalled.writer.get().isAlive(), "the stalled writer ended once its write returned");
+            assertEquals(1, stalled.writes.get(), "and wrote none of the frames queued behind it");
+            turn.publish(json(MARK));
+            assertEquals(List.of(INIT, STATUS), data(idle.awaitData(STATUS)));
+            assertEquals(2, idle.raw().size(), "no frame reaches a stream after shutdown");
+        } finally {
+            release.countDown();
+            turn.end(json(COMPLETE));
+            unsubscribeIdle.run();
+            unsubscribeStalled.run();
+        }
+        assertFalse(ConversationTurnStream.holdsState(conversation));
+    }
+
+    @Test
+    void shutdownLeavesTheTurnRunningAndALaterStreamGetsIt() {
+        long conversation = conversation();
+        var before = new RecordingSink();
+        ConversationTurnStream.subscribe(conversation, null, before);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+
+        ConversationTurnStream.shutdownForTest(conversation);
+
+        assertTrue(turn.isOpen(), "shutdown closes streams, not turns");
+        var after = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, after);
+        turn.end(json(COMPLETE));
+        assertEquals(List.of(INIT, COMPLETE), data(after.awaitData(COMPLETE)));
+        unsubscribe.run();
+        assertFalse(ConversationTurnStream.holdsState(conversation));
+    }
+
     // --- helpers ---
+
+    /** {@code frame} padded, inside its content, to exactly {@code bytes} bytes of JSON. */
+    private static byte[] sized(String frame, int bytes) {
+        var head = frame.substring(0, frame.length() - 2);
+        var json = new byte[bytes];
+        var start = head.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(start, 0, json, 0, start.length);
+        java.util.Arrays.fill(json, start.length, bytes - 2, (byte) 'x');
+        json[bytes - 2] = '"';
+        json[bytes - 1] = '}';
+        return json;
+    }
+
+    /**
+     * What a subscriber opening now with no last id gets: the turn's kept frames. The turn must keep its {@code init},
+     * so there is a first write, and publish nothing while this reads.
+     */
+    private static List<Event> caughtUp(long conversation) {
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            // The writer waits on its queue only once it has written every catch-up frame.
+            while (sink.writer.get() == null || sink.writer.get().getState() != Thread.State.WAITING) {
+                assertTrue(System.nanoTime() < deadline, "the catch-up never finished: " + sink.raw().size());
+                Thread.onSpinWait();
+            }
+            return sink.raw().stream().map(ConversationTurnStreamTest::parse).toList();
+        } finally {
+            unsubscribe.run();
+        }
+    }
+
+    private static int indexOf(byte[] bytes, byte b) {
+        for (int i = 0; i < bytes.length; i++) {
+            if (bytes[i] == b) return i;
+        }
+        return -1;
+    }
 
     /** A delta of 1,000 ASCII bytes that names its place in the run. */
     private static String thousandBytes(int i) {
@@ -893,7 +1208,7 @@ class ConversationTurnStreamTest extends UnitTest {
     }
 
     private static String delta(TurnFrames.Chunk kind, String content) {
-        return new String(TurnFrames.chunk(new byte[0], kind, content, new byte[0]), StandardCharsets.UTF_8);
+        return new String(TurnFrames.chunk(kind, content), StandardCharsets.UTF_8);
     }
 
     private static String complete(String content) {
@@ -958,16 +1273,19 @@ class ConversationTurnStreamTest extends UnitTest {
     /** Records every event; {@link #awaitData} waits for the frame that ends what a test expects. */
     static final class RecordingSink implements ConversationTurnStream.Sink {
         private final List<String> raw = new ArrayList<>(); // guarded by this
+        final AtomicReference<Thread> writer = new AtomicReference<>();
+        final CountDownLatch closed = new CountDownLatch(1);
 
         @Override
         public synchronized void write(byte[] event) {
+            writer.set(Thread.currentThread());
             raw.add(new String(event, StandardCharsets.UTF_8));
             notifyAll();
         }
 
         @Override
         public void close() {
-            // the tests close nothing through the sink they record with
+            closed.countDown();
         }
 
         synchronized List<String> raw() {

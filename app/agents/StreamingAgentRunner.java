@@ -94,6 +94,21 @@ final class StreamingAgentRunner {
                              @Nullable List<AttachmentService.Input> attachments,
                              @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                              @Nullable Consumer<String> stopNotice) {
+        runStreaming(agent, conversationId, channelType, peerId, userMessage, isCancelled, cb, acceptedAtNs,
+                attachments, admission, stopNotice, null);
+    }
+
+    /** {@link #runStreaming} whose frames also go to {@code tab}, the chat stream that sent the turn (JF-209). */
+    @SuppressWarnings("java:S107") // the streaming entrypoint's surface plus a stop's notice and the request's stream
+    static void runStreaming(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
+                             String userMessage,
+                             AtomicBoolean isCancelled,
+                             AgentRunner.StreamingCallbacks cb,
+                             @Nullable Long acceptedAtNs,
+                             @Nullable List<AttachmentService.Input> attachments,
+                             @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
+                             @Nullable Consumer<String> stopNotice,
+                             TurnBroadcast.@Nullable Tab tab) {
         Runnable turnBody = () -> {
             final Long[] conversationIdRef = {null};
             // GH-12: the queue generation acquired with, so a release after an operator stop is a no-op.
@@ -113,7 +128,7 @@ final class StreamingAgentRunner {
             final TurnCancellation.Registration[] yieldKillRef = {TurnCancellation.Registration.none()};
             var trace = LatencyTrace.forTurn(channelType, acceptedAtNs);
             trace.mark(LatencyTrace.PROLOGUE_REQUEST_PARSED);
-            var broadcast = TurnBroadcast.forStreamedTurn(isCancelled);
+            var broadcast = TurnBroadcast.forStreamedTurn(isCancelled, tab);
             var tracedCb = wrapCallbacksWithTrace(cb, trace, conversationIdRef, generationRef, queueReleased,
                     isCancelled, agent, broadcast, channelType, sinkRef, yieldKillRef);
             // JCLAW-882: bind the turn to this virtual thread so every provider

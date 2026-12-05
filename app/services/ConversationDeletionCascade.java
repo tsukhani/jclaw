@@ -12,14 +12,15 @@ import java.util.stream.Gatherers;
  * {@link ConversationService#deleteByIds} (JCLAW-829) and mirroring the
  * established {@link AgentDeletionCascade} pattern. A Conversation delete now
  * carries {@code ON DELETE CASCADE} for its FK-linked children (JCLAW-542), but
- * three things live outside the FK graph and need an explicit sweep over the
+ * four things live outside the FK graph and need an explicit sweep over the
  * subagent-child subtree before the root rows go:
  * <ul>
  *   <li>the on-disk attachment bytes under {@code workspace/{agent}/attachments/{conversationId}/};</li>
  *   <li>{@code SubagentRun} audit rows that FK both ends of a parent/child pair;</li>
  *   <li>the external Lucene index docs for messages and subagent runs — a store
  *       the DB cascade structurally cannot reach, and which a bulk / cascade
- *       delete never fires {@code @PostRemove} for.</li>
+ *       delete never fires {@code @PostRemove} for;</li>
+ *   <li>the conversation's {@link ConversationTurnStream} state, its turn and open streams, once the delete commits.</li>
  * </ul>
  *
  * <p>Introduces <b>no new DB-level cascades</b> (JCLAW-540): it only reaches the
@@ -113,6 +114,8 @@ public final class ConversationDeletionCascade {
         var workspaces = agentDirs.stream().map(row -> BackgroundProcesses.workspaceOf((String) row[1])).toList();
         var conversationIds = List.copyOf(ids);
         Tx.afterCommit(() -> BackgroundProcesses.stopForConversations(workspaces, conversationIds));
+        // A page still open on a deleted conversation's stream would otherwise keep it, heartbeats and all, for 24 h.
+        Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
         // 3b. JCLAW-135: collect the message ids so their CONVERSATION_MESSAGE
         // Lucene docs can be evicted after the delete. The DB cascades
         // chat_message_attachment / message / session_compaction off the

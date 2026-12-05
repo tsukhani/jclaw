@@ -41,7 +41,7 @@ public final class AgentDeletionCascade {
      * channel bindings, skill/tool configs, tool-approval grants, and
      * notifications — in one statement whose delete order the database computes.
      *
-     * <p>Five resources live outside the FK graph and are still cleaned up by an
+     * <p>Six resources live outside the FK graph and are still cleaned up by an
      * explicit walk over the subtree, since {@code ON DELETE CASCADE} governs only
      * rows in FK-linked tables:
      * <ul>
@@ -52,7 +52,8 @@ public final class AgentDeletionCascade {
      *       routed through {@link MemoryStoreFactory};</li>
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
-     *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace.</li>
+     *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
+     *   <li>each conversation's {@link ConversationTurnStream} state, its turn and open streams, once the delete commits.</li>
      * </ul>
      *
      * <p>Workspace directories are removed last, after DB state is clean, so a
@@ -114,6 +115,7 @@ public final class AgentDeletionCascade {
         // workspace, and everything in a root's own workspace, which is removed below with its files.
         BackgroundProcesses.stopForConversations(workspaces, conversationIds);
         rootWorkspaces.forEach(BackgroundProcesses::stopAll);
+        Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
 
         // Workspace dirs last, after DB state is clean. One per subtree node.
         for (var name : names) {
