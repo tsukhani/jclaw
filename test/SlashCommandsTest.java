@@ -392,10 +392,62 @@ class SlashCommandsTest extends TransactionalUnitTest {
         var result = Commands.execute(Commands.Command.MODEL, agent, "web", "admin", convo);
 
         assertEquals(Commands.Command.MODEL, result.command());
-        assertTrue(result.responseText().contains("Model not found in provider config"),
-                "degradation message should explain the mismatch: " + result.responseText());
-        assertTrue(result.responseText().contains("openrouter"));
-        assertTrue(result.responseText().contains("gpt-4.1"));
+        assertEquals("Model not found in provider config (openrouter/gpt-4.1). Re-assign the agent's model or "
+                + "restore the provider entry.", result.responseText());
+    }
+
+    @Test
+    void modelOnAConversationWhoseOverrideNamesARemovedModelSaysHowToLeaveTheOverride() {
+        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
+        var convo = ConversationService.findOrCreate(agent, "web", "admin");
+        ConversationService.setModelOverride(convo, "openrouter", "retired-model");
+
+        var result = Commands.execute(Commands.Command.MODEL, agent, "web", "admin", convo, null, true);
+
+        assertEquals("Model not found in provider config (openrouter/retired-model), this conversation's override. "
+                + "Pick another with `/model <provider>/<model-id>`, return to the agent default (openrouter/gpt-4.1) "
+                + "with `/model reset`, or restore the provider entry.", result.responseText());
+    }
+
+    @Test
+    void modelInANewChatHoldingAPickOfARemovedModelSaysHowToLeaveThePick() {
+        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
+
+        var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "admin", null,
+                new Commands.Picks("openrouter", "retired-model", null), true);
+
+        assertEquals(new Commands.Result(null, "Model not found in provider config (openrouter/retired-model), picked "
+                + "for this New conversation. Pick another with `/model <provider>/<model-id>`, return to the agent "
+                + "default (openrouter/gpt-4.1) with `/model reset`, or restore the provider entry.",
+                Commands.Command.MODEL), result);
+    }
+
+    // Only the chat page calls executeInNewChat, passing true from behind AuthCheck; these pin its guest path anyway.
+
+    @Test
+    void aGuestsModelSwitchTypedInANewChatIsRefusedAndPicksNothing() {
+        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
+
+        var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "peer-guest", "openrouter/gpt-4.1",
+                Commands.Picks.NONE, false);
+
+        assertEquals(new Commands.Result(null, "Only the operator can use this command.", Commands.Command.MODEL),
+                result);
+    }
+
+    @Test
+    void aGuestsBareModelTypedInANewChatStillDescribesTheModelPickedThere() {
+        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000},"
+                + "{\"id\":\"gpt-5\",\"name\":\"GPT-5\",\"contextWindow\":400000,\"maxTokens\":128000}");
+
+        var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "peer-guest", null,
+                new Commands.Picks("openrouter", "gpt-5", null), false);
+
+        assertEquals(new Commands.Result(null, "Model: openrouter/gpt-5\n(Picked for this New conversation — agent "
+                + "default is openrouter/gpt-4.1)\nDisplay name: GPT-5\nProvider: openrouter\nContext window: 400K\n"
+                + "Max output: 128K\nThinking: not supported\nVision: not supported\nAudio: not supported\n"
+                + "Video: not supported\nTools: supported\nPricing (per 1M tokens): input free, output free, "
+                + "cache read free, cache write free", Commands.Command.MODEL), result);
     }
 
     @Test
@@ -1170,6 +1222,18 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertEquals("Nothing to compact: this conversation was deleted.", result.responseText());
         assertNull(result.conversation());
         assertFalse(result.saved());
+    }
+
+    @Test
+    void aCompactWithNoProviderWhoseConversationIsGoneGivesTheNoProviderReplyAndSavesNothing() {
+        var convo = ConversationService.findOrCreate(agent, "web", "admin");
+        convo.delete();
+
+        var result = Commands.execute(Commands.Command.COMPACT, agent, "web", "admin", convo, null, true);
+
+        assertEquals("> Compaction failed\n\nNo LLM provider is configured for this agent ('openrouter' is not set up), "
+                + "and it has no configured fallback. Add one in Settings.", result.responseText());
+        assertFalse(result.saved(), "the conversation was deleted, so no row holds the reply");
     }
 
     @Test

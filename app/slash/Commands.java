@@ -9,6 +9,7 @@ import agents.SystemPromptAssembler;
 import channels.QuotedReply;
 import channels.TelegramModelSelector;
 import com.google.gson.JsonParser;
+import com.google.gson.annotations.SerializedName;
 import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
@@ -223,21 +224,30 @@ public final class Commands {
 
     /**
      * A pick for the chat page to hold for an empty New conversation until its first message carries it, as its
-     * model picker and Think pill hold one. {@code of} names what it sets, {@code "model"} or {@code "thinking"}; with
-     * that value null it clears the one held, so the agent's default applies.
+     * model picker and Think pill hold one. {@code of} names what it sets; with that value null it clears the one
+     * held, so the agent's default applies. Flat on the wire, as the page's {@code CommandPick} reads it, so it
+     * repeats {@link Picks}'s fields rather than holding one.
      */
-    public record Pick(String of, @Nullable String modelProvider, @Nullable String modelId,
+    public record Pick(Of of, @Nullable String modelProvider, @Nullable String modelId,
                        @Nullable String thinkingMode) {
+        public enum Of {
+            @SerializedName("model") MODEL,
+            @SerializedName("thinking") THINKING
+        }
+
         static Pick model(@Nullable String provider, @Nullable String modelId) {
-            return new Pick("model", provider, modelId, null);
+            return new Pick(Of.MODEL, provider, modelId, null);
         }
 
         static Pick thinking(@Nullable String mode) {
-            return new Pick("thinking", null, null, mode);
+            return new Pick(Of.THINKING, null, null, mode);
         }
     }
 
-    /** The picks an empty New conversation holds when a command is typed there: the model's pair, or neither. */
+    /**
+     * The model and thinking picks an empty New conversation holds, which its first message, or a command typed
+     * there, carries: the model's pair or neither, and a thinking level or none.
+     */
     public record Picks(@Nullable String modelProvider, @Nullable String modelId, @Nullable String thinkingMode) {
         public static final Picks NONE = new Picks(null, null, null);
 
@@ -248,6 +258,14 @@ public final class Commands {
             picked.modelIdOverride = modelId;
             picked.thinkingModeOverride = thinkingMode;
             return picked;
+        }
+
+        /** A web conversation with {@code peerId}, created carrying these picks as its overrides. Caller owns the tx. */
+        public Conversation create(Agent agent, String peerId) {
+            var conversation = ConversationService.create(agent, ChannelType.WEB.value, peerId);
+            if (modelProvider != null) ConversationService.setModelOverride(conversation, modelProvider, modelId);
+            if (thinkingMode != null) ConversationService.setThinkingOverride(conversation, thinkingMode);
+            return conversation;
         }
     }
 
@@ -536,11 +554,11 @@ public final class Commands {
     }
 
     /**
-     * {@code /new} typed in the chat page's empty New conversation that holds picks (JF-202): its greeting, in
-     * {@code created}, the conversation the caller just made for it carrying those picks.
+     * {@code /new} typed in the chat page's empty New conversation that holds {@code picks} (JF-202): its conversation,
+     * carrying them, and its greeting there, committed together. The caller has checked the picks.
      */
-    public static Result executeNewIn(Agent agent, String peerId, Conversation created) {
-        return greetNew(agent, ChannelType.WEB.value, peerId, () -> Conversation.findById(created.id));
+    public static Result executeNewWith(Agent agent, String peerId, Picks picks) {
+        return greetNew(agent, ChannelType.WEB.value, peerId, () -> picks.create(agent, peerId));
     }
 
     private static Result greetNew(Agent agent, String channelType, String peerId, Supplier<Conversation> conversation) {
@@ -1200,8 +1218,15 @@ public final class Commands {
         var overrideActive = ModelOverrideResolver.hasOverride(current);
         var model = resolveModel(agent, current);
         if (model.isEmpty()) {
-            return "Model not found in provider config (%s/%s). Re-assign the agent's model or restore the provider entry."
-                    .formatted(providerName, modelId);
+            if (!overrideActive) {
+                return ("Model not found in provider config (%s/%s). Re-assign the agent's model or restore the "
+                        + "provider entry.").formatted(providerName, modelId);
+            }
+            var whose = CONVERSATION_OVERRIDE.equals(overridden)
+                    ? "this conversation's override" : "picked for this New conversation";
+            return ("Model not found in provider config (%s/%s), %s. Pick another with `/model <provider>/<model-id>`, "
+                    + "return to the agent default (%s/%s) with `/model reset`, or restore the provider entry.")
+                    .formatted(providerName, modelId, whose, agent.modelProvider, agent.modelId);
         }
         var m = model.get();
         var thinkingScope = CONVERSATION_OVERRIDE.equals(overridden)

@@ -1782,7 +1782,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             var answer = sentFromANewChat(model, chat, newChatBody(chat, "/model"));
 
-            assertEquals(commandAnswer(agentsModel(chat), null), answer);
+            assertEquals(commandAnswer(agentsModel(model), null), answer);
         }
     }
 
@@ -1795,16 +1795,9 @@ class ApiChatControllerTest extends FunctionalTest {
             var answer = sentFromANewChat(model, chat, pickedBody(chat, "/model", model.provider, HeldModel.OTHER_MODEL,
                     null));
 
-            var picked = new models.Conversation();
-            picked.modelProviderOverride = model.provider;
-            picked.modelIdOverride = HeldModel.OTHER_MODEL;
-            String described = Tx.run(() -> slash.Commands.buildModelResponse(
-                    models.Agent.findById(chat.agentId()), picked));
-            var head = "Model: " + model.provider + "/" + HeldModel.OTHER_MODEL + "\n(Picked for this New conversation — "
-                    + "agent default is " + model.provider + "/" + HeldModel.MODEL + ")\n";
-            assertEquals(commandAnswer(described.replace("(Conversation override active", "(Picked for this New conversation"),
-                    null), answer);
-            assertTrue(answer.get("content").getAsString().startsWith(head), answer.get("content").getAsString());
+            assertEquals(commandAnswer("Model: " + model.provider + "/" + HeldModel.OTHER_MODEL
+                    + "\n(Picked for this New conversation — agent default is " + model.provider + "/" + HeldModel.MODEL
+                    + ")\nDisplay name: Other\n" + describedHeldModel(model), null), answer);
         }
     }
 
@@ -1830,7 +1823,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             var answer = sentFromANewChat(model, chat, newChatBody(chat, "/model status"));
 
-            assertEquals(commandAnswer(agentsModel(chat), null), answer);
+            assertEquals(commandAnswer(agentsModel(model), null), answer);
         }
     }
 
@@ -1914,6 +1907,7 @@ class ApiChatControllerTest extends FunctionalTest {
             Supplier<Long> conversations = () -> Tx.run(
                     () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
             long before = conversations.get();
+            var was = stateOf(chat.conversationId());
 
             var answer = json(POST("/api/chat/turn", "application/json",
                     pickedBody(chat, "/new", model.provider, HeldModel.OTHER_MODEL, "off")));
@@ -1922,11 +1916,44 @@ class ApiChatControllerTest extends FunctionalTest {
             assertEquals(Map.of("status", "command", "conversationId", created, "content", slash.Commands.NEW_TEXT,
                     "saved", "true"), flat(answer));
             assertEquals(before + 1, conversations.get(), "one conversation, the one /new started");
-            var picks = Tx.run(() -> {
+            var started = Tx.run(() -> {
                 models.Conversation c = models.Conversation.findById(created);
-                return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride);
+                List<models.Message> rows = models.Message.find("conversation = ?1 ORDER BY id", c).fetch();
+                return java.util.Arrays.asList(c.channelType, c.peerId, c.modelProviderOverride, c.modelIdOverride,
+                        c.thinkingModeOverride, rows.stream().map(m -> m.role + ": " + m.content).toList());
             });
-            assertEquals(java.util.Arrays.asList(model.provider, HeldModel.OTHER_MODEL, "off"), picks);
+            assertEquals(java.util.Arrays.asList("web", "admin", model.provider, HeldModel.OTHER_MODEL, "off",
+                    List.of("assistant: " + slash.Commands.NEW_TEXT)), started);
+            assertEquals(was, stateOf(chat.conversationId()), "the agent's web conversation is untouched");
+            assertEquals(0, model.calls.get(), "a command never reaches the model");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+            "no-such,     -,    Provider '%s' has no model with id 'no-such'.",
+            "other-model, high, Model 'other-model' does not support thinking.",
+    })
+    void aNewTypedInANewChatHoldingAPickTheModelCannotHonorIsRefusedAndStartsNothing(String modelId,
+                                                                                    String thinkingMode,
+                                                                                    String why) throws Exception {
+        login();
+        try (var model = HeldModel.answering()) {
+            var chat = seedLivedInWebChat(model);
+            Supplier<Long> conversations = () -> Tx.run(
+                    () -> models.Conversation.count("agent.id = ?1", chat.agentId()));
+            long before = conversations.get();
+            var was = stateOf(chat.conversationId());
+
+            var response = POST("/api/chat/turn", "application/json",
+                    pickedBody(chat, "/new", model.provider, modelId, thinkingMode));
+
+            assertEquals(400, response.status.intValue());
+            var body = json(response);
+            assertEquals(List.of("invalid_request", why.formatted(model.provider)),
+                    List.of(body.get("code").getAsString(), body.get("message").getAsString()));
+            assertEquals(before, conversations.get(), "no conversation is created");
+            assertEquals(was, stateOf(chat.conversationId()), "the agent's web conversation is untouched");
         }
     }
 
@@ -2012,9 +2039,16 @@ class ApiChatControllerTest extends FunctionalTest {
         return answer;
     }
 
-    /** {@code /model}'s description of the agent's own model, with no conversation's override. */
-    private static String agentsModel(Seeded chat) {
-        return Tx.run(() -> slash.Commands.buildModelResponse(models.Agent.findById(chat.agentId()), null));
+    /** {@code /model}'s description of the agent's own model, {@link HeldModel#MODEL}, with no override. */
+    private static String agentsModel(HeldModel model) {
+        return "Model: " + model.provider + "/" + HeldModel.MODEL + "\nDisplay name: Turn\n" + describedHeldModel(model);
+    }
+
+    /** The lines {@code /model} gives after the display name for either of {@link HeldModel}'s thinkless models. */
+    private static String describedHeldModel(HeldModel model) {
+        return "Provider: " + model.provider + "\nContext window: 100K\nMax output: 4K\nThinking: not supported\n"
+                + "Vision: not supported\nAudio: not supported\nVideo: not supported\nTools: supported\n"
+                + "Pricing (per 1M tokens): input free, output free, cache read free, cache write free";
     }
 
     @Test

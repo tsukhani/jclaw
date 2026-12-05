@@ -117,16 +117,8 @@ public class ApiChatController extends Controller {
      *                 ended stops nothing (JF-226); null when the body names none
      */
     private record ChatContext(Agent agent, String message, @Nullable Long conversationId, String username,
-                                List<AttachmentService.Input> attachments, @Nullable PendingOverrides overrides,
+                                List<AttachmentService.Input> attachments, Commands.@Nullable Picks overrides,
                                 @Nullable Long stopTurn) {}
-
-    /**
-     * Model and thinking picks made on a fresh web chat before its first message (JCLAW-1196).
-     * Applied as conversation overrides on the conversation that message creates; ignored
-     * when the request names an existing conversation, whose overrides are set directly.
-     */
-    private record PendingOverrides(@Nullable String modelProvider, @Nullable String modelId,
-                                    @Nullable String thinkingMode) {}
 
     /**
      * Parse and validate the common fields from a chat request body.
@@ -211,7 +203,11 @@ public class ApiChatController extends Controller {
         return v == null || v.isBlank() ? null : v;
     }
 
-    private static @Nullable PendingOverrides parseOverrides(JsonObject body) {
+    /**
+     * Model and thinking picks made on a fresh web chat before its first message (JCLAW-1196), applied as overrides on
+     * the conversation that message creates; null when it carries none.
+     */
+    private static Commands.@Nullable Picks parseOverrides(JsonObject body) {
         var provider = optionalString(body, "modelProvider");
         var modelId = optionalString(body, "modelId");
         var thinking = optionalString(body, "thinkingMode");
@@ -221,7 +217,7 @@ public class ApiChatController extends Controller {
                     "'modelProvider' and 'modelId' go together: send both or neither");
             throw ApiResponses.unreachable();
         }
-        return new PendingOverrides(provider, modelId, thinking);
+        return new Commands.Picks(provider, modelId, thinking);
     }
 
     /**
@@ -229,22 +225,13 @@ public class ApiChatController extends Controller {
      * operator made before sending as conversation overrides. Validated first so a bad pick is
      * a 400 with nothing created; the agent row is never touched.
      */
-    private static Conversation createWithOverrides(Agent agent, String username, PendingOverrides o) {
+    private static Conversation createWithOverrides(Agent agent, String username, Commands.Picks o) {
         rejectInvalidOverrides(agent, o);
-        return Tx.run(() -> {
-            var conversation = ConversationService.create(agent, "web", username);
-            if (o.modelProvider() != null) {
-                ConversationService.setModelOverride(conversation, o.modelProvider(), o.modelId());
-            }
-            if (o.thinkingMode() != null) {
-                ConversationService.setThinkingOverride(conversation, o.thinkingMode());
-            }
-            return conversation;
-        });
+        return Tx.run(() -> o.create(agent, username));
     }
 
     /** Renders a 400 and throws for a pick the provider or model cannot honor; returns for a good one. */
-    private static void rejectInvalidOverrides(Agent agent, PendingOverrides o) {
+    private static void rejectInvalidOverrides(Agent agent, Commands.Picks o) {
         if (o.modelProvider() != null) {
             if (!ModelRouter.PROVIDER.equals(o.modelProvider()) && ProviderRegistry.get(o.modelProvider()) == null) {
                 ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
@@ -559,14 +546,12 @@ public class ApiChatController extends Controller {
         if (command.isEmpty()) return null;
         var picked = ctx.overrides();
         if (command.get() == Commands.Command.NEW && picked != null) {
-            return Commands.executeNewIn(ctx.agent(), ctx.username(),
-                    createWithOverrides(ctx.agent(), ctx.username(), picked));
+            rejectInvalidOverrides(ctx.agent(), picked);
+            return Commands.executeNewWith(ctx.agent(), ctx.username(), picked);
         }
-        var held = picked == null ? Commands.Picks.NONE
-                : new Commands.Picks(picked.modelProvider(), picked.modelId(), picked.thinkingMode());
         // JCLAW-1228: web chat sits behind AuthCheck, so the sender is the operator.
         return Commands.executeInNewChat(command.get(), ctx.agent(), ctx.username(), Commands.extractArgs(ctx.message()),
-                held, true);
+                picked == null ? Commands.Picks.NONE : picked, true);
     }
 
     /**

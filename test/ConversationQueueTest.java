@@ -1581,16 +1581,34 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertNull(services.ConversationTurnStream.current(convId), "the turn ended on the stream before the return");
             assertEquals(List.of("{\"type\":\"stopped\"}"),
                     ConversationTurnStreamTest.data(sink.awaitData("{\"type\":\"stopped\"}")));
+        } finally {
+            // Ends the turn when an assertion above failed before it did.
+            if (turn != null) turn.stop();
+            unsubscribe.run();
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aTurnAnOperatorStopEndedPublishesNoSecondStoppedFrameWhenItsRunnerStopsItToo() {
+        long convId = 17019L;
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = services.ConversationTurnStream.subscribe(convId, null, sink);
+        services.ConversationTurnStream.Turn turn = null;
+        try {
+            var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent),
+                    new AtomicBoolean());
+            turn = services.ConversationTurnStream.begin(convId, gen);
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convId, "web"));
 
             turn.stop();
+
             // A subscriber hears frames in order, written off this thread: once a later turn's frame lands, a second
             // stopped frame would have landed before it.
             services.ConversationTurnStream.begin(convId, gen + 1).end("{\"type\":\"complete\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             assertEquals(List.of("{\"type\":\"stopped\"}", "{\"type\":\"complete\"}"),
-                    ConversationTurnStreamTest.data(sink.awaitData("{\"type\":\"complete\"}")),
-                    "a turn the operator's stop already ended drops a second terminal");
+                    ConversationTurnStreamTest.data(sink.awaitData("{\"type\":\"complete\"}")));
         } finally {
-            // Ends the turn when an assertion above failed before it did.
             if (turn != null) turn.stop();
             unsubscribe.run();
             ConversationQueue.forgetForTest(convId);
