@@ -196,7 +196,7 @@ class McpServerFenceTest extends UnitTest {
     @Test
     void theLinuxArgvBindsAListedFileBackOverItsFoldersTmpfs() {
         var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("uvx", "workspace-mcp"),
-                sampleFence().withReadable(List.of(Path.of("/srv/jclaw/certs/google.json"))), Path.of("/tmp/.java_pid4242"), false);
+                sampleFence().withReadable(List.of(Path.of("/srv/jclaw/certs/google.json"))), Path.of("/tmp/.java_pid4242"), false, List.of());
         var tmpfs = argv.indexOf("/srv/jclaw/certs");
         var bound = argv.lastIndexOf("/srv/jclaw/certs/google.json");
         assertEquals("--tmpfs", argv.get(tmpfs - 1));

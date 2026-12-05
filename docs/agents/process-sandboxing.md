@@ -101,7 +101,8 @@ folder by a built-in's name; it then holds no built-in copy, and the file tool s
 
 **The Main Agent's shell is fenced from JClaw's own files (JF-325).** While `shell.sandbox` does not
 confine it, `main`'s `exec` and its copies run through `HarnessSandbox.wrapMainFence` (`Confinement.FENCE`):
-everything stays as it was except `HarnessSandbox.MainFence`. The secret folders (`SandboxHiddenRoots.current()`
+everything stays as it was except `HarnessSandbox.MainFence` and, on Linux, the folders of the services that run as
+JClaw's own user (below). The secret folders (`SandboxHiddenRoots.current()`
 minus `conf/`, which holds no secret) can be neither read nor written, except the backup folder, which stays
 readable because the operator's backup task uploads it. The program files (`Play.applicationPath`,
 `Play.frameworkPath` and `~/.gradle`, which a restart loads its jars from) are read-only, with the workspace root
@@ -160,10 +161,52 @@ reach the new JVM's socket, whose name its sandbox never covered (inferred). A `
 both, but the fenced command must still attach to every other JVM, and they listen in the host's `/tmp`; a PID namespace
 of its own is declined for the same reason and for `ps` and `kill`, and would not stop JClaw restarting the listener
 itself. A bind over `.java_pid<pid>.tmp`, where HotSpot binds before its rename, would do nothing: HotSpot unlinks that
-path first, which detaches the bind (measured: inside such a fence the path was gone once the listener started). Also
-left open, inferred, not measured: the fence keeps the host's `/run` and `/tmp`, so a fenced command can probably have a
-same-user service, `systemd-run --user` or a tmux server, start a process outside the fence that attaches to JClaw and
-reads its hidden folders, which defeats JF-325's file fence too (JF-684).
+path first, which detaches the bind (measured: inside such a fence the path was gone once the listener started).
+
+**Nor can a fenced command have a service that runs as JClaw's own user start a process outside the fence (JF-684).**
+Such a service runs what a client asks with none of the fence's limits, so through it a command read JClaw's hidden
+folders, and could attach to JClaw (inferred). Measured in a throwaway container of the dev image with systemd as its init and the
+user's manager lingering, as uid 1000: `systemd-run --user --wait --pipe cat <file in data/>`, and `tmux run-shell`
+against a server started outside, printed the file through the fence, and `screen -X screen` had a session started
+outside write it out; as root, `systemd-run` had the system's manager do the same. So `mainFenceLinuxArgv`, right after
+its root bind, empties the folders those services listen in (`HarnessSandbox.mainFenceServiceMounts`): `/run/user`,
+systemd-logind's per-user folders, which hold the user's manager, the session bus and, by the XDG spec, every other
+per-user service's sockets, with an empty private `/run/user/<uid>` of the command's own for `XDG_RUNTIME_DIR`;
+screen's `/run/screen`, writable by all, since a screen with no setuid or setgid bit, as it is behind the fence,
+refuses it otherwise; and tmux's `/tmp/tmux-<uid>`, private, as tmux needs it. JClaw makes tmux's folder first where it
+is missing: bwrap would make it readable to all in the host's `/tmp`, where tmux then refuses it (measured), and a
+server the operator started while a command ran would listen where the fence's mount is not. As root every service
+under `/run` runs as JClaw's user, the system's systemd and Docker included, so the fence then gets the runtime folders
+of its own a custom agent's run gets (`linuxOwnRuntime`). The tmpfs goes over `/run/user`, not the user's folder in
+it: with shared mount propagation, a login while a fenced command ran mounted the user's new folder in the command's
+namespace too, beneath that tmpfs, where the command does not see it; in a fence without the tmpfs it saw the new
+manager's socket (both measured). A tmux or screen server the command starts serves it within the command and is out of
+reach of its next one, and nothing of the operator's in the user's runtime folder is in reach: `systemctl --user`,
+the session bus, `gpg-agent`'s and a rootless Podman's sockets, nor for a stdio MCP server that needs one, unless the
+operator sets its `runUnfenced`. `SandboxSameUserServiceTest` probes each route with an unfenced control, the
+command's own tmux and runtime folder, and that the network, the home folder and `ps` stay;
+`ShellExecSandboxTest.theMainAgentsFenceEmptiesTheFoldersOfTheServicesRunningAsJclawsUser` pins the mounts. Green in
+that container with `ShellExecSandboxTest`, `McpServerFenceTest`, `SandboxJvmAttachTest`, `SandboxSignalTest` and
+`SandboxLocalServiceTest`, as uid 1000 and as root, and as uid 1000 with `HarnessSandboxTest` and
+`OwnAttachListenerTest`; the run tests skip on the build host. `--perms` before `--tmpfs` also ran on bubblewrap
+0.6.1 (Ubuntu 22.04) and 0.6.3 (Rocky Linux 9).
+
+Left open, inferred, not measured: a server listening where these mounts do not reach, at a path of its own choosing
+(`tmux -S`, a `TMUX_TMPDIR` outside `/run/user`, a screen built with another folder), on an abstract socket (a
+session bus `dbus-launch` started: the fence shares the network namespace, and only that namespace bounds one), or on a
+TCP port, such as an `sshd` that takes the operator's key, which the fence leaves readable in `~/.ssh`; a service of
+another user that admits JClaw's, such as Docker's socket for a member of its group; and a command still running when
+tmux's folder is removed outside, which then finds a server made in the new one. The home folder stays writable, so a
+command can also leave something a program of the operator's runs later, outside the fence, such as a shell's
+startup file.
+
+On macOS the same kind of route is open, measured on 27.2 with a profile of the fence's shape (`(allow default)` and
+the deny of a stand-in hidden folder) and the same call outside as the control: a screen session started outside ran
+`cat` of the hidden file for the fenced `screen -X screen`, and the fenced `open` of a throwaway app bundle started it
+outside the sandbox, where it read the file, since the fence carries no `(deny lsopen)`. `launchctl submit` was
+refused (exit 1, no job ran), while outside it ran the job. tmux, not installed there, listens in
+`/private/tmp/tmux-<uid>`, which the fence shares: the screen case (inferred). Closing them costs the Main Agent
+`open` of a URL or file for the operator, so it waits on the operator's decision: JF-697.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
@@ -508,7 +551,9 @@ whole process group (`kill 0`) builds the run's argv with `wrapCustomAgentShell`
 launcher that has made a session of its own and checked that it leads its group
 (`SandboxSignalTest.inAProcessGroupOfItsOwn`), never through `exec`, whose run is in the test JVM's group. A test that needs a local service starts its own Unix socket server at
 the path in question (`SandboxLocalServiceTest`): it never connects to a real runtime's socket and never
-starts a container. A test that sends SIGQUIT inside a run aims it at the run's
+starts a container. A test of a service that would run a command for the fenced shell starts its own tmux or screen
+server under a name of its own and stops it, and asks the host's systemd manager only to `cat` a file of its own in a
+unit it collects (`SandboxSameUserServiceTest`). A test that sends SIGQUIT inside a run aims it at the run's
 shell from a subshell, `(kill -QUIT $$)`: `sh` starts a background job with SIGQUIT ignored, so
 `cmd & kill -QUIT $!` ends the job only when the signal arrives before the job has set that up
 (measured under CPU load: 13 of 300 runs ignored it).

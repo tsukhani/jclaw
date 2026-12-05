@@ -32,6 +32,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -156,6 +157,16 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         return result.get("output").getAsString().lines().toList();
     }
 
+    /** A run with no sandbox at all: main's own commands run behind its fence, which on Linux hides the user's runtime folder (JF-684). */
+    private static JsonObject unfenced(Supplier<JsonObject> run) {
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            return run.get();
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+    }
+
     private static String connectTo(Path socket) {
         return "%s -s --max-time 5 --unix-socket '%s' http://probe/; echo \"exit=$?\"".formatted(CURL, socket);
     }
@@ -211,7 +222,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     /**
      * The gap: the sandbox bounds files, and a socket file outside the workspace still took a connection. Each
-     * attempt is refused before it reaches the server, and main's unconfined exec then reaches that same server.
+     * attempt is refused before it reaches the server, and an unsandboxed run then reaches that same server.
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
@@ -224,7 +235,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
                 assertEquals(REFUSED, lines(confined), socket + ": " + confined);
                 assertEquals(0, server.accepted(), "no connection may reach the server at " + socket);
 
-                var control = run(main(), connectTo(socket));
+                var control = unfenced(() -> run(main(), connectTo(socket)));
                 assertEquals(answeredBy(socket), lines(control),
                         "unconfined, the same connection must be answered or the test proves nothing: " + control);
                 assertEquals(1, server.accepted(), socket.toString());

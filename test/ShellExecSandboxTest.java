@@ -737,11 +737,47 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
                         List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "/bin/sh", "-c", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", "true"), sampleFence(),
-                        Path.of("/tmp/.java_pid4242"), false));
+                        Path.of("/tmp/.java_pid4242"), false, List.of()));
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL"), SAMPLE_FENCE_MOUNTS,
                         List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), true),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), true,
+                        List.of()),
                 "as root, one user namespace with no capabilities in it");
+    }
+
+    /** JF-684: the services' folders are emptied right after the root bind, so every JClaw mount lands over them. */
+    @Test
+    void theMainAgentsLinuxArgvEmptiesTheSameUserServicesFoldersFirst() {
+        var services = List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000");
+        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"),
+                false, services);
+        assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"), services,
+                SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size())), argv.subList(0, argv.size() - 4));
+        assertEquals(List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true"), argv.subList(argv.size() - 4, argv.size()));
+    }
+
+    /**
+     * JF-684: as a user, the user's runtime folders, screen's and tmux's become empty ones of the command's own, each
+     * with the mode its owner needs: the user's runtime folder and tmux's private, screen's writable by all, since a
+     * screen behind the fence runs as a plain user; a folder missing here gets nothing, since
+     * bwrap would make it, readable to all. As root, every service in {@code /run} runs as JClaw's user, so the whole
+     * of it goes as for a custom agent's run, and tmux's folder still goes.
+     */
+    @Test
+    void theMainAgentsFenceEmptiesTheFoldersOfTheServicesRunningAsJclawsUser() {
+        assertEquals(List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000",
+                        "--perms", "1777", "--tmpfs", "/run/screen", "--perms", "0700", "--tmpfs", "/tmp/tmux-1000"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/run/screen", "/tmp/tmux-1000"), null));
+        assertEquals(List.of("--perms", "0700", "--tmpfs", "/tmp/tmux-1000"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/tmp/tmux-1000"), null));
+        assertEquals(List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/run/user", "/tmp/tmux-0"), null),
+                "another user's tmux folder is not this one's");
+        assertEquals(List.of(), HarnessSandbox.mainFenceServiceMounts(1000, Set.of(), null));
+        var rootRuntime = HarnessSandbox.linuxOwnRuntime(List.of("/run"), "/run/systemd/resolve/stub-resolv.conf", null);
+        assertEquals(List.of("--tmpfs", "/run", "--ro-bind-try", "/run/systemd/resolve/stub-resolv.conf",
+                        "/run/systemd/resolve/stub-resolv.conf", "--perms", "0700", "--tmpfs", "/tmp/tmux-0"),
+                HarnessSandbox.mainFenceServiceMounts(0, Set.of("/run/user", "/run/screen", "/tmp/tmux-0"), rootRuntime));
     }
 
     /**
@@ -769,7 +805,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @Test
     void theMainAgentsLinuxArgvCoversNoSocketWhereJclawHasNone() {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS, List.of("true")),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false));
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of()));
     }
 
     /** A setuid bwrap passes the readiness probe with user namespaces turned off; the fence asks for one first. */

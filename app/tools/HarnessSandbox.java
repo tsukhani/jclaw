@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -178,9 +179,28 @@ public final class HarnessSandbox {
 
     /**
      * Where Linux services keep their control sockets: a container runtime's, the session and system D-Bus,
-     * the systemd user instance. A custom agent's run gets empty ones of its own.
+     * the systemd user instance. A custom agent's run gets empty ones of its own, and so does the Main Agent's fence
+     * when JClaw runs as root ({@link #mainFenceServiceMounts}).
      */
     private static final List<String> LINUX_RUNTIME_DIRS = List.of("/run", "/var/run");
+
+    /**
+     * systemd-logind's runtime folders, one per user: each holds its user's systemd manager and session bus, and by
+     * the XDG spec every other per-user service's sockets.
+     */
+    private static final String LINUX_USER_RUNTIME = "/run/user";
+
+    /**
+     * Where screen keeps its sessions' sockets, as Debian, Ubuntu and Fedora build it. Run as a plain user, as it is
+     * behind the fence where no setuid or setgid bit takes effect, screen refuses the folder unless all may write it.
+     */
+    private static final String LINUX_SCREEN_SOCKETS = "/run/screen";
+
+    /**
+     * Where a service running as JClaw's own user, root aside, listens for a client asking it to start a process.
+     * tmux's is {@link #tmuxFolder}.
+     */
+    private static final List<String> LINUX_SAME_USER_SERVICE_DIRS = List.of(LINUX_USER_RUNTIME, LINUX_SCREEN_SOCKETS);
 
     private static final String RESOLV_CONF = "/etc/resolv.conf";
 
@@ -211,7 +231,9 @@ public final class HarnessSandbox {
      */
     public static final List<String> BWRAP_PROBE_AS_ROOT = withUserNamespace(BWRAP_PROBE);
 
-    private static final boolean RUNS_AS_ROOT = detectRoot();
+    private static final long UID = detectUid();
+
+    private static final boolean RUNS_AS_ROOT = UID == 0;
 
     private static final int PROBE_LINE_LIMIT = 200;
 
@@ -238,13 +260,13 @@ public final class HarnessSandbox {
         return List.copyOf(out);
     }
 
-    /** bwrap is Linux-only, so no other OS asks; {@code UnixSystem} reads the uid without touching a path. */
-    private static boolean detectRoot() {
-        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")) return false;
+    /** JClaw's uid, or -1 off Linux: bwrap is Linux-only, so no other OS asks; {@code UnixSystem} reads it without touching a path. */
+    private static long detectUid() {
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")) return -1;
         try {
-            return new UnixSystem().getUid() == 0;
+            return new UnixSystem().getUid();
         } catch (LinkageError | RuntimeException _) {
-            return false;
+            return -1;
         }
     }
 
@@ -418,8 +440,7 @@ public final class HarnessSandbox {
         var pathEnv = SubprocessEnv.filteredHostEnv().get("PATH");
         var hidden = customAgentHiddenRoots();
         if (ready.mechanism().equals(BWRAP)) {
-            var resolvConf = realPath(RESOLV_CONF);
-            var ownRuntime = linuxOwnRuntime(linuxRuntimeDirs(), resolvConf == null ? null : resolvConf.toString(), pathEnv);
+            var ownRuntime = linuxOwnRuntimeHere(pathEnv);
             var readOnly = new ArrayList<>(extraReads);
             readOnly.addAll(builtInSkillFolders(writeRoot));
             return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(argv, writeRoot, withTrustFolder(readOnly), home,
@@ -507,7 +528,9 @@ public final class HarnessSandbox {
     /**
      * Wrap the Main Agent's {@code exec} when {@link #SHELL_SANDBOX_KEY} does not confine it (JF-325). The command
      * keeps everything it had, network, home folder and paths outside the workspace included, except JClaw's own
-     * files: {@link MainFence}. It fails closed: where no sandbox starts the run is refused, never launched unfenced.
+     * files ({@link MainFence}) and, on Linux, the services that run as JClaw's own user
+     * ({@link #mainFenceServiceMounts}). It fails closed: where no sandbox starts the run is refused, never launched
+     * unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
@@ -544,7 +567,9 @@ public final class HarnessSandbox {
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
-            return mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT);
+            var services = mainFenceServiceMounts(UID, existingServiceFolders(UID),
+                    RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null);
+            return mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT, services);
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
         out.addAll(argv);
@@ -690,22 +715,24 @@ public final class HarnessSandbox {
 
     /**
      * The Main Agent's bwrap argv, public so a test can pin its order. bwrap applies mounts in argument order: the
-     * whole filesystem as it is, the program files read-only over it, the workspaces writable inside them, a tmpfs
-     * over each secret folder, a readable path bound back read-only over its tmpfs, and {@code /dev/null} over
-     * JClaw's attach socket last, where no bind of a folder above it can bring the socket back. The run has a user
-     * namespace of its own whoever starts it, in which the kernel refuses {@code /proc/<pid>/root} and
-     * {@code /proc/<pid>/cwd} of every process outside, the other way to the host's {@code /tmp}; a root bwrap's
-     * commands have no capabilities in it, so no real root either.
+     * whole filesystem as it is, the same-user services' folders emptied over it, the program files read-only, the
+     * workspaces writable inside them, a tmpfs over each secret folder, a readable path bound back read-only over its
+     * tmpfs, and {@code /dev/null} over JClaw's attach socket last, where no bind of a folder above it can bring the
+     * socket back. The run has a user namespace of its own whoever starts it, in which the kernel refuses
+     * {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the other way to the host's
+     * {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
      *
-     * @param attachSocket JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
-     *                     null when this JVM has none: over a missing path bwrap would leave an empty file in the
-     *                     shared {@code /tmp}
+     * @param attachSocket  JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
+     *                      null when this JVM has none: over a missing path bwrap would leave an empty file in the
+     *                      shared {@code /tmp}
+     * @param serviceMounts {@link #mainFenceServiceMounts}, first, so a JClaw folder beneath one is bound back
      */
     public static List<String> mainFenceLinuxArgv(List<String> argv, MainFence fence, @Nullable Path attachSocket,
-                                                  boolean asRoot) {
+                                                  boolean asRoot, List<String> serviceMounts) {
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
+        out.addAll(serviceMounts);
         for (var p : fence.readOnly()) out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
         for (var p : fence.hidden()) out.addAll(List.of("--tmpfs", p.toString()));
@@ -716,6 +743,62 @@ public final class HarnessSandbox {
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
         return inOwnUserNamespace(out);
+    }
+
+    /**
+     * The mounts that keep the Main Agent's fenced commands from the services running as JClaw's own user (JF-684),
+     * public so a test can pin them on any host. Such a service starts what a client asks for outside the fence,
+     * where none of its limits hold: {@code systemd-run --user}, or a tmux or screen server the operator started.
+     * Each folder they listen in becomes an empty one of the command's own, with the mode its owner needs, so the
+     * command's own tmux, screen or runtime folder still works within it. The tmpfs goes over {@code /run/user}, not
+     * the user's folder in it: a login while a command runs mounts the user's new folder in the command's namespace
+     * too, beneath that tmpfs, where the command does not see it (measured with shared mount propagation). As root,
+     * every service under {@code /run} runs as JClaw's user, the system's systemd included, so {@code rootRuntime}
+     * replaces the user's folders. tmux listens in {@code /tmp}, which the fence keeps.
+     *
+     * @param existing    which of {@link #LINUX_SAME_USER_SERVICE_DIRS} and {@link #tmuxFolder} are directories here:
+     *                    a tmpfs needs its mount point, and bwrap would make a missing one, readable to all
+     * @param rootRuntime {@link #linuxOwnRuntime} when JClaw runs as root, else null
+     */
+    public static List<String> mainFenceServiceMounts(long uid, Set<String> existing, @Nullable List<String> rootRuntime) {
+        var out = new ArrayList<String>();
+        if (rootRuntime != null) {
+            out.addAll(rootRuntime);
+        } else {
+            if (existing.contains(LINUX_USER_RUNTIME)) {
+                out.addAll(List.of("--tmpfs", LINUX_USER_RUNTIME, "--perms", "0700", "--dir", LINUX_USER_RUNTIME + "/" + uid));
+            }
+            if (existing.contains(LINUX_SCREEN_SOCKETS)) out.addAll(List.of("--perms", "1777", "--tmpfs", LINUX_SCREEN_SOCKETS));
+        }
+        var tmux = tmuxFolder(uid);
+        if (existing.contains(tmux)) out.addAll(List.of("--perms", "0700", "--tmpfs", tmux));
+        return List.copyOf(out);
+    }
+
+    /** Where tmux keeps its servers' sockets when {@code TMUX_TMPDIR} is unset; it refuses the folder unless private. */
+    private static String tmuxFolder(long uid) {
+        return "/tmp/tmux-" + uid;
+    }
+
+    /**
+     * Which service folders {@link #mainFenceServiceMounts} covers here. tmux's folder is made first when missing,
+     * private as tmux makes it: bwrap would make it readable to all in the host's {@code /tmp}, where tmux then refuses
+     * it, and a server the operator started while a command ran would listen where the fence's mount is not.
+     */
+    private static Set<String> existingServiceFolders(long uid) {
+        var tmux = tmuxFolder(uid);
+        var tmuxPath = Objects.requireNonNull(SandboxHiddenRoots.lexical(tmux));
+        try {
+            Files.createDirectory(tmuxPath, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        } catch (IOException _) {
+            // Already there, or /tmp refuses it, in which case no tmux server can listen there either.
+        }
+        var out = new LinkedHashSet<String>();
+        for (var dir : LINUX_SAME_USER_SERVICE_DIRS) {
+            if (Files.isDirectory(Objects.requireNonNull(SandboxHiddenRoots.lexical(dir)), LinkOption.NOFOLLOW_LINKS)) out.add(dir);
+        }
+        if (Files.isDirectory(tmuxPath, LinkOption.NOFOLLOW_LINKS)) out.add(tmux);
+        return out;
     }
 
     /**
@@ -1426,11 +1509,11 @@ public final class HarnessSandbox {
     }
 
     /**
-     * The mounts that give a custom agent's run runtime folders of its own, public so a test can pin them on
-     * any host: an empty tmpfs over each of {@code runtimeDirs}, where the services outside the sandbox keep
-     * their control sockets, then read-only what its commands still need from under them. That is the file
-     * {@code /etc/resolv.conf} points at ({@code resolvConf}: systemd-resolved and NetworkManager keep it
-     * there, and without it no name resolves) and each {@code pathEnv} folder (NixOS keeps its programs
+     * The mounts that give a custom agent's run, and the Main Agent's fence as root, runtime folders of their own,
+     * public so a test can pin them on any host: an empty tmpfs over each of {@code runtimeDirs}, where the services
+     * outside the sandbox keep their control sockets, then read-only what its commands still need from under them.
+     * That is the file {@code /etc/resolv.conf} points at ({@code resolvConf}: systemd-resolved and NetworkManager
+     * keep it there, and without it no name resolves) and each {@code pathEnv} folder (NixOS keeps its programs
      * there). A file is bound, never its folder, so no socket beside it comes back.
      */
     public static List<String> linuxOwnRuntime(List<String> runtimeDirs, @Nullable String resolvConf,
@@ -1456,6 +1539,12 @@ public final class HarnessSandbox {
             out.addAll(List.of("--ro-bind-try", path, path));
         }
         return List.copyOf(out);
+    }
+
+    /** {@link #linuxOwnRuntime} for this host, with the resolver file and the folders of {@code pathEnv} bound back. */
+    private static List<String> linuxOwnRuntimeHere(@Nullable String pathEnv) {
+        var resolvConf = realPath(RESOLV_CONF);
+        return linuxOwnRuntime(linuxRuntimeDirs(), resolvConf == null ? null : resolvConf.toString(), pathEnv);
     }
 
     /** {@link #LINUX_RUNTIME_DIRS} as this host has them: each real directory once, {@code /var/run} being {@code /run} on most. */
