@@ -22,10 +22,9 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   `HarnessSandboxTest.linuxBindsTheWriteRootAfterTheHomeTmpfs` pins that order on every host.
   Allowances follow the write root as `--ro-bind-try`: readable here, but writable on macOS.
 
-A run either key below confines also signals nothing outside it and cannot attach to JClaw's own JVM itself. On macOS
-`open` still has LaunchServices start an app outside the sandbox that can, and the run reaches a Unix socket outside it
-only where its harness declares one, at name resolution's and at the attach socket of any other JVM already listening;
-on Linux the sockets under `/run` and `/var/run` are gone (JF-682, JF-695, below).
+A run either key below confines also signals nothing outside it and attaches to no JVM but the ones it starts. On macOS
+LaunchServices starts no app for it, and it reaches a Unix socket outside it only where its harness declares one and at
+name resolution's; on Linux the sockets under `/run` and `/var/run` are gone (JF-682, JF-695, below).
 
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
@@ -291,7 +290,8 @@ code into a JVM or dump its heap, and JClaw's own holds the internal bearer toke
 handshake has two steps: SIGQUIT makes the JVM look for a trigger file (`.attach_pid<pid>`, in its
 working directory or its temp directory) and start a listener, and the client then connects to the
 listener's socket, `.java_pid<pid>` in that temp directory. Both are refused, for every JVM outside the run. A run
-either key confines refuses both for JClaw's own JVM alone, so it still attaches to a JVM it starts (JF-682, below;
+either key confines refuses both for every JVM outside it too, but still attaches to a JVM it starts, which on macOS
+binds in a folder of the run's own (JF-682, JF-695, below;
 `HarnessSandboxTest.macKeyConfinedRunsEndWithTheSocketSignalAndOwnAttachDeniesAndACustomAgentsKeepsItsOwn`).
 
 - **macOS** — `customAgentMacosProfile` ends the profile with two denies, last so that no grant
@@ -482,7 +482,7 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | The operator's ssh-agent (macOS) | answered `ssh-add -l` | Refused by the socket rule (`Error connecting to agent: Operation not permitted`). It signs with the operator's keys for any caller, and `~/.ssh` was already denied. |
 | A socket in a shared temp folder, moved under the workspace or the run's temp folder (macOS) | answered at its new path, for a throwaway server in `/private/tmp` and one in the user's temp folder | Refused: the socket and its folder stay where they are, at the cost described above. A Podman machine's API socket is in the user's temp folder (its documentation's path). The ssh-agent's is under `/var/run` here, where the run writes nothing; earlier macOS versions kept it in a folder under `/private/tmp` (an inference, not seen here). |
 | A socket file elsewhere on the root (Linux) | answered | Kept: bwrap decides what is mounted, not what is connected to, and hiding more of the root one folder at a time would be a list of known services. A throwaway server under `/var/lib`, `/srv` and `/opt` answered, with `--unshare-net` too, while the one at `/run/docker.sock` did not (measured in one container image, as root). LXD and Incus keep their control sockets under `/var/lib` or `/var/snap` (their documentation's paths, not installed here), and only a member of their group may connect. |
-| LaunchServices, `open` (macOS) | started a throwaway app outside the sandbox, which wrote where the sandbox cannot | Closed with `(deny lsopen)`: `open` fails with error -54 and starts nothing (`onMacACustomAgentCannotHaveLaunchServicesStartAnApp`). |
+| LaunchServices, `open` (macOS) | started a throwaway app outside the sandbox, which wrote where the sandbox cannot | Closed with `(deny lsopen)`: `open` fails with error -54 and starts nothing (`onMacACustomAgentCannotHaveLaunchServicesStartAnApp`). A run either key confines carries the same rule (JF-695, below). |
 | launchd job submission, `launchctl submit`, `bootstrap`, `load` (macOS) | refused | Kept as it is, no rule: launchd refuses a sandboxed caller, under `(allow default)` alone too. Outside, all three ran a throwaway job; inside, none did (`Bootstrap failed: 5: Input/output error`), and `launchctl setenv` is `Not privileged`. |
 | Apple Events, `osascript` (macOS) | refused | Kept as it is, no rule: a `quit` sent to a throwaway applet outside came back `-10004` and the applet kept running, under `(allow default)` alone too; outside the sandbox it quit. Only that event was measured: another may ask the operator for consent on screen. |
 | The session D-Bus at `/run/user/<uid>/bus` (Linux) | a throwaway server at that path answered, and saw the operator's uid as its peer | Absent, with the rest of `/run`: the system bus and the systemd user instance go the same way. Measured with a stand-in, because neither image has a D-Bus daemon; that a real bus admits a peer by that uid is an inference. |
@@ -490,8 +490,8 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | A service on a loopback TCP port (macOS, Linux) | answered | Kept: the network is allowed, and a local port is part of it. `shell.sandbox.network=deny` closes it. |
 | The preferences daemon, `defaults` (macOS) | a write to a throwaway domain inside was read back outside | Kept, and not closed here: it is a Mach service, not a socket, and denying one takes its own measurement of which tools stop working. The keychain service is the same case: it answered a lookup for an item that does not exist, and reading a real item was not measured. The clipboard was empty, so it was not measured. |
 
-**A run under either key reaches neither JClaw's JVM nor a socket its harness did not declare (JF-682), but on macOS
-`open` still starts an app that reaches both (JF-695).** A coding
+**A run under either key reaches neither JClaw's JVM nor a socket its harness did not declare (JF-682), and on macOS
+neither another JVM nor an app LaunchServices starts (JF-695).** A coding
 run under `subagent.acp.sandbox` and `main`'s `exec` under `shell.sandbox` kept the base profile, where `jcmd
 <JClaw's pid> VM.version` answered from inside (measured on macOS 27.2.1 for both): an attached client reads from
 JClaw's memory what the hidden folders hide. And a local service that runs unconfined as the operator acts outside
@@ -500,50 +500,115 @@ through `HarnessAdapter#sandboxAllowances` (such as the ssh-agent's, for a `git 
 none. The diarization and audio ffmpeg runs go through the same wrap and get the same rules.
 
 - **macOS** — `keyConfinedMacosProfile`: the base profile, then, unless the network is denied,
-  `(deny network-outbound (remote unix-socket))` with allows for mDNSResponder's socket, for a JVM's attach socket
-  (`regex #"/\.java_pid[0-9]+$"`) and for each socket the harness declares, then
+  `(deny network-outbound (remote unix-socket))` with allows for mDNSResponder's socket, for the attach sockets of the
+  JVMs the run starts (below) and for each socket the harness declares, then `(deny lsopen)`,
   `(deny signal (require-not (target same-sandbox)))` and the attach deny keyed to JClaw's pid that the Main Agent's
-  fence ends with, last so no grant outranks them. A declared socket is an allowance that is a Unix socket as the
-  run starts (`HarnessSandbox.declaredSockets`), named by its real path. No adapter declares one today (Claude Code's
+  fence ends with, last so no grant outranks them. A declared socket is an allowance that is a Unix socket as the run
+  starts (`HarnessSandbox.declaredSockets`), named by its real path. No adapter declares one today (Claude Code's
   and Pi's allowances are folders and a file), so a coding run reaches no socket outside but name resolution's and
-  its own JVMs'. The run writes to the shared
-  temp folders, so two more rules keep a socket's name from being given to another: no socket may be renamed or
-  hard linked but a JVM's attach socket (`.java_pid<pid>` and the `.tmp` name HotSpot binds first), and neither a
-  declared socket nor a folder above it may be renamed or removed. Without the second, a declared socket's folder
+  its own JVMs'.
+
+  The run's own JVMs, and no other (JF-695). HotSpot binds a JVM's attach socket, and `jcmd` looks for it, in
+  `confstr(_CS_DARWIN_USER_TEMP_DIR)`, the temp folder every program of the user's shares, whatever `TMPDIR` says,
+  and libSystem appends `DIRHELPER_USER_DIR_SUFFIX` to that folder, and to the user's cache and user folders
+  (`_CS_DARWIN_USER_CACHE_DIR`, `_CS_DARWIN_USER_DIR`) too; a JVM's `java.io.tmpdir` follows the temp folder. So the
+  wrap gives each run with the network a new name, `jclaw-<16 random hex digits>` (`HarnessSandbox.newAttachFolder`):
+  an empty folder at it in the temp folder, with mode 700, and in the cache and user folders a symlink at it to `.`,
+  the folder it stands in. It starts the command through `/usr/bin/env DIRHELPER_USER_DIR_SUFFIX=<that name>`, after
+  the caller's environment so a model's `env` cannot move it, and the allow names only `.java_pid<n>` directly in that
+  temp folder (`regex #"^<folder>/\.java_pid[0-9]+$"`). The three folders are the ones `getconf DARWIN_USER_TEMP_DIR`,
+  `DARWIN_USER_CACHE_DIR` and `DARWIN_USER_DIR` name (`HarnessSandbox.macUserFolders`), not `java.io.tmpdir`, so a
+  JClaw started with another `-Djava.io.tmpdir` still makes the folder where the run's JVMs bind
+  (`HarnessSandboxTest.macARunsFolderIsWhereMacOsNamesTheTempFolderWhateverJavaIoTmpdirSays`). A JVM
+  of JDK 8, 11, 17, 21 or 27 started with the variable bound there and its own `jcmd` attached there, while an
+  unsuffixed `jcmd -l` did not list it (measured outside a sandbox); JDK 25's inside the run does both, and its socket
+  is in that folder while it runs and gone once it stops (`SandboxJvmAttachTest.aCodingRunStillAttachesToAJvmItStartsItself`
+  and its twin for main). A JVM outside the run binds in the shared folder, so the run attaches to none: not through
+  its own folder, where `jcmd` finds no socket and its SIGQUIT is refused, and not by connecting to the socket in the
+  shared folder, with `env -u DIRHELPER_USER_DIR_SUFFIX` or a client of its own (`Operation not permitted`). That was
+  measured from a coding run and from main under the key with the network allowed and denied, against a throwaway
+  JVM whose listener an unconfined `jcmd` had started, which then still answered outside
+  (`SandboxJvmAttachTest.onMacARunUnderEitherKeyCannotAttachToAJvmOutsideItWhoseListenerIsUp`); on the profile
+  before, the coding run's `jcmd` answered (`VM.version`), and `GC.heap_dump` had the JVM write where the run could
+  not. The same holds for JClaw's new JVM after a restart, whose pid the run's profile does not name: a run started
+  before a stand-in JVM existed, whose listener an unconfined `jcmd` then started, was refused both ways
+  (`onMacARunStartedBeforeAJvmCannotAttachToItOnceItListens`), where on the profile before it attached. Nor does a run
+  attach to a JVM another run started: from a second coding run and from main under the key, with the network allowed
+  and denied, `jcmd` was refused both through the run's own folder and with the first run's name as the suffix, while
+  the first run's own `jcmd` answered before and after (`onMacARunCannotAttachToAJvmAnotherRunStarted`). The operator
+  kept a run's attach to the JVMs it starts over no attach at all (JF-682 comment 17428, answering 17410); this keeps
+  it without the JVMs outside.
+
+  The run writes to the shared temp folders, so more rules keep a socket out of that folder and a declared socket's
+  name from being given to another. No socket may be renamed or hard linked but the attach sockets in the run's own
+  folder (`.java_pid<pid>` and the `.tmp` name HotSpot binds first), and Seatbelt judges a hard link by its source;
+  no run's folder or link (`jclaw-<hex>` in the temp, cache or user folder) nor any folder above them may be renamed
+  or removed, which also refuses a rename over one, as a replaced folder is removed; and neither a declared socket nor
+  a folder above it may be renamed or removed. So a listening JVM's socket takes no link or rename into the run's folder, the folder can be
+  neither moved, removed nor replaced by another folder, and a symlink there to the socket outside opens nothing
+  behind it, since Seatbelt checks the path it resolves to: from a coding run and from main under the key, `ln`,
+  `mv`, `mv` and `rmdir` of the folder, and a `rename` over it all fail with `Operation not permitted`, and `curl`
+  through the symlink and to the socket itself fails to connect, where unconfined both connect and `jcmd` with a
+  folder holding a hard link of the socket attaches; and the run's `rm` and `mv` of its cache and user links fail
+  with `Operation not permitted`, the links staying
+  (`SandboxJvmAttachTest.onMacARunUnderEitherKeyCannotPutAnOutsideJvmsSocketInItsAttachFolder`). The wrap makes all
+  three before the run starts: a folder the run made itself at a free name could be another moved there, while one
+  already at the name cannot be replaced (by the rule). Made beforehand, they are also ordinary: a folder libSystem
+  makes itself, for a suffix whose folder is missing, carries the `sunlnk` flag and the `com.apple.rootless`
+  attribute, and the operator's own `rmdir` of it fails with `Operation not permitted` (measured), while the folder
+  and links the wrap makes carry neither. A wrap whose folders cannot all be made refuses the run and removes what it
+  made (`HarnessSandboxTest.aRunWhoseFoldersCannotBeMadeIsRefusedAndLeavesNoneBehind`). Without the declared-socket
+  rule, a declared socket's folder
   moved away and another holding a socket of the same name moved into its place was answered (measured); without
   the first, a foreign socket could be renamed or hard linked to a `.java_pid` name (measured under
-  `shell.sandbox.network=deny` before the rule covered it) and would take the allow (by the rule). With them, `mv`, `ln` and
-  `renamex_np` with `RENAME_SWAP` fail with `Operation not permitted`, a symlink at a `.java_pid` name opens nothing
-  behind it, and a folder may still move but its socket keeps its own name
-  (`SandboxLocalServiceTest.onMacACodingRunCannotGiveAnotherSocketADeclaredOrAJvmAttachSocketsName`). The cost: such
-  a run cannot remove a socket file it made, wherever it lies (`rm` fails with `Operation not permitted`), and
-  connects to no socket of its own but a JVM's, so a tool that talks to itself through a socket file fails, Python's
-  `multiprocessing.Manager` among them (an inference from the rule, not measured: no real harness has run under this
-  profile yet, JF-700). A custom agent's run gets a temp
-  folder of its own for that, but a key-confined run keeps the shared one, where a folder it made can be moved into
-  its write root, so its write root reopens no socket either
-  (`onMacMainConfinedUnderTheKeyReachesNoSocketInItsOwnWorkspace`). A JVM the run starts still attaches, and its
-  attach socket is gone once it stops (`SandboxJvmAttachTest.aCodingRunStillAttachesToAJvmItStartsItself`). JClaw's
-  own listening socket takes no other `.java_pid` name either: its pid rule refuses the run's `ln` and `mv` to
-  `.java_pid1`, so Seatbelt judges a hard link by its source, while the same link made outside the sandbox answers
-  `jcmd 1` (`SandboxJvmAttachTest.aCodingRunCannotSignalOrAttachToJclawsOwnJvm` and its twin for main). Another
-  JVM outside the run that is already listening still attaches too: the SIGQUIT that starts a listener is refused,
-  but Seatbelt cannot tell a run's own JVM's socket from another's, so the rule names JClaw's pid alone (measured on
-  macOS 27.2.1 with these socket, signal and attach rules, against a throwaway JVM whose listener an unconfined
-  `jcmd` had started: `jcmd VM.version` answered, and `GC.heap_dump` wrote into a folder the run itself could not
-  write to). The user guide and `conf/application.conf` say so, and the operator kept this over no attach at all on
-  macOS (JF-682 comment 17428, answering 17410). By the same rule, a run that outlives a restart may attach to the
-  new JClaw JVM (an inference). `open` is not refused either, as it is for a custom agent, and the app it starts runs
-  unconfined as the operator: from a coding run, and from main under the key with the network allowed and under
-  `shell.sandbox.network=deny` alike, the run's own `jcmd <JClaw's pid> VM.version` failed (`Operation not
-  permitted`), while `open -g -j -n` of an app in its write root returned 0 and the app's `jcmd` to that pid answered
-  `VM.version` into a file in the home folder, where the run itself could not write (measured on macOS 27.2.1 by a
-  throwaway probe through `HarnessSandbox.wrap` and `ShellExecTool`). The user guide and `conf/application.conf`
-  name this route too. All three are left open: JF-695, where the operator ruled to block `open` (comment 17433).
+  `shell.sandbox.network=deny` before the rule covered it). With them, `mv`, `ln` and `renamex_np` with
+  `RENAME_SWAP` fail with `Operation not permitted`, and a folder may still move but its socket keeps its own name
+  (`SandboxLocalServiceTest.onMacACodingRunCannotGiveAnotherSocketADeclaredOrAJvmAttachSocketsName`). JClaw's own
+  listening socket takes no other `.java_pid` name either: the run's `ln` and `mv` of it to `.java_pid1` are refused,
+  while the same link made outside the sandbox answers `jcmd 1`
+  (`SandboxJvmAttachTest.aCodingRunCannotSignalOrAttachToJclawsOwnJvm` and its twin for main).
+
+  LaunchServices: `(deny lsopen)`, as for a custom agent, the operator's ruling (JF-695 comment 17433). `open -g -j
+  -n` of a throwaway app fails with exit 1 and starts nothing, from a coding run and from main under the key with the
+  network allowed and denied, where an unconfined run's `open` of the same app started it and it wrote in the home
+  folder, where none of those runs can write (`SandboxLocalServiceTest.onMacARunUnderEitherKeyCannotHaveLaunchServicesStartAnApp`).
+  On the profile before, the coding run's `open` returned 0, and an app it started attached to JClaw for it (measured
+  by a throwaway probe for JF-682 comment 17436).
+
+  The costs: such a run cannot remove a socket file it made, wherever it lies (`rm` fails with `Operation not
+  permitted`), and connects to no socket of its own but a JVM's, so a tool that talks to itself through a socket file
+  fails, Python's `multiprocessing.Manager` among them (an inference from the rule, not measured: no real harness has
+  run under this profile yet, JF-700). A custom agent's run gets a temp folder of its own for that, but a key-confined
+  run keeps the shared one, where a folder it made can be moved into its write root, so its write root reopens no
+  socket either (`onMacMainConfinedUnderTheKeyReachesNoSocketInItsOwnWorkspace`). A harness cannot open a browser,
+  for a sign-in or a link. The operator's `jps` and `jcmd -l` list no JVM a run with the network started, since its
+  performance data is in the run's folder too, and both list it, and `jcmd` attaches to it, with
+  `DIRHELPER_USER_DIR_SUFFIX` set to that folder's name (measured with JDK 25 outside a sandbox). The cache and user
+  links keep the operator's caches for the run, so a compiler's cache stays warm: a hello-world `swiftc` took 22 s
+  and wrote 16 MB into an empty cache folder of its own, and 0.2 s through the link (measured).
+
+  The folders outlive the run. A process the run leaves behind, such as a Gradle daemon or a background command, can
+  ask libSystem for them after the run's own process exits, and libSystem would make a missing one again as a folder
+  the operator cannot remove, so the wrap does not remove them when the run ends. Instead each wrap starts, at most
+  once an hour and on a thread of its own, `HarnessSandbox.sweepAttachFolders`, which removes the folders of each run
+  whose temp folder, its `hsperfdata_<user>` folder or, once that is gone, its links last changed more than
+  `ATTACH_FOLDER_LIFETIME` ago: three days, the age at which macOS's dirhelper job cleans the temp folder (its launchd
+  job sets `CLEAN_FILES_OLDER_THAN_DAYS=3` and runs daily; read, not watched). It removes a temp folder only when it
+  holds nothing or an empty `hsperfdata_<user>` folder, deletes the links only with it or once it is gone, follows no
+  link, and leaves a folder still holding a file, such as a live JVM's perf data, for dirhelper
+  (`HarnessSandboxTest.aRunsFoldersAreRemovedOnlyOnceItsTempFolderHoldsNothingOfItsOwn`,
+  `theSweepRemovesOnlyRunsUnchangedSinceTheCutoff`). Left open: a process of a run that goes three days without
+  changing its temp folder and then asks for one of the folders gets one libSystem makes, which the operator cannot
+  remove (an inference from the measured flags, not seen). A test class that wraps removes its runs' folders in its
+  teardown through `ShellSandboxDefaults.reset`, which records them with `HarnessSandbox.recordAttachFoldersForTest`.
+
   Under `shell.sandbox.network=deny` `(deny network*)` already refuses every socket, a JVM's attach socket included,
-  but the rename and link rule stays: such a run writes to the same temp folders as the runs that have the network,
-  and a socket it gave a `.java_pid` name there, the launchd ssh-agent's under `/private/tmp` for one, would wait for
-  them (`SandboxLocalServiceTest.onMacMainUnderNetworkDenyCannotGiveASocketAJvmAttachSocketsName`).
+  so the run gets no folders and no suffix, and no socket may be renamed or hard linked at all
+  (`(deny file-write-unlink file-link (vnode-type SOCKET))`): such a run writes to the temp folder the runs with the
+  network connect in, and sees their folders there, which the rule keeping them in place still covers
+  (`SandboxLocalServiceTest.onMacMainUnderNetworkDenyCannotGiveASocketAJvmAttachSocketsName`). A JVM such a run
+  starts binds no attach socket and leaves none behind, and its `jcmd` fails after 10.5 s (measured under those two
+  rules alone).
 - **Linux** — `linuxArgv(argv, writeRoot, allowances, configKey, ownRuntime, pids)` gives the run what a custom
   agent's has: `--unshare-user`, a PID namespace and a session of its own (`confinedRunPids`), and runtime folders of
   its own over `/run` and `/var/run`. JClaw's pid then names nothing in the run, the kernel refuses `/proc/<pid>/root`

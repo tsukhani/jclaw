@@ -436,13 +436,18 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             }
             return;
         }
-        var real = HarnessSandbox.wrap(argv, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, true);
+        var real = withoutAttachFolder(HarnessSandbox.wrap(argv, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, true));
         for (var override : List.of(HarnessSandbox.CustomAgentOverride.unavailable("test: no sandbox"),
                 HarnessSandbox.CustomAgentOverride.PASSTHROUGH)) {
             HarnessSandbox.setCustomAgentOverrideForTest(override);
-            assertEquals(real, HarnessSandbox.wrap(argv, root, List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, true),
-                    "override " + override);
+            assertEquals(real, withoutAttachFolder(HarnessSandbox.wrap(argv, root, List.of(),
+                    HarnessSandbox.SHELL_SANDBOX_KEY, true)), "override " + override);
         }
+    }
+
+    /** {@code argv} with the attach folder each macOS wrap makes for its run (JF-695) named alike, so two wraps compare. */
+    private static List<String> withoutAttachFolder(List<String> argv) {
+        return argv.stream().map(arg -> arg.replaceAll("jclaw-[0-9a-f]{16}", "jclaw-<run>")).toList();
     }
 
     /** With no override, a host whose sandbox cannot start refuses a custom agent's command with the probe's reason. */

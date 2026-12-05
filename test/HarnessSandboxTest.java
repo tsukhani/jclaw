@@ -43,6 +43,7 @@ class HarnessSandboxTest extends UnitTest {
     @BeforeEach
     void setup() throws Exception {
         ConfigService.clearCache();
+        ShellSandboxDefaults.reset();
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         session = Files.createTempDirectory("jclaw-sbx-session-");
     }
@@ -50,6 +51,7 @@ class HarnessSandboxTest extends UnitTest {
     @AfterEach
     void teardown() throws Exception {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        ShellSandboxDefaults.reset();
         if (session != null) {
             try (var walk = Files.walk(session)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
@@ -230,7 +232,7 @@ class HarnessSandboxTest extends UnitTest {
 
     /**
      * The base profile a key-confined run's begins with, byte for byte as before JF-165: the home folder stays
-     * readable. JF-682's rules follow it (macKeyConfinedProfileRefusesSocketsSignalsAndJclawsAttachSocketLast).
+     * readable. JF-682's rules follow it (macKeyConfinedProfileRefusesSocketsLaunchServicesSignalsAndJclawsAttachSocketLast).
      */
     @Test
     void macBaseProfileKeepsTheHomeFolderReadable() {
@@ -728,28 +730,38 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * JF-682: main's exec and a coding harness confined under their keys end their profile with the socket, signal and
-     * attach rules for JClaw's own pid; the custom agent's run keeps its own, which refuse every JVM's attach socket,
-     * and its temp folder, made by the wrap and named as TMPDIR. Only the harness's declared socket is reopened: the
-     * same socket passed to main's confined run opens nothing.
+     * JF-682, JF-695: main's exec and a coding harness confined under their keys end their profile with the socket,
+     * LaunchServices, signal and attach rules for JClaw's own pid, and each wrap makes folders of the run's own for its
+     * JVMs' attach sockets, named after env before the command; under shell.sandbox.network=deny main's run gets none,
+     * and may rename or link no socket. The custom agent's run keeps its own rules, which refuse every JVM's attach
+     * socket, and its temp folder, made by the wrap and named as TMPDIR. Only the harness's declared socket is
+     * reopened: the same socket passed to main's confined run opens nothing.
      */
     @Test
     @EnabledOnOs(OS.MAC)
     void macKeyConfinedRunsEndWithTheSocketSignalAndOwnAttachDeniesAndACustomAgentsKeepsItsOwn() throws Exception {
         var temp = HarnessSandbox.customAgentTempDir(session.toFile());
         var socket = session.resolve("agent.sock");
+        var made = new ArrayList<String>();
         ShellSandboxDefaults.reset();
+        HarnessSandbox.recordAttachFoldersForTest(made);
         try (var server = java.nio.channels.ServerSocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
             server.bind(java.net.UnixDomainSocketAddress.of(socket));
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
-            var mainProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
-                    HarnessSandbox.SHELL_SANDBOX_KEY, false).get(2);
+            var mainArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
+                    HarnessSandbox.SHELL_SANDBOX_KEY, false);
             var allowances = new ArrayList<>(new ClaudeAdapter().sandboxAllowances());
             allowances.add(socket.toString());
-            var harnessProfile = HarnessSandbox.wrap(List.of("true"), session.toFile(), allowances,
-                    HarnessSandbox.ACP_SANDBOX_KEY, false).get(2);
+            var harnessArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), allowances,
+                    HarnessSandbox.ACP_SANDBOX_KEY, false);
             var custom = HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile());
+            ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
+            var deniedArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
+                    HarnessSandbox.SHELL_SANDBOX_KEY, false);
+            var folders = HarnessSandbox.macUserFolders();
+            var mainAttach = runFolderOf(mainArgv, folders);
+            var harnessAttach = runFolderOf(harnessArgv, folders);
             // Read after the wraps: once any class in this JVM starts the secrets proxy its trust folder stays, and every
             // profile then ends with that folder's write deny.
             var trust = services.secrets.SecretProxy.trustFolder();
@@ -758,31 +770,45 @@ class HarnessSandboxTest extends UnitTest {
             var pid = ProcessHandle.current().pid();
             var home = System.getProperty("user.home");
             var real = socket.toRealPath().toString();
-            var folders = new StringBuilder();
-            for (var p = socket.toRealPath(); p.getParent() != null; p = p.getParent()) {
-                folders.append(" (literal \"").append(p).append("\")");
-            }
+            var runFolders = runFolderRules(folders);
 
+            assertEquals(List.of(mainAttach, harnessAttach), made, "each run gets folders of its own, and none under deny");
+            assertNotEquals(mainAttach, harnessAttach);
+            assertEquals(List.of("sandbox-exec", "-p", mainArgv.get(2), "/usr/bin/env",
+                    "DIRHELPER_USER_DIR_SUFFIX=" + mainAttach, "true"), mainArgv);
             assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
                     SandboxHiddenRoots.current(), false) + """
                     (deny network-outbound (remote unix-socket))
                     (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
-                    (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
-                    (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                    (allow network-outbound (remote unix-socket (regex #"^%1$s/%2$s/\\.java_pid[0-9]+$")))
+                    (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"^%1$s/%2$s/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                    %3$s(deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
-                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%d$"))
-                    """.formatted(pid) + trustRule, mainProfile);
+                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%4$d$"))
+                    """.formatted(regexOf(folders.temp()), mainAttach, runFolders, pid) + trustRule, mainArgv.get(2));
+            assertEquals(List.of("sandbox-exec", "-p", harnessArgv.get(2), "/usr/bin/env",
+                    "DIRHELPER_USER_DIR_SUFFIX=" + harnessAttach, "true"), harnessArgv);
             assertEquals(HarnessSandbox.macosProfile(session.toFile(), allowances, home, SandboxHiddenRoots.current(), false)
                     + """
                     (deny network-outbound (remote unix-socket))
                     (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
-                    (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
-                    (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
-                    (allow network-outbound (remote unix-socket (path-literal "%1$s")))
-                    (deny file-write-unlink (require-any%2$s))
+                    (allow network-outbound (remote unix-socket (regex #"^%1$s/%2$s/\\.java_pid[0-9]+$")))
+                    (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"^%1$s/%2$s/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                    %3$s(allow network-outbound (remote unix-socket (path-literal "%4$s")))
+                    (deny file-write-unlink (require-any%5$s))
+                    (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
-                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%3$d$"))
-                    """.formatted(real, folders, pid) + trustRule, harnessProfile);
+                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%6$d$"))
+                    """.formatted(regexOf(folders.temp()), harnessAttach, runFolders, real, literals(socket.toRealPath()),
+                    pid) + trustRule, harnessArgv.get(2));
+            assertEquals(List.of("sandbox-exec", "-p", deniedArgv.get(2), "true"), deniedArgv);
+            assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
+                    SandboxHiddenRoots.current(), true) + """
+                    (deny file-write-unlink file-link (vnode-type SOCKET))
+                    %1$s(deny lsopen)
+                    (deny signal (require-not (target same-sandbox)))
+                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%2$d$"))
+                    """.formatted(runFolders, pid) + trustRule, deniedArgv.get(2));
 
             var customProfile = custom.argv().get(2);
             assertEquals(Map.of("TMPDIR", temp.toString()), custom.env());
@@ -809,54 +835,401 @@ class HarnessSandboxTest extends UnitTest {
         } finally {
             Files.deleteIfExists(socket);
             Files.deleteIfExists(temp);
+            HarnessSandbox.recordAttachFoldersForTest(null);
+            for (var name : made) HarnessSandbox.removeAttachFolders(HarnessSandbox.macUserFolders(), name);
             ShellSandboxDefaults.reset();
         }
     }
 
     /**
-     * JF-682: a key-confined run's profile is the base profile, then every Unix socket refused but mDNSResponder's, a
-     * JVM's attach socket and each declared one, no other socket renamed or linked, no declared socket or folder above
-     * it renamed or removed, then a signal only inside the run and JClaw's own attach socket refused, by its pid. Under
-     * network deny the network rule already refuses every socket, and no socket may still be renamed or linked: the
-     * temp folders it writes to are the ones a later run with the network connects in.
+     * The run folders a key-confined macOS wrap made, named by the assignment env makes before the command: a new,
+     * empty folder in the user's temp folder that only the operator's user may enter, and a link to the folder it
+     * stands in in the cache and user folders.
+     */
+    private static String runFolderOf(List<String> argv, HarnessSandbox.MacUserFolders folders) throws Exception {
+        var assignment = argv.get(4);
+        assertTrue(assignment.matches("DIRHELPER_USER_DIR_SUFFIX=jclaw-[0-9a-f]{16}"), argv.toString());
+        var name = assignment.substring(26);
+        assertRunFolders(folders, name);
+        return name;
+    }
+
+    private static void assertRunFolders(HarnessSandbox.MacUserFolders folders, String name) throws Exception {
+        var temp = folders.temp().resolve(name);
+        assertTrue(Files.isDirectory(temp, java.nio.file.LinkOption.NOFOLLOW_LINKS), "the wrap makes the folder: " + temp);
+        assertEquals("rwx------", java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(temp, java.nio.file.LinkOption.NOFOLLOW_LINKS)));
+        try (var entries = Files.list(temp)) {
+            assertEquals(List.of(), entries.toList(), temp.toString());
+        }
+        for (var shared : List.of(folders.cache(), folders.user())) {
+            assertEquals(Path.of("."), Files.readSymbolicLink(shared.resolve(name)), shared.toString());
+        }
+    }
+
+    /** The rule that keeps every run's folders, and the folders above them, where they are, for these folders. */
+    private static String runFolderRules(HarnessSandbox.MacUserFolders folders) {
+        var shared = List.of(folders.temp(), folders.cache(), folders.user());
+        var out = new StringBuilder("(deny file-write-unlink (require-any");
+        for (var folder : shared) out.append(" (regex #\"^").append(regexOf(folder)).append("/jclaw-[0-9a-f]+$\")");
+        var literals = new java.util.LinkedHashSet<String>();
+        for (var folder : shared) {
+            for (var p = folder; p.getParent() != null; p = p.getParent()) literals.add(p.toString());
+        }
+        for (var literal : literals) out.append(" (literal \"").append(literal).append("\")");
+        return out.append("))\n").toString();
+    }
+
+    /** {@code path} as the profile's regex rules name it. */
+    private static String regexOf(Path path) {
+        return path.toString().replace(".", "\\.");
+    }
+
+    /** {@code (literal …)} for {@code path} and each folder above it but the root, as the profile names them. */
+    private static String literals(Path path) {
+        var out = new StringBuilder();
+        for (var p = path; p.getParent() != null; p = p.getParent()) {
+            out.append(" (literal \"").append(p).append("\")");
+        }
+        return out.toString();
+    }
+
+    /**
+     * JF-695: macOS names the user's folders through getconf, and the wrap reads them without the suffix a run starts
+     * with, at their real paths.
      */
     @Test
-    void macKeyConfinedProfileRefusesSocketsSignalsAndJclawsAttachSocketLast() {
+    @EnabledOnOs(OS.MAC)
+    void macUserFoldersAreTheOnesGetconfNames() throws Exception {
+        var named = new ArrayList<Path>();
+        for (var variable : List.of("DARWIN_USER_DIR", "DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")) {
+            var getconf = new ProcessBuilder("/usr/bin/getconf", variable).redirectErrorStream(true).start();
+            var printed = new String(getconf.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+            assertTrue(getconf.waitFor(10, java.util.concurrent.TimeUnit.SECONDS) && getconf.exitValue() == 0, printed);
+            named.add(Path.of(printed).toRealPath());
+        }
+        var folders = HarnessSandbox.macUserFolders();
+        assertEquals(named, List.of(folders.user(), folders.temp(), folders.cache()));
+        assertTrue(folders.temp().startsWith("/private/var/folders/"), folders.toString());
+    }
+
+    /**
+     * JF-695: HotSpot, jcmd and libSystem take the temp folder from macOS whatever java.io.tmpdir says, so a JClaw
+     * started with another java.io.tmpdir still makes a run's folder where the run's JVMs bind, and nothing in its own.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macARunsFolderIsWhereMacOsNamesTheTempFolderWhateverJavaIoTmpdirSays() throws Exception {
+        var tmpdir = System.getProperty("java.io.tmpdir");
+        var made = new ArrayList<String>();
+        HarnessSandbox.recordAttachFoldersForTest(made);
+        try {
+            System.setProperty("java.io.tmpdir", session.toString());
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+            var wrapped = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, false);
+            System.setProperty("java.io.tmpdir", tmpdir);
+
+            assertEquals(List.of(runFolderOf(wrapped, HarnessSandbox.macUserFolders())), made);
+            try (var entries = Files.list(session)) {
+                assertEquals(List.of(), entries.toList());
+            }
+        } finally {
+            System.setProperty("java.io.tmpdir", tmpdir);
+            HarnessSandbox.recordAttachFoldersForTest(null);
+            for (var name : made) HarnessSandbox.removeAttachFolders(HarnessSandbox.macUserFolders(), name);
+        }
+    }
+
+    /** Three folders standing in for the user's own, in the test's session folder. */
+    private HarnessSandbox.MacUserFolders scratchUserFolders() throws Exception {
+        // Else the teardown would look for the names made here in the user's real folders, which Linux has none of.
+        HarnessSandbox.recordAttachFoldersForTest(null);
+        var real = session.toRealPath();
+        return new HarnessSandbox.MacUserFolders(Files.createDirectory(real.resolve("0")),
+                Files.createDirectory(real.resolve("T")), Files.createDirectory(real.resolve("C")));
+    }
+
+    /**
+     * JF-695: each run gets a new name, jclaw- and 16 hex digits, an empty folder at it in the temp folder that only the
+     * operator's user may enter, and a link to the folder it stands in at it in the cache and user folders.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aRunsFoldersAreAnEmptyPrivateTempFolderAndLinksToTheSharedCacheAndUserFolders() throws Exception {
+        var folders = scratchUserFolders();
+
+        var first = HarnessSandbox.newAttachFolder(folders);
+        var second = HarnessSandbox.newAttachFolder(folders);
+
+        assertTrue(first.matches("jclaw-[0-9a-f]{16}"), first);
+        assertNotEquals(first, second);
+        assertRunFolders(folders, first);
+        assertRunFolders(folders, second);
+        try (var temp = Files.list(folders.temp()); var cache = Files.list(folders.cache())) {
+            assertEquals(java.util.Set.of(first, second), temp.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(java.util.Set.of(first, second), cache.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+        }
+    }
+
+    /**
+     * JF-695: a run whose folders cannot all be made is refused rather than started with one missing, which libSystem
+     * would make as a folder the operator cannot remove, and what was made is removed again.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aRunWhoseFoldersCannotBeMadeIsRefusedAndLeavesNoneBehind() throws Exception {
+        var folders = scratchUserFolders();
+        var noCache = new HarnessSandbox.MacUserFolders(folders.user(), folders.temp(), folders.cache().resolve("gone"));
+
+        var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.newAttachFolder(noCache));
+
+        assertTrue(refused.getMessage().matches(java.util.regex.Pattern.quote(
+                "sandbox: the run's folders could not be made in %s: %s/".formatted(folders.temp(), noCache.cache()))
+                + "jclaw-[0-9a-f]{16}"), refused.getMessage());
+        try (var temp = Files.list(folders.temp()); var user = Files.list(folders.user())) {
+            assertEquals(List.of(), temp.toList(), "the temp folder made first is gone again");
+            assertEquals(List.of(), user.toList());
+        }
+
+        var noTemp = new HarnessSandbox.MacUserFolders(folders.user(), folders.temp().resolve("gone"), folders.cache());
+        var refusedFirst = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                () -> HarnessSandbox.newAttachFolder(noTemp));
+        assertTrue(refusedFirst.getMessage().matches(java.util.regex.Pattern.quote(
+                "sandbox: the run's folders could not be made in %s: %s/".formatted(noTemp.temp(), noTemp.temp()))
+                + "jclaw-[0-9a-f]{16}"), refusedFirst.getMessage());
+        try (var cache = Files.list(folders.cache())) {
+            assertEquals(List.of(), cache.toList(), "no link is made once the temp folder fails");
+        }
+    }
+
+    /**
+     * JF-695: a run's folders go once its temp folder holds nothing, or only an empty hsperfdata folder; a perf data
+     * file a JVM of the run still holds, or any file it left, keeps all three. A link is removed, never followed, and a
+     * name no wrap gives, such as a custom agent's temp folder, is refused.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aRunsFoldersAreRemovedOnlyOnceItsTempFolderHoldsNothingOfItsOwn() throws Exception {
+        var folders = scratchUserFolders();
+        var empty = HarnessSandbox.newAttachFolder(folders);
+        var perfDataFolder = HarnessSandbox.newAttachFolder(folders);
+        Files.createDirectory(folders.temp().resolve(perfDataFolder).resolve("hsperfdata_operator"));
+        var liveJvm = HarnessSandbox.newAttachFolder(folders);
+        Files.createDirectories(folders.temp().resolve(liveJvm).resolve("hsperfdata_operator"));
+        Files.writeString(folders.temp().resolve(liveJvm).resolve("hsperfdata_operator/4242"), "perf");
+        var leftFile = HarnessSandbox.newAttachFolder(folders);
+        Files.writeString(folders.temp().resolve(leftFile).resolve("build.tmp"), "kept");
+        var plantedLink = HarnessSandbox.newAttachFolder(folders);
+        var outside = Files.createDirectory(session.toRealPath().resolve("outside"));
+        Files.writeString(outside.resolve("precious"), "kept");
+        Files.createSymbolicLink(folders.temp().resolve(plantedLink).resolve("hsperfdata_operator"), outside);
+        var linksOnly = HarnessSandbox.newAttachFolder(folders);
+        Files.delete(folders.temp().resolve(linksOnly));
+
+        assertTrue(HarnessSandbox.removeAttachFolders(folders, empty));
+        assertTrue(HarnessSandbox.removeAttachFolders(folders, perfDataFolder));
+        assertFalse(HarnessSandbox.removeAttachFolders(folders, liveJvm));
+        assertFalse(HarnessSandbox.removeAttachFolders(folders, leftFile));
+        assertTrue(HarnessSandbox.removeAttachFolders(folders, plantedLink));
+        assertTrue(HarnessSandbox.removeAttachFolders(folders, linksOnly));
+        assertTrue(HarnessSandbox.removeAttachFolders(folders, "jclaw-0000000000000000"), "nothing at the name is removed");
+
+        assertEquals("kept", Files.readString(outside.resolve("precious")), "the link was removed, not followed");
+        for (var shared : List.of(folders.temp(), folders.cache(), folders.user())) {
+            try (var entries = Files.list(shared)) {
+                assertEquals(java.util.Set.of(liveJvm, leftFile),
+                        entries.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()), shared.toString());
+            }
+        }
+        assertEquals("perf", Files.readString(folders.temp().resolve(liveJvm).resolve("hsperfdata_operator/4242")));
+        for (var notARun : List.of("jclaw-0123abcd", "jclaw-0123456789ABCDEF", "jclaw-0123456789abcdef0", "../jclaw-0123456789abcdef")) {
+            var refused = assertThrows(IllegalArgumentException.class, () -> HarnessSandbox.removeAttachFolders(folders, notARun));
+            assertEquals("not a run's folder: " + notARun, refused.getMessage());
+        }
+    }
+
+    /**
+     * JF-695: the sweep removes the folders of each run they last changed before the cutoff, by the temp folder's own
+     * time, its hsperfdata folder's, or once it is gone the links'; a run changed at the cutoff itself or after stays,
+     * as does one still holding a file, and a custom agent's temp folder, however old.
+     */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void theSweepRemovesOnlyRunsUnchangedSinceTheCutoff() throws Exception {
+        var folders = scratchUserFolders();
+        var cutoff = java.time.Instant.parse("2026-12-01T00:00:00Z");
+        var before = java.nio.file.attribute.FileTime.from(cutoff.minusMillis(1));
+        var at = java.nio.file.attribute.FileTime.from(cutoff);
+        var old = newRun(folders, "0000000000000001");
+        var atCutoff = newRun(folders, "0000000000000002");
+        var perfDataNewer = newRun(folders, "0000000000000003");
+        Files.createDirectory(folders.temp().resolve(perfDataNewer).resolve("hsperfdata_operator"));
+        var oldWithFile = newRun(folders, "0000000000000004");
+        Files.writeString(folders.temp().resolve(oldWithFile).resolve("left.tmp"), "kept");
+        var oldLinksOnly = newRun(folders, "0000000000000005");
+        Files.delete(folders.temp().resolve(oldLinksOnly));
+        var newLinksOnly = newRun(folders, "0000000000000006");
+        Files.delete(folders.temp().resolve(newLinksOnly));
+        var customAgent = Files.createDirectory(folders.temp().resolve("jclaw-0123abcd"));
+
+        for (var name : List.of(old, perfDataNewer, oldWithFile)) setTime(folders.temp().resolve(name), before);
+        setTime(folders.temp().resolve(atCutoff), at);
+        setTime(folders.temp().resolve(perfDataNewer).resolve("hsperfdata_operator"), at);
+        for (var shared : List.of(folders.cache(), folders.user())) {
+            setTime(shared.resolve(oldLinksOnly), before);
+            setTime(shared.resolve(newLinksOnly), at);
+        }
+        setTime(customAgent, before);
+
+        assertEquals(List.of(old, oldLinksOnly), HarnessSandbox.sweepAttachFolders(folders, cutoff));
+
+        try (var temp = Files.list(folders.temp()); var cache = Files.list(folders.cache())) {
+            assertEquals(java.util.Set.of(atCutoff, perfDataNewer, oldWithFile, "jclaw-0123abcd"),
+                    temp.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(java.util.Set.of(atCutoff, perfDataNewer, oldWithFile, newLinksOnly),
+                    cache.map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+        }
+    }
+
+    /** A run's folders made by hand at a fixed name, as {@code newAttachFolder} makes them, so no sweep it starts races. */
+    private static String newRun(HarnessSandbox.MacUserFolders folders, String hex) throws Exception {
+        var name = "jclaw-" + hex;
+        Files.createDirectory(folders.temp().resolve(name));
+        for (var shared : List.of(folders.cache(), folders.user())) Files.createSymbolicLink(shared.resolve(name), Path.of("."));
+        return name;
+    }
+
+    /** Sets {@code path}'s modified time, a link's own rather than its target's. */
+    private static void setTime(Path path, java.nio.file.attribute.FileTime time) throws Exception {
+        Files.getFileAttributeView(path, java.nio.file.attribute.BasicFileAttributeView.class,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS).setTimes(time, null, null);
+    }
+
+    /**
+     * JF-695: on macOS env reads the run's leading NAME=value arguments as assignments, so a command whose name holds
+     * '=' is refused rather than started as its next argument. An '=' in a later argument is the command's own. Under
+     * shell.sandbox.network=deny no env goes before the command, and such a name starts as itself.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macAKeyConfinedRunWhoseCommandNameHoldsAnEqualsSignIsRefused() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrap(
+                List.of("/opt/a=b/claude", "--acp"), session.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, false));
+        assertEquals("sandbox: a command whose name holds '=' cannot be started confined: [/opt/a=b/claude, --acp]",
+                refused.getMessage());
+
+        var wrapped = HarnessSandbox.wrap(List.of("/bin/echo", "a=b"), session.toFile(), List.of(),
+                HarnessSandbox.ACP_SANDBOX_KEY, false);
+        runFolderOf(wrapped, HarnessSandbox.macUserFolders());
+        assertEquals(List.of("/usr/bin/env", wrapped.get(4), "/bin/echo", "a=b"), wrapped.subList(3, wrapped.size()));
+        var out = new ProcessBuilder(wrapped).redirectErrorStream(true).start();
+        assertEquals("a=b\n", new String(out.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(out.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
+        var denied = HarnessSandbox.wrap(List.of("/opt/a=b/sh", "-c", "true"), session.toFile(), List.of(),
+                HarnessSandbox.SHELL_SANDBOX_KEY, false);
+        assertEquals(List.of("/opt/a=b/sh", "-c", "true"), denied.subList(3, denied.size()));
+    }
+
+    /** The user's folders the next profile tests name, of the characters a real one holds. */
+    private static final HarnessSandbox.MacUserFolders PROFILE_FOLDERS = new HarnessSandbox.MacUserFolders(
+            Path.of("/private/var/folders/x1/y.z/0"), Path.of("/private/var/folders/x1/y.z/T"),
+            Path.of("/private/var/folders/x1/y.z/C"));
+
+    /**
+     * JF-682, JF-695: a key-confined run's profile is the base profile, then every Unix socket refused but
+     * mDNSResponder's, the attach sockets in the run's own folder and each declared one; no other socket renamed or
+     * linked; no run's folders, declared socket or folder above either renamed or removed; then LaunchServices
+     * refused, a signal only inside the run and JClaw's own attach socket refused, by its pid. Under network deny the
+     * network rule already refuses every socket and the run has no folder of its own, so no socket may be renamed or
+     * linked at all: the temp folder it writes to is the one a run with the network connects in.
+     */
+    @Test
+    void macKeyConfinedProfileRefusesSocketsLaunchServicesSignalsAndJclawsAttachSocketLast() {
         var root = new File("/h/u/jc/workspace/a");
         var hidden = List.of(Path.of("/h/u/jc/data"));
         var allowances = List.of(".claude", "/private/tmp/launchd-1/Listeners");
-        assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, false) + """
+        var attach = "jclaw-00000000000000ff";
+        var runFolders = """
+                (deny file-write-unlink (require-any (regex #"^/private/var/folders/x1/y\\.z/T/jclaw-[0-9a-f]+$") (regex #"^/private/var/folders/x1/y\\.z/C/jclaw-[0-9a-f]+$") (regex #"^/private/var/folders/x1/y\\.z/0/jclaw-[0-9a-f]+$") (literal "/private/var/folders/x1/y.z/T") (literal "/private/var/folders/x1/y.z") (literal "/private/var/folders/x1") (literal "/private/var/folders") (literal "/private/var") (literal "/private") (literal "/private/var/folders/x1/y.z/C") (literal "/private/var/folders/x1/y.z/0")))
+                """;
+        var socketsWithNetwork = """
                 (deny network-outbound (remote unix-socket))
                 (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
-                (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
-                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                (allow network-outbound (remote unix-socket (regex #"^/private/var/folders/x1/y\\.z/T/jclaw-00000000000000ff/\\.java_pid[0-9]+$")))
+                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"^/private/var/folders/x1/y\\.z/T/jclaw-00000000000000ff/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                """;
+        assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, false) + socketsWithNetwork + runFolders + """
                 (allow network-outbound (remote unix-socket (path-literal "/private/tmp/launchd-1/Listeners")))
                 (deny file-write-unlink (require-any (literal "/private/tmp/launchd-1/Listeners") (literal "/private/tmp/launchd-1") (literal "/private/tmp") (literal "/private")))
                 (allow network-outbound (remote unix-socket (path-literal "/h/u/.ssh/agent.sock")))
                 (deny file-write-unlink (require-any (literal "/h/u/.ssh/agent.sock") (literal "/h/u/.ssh") (literal "/h/u") (literal "/h")))
+                (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
                 """, HarnessSandbox.keyConfinedMacosProfile(root, allowances, "/h/u", hidden, false,
-                List.of(Path.of("/private/tmp/launchd-1/Listeners"), Path.of("/h/u/.ssh/agent.sock")), 4242L));
-        assertEquals(HarnessSandbox.macosProfile(root, List.of(), "/h/u", hidden, false) + """
-                (deny network-outbound (remote unix-socket))
-                (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
-                (allow network-outbound (remote unix-socket (regex #"/\\.java_pid[0-9]+$")))
-                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                List.of(Path.of("/private/tmp/launchd-1/Listeners"), Path.of("/h/u/.ssh/agent.sock")), PROFILE_FOLDERS,
+                attach, 4242L));
+        assertEquals(HarnessSandbox.macosProfile(root, List.of(), "/h/u", hidden, false) + socketsWithNetwork + runFolders + """
+                (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid7$"))
-                """, HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false, List.of(), 7L));
+                """, HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false, List.of(),
+                PROFILE_FOLDERS, attach, 7L));
         assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, true) + """
-                (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"/\\.java_pid[0-9]+(\\.tmp)?$"))))
+                (deny file-write-unlink file-link (vnode-type SOCKET))
+                """ + runFolders + """
+                (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
                 """, HarnessSandbox.keyConfinedMacosProfile(root, allowances, "/h/u", hidden, true,
-                List.of(Path.of("/private/tmp/launchd-1/Listeners")), 4242L));
+                List.of(Path.of("/private/tmp/launchd-1/Listeners")), PROFILE_FOLDERS, null, 4242L));
         var quoted = HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", hidden, false,
-                List.of(Path.of("/h/u/a\"b.sock")), 1L);
+                List.of(Path.of("/h/u/a\"b.sock")), PROFILE_FOLDERS, attach, 1L);
         assertTrue(quoted.contains("(allow network-outbound (remote unix-socket (path-literal \"/h/u/a\\\"b.sock\")))\n"
                 + "(deny file-write-unlink (require-any (literal \"/h/u/a\\\"b.sock\") (literal \"/h/u\") (literal \"/h\")))\n"),
                 quoted);
+    }
+
+    /**
+     * JF-695: the user's folders are named in regex rules, so one holding a character those rules would read as
+     * syntax, one that is relative or the root, or one not written in its normal form, whose rules would name another
+     * folder than the one libSystem uses, builds no profile, and the run is refused rather than started with a rule
+     * that names another folder. The characters a real one holds pass. The run's own folder is named exactly when the
+     * network is allowed, and only as a wrap names it.
+     */
+    @Test
+    void aKeyConfinedProfileRefusesAFolderItsRulesCannotName() {
+        var root = new File("/h/u/jc/workspace/a");
+        for (var bad : List.of("/private/var/folders/x y/T", "/private/var/folders/x(y)/T", "/private/var/folders/x\"y/T",
+                "private/var/folders/T", "/", "", "/private/var/folders/x1/../T", "/private/var/folders/./T")) {
+            for (var folders : List.of(
+                    new HarnessSandbox.MacUserFolders(PROFILE_FOLDERS.user(), Path.of(bad), PROFILE_FOLDERS.cache()),
+                    new HarnessSandbox.MacUserFolders(PROFILE_FOLDERS.user(), PROFILE_FOLDERS.temp(), Path.of(bad)),
+                    new HarnessSandbox.MacUserFolders(Path.of(bad), PROFILE_FOLDERS.temp(), PROFILE_FOLDERS.cache()))) {
+                var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.keyConfinedMacosProfile(
+                        root, List.of(), "/h/u", List.of(), false, List.of(), folders, "jclaw-0123456789abcdef", 1L), bad);
+                assertEquals("sandbox: the folder %s is not a path the profile can name".formatted(bad), refused.getMessage());
+            }
+        }
+        var named = new HarnessSandbox.MacUserFolders(Path.of("/private/var/folders/A_b-9/c.d/0"),
+                Path.of("/private/var/folders/A_b-9/c.d/T"), Path.of("/private/var/folders/A_b-9/c.d/C"));
+        assertTrue(HarnessSandbox.keyConfinedMacosProfile(root, List.of(), "/h/u", List.of(), false, List.of(), named,
+                "jclaw-0123456789abcdef", 1L)
+                .contains("(regex #\"^/private/var/folders/A_b-9/c\\.d/T/jclaw-0123456789abcdef/\\.java_pid[0-9]+$\")"));
+
+        for (var wrong : java.util.Arrays.asList(new Object[]{false, null}, new Object[]{true, "jclaw-0123456789abcdef"},
+                new Object[]{false, "jclaw-00ff"}, new Object[]{false, "jclaw-0123456789ABCDEF"},
+                new Object[]{false, "jclaw-0123456789abcdef/.."})) {
+            var name = (String) wrong[1];
+            var refused = assertThrows(IllegalArgumentException.class, () -> HarnessSandbox.keyConfinedMacosProfile(root,
+                    List.of(), "/h/u", List.of(), (Boolean) wrong[0], List.of(), named, name, 1L));
+            assertEquals("a run's own folder is named jclaw- and 16 hex digits, with the network alone: " + name,
+                    refused.getMessage());
+        }
     }
 
     /**

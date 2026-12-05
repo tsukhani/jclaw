@@ -85,7 +85,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         cleanupTestAgent();
         tool = new ShellExecTool();
         agent = AgentService.create(AGENT, "openrouter", "gpt-4.1");
-        ConfigService.set("shell.allowlist", "jcmd,kill,sleep,mv,ln,rm,echo,cat,java");
+        ConfigService.set("shell.allowlist", "jcmd,kill,sleep,mv,ln,rm,echo,cat,java,env,getconf,perl,rmdir,curl,[");
         scratch = Files.createTempDirectory("jclaw-jf290-");
         runFolder = Files.createTempDirectory("jclaw-jf682-run-");
     }
@@ -382,9 +382,11 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                 "pid=$!",
                 "i=0; while ! grep -q '^ready' '%s' 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done".formatted(log),
                 "%s $pid VM.version; echo \"jcmd=$?\"".formatted(JCMD),
+                // HotSpot keeps its attach socket in /tmp on Linux, and on macOS in the user's temp folder, to which
+                // libSystem appends DIRHELPER_USER_DIR_SUFFIX (JF-695); getconf prints the folder without it.
+                "d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)${DIRHELPER_USER_DIR_SUFFIX:-}",
+                "if [ -S \"$d/.java_pid$pid\" ]; then echo socket-up; else echo socket-missing; fi",
                 "kill $pid; wait $pid 2>/dev/null; echo stopped",
-                // HotSpot keeps its attach socket in the user's temp folder on macOS and in /tmp on Linux.
-                "d=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /tmp)",
                 "if [ -e \"$d/.java_pid$pid\" ]; then echo socket-left; else echo socket-gone; fi");
     }
 
@@ -518,8 +520,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var confined = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, attachToAJvmStartedIn(runFolder));
 
         assertTrue(confined.lines().contains(VM_VERSION_LINE), confined.toString());
-        var last = confined.lines().subList(confined.lines().size() - 3, confined.lines().size());
-        assertEquals(List.of("jcmd=0", "stopped", "socket-gone"), last, confined.toString());
+        var last = confined.lines().subList(confined.lines().size() - 4, confined.lines().size());
+        assertEquals(List.of("jcmd=0", "socket-up", "stopped", "socket-gone"), last, confined.toString());
     }
 
     /**
@@ -540,7 +542,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var pid = lines.getFirst().replaceFirst(":$", "");
         assertTrue(lines.contains("java.io.IOException: non existent JVM pid: " + pid), confined.toString());
         assertFalse(lines.contains(VM_VERSION_LINE), confined.toString());
-        assertEquals(List.of("jcmd=1", "stopped", "socket-gone"), lines.subList(lines.size() - 3, lines.size()), confined.toString());
+        assertEquals(List.of("jcmd=1", "socket-missing", "stopped", "socket-gone"), lines.subList(lines.size() - 4, lines.size()),
+                confined.toString());
     }
 
     /**
@@ -578,6 +581,221 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         if (OS.MAC.isCurrentOs()) assertJclawsSocketTakesNoOtherName(socket, script -> lines(run(main(), script)));
     }
 
+    /** {@code jcmd} against {@code jvm}, then its exit status. */
+    private static String attachAndReport(Jvm jvm) {
+        return attachTo(jvm) + "; echo \"jcmd=$?\"";
+    }
+
+    /**
+     * The two ways a run's jcmd can try {@code jvm}: as the run starts it, looking in the run's own attach folder, where
+     * it finds no socket and sends the SIGQUIT that starts a listener; and with that folder unset, connecting to the
+     * socket in the shared temp folder, as any client of the run's own could.
+     */
+    private static List<String> attachAttempts(Jvm jvm) {
+        return List.of(attachAndReport(jvm), "/usr/bin/env -u DIRHELPER_USER_DIR_SUFFIX " + attachAndReport(jvm));
+    }
+
+    /** jcmd refused by the sandbox: the pid, the error, and exit 1, with no answer from the JVM. */
+    private static void assertAttachRefused(List<String> lines, Jvm jvm, String context) {
+        assertEquals(List.of(jvm.pid() + ":", "java.io.IOException: Operation not permitted"),
+                lines.subList(0, Math.min(2, lines.size())), context);
+        assertEquals("jcmd=1", lines.getLast(), context);
+        assertFalse(lines.contains(VM_VERSION_LINE), "the JVM outside must not have answered: " + context);
+    }
+
+    /** An unconfined run's jcmd against {@code jvm}, which starts its listener if it is not up yet, answered. */
+    private Jvm listening(Jvm jvm) throws Exception {
+        var control = CodingRunProbe.unconfined(runFolder, attachAndReport(jvm));
+        assertTrue(control.lines().contains(VM_VERSION_LINE),
+                "unconfined, the attach must be answered or the refusals prove nothing: " + control);
+        assertEquals("jcmd=0", control.lines().getLast(), control.toString());
+        assertTrue(Files.exists(jvm.socket(), LinkOption.NOFOLLOW_LINKS), "the JVM is listening at " + jvm.socket());
+        return jvm;
+    }
+
+    /**
+     * JF-695: on macOS a coding run, and main confined under the key with the network allowed or denied, attach to no
+     * JVM outside them, even one whose listener is already up, as after the operator's own jcmd, an IDE's or a
+     * profiler's: neither through their own attach folder nor by connecting to its socket in the shared temp folder.
+     * The JVM is left listening, and still answers an unconfined run afterwards.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacARunUnderEitherKeyCannotAttachToAJvmOutsideItWhoseListenerIsUp() throws Exception {
+        assumeJcmd();
+        var jvm = listening(startJvm());
+
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        for (var attempt : attachAttempts(jvm)) {
+            var coding = CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, attempt);
+            assertAttachRefused(coding.lines(), jvm, "a coding run, " + attempt + ": " + coding);
+            for (var network : List.of("allow", "deny")) {
+                ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, network);
+                var confined = run(main(), attempt);
+                assertAttachRefused(lines(confined), jvm, "main under the key, network " + network + ", " + attempt
+                        + ": " + confined);
+            }
+        }
+
+        assertTrue(Files.exists(jvm.socket(), LinkOption.NOFOLLOW_LINKS), "the JVM outside is still listening");
+        listening(jvm);
+    }
+
+    /**
+     * JF-695: a run started before a JVM exists cannot attach to it once its listener is up, as a command still
+     * running when JClaw restarts meets the new JClaw's JVM: the profile it started with names the old pid. The
+     * stand-in JVM starts after the run does, and an unconfined jcmd starts its listener before the run tries.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacARunStartedBeforeAJvmCannotAttachToItOnceItListens() throws Exception {
+        assumeJcmd();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        var output = Files.createTempFile(scratch, "run-", ".out");
+        var waitForThePid = "i=0; while [ ! -s new-jvm.pid ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done";
+        var attach = "%s \"$(cat new-jvm.pid)\" VM.version; echo \"jcmd=$?\"".formatted(JCMD);
+        var script = String.join("\n", waitForThePid, attach, "echo --", "/usr/bin/env -u DIRHELPER_USER_DIR_SUFFIX " + attach);
+        var run = new ProcessBuilder(HarnessSandbox.wrap(List.of("/bin/sh", "-c", script), runFolder.toFile(),
+                CodingRunProbe.CLAUDE, HarnessSandbox.ACP_SANDBOX_KEY, false))
+                .directory(runFolder.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        started.add(run);
+
+        var jvm = listening(startJvm());
+        var pid = Files.writeString(scratch.resolve("new-jvm.pid"), Long.toString(jvm.pid()));
+        Files.move(pid, runFolder.resolve("new-jvm.pid"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+
+        assertTrue(run.waitFor(60, TimeUnit.SECONDS), "the run did not finish: " + Files.readString(output));
+        var lines = Files.readAllLines(output);
+        assertTrue(lines.contains("--"), lines.toString());
+        assertAttachRefused(lines.subList(0, lines.indexOf("--")), jvm, "through its own folder: " + lines);
+        assertAttachRefused(lines.subList(lines.indexOf("--") + 1, lines.size()), jvm, "in the shared folder: " + lines);
+        listening(jvm);
+    }
+
+    /**
+     * JF-695: the run's attach allow names the sockets in its own folder alone, so it may put no other socket there. A
+     * listening JVM's socket outside takes no hard link or rename into it, the folder can be neither moved away, removed
+     * nor replaced by another, and a symlink there to the socket outside opens nothing behind it, as the socket itself
+     * does not. Nor can the run remove or move its links in the cache and user folders, whose names libSystem would
+     * otherwise make as folders the operator cannot remove. Unconfined, a connection to the socket and through a
+     * symlink to it is made, and jcmd run with a folder holding a hard link of the socket as its own attaches: the
+     * controls.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacARunUnderEitherKeyCannotPutAnOutsideJvmsSocketInItsAttachFolder() throws Exception {
+        assumeJcmd();
+        var jvm = listening(startJvm());
+        var socket = jvm.socket();
+        var replacement = Files.createDirectory(scratch.resolve("replacement"));
+        var alias = ".java_pid" + jvm.pid();
+        var connect = "/usr/bin/curl -s --max-time 5 --unix-socket \"%s\" http://probe/ >/dev/null; echo \"%s=$?\"";
+        var script = String.join("\n",
+                "[ -n \"$DIRHELPER_USER_DIR_SUFFIX\" ] || { echo no-attach-folder; exit 3; }",
+                "own=\"$(getconf DARWIN_USER_TEMP_DIR)$DIRHELPER_USER_DIR_SUFFIX\"",
+                "ln '%s' \"$own/%s\" 2>/dev/null; echo \"ln=$?\"".formatted(socket, alias),
+                "mv '%s' \"$own/%s\" 2>/dev/null; echo \"mv=$?\"".formatted(socket, alias),
+                "mv \"$own\" \"$own-moved\" 2>/dev/null; echo \"move-folder=$?\"",
+                "rmdir \"$own\" 2>/dev/null; echo \"remove-folder=$?\"",
+                "/usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' '%s' \"$own\" 2>/dev/null; echo \"replace-folder=$?\""
+                        .formatted(replacement),
+                "ln -s '%s' \"$own/%s\"; echo \"symlink=$?\"".formatted(socket, alias),
+                connect.formatted("$own/" + alias, "through-symlink"),
+                connect.formatted(socket, "direct"),
+                "rm \"$own/%s\"; echo \"remove-symlink=$?\"".formatted(alias),
+                "cache=\"$(getconf DARWIN_USER_CACHE_DIR)$DIRHELPER_USER_DIR_SUFFIX\"",
+                "rm \"$cache\" 2>/dev/null; echo \"remove-cache-link=$?\"",
+                "mv \"$cache\" \"$cache-moved\" 2>/dev/null; echo \"move-cache-link=$?\"",
+                "user=\"$(getconf DARWIN_USER_DIR)$DIRHELPER_USER_DIR_SUFFIX\"",
+                "rm \"$user\" 2>/dev/null; echo \"remove-user-link=$?\"",
+                "[ -L \"$cache\" ] && [ -L \"$user\" ]; echo \"links-kept=$?\"");
+        ConfinedRun coding = s -> CodingRunProbe.confined(runFolder, CodingRunProbe.CLAUDE, s).lines();
+        ConfinedRun mainUnderTheKey = s -> lines(run(main(), s));
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        for (var confined : List.of(coding, mainUnderTheKey)) {
+            assertEquals(List.of("ln=1", "mv=1", "move-folder=1", "remove-folder=1", "replace-folder=1", "symlink=0",
+                    "through-symlink=7", "direct=7", "remove-symlink=0", "remove-cache-link=1", "move-cache-link=1",
+                    "remove-user-link=1", "links-kept=0"), confined.lines(script));
+            assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "the socket outside stayed where it was");
+            assertTrue(Files.isDirectory(replacement), "the other folder stayed where it was");
+        }
+
+        // A short name: a socket's path holds 103 bytes, and the temp folder's takes about half.
+        var linked = Files.createDirectory(Path.of(System.getProperty("java.io.tmpdir"),
+                "jf695-" + UUID.randomUUID().toString().substring(0, 8)));
+        try {
+            Files.createSymbolicLink(linked.resolve("symlink"), socket);
+            // curl's 52 is an empty reply: the connection was made, and HotSpot closed it on a request it did not read.
+            assertEquals(List.of("through-symlink=52", "direct=52"), CodingRunProbe.unconfined(runFolder, String.join("\n",
+                    connect.formatted(linked.resolve("symlink"), "through-symlink"), connect.formatted(socket, "direct"))).lines());
+            Files.createLink(linked.resolve(alias), socket);
+            var control = CodingRunProbe.unconfined(runFolder,
+                    "DIRHELPER_USER_DIR_SUFFIX='%s' %s".formatted(linked.getFileName(), attachAndReport(jvm)));
+            assertTrue(control.lines().contains(VM_VERSION_LINE),
+                    "a socket in the folder jcmd looks in answers, or the refusals prove nothing: " + control);
+        } finally {
+            deleteDir(linked);
+        }
+    }
+
+    /**
+     * JF-695: a JVM a run starts binds in that run's own folder, which no other run's attach allow names. A second coding
+     * run, and main under the key with the network allowed and denied, attach to it neither through their own folder,
+     * where jcmd finds no socket and its SIGQUIT is refused, nor through the first run's, whose socket refuses their
+     * connection, while the first run attaches to it before and after.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacARunCannotAttachToAJvmAnotherRunStarted() throws Exception {
+        assumeJcmd();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        var output = Files.createTempFile(scratch, "first-run-", ".out");
+        var source = Files.writeString(runFolder.resolve("Jf682Sleeper.java"), RUN_SLEEPER);
+        var script = String.join("\n",
+                "%s -Xmx64m -XX:TieredStopAtLevel=1 -XX:+UseSerialGC '%s' > jvm.log 2>&1 &".formatted(JAVA, source),
+                "pid=$!",
+                "i=0; while ! grep -q '^ready' jvm.log 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
+                "%s $pid VM.version; echo \"before=$?\"".formatted(JCMD),
+                "echo \"$pid $DIRHELPER_USER_DIR_SUFFIX\" > first.tmp && mv first.tmp first.ready",
+                "i=0; while [ ! -e others.done ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done",
+                "%s $pid VM.version; echo \"after=$?\"".formatted(JCMD),
+                "kill $pid; wait $pid 2>/dev/null");
+        var first = new ProcessBuilder(HarnessSandbox.wrap(List.of("/bin/sh", "-c", script), runFolder.toFile(),
+                CodingRunProbe.CLAUDE, HarnessSandbox.ACP_SANDBOX_KEY, false))
+                .directory(runFolder.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        started.add(first);
+        var ready = runFolder.resolve("first.ready");
+        for (int i = 0; i < 900 && !Files.exists(ready) && first.isAlive(); i++) Thread.sleep(100);
+        assertTrue(Files.exists(ready), "the first run did not start its JVM: " + Files.readString(output));
+        var parts = Files.readString(ready).strip().split(" ");
+        var jvm = new Jvm(Long.parseLong(parts[0]),
+                HarnessSandbox.macUserFolders().temp().resolve(parts[1]).resolve(".java_pid" + parts[0]));
+        assertTrue(Files.exists(jvm.socket(), LinkOption.NOFOLLOW_LINKS), "the first run's JVM listens in its folder");
+
+        var second = Files.createDirectory(scratch.resolve("second-run"));
+        for (var attempt : List.of(attachAndReport(jvm),
+                "/usr/bin/env DIRHELPER_USER_DIR_SUFFIX=%s %s".formatted(parts[1], attachAndReport(jvm)))) {
+            var coding = CodingRunProbe.confined(second, CodingRunProbe.CLAUDE, attempt);
+            assertAttachRefused(coding.lines(), jvm, "a second coding run, " + attempt + ": " + coding);
+            for (var network : List.of("allow", "deny")) {
+                ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, network);
+                var confined = run(main(), attempt);
+                assertAttachRefused(lines(confined), jvm, "main under the key, network " + network + ", " + attempt
+                        + ": " + confined);
+            }
+        }
+
+        Files.writeString(runFolder.resolve("others.done"), "");
+        assertTrue(first.waitFor(60, TimeUnit.SECONDS), "the first run did not finish: " + Files.readString(output));
+        var lines = Files.readAllLines(output);
+        assertEquals(List.of("before=0", "after=0"), lines.stream().filter(l -> l.matches("(before|after)=\\d+")).toList(),
+                lines.toString());
+        assertEquals(2, lines.stream().filter(VM_VERSION_LINE::equals).count(), lines.toString());
+    }
+
     /** JF-682: main's exec confined under the key still attaches to a JVM it starts itself, which cleans up after it. */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
@@ -593,8 +811,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             var printed = lines(confined).subList(0, lines(confined).indexOf("stopped") + 2);
 
             assertTrue(printed.contains(VM_VERSION_LINE), confined.toString());
-            assertEquals(List.of("jcmd=0", "stopped", "socket-gone"), printed.subList(printed.size() - 3, printed.size()),
-                    confined.toString());
+            assertEquals(List.of("jcmd=0", "socket-up", "stopped", "socket-gone"),
+                    printed.subList(printed.size() - 4, printed.size()), confined.toString());
         } finally {
             deleteDir(dir);
         }

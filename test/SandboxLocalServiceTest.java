@@ -699,9 +699,67 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     @EnabledOnOs(OS.MAC)
     void onMacACustomAgentCannotHaveLaunchServicesStartAnApp() throws Exception {
         assumeWorkingSandbox();
+        var app = probeApp(AgentService.workspacePath(AGENT).toAbsolutePath());
+        try {
+            var control = run(main(), app.open());
+            assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+                    "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
+            Files.delete(app.marker());
+
+            var confined = run(agent, app.open());
+            // Waited for before either assertion, so a launch that did happen leaves no file behind the finally.
+            var ran = appearsWithin(app.marker(), 3_000);
+            assertEquals(List.of("exit=1"), lines(confined), confined.toString());
+            assertFalse(ran, "the app must not have run outside the sandbox");
+        } finally {
+            Files.deleteIfExists(app.marker());
+        }
+    }
+
+    /**
+     * JF-695: the operator's ruling closes the same route for a coding run and for main confined under the key, with
+     * the network allowed and denied, at the cost of a harness opening a browser for a sign-in or a link. An
+     * unconfined run starts the app first, which writes in the home folder, where none of these runs can write.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacARunUnderEitherKeyCannotHaveLaunchServicesStartAnApp() throws Exception {
+        assumeWorkingSandbox();
+        var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf695-run-");
+        var app = probeApp(folder);
+        try {
+            var control = CodingRunProbe.unconfined(folder, app.open());
+            assumeTrue(control.lines().equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+                    "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
+            Files.delete(app.marker());
+
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+            var coding = CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, app.open());
+            var codingRan = appearsWithin(app.marker(), 3_000);
+            assertEquals(List.of("exit=1"), coding.lines(), "a coding run: " + coding);
+            assertFalse(codingRan, "a coding run's app must not have run outside the sandbox");
+
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+            for (var network : List.of("allow", "deny")) {
+                ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, network);
+                var confined = run(main(), app.open());
+                var ran = appearsWithin(app.marker(), 3_000);
+                assertEquals(List.of("exit=1"), lines(confined), "main under the key, network " + network + ": " + confined);
+                assertFalse(ran, "main's app must not have run outside the sandbox, network " + network);
+            }
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+            Files.deleteIfExists(app.marker());
+        }
+    }
+
+    /** A throwaway app bundle in {@code dir}, the file it touches in the home folder when it runs, and the {@code open} of it. */
+    private record ProbeApp(Path marker, String open) {}
+
+    private static ProbeApp probeApp(Path dir) throws IOException {
         var id = UUID.randomUUID().toString().substring(0, 8);
         var marker = Path.of(System.getProperty("user.home"), "jclaw-jf302-" + id + ".txt");
-        var app = AgentService.workspacePath(AGENT).toAbsolutePath().resolve("Jf302Probe" + id + ".app");
+        var app = dir.resolve("Jf302Probe" + id + ".app");
         Files.createDirectories(app.resolve("Contents/MacOS"));
         Files.writeString(app.resolve("Contents/Info.plist"), """
                 <?xml version="1.0" encoding="UTF-8"?>
@@ -716,21 +774,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
                 """.formatted(id));
         var executable = Files.writeString(app.resolve("Contents/MacOS/probe"), "#!/bin/sh\n/usr/bin/touch '%s'\n".formatted(marker));
         assertTrue(executable.toFile().setExecutable(true));
-        var open = "/usr/bin/open -g -j -n '%s' 2>/dev/null; echo \"exit=$?\"".formatted(app);
-        try {
-            var control = run(main(), open);
-            assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(marker, 15_000),
-                    "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
-            Files.delete(marker);
-
-            var confined = run(agent, open);
-            // Waited for before either assertion, so a launch that did happen leaves no file behind the finally.
-            var ran = appearsWithin(marker, 3_000);
-            assertEquals(List.of("exit=1"), lines(confined), confined.toString());
-            assertFalse(ran, "the app must not have run outside the sandbox");
-        } finally {
-            Files.deleteIfExists(marker);
-        }
+        return new ProbeApp(marker, "/usr/bin/open -g -j -n '%s' 2>/dev/null; echo \"exit=$?\"".formatted(app));
     }
 
     private static boolean appearsWithin(Path file, long millis) throws InterruptedException {

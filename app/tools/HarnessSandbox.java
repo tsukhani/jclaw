@@ -14,6 +14,7 @@ import services.OwnAttachListener;
 import services.WorkspaceFiles;
 import services.database.DatabaseService;
 import services.secrets.SecretProxy;
+import utils.AppClock;
 import utils.BuiltInSkills;
 import utils.ChannelOriginTrust;
 import utils.SandboxHiddenRoots;
@@ -22,19 +23,29 @@ import utils.UnixFileType;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * JCLAW-672: opt-in OS sandbox around a coding-harness process. When enabled
@@ -89,11 +100,10 @@ import java.util.function.Supplier;
  * the interpreter's own.
  *
  * <p>JF-682: a run either key confines can neither attach to JClaw's own JVM nor signal a process outside it. On macOS
- * LaunchServices still starts an app for it ({@code open}), which runs unconfined and can do both (measured; JF-695),
- * and it reaches only the Unix sockets outside it that a harness declares, name resolution's and the attach socket of
- * any other JVM already listening (JF-695), {@link #keyConfinedMacosProfile}; on Linux the services under
- * {@code /run} are out of its reach, {@link #linuxArgv(List, File, List, String, List, LinuxPids)}. JClaw's memory
- * holds what the hidden folders hide.
+ * it attaches to no JVM but those it starts, has LaunchServices start no app ({@code open}, JF-695), and reaches only
+ * the Unix sockets outside it that a harness declares and name resolution's, {@link #keyConfinedMacosProfile}; on Linux
+ * the services under {@code /run} are out of its reach, {@link #linuxArgv(List, File, List, String, List, LinuxPids)}.
+ * JClaw's memory holds what the hidden folders hide.
  */
 public final class HarnessSandbox {
 
@@ -167,25 +177,41 @@ public final class HarnessSandbox {
     private static final String MAC_DENY_UNIX_SOCKETS = "(deny network-outbound (remote unix-socket))\n";
 
     /**
-     * Every JVM's attach socket, {@code .java_pid<pid>}, so that a run still attaches to a JVM it starts. Seatbelt
-     * cannot tell that socket from the one of a JVM outside the run, so a JVM outside whose listener is already up
-     * takes the connection too, and does what the run asks with the operator's rights (measured: a heap dump written
-     * where the run cannot write; JF-695). {@link #MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME} keeps any other socket from
-     * taking such a name.
+     * Where a key-confined run's JVMs put their attach sockets on macOS. HotSpot binds {@code .java_pid<pid>} in
+     * {@code confstr(_CS_DARWIN_USER_TEMP_DIR)}, and {@code jcmd} looks there, whatever {@code TMPDIR} says; libSystem
+     * appends this variable's value to that folder (measured on macOS 27.2.1 with JDK 25), so every JVM the run starts
+     * binds in a folder of the run's own, which Seatbelt can tell from the shared one by its path. libSystem appends it
+     * to {@code _CS_DARWIN_USER_CACHE_DIR} and {@code _CS_DARWIN_USER_DIR} too, and a JVM's {@code java.io.tmpdir}
+     * follows the temp folder (measured), so {@link #newAttachFolder} makes all three.
      */
-    private static final String MAC_ALLOW_JVM_ATTACH_SOCKETS =
-            "(allow network-outbound (remote unix-socket (regex #\"/\\.java_pid[0-9]+$\")))\n";
+    private static final String MAC_USER_DIR_SUFFIX_ENV = "DIRHELPER_USER_DIR_SUFFIX";
+
+    /** The characters {@link #keyConfinedMacosProfile}'s regex rules can name a folder with, unescaped but the dot. */
+    private static final Pattern MAC_ATTACH_FOLDER_CHARS = Pattern.compile("[A-Za-z0-9/._-]+");
+
+    /** A name {@link #newAttachFolder} gives; a custom agent's temp folder, {@code jclaw-<8 hex digits>}, is not one. */
+    private static final Pattern MAC_RUN_FOLDER_NAME = Pattern.compile("jclaw-[0-9a-f]{16}");
+
+    private static final SecureRandom ATTACH_FOLDER_NAMES = new SecureRandom();
+
+    private static final String GETCONF = "/usr/bin/getconf";
+
+    /** Read once: macOS gives a user the same three folders for as long as the account exists. */
+    private static volatile @Nullable MacUserFolders macUserFolders;
 
     /**
-     * No socket but a JVM's attach socket may be renamed or hard linked, so none can take a {@code .java_pid} name: a
-     * folder holding one may still move, but the socket keeps its own. HotSpot binds the socket as
-     * {@code .java_pid<pid>.tmp}, renames it and unlinks it at exit. Written under either network setting: a run under
-     * {@code shell.sandbox.network=deny} writes to the same temp folders as the runs that have the network, so a
-     * socket it gave such a name, the launchd ssh-agent's under {@code /private/tmp} for one, would wait there for
-     * them. The cost is that a run cannot remove a socket file it made either.
+     * How long a run's folders stand unchanged before {@link #sweepAttachFolders} removes them: the age at which macOS's
+     * own dirhelper job ({@code CLEAN_FILES_OLDER_THAN_DAYS=3} in {@code com.apple.bsd.dirhelper.plist}) removes what is
+     * in the user's temp folder.
      */
-    private static final String MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME =
-            "(deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #\"/\\.java_pid[0-9]+(\\.tmp)?$\"))))\n";
+    public static final Duration ATTACH_FOLDER_LIFETIME = Duration.ofDays(3);
+
+    private static final Duration ATTACH_FOLDER_SWEEP_INTERVAL = Duration.ofHours(1);
+
+    /** {@link System#nanoTime} from which the next sweep may start. */
+    private static final AtomicLong NEXT_ATTACH_FOLDER_SWEEP = new AtomicLong(System.nanoTime());
+
+    private static final AtomicReference<@Nullable List<String>> ATTACH_FOLDERS_MADE_FOR_TEST = new AtomicReference<>();
 
     /**
      * The temp folders a confined run may write to besides its write root. macOS shares them between every
@@ -1236,14 +1262,207 @@ public final class HarnessSandbox {
         var home = System.getProperty("user.home", "");
         // Only a harness declares sockets: the Main Agent's confined shell gets none (the operator's ruling, JF-682).
         var sockets = configKey.equals(ACP_SANDBOX_KEY) ? declaredSockets(allowances, home) : List.<Path>of();
-        var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.current(),
-                deniesNetwork(configKey), sockets, ProcessHandle.current().pid());
+        var denyNetwork = deniesNetwork(configKey);
+        var folders = macUserFolders();
+        // Under network deny no socket takes the run's connection, so its JVMs need no folder of their own.
+        if (!denyNetwork && !argv.isEmpty() && argv.getFirst().indexOf('=') >= 0) {
+            // env reads a leading NAME=value as an assignment, so it would run the next argument instead.
+            throw new SandboxUnavailableException(
+                    "sandbox: a command whose name holds '=' cannot be started confined: " + argv);
+        }
+        var attach = denyNetwork ? null : newAttachFolder(folders);
+        var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.current(), denyNetwork,
+                sockets, folders, attach, ProcessHandle.current().pid());
         var out = new ArrayList<String>();
         out.add("sandbox-exec");
         out.add("-p");
         out.add(profile + macTrustFolderReadOnly());
+        if (attach != null) {
+            // After the caller's environment, so no env the model passes moves the run's JVMs out of their folder.
+            out.add("/usr/bin/env");
+            out.add(MAC_USER_DIR_SUFFIX_ENV + "=" + attach);
+        }
         out.addAll(argv);
         return List.copyOf(out);
+    }
+
+    /**
+     * The three folders macOS gives the operator's user, at their real paths, which is how Seatbelt matches them:
+     * {@code getconf DARWIN_USER_DIR}, {@code DARWIN_USER_TEMP_DIR} and {@code DARWIN_USER_CACHE_DIR}, which print
+     * them without any {@link #MAC_USER_DIR_SUFFIX_ENV} (measured). Not {@code java.io.tmpdir}, which a
+     * {@code -Djava.io.tmpdir} moves while HotSpot, {@code jcmd} and libSystem keep to the temp folder.
+     */
+    public record MacUserFolders(Path user, Path temp, Path cache) {}
+
+    /** {@link MacUserFolders} of this host, refused when macOS names none of them. */
+    public static MacUserFolders macUserFolders() {
+        var known = macUserFolders;
+        if (known == null) {
+            known = new MacUserFolders(darwinFolder("DARWIN_USER_DIR"), darwinFolder("DARWIN_USER_TEMP_DIR"),
+                    darwinFolder("DARWIN_USER_CACHE_DIR"));
+            macUserFolders = known;
+        }
+        return known;
+    }
+
+    private static Path darwinFolder(String variable) {
+        try {
+            var process = new ProcessBuilder(GETCONF, variable).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            // Waited for before the read: the one line getconf prints fits in the pipe, and a hung getconf is not read.
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("getconf did not exit within 10 s");
+            }
+            var printed = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            var folder = SandboxHiddenRoots.lexical(printed);
+            if (process.exitValue() != 0 || folder == null || !folder.isAbsolute()) {
+                throw new IOException("getconf exited %d, printing '%s'".formatted(process.exitValue(), printed));
+            }
+            return folder.toRealPath();
+        } catch (IOException e) {
+            throw new SandboxUnavailableException("sandbox: macOS names no %s folder: %s".formatted(variable, e.getMessage()));
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            throw new SandboxUnavailableException("sandbox: interrupted while asking macOS for its " + variable + " folder");
+        }
+    }
+
+    /**
+     * Makes one run's folders and returns their name, {@code jclaw-<16 random hex digits>}, the
+     * {@link #MAC_USER_DIR_SUFFIX_ENV} the run starts with: an empty mode-700 folder in the temp folder, where its JVMs
+     * bind their attach sockets and keep {@code java.io.tmpdir}, and in the cache and user folders a link to the
+     * folder it stands in, so the run's compilers keep the operator's warm caches (a hello-world {@code swiftc} took
+     * 22 s and wrote 16 MB into an empty folder of its own, 0.2 s through the link; measured). All three are made before
+     * the run starts: libSystem makes a missing one itself, flagged {@code sunlnk} and {@code com.apple.rootless},
+     * which even the operator's {@code rmdir} cannot remove (measured), and the profile refuses to remove or replace
+     * one already at its name, where a run could move another folder to a name still free. A random name is one no run
+     * can make anything at beforehand.
+     */
+    public static String newAttachFolder(MacUserFolders folders) {
+        var bytes = new byte[8];
+        ATTACH_FOLDER_NAMES.nextBytes(bytes);
+        var name = "jclaw-" + HexFormat.of().formatHex(bytes);
+        try {
+            Files.createDirectory(folders.temp().resolve(name),
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            for (var shared : List.of(folders.cache(), folders.user())) {
+                var link = shared.resolve(name);
+                Files.createSymbolicLink(link, link.getFileSystem().getPath("."));
+            }
+        } catch (IOException e) {
+            removeAttachFolders(folders, name);
+            throw new SandboxUnavailableException("sandbox: the run's folders could not be made in %s: %s"
+                    .formatted(folders.temp(), e.getMessage()));
+        }
+        var made = ATTACH_FOLDERS_MADE_FOR_TEST.get();
+        if (made != null) made.add(name);
+        sweepAttachFoldersHourly(folders);
+        return name;
+    }
+
+    /**
+     * Test seam: {@link #newAttachFolder} adds each name it makes to {@code into}, so a test class removes its runs'
+     * folders with {@link #removeAttachFolders} once they end; null stops it. Process-global, so a class sets it
+     * before its first wrap and clears it in its teardown.
+     */
+    public static void recordAttachFoldersForTest(@Nullable List<String> into) {
+        ATTACH_FOLDERS_MADE_FOR_TEST.set(into);
+    }
+
+    /**
+     * Removes the run folders {@code name} names, when the run left nothing in its temp folder but an empty
+     * {@code hsperfdata_<user>} folder: a JVM of the run still alive keeps its perf data file there. The links go only
+     * with that folder, or once it is gone. Removing them while a process of the run may still start another is what
+     * {@link #ATTACH_FOLDER_LIFETIME} guards: libSystem would make a missing one again as a folder the operator cannot
+     * remove. Deletes no link's target and follows none: what a run left there is never walked.
+     *
+     * @return whether no folder or link of that name is left
+     */
+    public static boolean removeAttachFolders(MacUserFolders folders, String name) {
+        if (!MAC_RUN_FOLDER_NAME.matcher(name).matches()) throw new IllegalArgumentException("not a run's folder: " + name);
+        var temp = folders.temp().resolve(name);
+        try {
+            if (Files.isDirectory(temp, LinkOption.NOFOLLOW_LINKS)) {
+                try (var entries = Files.newDirectoryStream(temp, "hsperfdata_*")) {
+                    for (var perfData : entries) Files.delete(perfData);
+                }
+            }
+            Files.deleteIfExists(temp);
+            for (var shared : List.of(folders.cache(), folders.user())) {
+                var link = shared.resolve(name);
+                if (Files.isSymbolicLink(link)) Files.delete(link);
+            }
+        } catch (IOException | DirectoryIteratorException _) {
+            return false;
+        }
+        return !Files.exists(temp, LinkOption.NOFOLLOW_LINKS)
+                && !Files.exists(folders.cache().resolve(name), LinkOption.NOFOLLOW_LINKS)
+                && !Files.exists(folders.user().resolve(name), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /**
+     * {@link #removeAttachFolders} for each run whose folders changed last before {@code cutoff}, in the temp folder,
+     * its {@code hsperfdata_<user>} folder, or, once it is gone, the links: what a run that ran that long ago left
+     * behind. A folder still holding a file stays for dirhelper, as it would have stayed in the shared temp folder.
+     *
+     * @return the names removed, sorted
+     */
+    public static List<String> sweepAttachFolders(MacUserFolders folders, Instant cutoff) {
+        var names = new TreeSet<String>();
+        for (var shared : List.of(folders.temp(), folders.cache(), folders.user())) {
+            try (var entries = Files.newDirectoryStream(shared, "jclaw-*")) {
+                for (var entry : entries) {
+                    var name = entry.getFileName().toString();
+                    if (MAC_RUN_FOLDER_NAME.matcher(name).matches()) names.add(name);
+                }
+            } catch (IOException | DirectoryIteratorException _) {
+                // A folder that cannot be listed holds nothing this sweep can remove.
+            }
+        }
+        var removed = new ArrayList<String>();
+        for (var name : names) {
+            if (lastChanged(folders, name).isBefore(cutoff) && removeAttachFolders(folders, name)) removed.add(name);
+        }
+        return removed;
+    }
+
+    private static Instant lastChanged(MacUserFolders folders, String name) {
+        var temp = folders.temp().resolve(name);
+        var places = new ArrayList<Path>();
+        if (Files.exists(temp, LinkOption.NOFOLLOW_LINKS)) {
+            places.add(temp);
+            try (var entries = Files.newDirectoryStream(temp, "hsperfdata_*")) {
+                entries.forEach(places::add);
+            } catch (IOException | DirectoryIteratorException _) {
+                // Not a folder, or not one this user can list: its own time is all there is.
+            }
+        } else {
+            places.add(folders.cache().resolve(name));
+            places.add(folders.user().resolve(name));
+        }
+        var last = Instant.MIN;
+        for (var place : places) {
+            try {
+                var changed = Files.getLastModifiedTime(place, LinkOption.NOFOLLOW_LINKS).toInstant();
+                if (changed.isAfter(last)) last = changed;
+            } catch (IOException _) {
+                // Gone already.
+            }
+        }
+        return last;
+    }
+
+    /** {@link #sweepAttachFolders} on a thread of its own, at most once an hour, so no wrap waits for it. */
+    private static void sweepAttachFoldersHourly(MacUserFolders folders) {
+        var now = System.nanoTime();
+        var next = NEXT_ATTACH_FOLDER_SWEEP.get();
+        if (now - next < 0 || !NEXT_ATTACH_FOLDER_SWEEP.compareAndSet(next, now + ATTACH_FOLDER_SWEEP_INTERVAL.toNanos())) {
+            return;
+        }
+        // The clock is read on the new thread, where no test's frozen clock is bound: a cutoff from one could remove
+        // the folders of runs still going.
+        Thread.ofVirtual().name("sandbox-run-folder-sweep")
+                .start(() -> sweepAttachFolders(folders, AppClock.now().minus(ATTACH_FOLDER_LIFETIME)));
     }
 
     /** {@link #macosProfile(File, List, String, List, boolean, List)} with {@code $HOME} readable. */
@@ -1305,45 +1524,103 @@ public final class HarnessSandbox {
     /**
      * The Seatbelt profile of a run {@link #ACP_SANDBOX_KEY} or {@link #SHELL_SANDBOX_KEY} confines, public so a test
      * can pin its text on any host: {@link #macosProfile(File, List, String, List, boolean)}, then the local services
-     * outside the sandbox refused, then, last so that no grant outranks them, every signal to a process outside the
-     * run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An attached
-     * client could read from JClaw's memory what the hidden folders hide, and SIGQUIT is the first step of an attach.
-     * The rule names JClaw's pid alone, so a JVM the run starts, a test JVM or a Gradle build, still attaches, and so
-     * does a JVM outside the run whose listener is already up ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}). Unlike a custom
-     * agent's profile this one has no {@link #MAC_DENY_LAUNCH_SERVICES}, so an app the run has {@code open} start runs
-     * unconfined and still attaches to JClaw (measured; JF-695).
+     * outside the sandbox refused, then, last so that no grant outranks them, LaunchServices, every signal to a process
+     * outside the run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An
+     * attached client could read from JClaw's memory what the hidden folders hide, SIGQUIT is the first step of an
+     * attach, and an app LaunchServices starts runs unconfined as the operator, so {@code open} is refused as for a
+     * custom agent, which also keeps a harness from opening a browser (the operator's ruling, JF-695).
      *
      * <p>With the network, a Unix socket takes the run's connection only at mDNSResponder's path, which name
-     * resolution goes through, at a JVM's attach socket ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}), and at each of
-     * {@code declaredSockets}, the operator's ruling (JF-682): denied but for the sockets a harness declares. Neither
-     * a declared socket nor a folder above it may be renamed or removed: the run may write where it lies, and could
-     * otherwise move its folder away and put another holding a socket of that name in its place (measured). Under
-     * {@code denyNetwork} the one network rule already refuses every socket, and only
-     * {@link #MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME} stays. Unlike a custom agent's run this one gets no socket in its
-     * write root: its temp folder is the shared one, whose folders it may move into the write root.
+     * resolution goes through, at each of {@code declaredSockets}, the operator's ruling (JF-682): denied but for the
+     * sockets a harness declares, and at the attach socket of a JVM the run started, which binds in its own folder
+     * ({@link #newAttachFolder}). A JVM outside the run binds elsewhere, so it takes no connection even with its
+     * listener up, nor does JClaw's new JVM after a restart (JF-695). Under {@code denyNetwork} the one network rule
+     * already refuses every socket. Under either setting the rename rules stay ({@link #macAttachSocketsStayInPlace}),
+     * and neither a declared socket nor a folder above it may be renamed or removed: the run may write where it lies,
+     * and could otherwise move its folder away and put another holding a socket of that name in its place (measured).
+     * Unlike a custom agent's run this one gets no socket in its write root: its temp folder is the shared one, whose
+     * folders it may move into the write root.
      *
      * @param declaredSockets {@link #declaredSockets}, at their real paths, which is how Seatbelt matches them
+     * @param folders         the user's folders, each of letters, digits and {@code /._-} alone, as the regex rules
+     *                        name them
+     * @param attachName      the run's {@link #newAttachFolder}, given exactly when the network is
      * @param jvmPid          JClaw's own process
      */
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
     public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
-                                                 boolean denyNetwork, List<Path> declaredSockets, long jvmPid) {
-        var sb = new StringBuilder(macosProfile(writeRoot, allowances, home, hidden, denyNetwork));
-        if (!denyNetwork) {
-            sb.append(MAC_DENY_UNIX_SOCKETS).append(socketAllow("path-literal", MAC_MDNS_SOCKET))
-                    .append(MAC_ALLOW_JVM_ATTACH_SOCKETS);
+                                                 boolean denyNetwork, List<Path> declaredSockets, MacUserFolders folders,
+                                                 @Nullable String attachName, long jvmPid) {
+        for (var folder : List.of(folders.temp(), folders.cache(), folders.user())) {
+            var named = folder.toString();
+            // The regex rules name the string and the literals its path, so both must name the one folder libSystem uses.
+            if (folder.getParent() == null || !folder.isAbsolute() || !folder.equals(folder.normalize())
+                    || !MAC_ATTACH_FOLDER_CHARS.matcher(named).matches()) {
+                throw new SandboxUnavailableException("sandbox: the folder %s is not a path the profile can name".formatted(named));
+            }
         }
-        sb.append(MAC_NO_SOCKET_TAKES_AN_ATTACH_NAME);
+        if ((attachName == null) != denyNetwork || (attachName != null && !MAC_RUN_FOLDER_NAME.matcher(attachName).matches())) {
+            throw new IllegalArgumentException("a run's own folder is named jclaw- and 16 hex digits, with the network alone: "
+                    + attachName);
+        }
+        var ownSockets = attachName == null ? null : regexOf(folders.temp()) + "/" + attachName + "/\\.java_pid[0-9]+";
+        var sb = new StringBuilder(macosProfile(writeRoot, allowances, home, hidden, denyNetwork));
+        if (ownSockets != null) {
+            sb.append(MAC_DENY_UNIX_SOCKETS).append(socketAllow("path-literal", MAC_MDNS_SOCKET))
+                    .append("(allow network-outbound (remote unix-socket (regex #\"^").append(ownSockets).append("$\")))\n");
+        }
+        sb.append(macAttachSocketsStayInPlace(ownSockets, folders));
         if (!denyNetwork) {
             for (var socket : declaredSockets) {
                 sb.append(socketAllow("path-literal", socket.toString())).append("(deny file-write-unlink (require-any");
-                for (var p = socket; p.getParent() != null; p = p.getParent()) {
-                    sb.append(" (literal \"").append(escapeSeatbelt(p.toString())).append("\")");
-                }
+                appendSelfAndAncestors(sb, socket);
                 sb.append("))\n");
             }
         }
-        return sb.append(MAC_DENY_SIGNALS_OUTSIDE).append(macDenyOwnJvmAttach(jvmPid)).toString();
+        return sb.append(MAC_DENY_LAUNCH_SERVICES).append(MAC_DENY_SIGNALS_OUTSIDE).append(macDenyOwnJvmAttach(jvmPid))
+                .toString();
+    }
+
+    /**
+     * What keeps another socket out of a run's attach folder, whose sockets alone its attach allow names. No socket but
+     * the attach socket of a JVM the run started may be renamed or hard linked, so none can take a name there, and
+     * Seatbelt judges a hard link by its source (measured, JF-682): a folder holding one may still move, but the socket
+     * keeps its own. HotSpot binds the socket as {@code .java_pid<pid>.tmp}, renames it and unlinks it at exit. Nor may
+     * any run's folder ({@link #newAttachFolder}'s names, a link in the cache and user folders) or a folder above one
+     * be renamed, removed or replaced: else a run could put another folder at its name, one holding a JVM's socket, or
+     * have libSystem make a missing one the operator cannot remove. Written under either network setting, as a run
+     * under {@code shell.sandbox.network=deny} writes to the same temp folder as the runs that have the network, and
+     * sees their folders there; with no folder of its own, it may rename or link no socket at all. The cost is that a
+     * run cannot remove a socket file it made.
+     *
+     * @param ownSockets the regex of the attach sockets in the run's own folder, unanchored, or null without one
+     */
+    private static String macAttachSocketsStayInPlace(@Nullable String ownSockets, MacUserFolders folders) {
+        var sb = new StringBuilder(ownSockets == null
+                ? "(deny file-write-unlink file-link (vnode-type SOCKET))\n"
+                : "(deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #\"^" + ownSockets
+                        + "(\\.tmp)?$\"))))\n");
+        sb.append("(deny file-write-unlink (require-any");
+        var shared = List.of(folders.temp(), folders.cache(), folders.user());
+        for (var folder : shared) sb.append(" (regex #\"^").append(regexOf(folder)).append("/jclaw-[0-9a-f]+$\")");
+        var literals = new LinkedHashSet<String>();
+        for (var folder : shared) {
+            for (var p = folder; p.getParent() != null; p = p.getParent()) literals.add(p.toString());
+        }
+        for (var literal : literals) sb.append(" (literal \"").append(escapeSeatbelt(literal)).append("\")");
+        return sb.append("))\n").toString();
+    }
+
+    /** A folder {@link #MAC_ATTACH_FOLDER_CHARS} admits, as a regex rule names it. */
+    private static String regexOf(Path folder) {
+        return folder.toString().replace(".", "\\.");
+    }
+
+    /** {@code (literal …)} for {@code path} and each folder above it but the root. */
+    private static void appendSelfAndAncestors(StringBuilder sb, Path path) {
+        for (var p = path; p.getParent() != null; p = p.getParent()) {
+            sb.append(" (literal \"").append(escapeSeatbelt(p.toString())).append("\")");
+        }
     }
 
     /**

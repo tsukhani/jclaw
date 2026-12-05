@@ -1,6 +1,10 @@
 import services.ConfigService;
 import tools.HarnessSandbox;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Puts the {@code exec} sandbox back to its shipped state (JCLAW-1153): {@code shell.sandbox} {@code false},
  * {@code shell.network} {@code allow} and the real sandbox for custom agents. The keys are Config-DB state read on
@@ -12,13 +16,29 @@ import tools.HarnessSandbox;
  */
 public final class ShellSandboxDefaults {
 
+    /** The folders each macOS wrap under either key made in this JVM since the last {@link #reset()}. */
+    private static final List<String> RUN_FOLDERS = Collections.synchronizedList(new ArrayList<>());
+
     private ShellSandboxDefaults() {}
 
-    /** Clear the keys and the override, so each reads its shipped default. */
+    /**
+     * Clear the keys and the override, so each reads its shipped default, and remove the folders of the macOS runs
+     * confined under either key since the last reset, which have ended by now: each stays in the operator's own temp,
+     * cache and user folders otherwise (JF-695).
+     */
     public static void reset() {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
         ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "");
+        HarnessSandbox.recordAttachFoldersForTest(RUN_FOLDERS);
+        List<String> made;
+        synchronized (RUN_FOLDERS) {
+            made = List.copyOf(RUN_FOLDERS);
+            RUN_FOLDERS.clear();
+        }
+        if (made.isEmpty()) return;
+        var folders = HarnessSandbox.macUserFolders();
+        for (var name : made) HarnessSandbox.removeAttachFolders(folders, name);
     }
 
     /**
