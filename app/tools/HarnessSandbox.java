@@ -10,6 +10,7 @@ import services.ConfigService;
 import services.EventLogger;
 import services.ExecutableProbeSupport;
 import services.KeptSkillFiles;
+import services.OwnAttachListener;
 import services.WorkspaceFiles;
 import services.database.DatabaseService;
 import services.secrets.SecretProxy;
@@ -531,7 +532,7 @@ public final class HarnessSandbox {
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
-            return mainFenceLinuxArgv(argv, present, RUNS_AS_ROOT);
+            return mainFenceLinuxArgv(argv, present, ownAttachSocket(), RUNS_AS_ROOT);
         }
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence)));
         out.addAll(argv);
@@ -678,10 +679,18 @@ public final class HarnessSandbox {
     /**
      * The Main Agent's bwrap argv, public so a test can pin its order. bwrap applies mounts in argument order: the
      * whole filesystem as it is, the program files read-only over it, the workspaces writable inside them, a tmpfs
-     * over each secret folder, and a readable path bound back read-only over its tmpfs. A root bwrap runs in a user
-     * namespace of its own, so its commands have no real root.
+     * over each secret folder, a readable path bound back read-only over its tmpfs, and {@code /dev/null} over
+     * JClaw's attach socket last, where no bind of a folder above it can bring the socket back. The run has a user
+     * namespace of its own whoever starts it, in which the kernel refuses {@code /proc/<pid>/root} and
+     * {@code /proc/<pid>/cwd} of every process outside, the other way to the host's {@code /tmp}; a root bwrap's
+     * commands have no capabilities in it, so no real root either.
+     *
+     * @param attachSocket JClaw's attach socket, with its listener up ({@link OwnAttachListener#own()}), or
+     *                     null when this JVM has none: over a missing path bwrap would leave an empty file in the
+     *                     shared {@code /tmp}
      */
-    public static List<String> mainFenceLinuxArgv(List<String> argv, MainFence fence, boolean asRoot) {
+    public static List<String> mainFenceLinuxArgv(List<String> argv, MainFence fence, @Nullable Path attachSocket,
+                                                  boolean asRoot) {
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
@@ -692,8 +701,22 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) out.addAll(List.of("--ro-bind", reopened.toString(), reopened.toString()));
         }
+        if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
-        return List.copyOf(out);
+        return inOwnUserNamespace(out);
+    }
+
+    /**
+     * {@link OwnAttachListener#own()} for the fence, which fails closed: a command started with JClaw's
+     * socket in reach could read from its memory what the fence hides on disk.
+     */
+    private static @Nullable Path ownAttachSocket() {
+        try {
+            return OwnAttachListener.own();
+        } catch (IOException e) {
+            throw new SandboxUnavailableException("JClaw's own attach listener, which the fence hides, did not start: "
+                    + e.getMessage());
+        }
     }
 
     /**

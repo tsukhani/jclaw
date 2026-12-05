@@ -196,11 +196,12 @@ class McpServerFenceTest extends UnitTest {
     @Test
     void theLinuxArgvBindsAListedFileBackOverItsFoldersTmpfs() {
         var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("uvx", "workspace-mcp"),
-                sampleFence().withReadable(List.of(Path.of("/srv/jclaw/certs/google.json"))), false);
+                sampleFence().withReadable(List.of(Path.of("/srv/jclaw/certs/google.json"))), Path.of("/tmp/.java_pid4242"), false);
         var tmpfs = argv.indexOf("/srv/jclaw/certs");
         var bound = argv.lastIndexOf("/srv/jclaw/certs/google.json");
         assertEquals("--tmpfs", argv.get(tmpfs - 1));
-        assertEquals(List.of("--ro-bind", "/srv/jclaw/certs/google.json", "/srv/jclaw/certs/google.json", "uvx", "workspace-mcp"),
+        assertEquals(List.of("--ro-bind", "/srv/jclaw/certs/google.json", "/srv/jclaw/certs/google.json",
+                        "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "uvx", "workspace-mcp"),
                 argv.subList(bound - 2, argv.size()), "bound read-only, after the tmpfs that hides its folder: " + argv);
     }
 

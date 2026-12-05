@@ -714,23 +714,64 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 """, HarnessSandbox.mainFenceMacosProfile(sampleFence()));
     }
 
+    private static final List<String> SAMPLE_FENCE_MOUNTS = List.of("--dev-bind", "/", "/",
+            "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
+            "--ro-bind-try", "/opt/play1", "/opt/play1",
+            "--ro-bind-try", "/home/op/.gradle", "/home/op/.gradle",
+            "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
+            "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/certs", "--tmpfs", "/srv/jclaw/logs",
+            "--ro-bind", "/srv/jclaw/data/backups", "/srv/jclaw/data/backups");
+
+    private static List<String> concat(List<String> a, List<String> b, List<String> c) {
+        var out = new ArrayList<>(a);
+        out.addAll(b);
+        out.addAll(c);
+        return out;
+    }
+
+    /**
+     * The whole tree first, the program files read-only, the workspaces writable, the secret folders hidden, a readable
+     * folder bound back after the tmpfs over its parent, and JClaw's attach socket covered last (JF-345), in a user
+     * namespace of its own.
+     */
     @Test
     void theMainAgentsLinuxArgvMountsInTheOrderTheFenceNeeds() {
-        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", "true"), sampleFence(), false);
-        assertEquals(List.of("bwrap", "--dev-bind", "/", "/",
-                "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
-                "--ro-bind-try", "/opt/play1", "/opt/play1",
-                "--ro-bind-try", "/home/op/.gradle", "/home/op/.gradle",
-                "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace"),
-                argv.subList(0, 16), "the whole tree first, the program files read-only, the workspaces writable");
-        var rest = argv.subList(16, argv.size());
-        var tmpfs = rest.indexOf("--ro-bind");
-        assertTrue(tmpfs > 0, "a readable folder is bound back after the tmpfs over its parent: " + rest);
-        assertEquals(List.of("--ro-bind", "/srv/jclaw/data/backups", "/srv/jclaw/data/backups", "/bin/sh", "-c", "true"),
-                rest.subList(tmpfs, rest.size()));
-        assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--dev-bind"),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), true).subList(0, 5),
-                "as root, in a user namespace of its own");
+        assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
+                        List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "/bin/sh", "-c", "true")),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", "true"), sampleFence(),
+                        Path.of("/tmp/.java_pid4242"), false));
+        assertEquals(concat(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL"), SAMPLE_FENCE_MOUNTS,
+                        List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), true),
+                "as root, one user namespace with no capabilities in it");
+    }
+
+    /**
+     * JF-345: the Linux fence runs in a user namespace of its own, where the kernel refuses the environment of every
+     * process outside, JClaw's own included, which holds what {@code certs/.env} set. Unfenced, it reads.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheMainAgentsFencedShellCannotReadJclawsEnvironment() {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "head");
+        var environ = "/proc/%d/environ".formatted(ProcessHandle.current().pid());
+
+        var fenced = run(main(), "head -c 0 " + environ);
+
+        assertEquals(1, fenced.get("exitCode").getAsInt(), fenced.toString());
+        assertEquals("head: cannot open '%s' for reading: Permission denied".formatted(environ),
+                fenced.get("output").getAsString());
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        var control = run(main(), "head -c 0 " + environ);
+        assertEquals(0, control.get("exitCode").getAsInt(), "unfenced it reads, or the refusal proves nothing: " + control);
+    }
+
+    /** A JVM with no attach listener has no socket to cover, and bwrap would leave an empty file where one goes. */
+    @Test
+    void theMainAgentsLinuxArgvCoversNoSocketWhereJclawHasNone() {
+        assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS, List.of("true")),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false));
     }
 
     /**

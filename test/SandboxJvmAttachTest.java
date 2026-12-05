@@ -282,11 +282,11 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-325: the Main Agent's fenced shell attaches to any JVM but JClaw's own, whose memory holds what the fence
-     * hides on disk. Refused before the listener is up and after; another JVM still answers.
+     * JF-325, and JF-345 on Linux: the Main Agent's fenced shell attaches to any JVM but JClaw's own, whose memory
+     * holds what the fence hides on disk. Refused before the listener is up and after; another JVM still answers.
      */
     @Test
-    @EnabledOnOs(OS.MAC)
+    @EnabledOnOs({OS.MAC, OS.LINUX})
     void theMainAgentsFencedShellCannotAttachToJclawsOwnJvm() throws Exception {
         assumeWorkingSandbox();
         assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
@@ -312,5 +312,40 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var other = run(main(), attachTo(startJvm()));
         assertEquals(0, exit(other), "any other JVM still answers the fenced shell: " + other);
         assertTrue(lines(other).contains(VM_VERSION_LINE), other.toString());
+    }
+
+    /**
+     * JF-345: on Linux the fenced shell shares {@code /tmp}, where HotSpot always binds JClaw's socket, and reaches
+     * the host's {@code /tmp} again through {@code /proc/<pid>/root} of any process outside. Fenced, none of those
+     * paths is the socket, and the shell can neither remove, move nor link it; unfenced, each one is.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheMainAgentsFencedShellFindsJclawsOwnSocketAtNoPath() throws Exception {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "test,rm,mv,ln,echo");
+        var pid = ProcessHandle.current().pid();
+        var socket = Path.of("/tmp/.java_pid" + pid);
+        sockets.addAll(List.of(Path.of(socket + ".moved"), Path.of(socket + ".linked")));
+        var probe = "test -S %1$s; echo tmp=$?; test -S /proc/%2$d/root%1$s; echo own-root=$?; test -S /proc/%3$d/root%1$s; echo other-root=$?"
+                .formatted(socket, pid, startSleep().pid());
+
+        var fenced = run(main(), probe);
+        assertEquals(List.of("tmp=1", "own-root=1", "other-root=1"), lines(fenced), fenced.toString());
+
+        var change = run(main(), "rm -f %1$s; echo rm=$?; mv %1$s %1$s.moved; echo mv=$?; ln %1$s %1$s.linked; echo ln=$?"
+                .formatted(socket));
+        assertEquals(List.of("rm=1", "mv=1", "ln=1"), lines(change).stream().filter(l -> l.matches("\\w+=\\d+")).toList(),
+                change.toString());
+
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            var control = run(main(), probe);
+            assertEquals(List.of("tmp=0", "own-root=0", "other-root=0"), lines(control),
+                    "unfenced, each path leads to the socket, or the refusal proves nothing: " + control);
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+        assertEquals(List.of(), sockets.stream().filter(Files::exists).toList());
     }
 }

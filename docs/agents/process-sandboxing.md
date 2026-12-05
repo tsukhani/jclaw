@@ -112,10 +112,32 @@ On macOS the profile ends with two more things. macOS starts no setuid program i
 `/bin/ps` and `/usr/bin/top` run outside it (`with no-sandbox`); the others stay unavailable to the fenced shell.
 And JClaw's own attach socket, `.java_pid<JClaw's pid>`, takes no connection, rename or link, so `jcmd` cannot read
 from JClaw's memory what the fence hides on disk; any other JVM still attaches
-(`SandboxJvmAttachTest.theMainAgentsFencedShellCannotAttachToJclawsOwnJvm`). The Linux fence has no such rule yet:
-it shares `/tmp` and the PID namespace with the host. Another process's environment is not a route on macOS 27:
-`ps -E` prints none for a same-user process (measured).
+(`SandboxJvmAttachTest.theMainAgentsFencedShellCannotAttachToJclawsOwnJvm`). Another process's environment is not a
+route on macOS 27: `ps -E` prints none for a same-user process (measured).
 `ShellExecSandboxTest` pins both platform forms and probes the real one on the host.
+
+On Linux (JF-345) the fence shares `/tmp`, where HotSpot binds the socket whatever `java.io.tmpdir` says, and the PID
+namespace, which keeps `ps`, `kill` and an attach to any other JVM. So `mainFenceLinuxArgv` binds `/dev/null` over
+`/tmp/.java_pid<JClaw's pid>`, after every other mount so no bind of a folder above it brings the socket back, and runs
+the command in a user namespace of its own whoever starts bwrap. At that name `jcmd` finds no socket ("is not secure:
+file is expected to be a socket"), a connection is refused, and `rm` and `mv` fail with "Device or resource busy" and
+`ln` with "Invalid cross-device link". The user namespace closes the other way to the host's `/tmp`,
+`/proc/<pid>/root` and `/proc/<pid>/cwd` of any process outside, which the kernel refuses across one, and with it
+`/proc/<pid>/environ`, where JClaw's environment holds what `certs/.env` set. A bwrap that is not setuid always made
+one; a setuid bwrap made none, and with the bind alone `jcmd` attached through `/proc/<pid>/root/tmp`
+(`SandboxJvmAttachTest.onLinuxTheMainAgentsFencedShellFindsJclawsOwnSocketAtNoPath`,
+`ShellExecSandboxTest.onLinuxTheMainAgentsFencedShellCannotReadJclawsEnvironment`). JDK 25's `jcmd` falls back to `/tmp`
+when `/proc/<pid>/root` is refused, so another JVM still attaches. The bind needs the socket in place: over a missing
+path bwrap leaves an empty file in the host's `/tmp`, which the operator's `jcmd` refuses, and which the JVM's rename
+replaces when it starts listening, in front of a fenced command still running. So `services.OwnAttachListener.own()`
+starts JClaw's listener first, as `jcmd` does (a trigger file in `/tmp`, then SIGQUIT), after clearing whatever no
+listener answers on at the socket's path, and the fence fails closed when none answers within 10 s. Under
+`-XX:+DisableAttachMechanism` or `-Xrs` no listener can start, so nothing is bound. The trust folder stays a read-only
+bind, since `/tmp` is not replaced. Measured in the dev image (bubblewrap 0.11.1), as uid 1000 with bwrap as installed
+and setuid and as root, with those tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the run tests skip on the build host.
+Left open on both platforms: a command started before JClaw restarts can reach the new JVM's socket, whose name its
+sandbox never covered, and on Linux one still running when something outside removes the socket, such as a temp
+cleaner, reaches the listener JClaw starts next (inferences, not measured).
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
