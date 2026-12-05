@@ -619,6 +619,12 @@ public class SkillPromotionService {
             var out = entry.getValue();
             if (out.text() != null) {
                 Files.writeString(staged, out.text());
+                // Written anew, a command whose key was replaced would lose the executable bit it needs to run.
+                try {
+                    Files.setPosixFilePermissions(staged, Files.getPosixFilePermissions(out.source()));
+                } catch (UnsupportedOperationException _) {
+                    // no POSIX modes on this file system
+                }
             } else {
                 Files.copy(out.source(), staged, StandardCopyOption.REPLACE_EXISTING);
             }
@@ -669,13 +675,18 @@ public class SkillPromotionService {
         AtomicDirSwap.deleteRecursive(dir);
     }
 
-    /** A JSON credentials file with every value blanked, for an export or a read of an agent's older copy. */
+    /**
+     * A JSON credentials file with every value masked, for an export or a read of an agent's older copy; a blank
+     * placeholder holds nothing to hide and stays blank.
+     */
     public static String stripCredentialsJson(@Nullable String content) {
         try {
             var json = JsonParser.parseString(content).getAsJsonObject();
             var stripped = new JsonObject();
             for (var entry : json.entrySet()) {
-                stripped.addProperty(entry.getKey(), "[CREDENTIAL]");
+                var v = entry.getValue();
+                boolean blank = v.isJsonPrimitive() && v.getAsJsonPrimitive().isString() && v.getAsString().isEmpty();
+                stripped.addProperty(entry.getKey(), blank ? "" : "[CREDENTIAL]");
             }
             return PRETTY_GSON.toJson(stripped);
         } catch (Exception _) {

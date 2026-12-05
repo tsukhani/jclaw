@@ -140,9 +140,16 @@ class SkillVaultConverterTest extends UnitTest {
 
         var json = utils.GsonHolder.GSON.toJson(SkillVaultConverter.convert(dir).conversion());
 
-        assertFalse(json.contains(STRIPE_KEY), json);
-        assertFalse(json.contains("ops@example.com"), json);
-        assertFalse(json.contains("ghp_0123456789"), json);
+        assertEquals("{\"declared\":["
+                + "{\"name\":\"STRIPE_API_KEY\",\"kind\":\"secret\",\"origin\":\"credentials/config.json (stripe_api_key)\"},"
+                + "{\"name\":\"ACCOUNT_EMAIL\",\"kind\":\"setting\",\"origin\":\"credentials/config.json (account_email)\"},"
+                + "{\"name\":\"TOKEN\",\"kind\":\"secret\",\"origin\":\"token.txt (the whole file)\"}],"
+                + "\"valueFiles\":["
+                + "{\"path\":\"credentials/config.json\",\"outcome\":\"removed\",\"names\":[\"STRIPE_API_KEY\",\"ACCOUNT_EMAIL\"],\"why\":null},"
+                + "{\"path\":\"token.txt\",\"outcome\":\"removed\",\"names\":[\"TOKEN\"],\"why\":null},"
+                + "{\"path\":\"SKILL.md\",\"outcome\":\"keys-replaced\",\"names\":[\"STRIPE_API_KEY\"],\"why\":null}],"
+                + "\"moved\":[],\"leftOut\":[],"
+                + "\"checks\":[],\"declaresValues\":true}", json);
     }
 
     // ==================== a skill already in the vault format ====================
@@ -670,6 +677,155 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
     }
 
+    /**
+     * A private key JClaw cannot read as text, such as one in DER, is dropped with its check line wherever it sits,
+     * never copied unread; a {@code .key} that is a zip is a Keynote presentation, kept with a check that JClaw did not
+     * open it. A PuTTY key is text the redactor has no shape for, so its name alone makes it one whole-file value.
+     */
+    @Test
+    void aKeyFileJclawCannotReadIsDroppedWhereverItSitsAndAPuttyKeyIsOneValue() throws Exception {
+        var ppk = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: deploy\nPublic-Lines: 2\n"
+                + "AAAAC3NzaC1lZDI1NTE5AAAAIHm3p2aQ9xYz\nQ9xYz0123456789abcdefghij\nPrivate-Lines: 1\n"
+                + "AAAAIGc2V2cbz0123456789abcdefghijklmnop\nPrivate-MAC: 0f1e2d3c4b5a69788796a5b4c3d2e1f0\n";
+        var dir = skill("SKILL.md", HEAD, "tools/deploy.ppk", ppk, "tools/run.py", "print(1)\n");
+        var der = new byte[]{0x30, (byte) 0x82, 0x04, (byte) 0xA4, 0x02, 0x01, 0x00, 0x02, (byte) 0x82, 0x01, 0x01, 0x00};
+        for (var path : List.of("server.key", "tools/client.key", "tools/client.der", "tools/client.p8")) {
+            Files.write(dir.resolve(path), der);
+        }
+        Files.write(dir.resolve("tools/slides.key"), new byte[]{'P', 'K', 3, 4, 20, 0, 0, 0, 8, 0});
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var binary = "a binary file, which JClaw cannot read names from";
+        assertEquals(List.of(new Declared("DEPLOY", SECRET, "tools/deploy.ppk (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("server.key", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/client.der", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/client.key", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/client.p8", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/deploy.ppk", "removed", List.of("DEPLOY"), null)), c.valueFiles());
+        var cannot = "JClaw cannot read names from a binary file";
+        assertEquals(List.of(Check.dropped("server.key", cannot), Check.dropped("tools/client.der", cannot),
+                Check.dropped("tools/client.key", cannot), Check.dropped("tools/client.p8", cannot),
+                Check.warning("JClaw did not read tools/slides.key for keys, since it is an archive or a database,"
+                        + " which JClaw does not open: check that it holds none.")), c.checks());
+        assertEquals(List.of(), c.moved());
+        assertEquals(List.of("SKILL.md", "tools/run.py", "tools/slides.key"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains("PuTTY"), allText(converted));
+    }
+
+    /**
+     * A file JClaw cannot decode is never published unread: one whose name says it is text is left out with a check
+     * line, as an undecodable script holding a key would otherwise reach the library unscanned; another such file, an
+     * archive or a database is kept, and a check says JClaw did not read it. A picture says nothing.
+     */
+    @Test
+    void aFileJclawCannotDecodeIsLeftOutWhenItsNameSaysTextAndNamedInACheckOtherwise() throws Exception {
+        var cp1252 = java.nio.charset.Charset.forName("windows-1252");
+        var dir = skill("SKILL.md", HEAD);
+        Files.createDirectories(dir.resolve("tools"));
+        Files.write(dir.resolve("tools/notes.txt"), ("Café notes\nkey: " + STRIPE_KEY + "\n").getBytes(cp1252));
+        Files.write(dir.resolve("tools/settings.py"), ("# Café\nAPI_KEY = \"" + STRIPE_KEY + "\"\n").getBytes(cp1252));
+        Files.write(dir.resolve("tools/notes16.txt"), utf16le("Notes\n", false));
+        Files.write(dir.resolve("tools/data.dat"), "Café,1\n".getBytes(cp1252));
+        Files.write(dir.resolve("tools/bundle.zip"), new byte[]{'P', 'K', 3, 4, 20, 0, 0, 0, 8, 0});
+        Files.write(dir.resolve("tools/cache.sqlite"), "SQLite format 3\0\u0010\0".getBytes(StandardCharsets.ISO_8859_1));
+        Files.write(dir.resolve("tools/logo.png"), new byte[]{(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0});
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var why = "a file whose text is in an encoding JClaw cannot read";
+        assertEquals(List.of(new LeftOut("tools/notes.txt", why), new LeftOut("tools/notes16.txt", why),
+                new LeftOut("tools/settings.py", why)), c.leftOut());
+        var leftOut = "%s was left out: JClaw cannot read the encoding of its text, so it could not check it for keys."
+                + " Save it as UTF-8 to keep it.";
+        var unread = "JClaw did not read %s for keys, since %s: check that it holds none.";
+        var archive = "it is an archive or a database, which JClaw does not open";
+        assertEquals(List.of(Check.warning(leftOut.formatted("tools/notes.txt")),
+                Check.warning(leftOut.formatted("tools/notes16.txt")),
+                Check.warning(leftOut.formatted("tools/settings.py")),
+                Check.warning(unread.formatted("tools/bundle.zip", archive)),
+                Check.warning(unread.formatted("tools/cache.sqlite", archive)),
+                Check.warning(unread.formatted("tools/data.dat", "JClaw cannot read the encoding of its text"))), c.checks());
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of("SKILL.md", "tools/bundle.zip", "tools/cache.sqlite", "tools/data.dat", "tools/logo.png"),
+                List.copyOf(converted.files().keySet()));
+    }
+
+    /**
+     * A file of named values is never used as it is (comment 17431): a .env, a config or settings file, wherever it
+     * sits, goes to the vault even when it holds only settings the redactor never masks, and a script that reads it is
+     * named. A data file that is not named so stays, and so does a config file's schema.
+     */
+    @Test
+    void aFileOfNamedValuesGoesToTheVaultEvenWhenItHoldsOnlySettings() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "tools/.env", "API_URL=https://api.example.com\nACCOUNT_EMAIL=ops@example.com\n",
+                "tools/config.json", "{\"units\": \"metric\"}",
+                "settings.yaml", "region: eu-west-1\n",
+                "tools/run.py", "load_dotenv('.env')\n",
+                "tools/defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}",
+                "tools/config.schema.json", SCHEMA);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("SETTINGS_REGION", SETTING, "settings.yaml (region)"),
+                new Declared("API_URL", SETTING, "tools/.env (API_URL)"),
+                new Declared("ACCOUNT_EMAIL", SETTING, "tools/.env (ACCOUNT_EMAIL)"),
+                new Declared("UNITS", SETTING, "tools/config.json (units)")), c.declared());
+        assertEquals(List.of(new ValueFile("settings.yaml", "removed", List.of("SETTINGS_REGION"), null),
+                new ValueFile("tools/.env", "removed", List.of("API_URL", "ACCOUNT_EMAIL"), null),
+                new ValueFile("tools/config.json", "removed", List.of("UNITS"), null)), c.valueFiles());
+        assertEquals(List.of(Check.script("tools/run.py", "tools/.env", List.of("API_URL", "ACCOUNT_EMAIL"))), c.checks());
+        assertTrue(c.declaresValues(), "an agent that adds it needs each setting");
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                        + "setting SETTINGS_REGION=   # From settings.yaml (region)\n"
+                        + "setting API_URL=   # From tools/.env (API_URL)\n"
+                        + "setting ACCOUNT_EMAIL=   # From tools/.env (ACCOUNT_EMAIL)\n"
+                        + "setting UNITS=   # From tools/config.json (units)\n```\n",
+                "tools/run.py", "load_dotenv('.env')\n",
+                "tools/defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}",
+                "tools/config.schema.json", SCHEMA), written(converted));
+    }
+
+    /** The schema of a config file, which describes its keys and holds none of its values. */
+    private static final String SCHEMA = "{\"type\": \"object\", \"properties\": {\"units\": {\"type\": \"string\"}}}";
+
+    /**
+     * A JSON or YAML data file is read as values only when it holds a real value: an API spec naming the header its
+     * key goes in, a file of public OAuth endpoints and a file of UI labels stay as they are, with no check line, while
+     * a data file holding a key goes to the vault.
+     */
+    @Test
+    void anApiSpecAnEndpointsFileAndUiLabelsStayAndADataFileHoldingAKeyGoesToTheVault() throws Exception {
+        var spec = "openapi: 3.0.0\ninfo:\n  title: Weather API\n  version: 1.0.0\ncomponents:\n  securitySchemes:\n"
+                + "    ApiKeyAuth:\n      type: apiKey\n      in: header\n      name: X-API-Key\n";
+        var oauth = "{\"auth_uri\": \"https://accounts.google.com/o/oauth2/auth\", \"token_uri\":"
+                + " \"https://oauth2.googleapis.com/token\", \"scopes\": [\"https://www.googleapis.com/auth/drive.readonly\"]}";
+        var labels = "{\n  \"title\": \"Sign in\",\n  \"password\": \"Password\",\n  \"submit\": \"Submit\"\n}\n";
+        var dir = skill("SKILL.md", HEAD, "tools/openapi.yaml", spec, "tools/oauth.json", oauth, "tools/i18n/en.json", labels,
+                "tools/stripe.json", "{\"live\": {\"secret_key\": \"" + STRIPE_KEY + "\"}, \"account_email\": \"ops@example.com\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("STRIPE_LIVE", SECRET, "tools/stripe.json (live)"),
+                new Declared("STRIPE_ACCOUNT_EMAIL", SETTING, "tools/stripe.json (account_email)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/stripe.json", "removed", List.of("STRIPE_LIVE", "STRIPE_ACCOUNT_EMAIL"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(List.of(), c.moved());
+        var written = written(converted);
+        assertEquals(List.of("SKILL.md", "tools/i18n/en.json", "tools/oauth.json", "tools/openapi.yaml"),
+                List.copyOf(written.keySet()));
+        assertEquals(spec, written.get("tools/openapi.yaml"));
+        assertEquals(oauth, written.get("tools/oauth.json"));
+        assertEquals(labels, written.get("tools/i18n/en.json"));
+    }
+
     /** The secrets block lists the secrets first and the settings after them, each in the order they were found. */
     @Test
     void secretsAreDeclaredBeforeSettings() throws Exception {
@@ -742,6 +898,9 @@ class SkillVaultConverterTest extends UnitTest {
         var c = converted.conversion();
         assertEquals(List.of(), c.declared());
         assertEquals(List.of(), c.valueFiles());
+        // A template's example may still be a real password of plain words, so the operator is asked to look.
+        assertEquals(List.of(Check.warning("tools/.env.example looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
         assertEquals(Map.of("SKILL.md", HEAD,
                 "tools/.env.example", "DB_PASSWORD=password\nAPI_KEY=correcthorsebatterystaple\n",
                 "tools/defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}"), written(converted));
@@ -979,6 +1138,59 @@ class SkillVaultConverterTest extends UnitTest {
                 "references/notes.md", "Plain notes.\n", "tools/datasets/colors.csv", "red,#f00\n",
                 "tools/datasets/README.md", "The columns.\n", "references/examples/a.md", "A.\n"), written(converted));
         assertTrue(converted.conversion().oldFormat());
+    }
+
+    /**
+     * Code and data sitting directly in references/ move to tools/ as a root file would (comment 17427: references/
+     * holds Markdown only), so the library marks such a skill, and a script there that reads a removed file is named
+     * where it lands.
+     */
+    @Test
+    void codeOrDataDirectlyInReferencesMovesToTools() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nRun `references/fetch.py`; look colors up in `references/colors.csv`.\n",
+                "references/guide.md", "Guide.\n",
+                "references/fetch.py", "token = open('credentials/token').read()\n",
+                "references/colors.csv", "red,#f00\n",
+                "credentials/token", "ghp_0123456789abcdefghijABCDEFGHIJ0123\n");
+        var dataOnly = Files.createDirectories(root.resolve("data-only/references"));
+        Files.writeString(dataOnly.resolve("../SKILL.md"), HEAD);
+        Files.writeString(dataOnly.resolve("colors.csv"), "red,#f00\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Moved("references/colors.csv", "tools/colors.csv", 1, true, null),
+                new Moved("references/fetch.py", "tools/fetch.py", 1, true, null)), c.moved());
+        assertEquals(List.of(Check.script("tools/fetch.py", "credentials/token", List.of("TOKEN"))), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + "\nRun `tools/fetch.py`; look colors up in `tools/colors.csv`.\n" + SECTION
+                        + "TOKEN=   # From credentials/token (the whole file)\n```\n",
+                "references/guide.md", "Guide.\n",
+                "tools/colors.csv", "red,#f00\n",
+                "tools/fetch.py", "token = open('credentials/token').read()\n"), written(converted));
+        assertTrue(SkillVaultConverter.isOldFormat(dataOnly.getParent()), "a data file in references/ alone marks it");
+    }
+
+    /**
+     * A folder that moves whole into tools/ keeps its files as they are, as tools/ does: a text file or a web page in
+     * it keeps its name and its bytes, so a script's path to it holds. A folder that moves into references/ still
+     * turns its text files into Markdown.
+     */
+    @Test
+    void aTextFileInAFolderMovingToToolsKeepsItsName() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nWords in `data/words.txt`.\n",
+                "data/colors.csv", "red,#f00\n", "data/words.txt", "apple\n", "data/page.html", "<p>Hi</p>\n",
+                "notes/a.txt", "A.\n", "notes/b.md", "B.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("notes/a.txt", "references/notes/a.md", 1, false, null),
+                new Moved("data/", "tools/data/", 3, true, null),
+                new Moved("notes/", "references/notes/", 2, false, null)), converted.conversion().moved());
+        assertEquals(Map.of("SKILL.md", HEAD + "\nWords in `tools/data/words.txt`.\n",
+                "tools/data/colors.csv", "red,#f00\n", "tools/data/words.txt", "apple\n",
+                "tools/data/page.html", "<p>Hi</p>\n",
+                "references/notes/a.md", "A.\n", "references/notes/b.md", "B.\n"), written(converted));
+        assertEquals(List.of(), converted.conversion().checks());
     }
 
     /**

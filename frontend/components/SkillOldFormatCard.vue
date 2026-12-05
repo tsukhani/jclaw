@@ -81,26 +81,38 @@ const valueParagraphs = computed(() => [
   ...(credentialsParagraph() ? [{ key: 'credentials/', cause: 'credentials', segments: credentialsParagraph()! }] : []),
   ...keyFiles.value.map(f => ({ key: f.path, cause: 'key-files', segments: keyFileParagraph(f) })),
 ])
-// The converter's clutter reasons all mean "not part of the skill"; a document's says why its text could not be kept.
-const isDocument = (why: string) => why.startsWith('a document')
-const clutter = computed(() => props.conversion.leftOut.filter(l => !isDocument(l.why)))
-const documentsLeftOut = computed(() => props.conversion.leftOut.filter(l => isDocument(l.why)))
+// The converter's clutter reasons all mean "not part of the skill"; a reason starting "a " says why a file's text could
+// not be kept: a document's, or one whose encoding JClaw cannot read.
+const isClutter = (why: string) => !why.startsWith('a ')
+const clutter = computed(() => props.conversion.leftOut.filter(l => isClutter(l.why)))
+const textLeftOut = computed(() => props.conversion.leftOut.filter(l => !isClutter(l.why)))
 const clutterText = computed<Segment[]>(() => {
   const n = clutter.value.length
   return [...monoList(clutter.value.map(l => l.path)), { t: ` ${n > 1 ? 'are' : 'is'} left out: not part of the skill.` }]
 })
-// tools/ files never move, so a move starts outside both folders or in references/, where only Markdown stays.
-const movesFromOutside = computed(() => props.conversion.moved.some(m => !m.from.startsWith('references/')))
-const movesFromReferences = computed(() => props.conversion.moved.some(m => m.from.startsWith('references/')))
-const layoutLead = computed<Segment[]>(() => [
-  { t: `${holdsValues.value ? 'It also keeps' : 'It keeps'} files ` },
-  ...(movesFromOutside.value
-    ? [{ t: 'outside ' }, { t: 'tools/', mono: true }, { t: ' and ' }, { t: 'references/', mono: true }]
-    : []),
-  ...(movesFromOutside.value && movesFromReferences.value ? [{ t: ', and files ' }] : []),
-  ...(movesFromReferences.value ? [{ t: 'in ' }, { t: 'references/', mono: true }, { t: ' that are not Markdown' }] : []),
-  { t: '. Converting moves them and updates the paths SKILL.md gives for them:' },
-])
+// A move starts outside both folders, in references/, where only Markdown stays, or in tools/, which keeps every
+// file but a document such as a PDF, which becomes Markdown in references/.
+const inTools = (path: string) => path.startsWith('tools/')
+const inReferences = (path: string) => path.startsWith('references/')
+const layoutLead = computed<Segment[]>(() => {
+  const moved = props.conversion.moved
+  const groups: Segment[][] = [
+    ...(moved.some(m => !inTools(m.from) && !inReferences(m.from))
+      ? [[{ t: 'files outside ' }, { t: 'tools/', mono: true }, { t: ' and ' }, { t: 'references/', mono: true }]]
+      : []),
+    ...(moved.some(m => inReferences(m.from))
+      ? [[{ t: 'files in ' }, { t: 'references/', mono: true }, { t: ' that are not Markdown' }]]
+      : []),
+    ...(moved.some(m => inTools(m.from))
+      ? [[{ t: 'documents in ' }, { t: 'tools/', mono: true }, { t: ' that are not Markdown' }]]
+      : []),
+  ]
+  return [
+    { t: holdsValues.value ? 'It also keeps ' : 'It keeps ' },
+    ...groups.flatMap((g, i) => [...(i === 0 ? [] : [{ t: i === groups.length - 1 ? ', and ' : ', ' }]), ...g]),
+    { t: '. Converting moves them and updates the paths SKILL.md gives for them:' },
+  ]
+})
 const howToConvert = computed(() => 'To convert it, import it from the catalog again, upload its zip again, or promote an '
   + `agent's copy of it. JClaw then tells you what it changed${removesFiles.value ? ', and names any script that still reads a file it removes' : ''}.`)
 const copiesText = computed(() => {
@@ -146,7 +158,7 @@ const copiesText = computed(() => {
         >{{ s.t }}</span>
       </p>
       <div
-        v-if="conversion.moved.length || documentsLeftOut.length"
+        v-if="conversion.moved.length || textLeftOut.length"
         data-cause="layout"
       >
         <template v-if="conversion.moved.length">
@@ -189,12 +201,12 @@ const copiesText = computed(() => {
           </p>
         </template>
         <p
-          v-for="(l, i) in documentsLeftOut"
+          v-for="(l, i) in textLeftOut"
           :key="l.path"
           :class="{ 'mt-1': conversion.moved.length || i > 0 }"
         >
-          Converting leaves out <span class="font-mono">{{ l.path }}</span>: {{ l.why }}, and a skill keeps a document
-          only as Markdown.
+          Converting leaves out <span class="font-mono">{{ l.path }}</span>: {{ l.why }}, {{ l.why.startsWith('a document')
+            ? 'and a skill keeps a document only as Markdown' : 'so JClaw cannot check it for keys' }}.
         </p>
       </div>
       <p>{{ howToConvert }}</p>

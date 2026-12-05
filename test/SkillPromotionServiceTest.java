@@ -83,6 +83,14 @@ class SkillPromotionServiceTest extends UnitTest {
         assertTrue(result.contains("baseUrl"));
     }
 
+    /** A blank placeholder holds nothing to hide, so the viewer shows it blank, as the Old format card calls it. */
+    @Test
+    void stripCredentialsLeavesABlankPlaceholderBlank() {
+        var result = SkillPromotionService.stripCredentialsJson("{\"api_token\": \"\", \"database_id\": \"db-123\"}");
+
+        assertEquals("{\n  \"api_token\": \"\",\n  \"database_id\": \"[CREDENTIAL]\"\n}", result);
+    }
+
     /**
      * Every "not a populated JsonObject" input — empty object, invalid JSON,
      * top-level array — strips down to "{}". Pinned to guard the

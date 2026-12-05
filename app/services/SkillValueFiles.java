@@ -52,6 +52,15 @@ final class SkillValueFiles {
     private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".toml");
     /** An INI or TOML section header, {@code [db]}, {@code [backup.api]} or a TOML array's {@code [[servers]]}. */
     private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
+    /**
+     * The stems of the files of named values comment 17431 names (config.json, settings.yaml), alone or before a
+     * qualifier such as {@code config.local}: such a file is read into the vault whatever its values look like.
+     */
+    private static final Pattern VALUES_STEM = Pattern.compile("(?i)(?:config|settings|secrets?+|credentials?+)(?:[._-].*+)?");
+    private static final Set<String> VALUES_EXTENSIONS = Set.of(".json", ".yaml", ".yml", ".properties", ".ini", ".toml",
+            ".cfg", ".conf");
+    /** A PuTTY key's first line: the key is text the redactor has no shape for. */
+    static final String PUTTY_KEY = "PuTTY-User-Key-File-";
     private static final Gson GSON = new Gson();
     private static final Pattern CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
     private static final Pattern NOT_NAME = Pattern.compile("[^A-Z0-9]++");
@@ -78,6 +87,8 @@ final class SkillValueFiles {
         var stem = stem(path);
         var stripped = text.strip();
         if (stripped.isEmpty()) return List.of();
+        // Its header lines read as NAME: value, but the key is the whole file.
+        if (stripped.startsWith(PUTTY_KEY)) return List.of(new Value(wholeFileName(path), null, stripped));
         if (isJson(path, stripped)) {
             try {
                 var parsed = JsonParser.parseString(stripped);
@@ -123,6 +134,21 @@ final class SkillValueFiles {
                 || stripped.lines().count() == 1 && !stripped.contains(" ");
     }
 
+    /**
+     * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}), or a
+     * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema. The
+     * caller sets a template such as {@code .env.example} aside.
+     */
+    static boolean isNamedValuesFile(String path) {
+        var name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+        if (name.equals(".env") || name.startsWith(".env.") || name.endsWith(".env")) return true;
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0 || !VALUES_EXTENSIONS.contains(name.substring(dot))) return false;
+        var stem = name.substring(0, dot);
+        // config.schema.json describes a config's keys and holds none of its values.
+        return VALUES_STEM.matcher(stem).matches() && !stem.contains("schema");
+    }
+
     private static boolean isSectioned(String path) {
         var lower = path.toLowerCase(Locale.ROOT);
         return SECTIONED_EXTENSIONS.stream().anyMatch(lower::endsWith);
@@ -130,7 +156,8 @@ final class SkillValueFiles {
 
     /**
      * Whether {@code text} is a JSON document or a YAML mapping, nested or not: a file the converter reads as values
-     * when the redactor flags one in it, since a config file's password can sit in any of its blocks.
+     * when the redactor flags a key in it, since a config file's password can sit in any of its blocks. One whose name
+     * says it holds values ({@link #isNamedValuesFile}) is read as values whatever it holds.
      */
     static boolean isStructured(String path, String text) {
         var stripped = text.strip();

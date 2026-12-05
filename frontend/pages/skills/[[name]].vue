@@ -921,9 +921,12 @@ const fileViewMode = ref<'raw' | 'rendered'>('rendered')
 
 const isMarkdownFile = computed(() => activeFile.value?.endsWith('.md') ?? false)
 
+// Front matter is metadata, which marked would render as one large heading of YAML keys above the body (WCAG 1.3.1);
+// the raw view still shows it.
+const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/
 const renderedMarkdown = computed(() => {
   if (!isMarkdownFile.value || !fileContent.value) return ''
-  return DOMPurify.sanitize(marked.parse(fileContent.value) as string)
+  return DOMPurify.sanitize(marked.parse(fileContent.value.replace(FRONT_MATTER, '')) as string)
 })
 
 // A code block wider than the pane scrolls sideways, so it becomes a Tab stop and a region while it overflows

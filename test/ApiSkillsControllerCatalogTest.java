@@ -304,9 +304,18 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
                     "{\"source\": \"acme/billing\", \"skillId\": \"billing\", \"provider\": \"github\"}");
 
             assertIsOk(resp);
-            var body = getContent(resp);
-            assertTrue(body.contains("\"status\":\"imported\""), body);
-            assertFalse(body.contains("sk_live"), "no value reaches the result");
+            assertEquals("{\"status\":\"imported\",\"skillName\":\"billing\",\"message\":null,\"warnings\":[],"
+                    + "\"conversion\":{\"declared\":["
+                    + "{\"name\":\"STRIPE_API_KEY\",\"kind\":\"secret\",\"origin\":\"credentials/config.json (stripe_api_key)\"},"
+                    + "{\"name\":\"ACCOUNT_EMAIL\",\"kind\":\"setting\",\"origin\":\"credentials/config.json (account_email)\"}],"
+                    + "\"valueFiles\":[{\"path\":\"credentials/config.json\",\"outcome\":\"removed\","
+                    + "\"names\":[\"STRIPE_API_KEY\",\"ACCOUNT_EMAIL\"],\"why\":null}],"
+                    + "\"moved\":[{\"from\":\"LICENSE\",\"to\":\"references/LICENSE.md\",\"files\":1,\"linkUpdated\":false,\"note\":null},"
+                    + "{\"from\":\"docs/notes.md\",\"to\":\"references/notes.md\",\"files\":1,\"linkUpdated\":true,\"note\":null}],"
+                    + "\"leftOut\":[{\"path\":\".github/\",\"why\":\"repository files, not part of the skill\"}],"
+                    + "\"checks\":[],\"declaresValues\":true},"
+                    + "\"version\":\"1.0.0\",\"replacedVersion\":null,\"heldByAgents\":false,\"replacesOldFormat\":false}",
+                    getContent(resp));
             assertEquals(7, server.getRequestCount(), "the repo, its tree and five files: .github/ is never fetched");
             var dir = registry.resolve("billing");
             List<String> files;
@@ -322,13 +331,48 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
                             + "setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)\n```\n",
                     SkillLoader.splitFrontmatter(Files.readString(dir.resolve("SKILL.md"))).body());
             assertEquals(List.of("STRIPE_API_KEY"), SkillSecrets.declared(dir).stream().map(SkillSecrets.Declared::name).toList());
+
+            var agentId = createAgent("catalog-billing-agent");
+            assertIsOk(POST("/api/agents/" + agentId + "/skills/billing/copy", "application/json", "{}"));
+            assertEquals("[\"STRIPE_API_KEY\",\"ACCOUNT_EMAIL\"]", needsValuesOf(agentId, "billing"));
+            var secrets = "/api/agents/" + agentId + "/skills/billing/secrets/";
+            assertIsOk(PUT(secrets + "STRIPE_API_KEY", "application/json", "{\"value\":\"sk_test_1\",\"hosts\":[\"api.stripe.com\"]}"));
+            assertEquals("[\"ACCOUNT_EMAIL\"]", needsValuesOf(agentId, "billing"));
         } finally {
+            deleteAgentFiles("catalog-billing-agent");
             Play.configuration.remove("jclaw.skills.catalog.github.api.url");
             Play.configuration.remove("jclaw.skills.catalog.github.raw.url");
             SkillsPathFixture.restore();
             SkillLoader.clearCache();
             SkillPromotionService.deleteRecursive(registry);
         }
+    }
+
+    private Long seededAgentId;
+
+    private String createAgent(String name) throws Exception {
+        var resp = POST("/api/agents", "application/json",
+                "{\"name\": \"%s\", \"modelProvider\": \"openrouter\", \"modelId\": \"gpt-4.1\"}".formatted(name));
+        assertIsOk(resp);
+        var id = com.google.gson.JsonParser.parseString(getContent(resp)).getAsJsonObject().get("id").getAsLong();
+        seededAgentId = id;
+        // The in-memory database numbers agents from 1 again in every run, and the kept root under tmp/ outlives it.
+        services.KeptSkillFiles.deleteForAgent(id);
+        return Long.toString(id);
+    }
+
+    private void deleteAgentFiles(String name) throws Exception {
+        var workspace = services.AgentService.workspacePath(name);
+        if (Files.exists(workspace)) SkillPromotionService.deleteRecursive(workspace);
+        if (seededAgentId != null) services.KeptSkillFiles.deleteForAgent(seededAgentId);
+    }
+
+    private String needsValuesOf(String agentId, String skill) {
+        for (var e : com.google.gson.JsonParser.parseString(getContent(GET("/api/agents/" + agentId + "/skills"))).getAsJsonArray()) {
+            var o = e.getAsJsonObject();
+            if (o.get("name").getAsString().equals(skill)) return o.get("needsValues").toString();
+        }
+        return "not listed";
     }
 
     private static MockResponse json(String body) {

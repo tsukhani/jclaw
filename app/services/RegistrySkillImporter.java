@@ -67,6 +67,13 @@ public final class RegistrySkillImporter {
         static ImportResult fail(@Nullable String message) {
             return new ImportResult(Outcome.FAILED, null, message, List.of(), null, null, null, false, false);
         }
+
+        /** This result with the clutter a fetch never downloaded named as left out, ahead of what converting left out. */
+        ImportResult withLeftOut(List<SkillVaultConverter.LeftOut> notFetched) {
+            if (conversion == null || notFetched.isEmpty()) return this;
+            return new ImportResult(outcome, skillName, message, warnings, conversion.withLeftOut(notFetched), version,
+                    replacedVersion, heldByAgents, replacesOldFormat);
+        }
     }
 
     /**
@@ -94,6 +101,7 @@ public final class RegistrySkillImporter {
             // Fetch — the only provider-specific stage.
             boolean fetchOk;
             String fetchMsg;
+            List<SkillVaultConverter.LeftOut> notFetched = List.of();
             if ("clawhub".equalsIgnoreCase(provider)) {
                 var f = ClawhubSkillFetcher.fetch(skillId, owner, staged);   // skillId == clawhub slug
                 fetchOk = f.ok();
@@ -106,10 +114,12 @@ public final class RegistrySkillImporter {
                 var f = GithubSkillFetcher.fetch(parts[0], parts[1], skillId, staged);
                 fetchOk = f.ok();
                 fetchMsg = f.message();
+                notFetched = f.leftOut();
             }
             if (!fetchOk) return ImportResult.fail(fetchMsg);
 
-            return conformAndPublish(staged, skillId, source, "%s (%s)".formatted(source, provider), null);
+            var result = conformAndPublish(staged, skillId, source, "%s (%s)".formatted(source, provider), null);
+            return result.withLeftOut(notFetched);
         } finally {
             try {
                 SkillPromotionService.deleteRecursive(staged);

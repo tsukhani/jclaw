@@ -814,6 +814,29 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         }
     }
 
+    /** A command whose key the converter replaced keeps its executable bit in the library, so an agent's copy runs. */
+    @Test
+    void aCommandWhoseKeyWasReplacedStaysExecutableInTheRegistry() throws Exception {
+        var staged = Files.createTempDirectory("skill-promote-exec-");
+        try {
+            Files.writeString(staged.resolve("SKILL.md"), "---\nname: exec-probe\ndescription: d\n---\n# Body\n");
+            Files.createDirectories(staged.resolve("tools"));
+            var deploy = staged.resolve("tools/deploy");
+            Files.writeString(deploy, "#!/bin/sh\nexport GITHUB_TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ0123\ngh release list\n");
+            Files.setPosixFilePermissions(deploy, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-x---"));
+
+            assertTrue(SkillPromotionService.publishToGlobal(staged, "exec-probe"));
+
+            var copy = globalSkillsDir.resolve("exec-probe/tools/deploy");
+            assertEquals("#!/bin/sh\nexport GITHUB_TOKEN=$GITHUB_TOKEN\ngh release list\n", Files.readString(copy));
+            assertEquals("rwxr-x---",
+                    java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(copy)));
+        } finally {
+            SkillPromotionService.deleteRecursive(staged);
+            SkillRegistryTool.deleteBySkill("exec-probe");
+        }
+    }
+
     private static java.util.List<String> relativeFiles(Path dir) throws Exception {
         try (var walk = Files.walk(dir)) {
             return walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString().replace('\\', '/')).sorted().toList();

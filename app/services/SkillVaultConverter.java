@@ -1,5 +1,6 @@
 package services;
 
+import agents.SkillLoader;
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
@@ -150,6 +151,15 @@ public final class SkillVaultConverter {
             return !valueFiles.isEmpty() || !moved.isEmpty();
         }
 
+        /** This record with the clutter an import never fetched ahead of what converting left out. */
+        public Conversion withLeftOut(List<LeftOut> notFetched) {
+            var all = new ArrayList<>(notFetched);
+            for (var l : leftOut) {
+                if (all.stream().noneMatch(n -> n.path().equals(l.path()))) all.add(l);
+            }
+            return new Conversion(declared, valueFiles, moved, List.copyOf(all), checks, declaresValues);
+        }
+
         /** This record with an import's {@code warnings} after its own checks, so a result shows them in one list. */
         public Conversion withWarnings(List<String> warnings) {
             if (warnings.isEmpty()) return this;
@@ -244,7 +254,10 @@ public final class SkillVaultConverter {
     private static final Set<String> MARKDOWN_EXTENSIONS = Set.of(".md", ".markdown", ".mdx");
     /** Documents whose text is kept as it is, under a Markdown name. */
     private static final Set<String> TEXT_DOCUMENTS = Set.of(".txt", ".rst", ".adoc", ".org");
-    /** Documents whose text Tika extracts; a page in tools/ or a templates folder is used as it is instead. */
+    /**
+     * Documents whose text Tika extracts; a page in tools/, a templates folder or a folder moving to tools/ is used as
+     * it is.
+     */
     private static final Set<String> RICH_DOCUMENTS = Set.of(".pdf", ".doc", ".docx", ".odt", ".rtf", ".html", ".htm");
     /**
      * Documents a skill keeps only as Markdown wherever they sit, tools/ and a templates folder included: the operator's
@@ -254,12 +267,20 @@ public final class SkillVaultConverter {
     private static final Set<String> TEMPLATE_FOLDERS = Set.of("templates", "template");
     /**
      * Names a file of values or keys goes by: one of these JClaw cannot read as text is dropped with its check line,
-     * never copied unread. A {@code .key} is not among them, since Keynote saves a presentation under that name too.
+     * never copied unread, but for a {@code .key} that is a zip, which is a Keynote presentation.
      */
     private static final Set<String> KEY_FILE_EXTENSIONS = Set.of(".env", ".json", ".yaml", ".yml", ".properties",
-            ".ini", ".toml", ".cfg", ".conf", ".pem", ".p12", ".pfx", ".jks", ".keystore");
-    /** A key's or a certificate's names, which are never code either, whatever the file's mode or first bytes. */
-    private static final Set<String> CERTIFICATE_EXTENSIONS = Set.of(".key", ".der", ".crt", ".cer");
+            ".ini", ".toml", ".cfg", ".conf", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".key", ".der", ".p8", ".pk8",
+            ".ppk");
+    /** Files that hold a key and nothing else, so one JClaw reads as text is one whole-file value, whatever its form. */
+    private static final Set<String> KEY_ONLY_EXTENSIONS = Set.of(".key", ".der", ".p8", ".pk8", ".ppk");
+    /** A certificate's names, which are never code either, whatever the file's mode or first bytes. */
+    private static final Set<String> CERTIFICATE_EXTENSIONS = Set.of(".crt", ".cer");
+    /** Archives and databases, which may hold a key JClaw does not see, since it opens neither. */
+    private static final Set<String> ARCHIVES = Set.of(".zip", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".7z", ".rar",
+            ".db", ".sqlite", ".sqlite3");
+    private static final String ARCHIVE = "it is an archive or a database, which JClaw does not open";
+    private static final String UNREADABLE_ENCODING = "JClaw cannot read the encoding of its text";
     /** Extensions that make a name a file of their kind rather than a license's id, as in {@code notice.json}. */
     private static final Set<String> FILE_EXTENSIONS = Set.of("py", "sh", "bash", "zsh", "js", "mjs", "cjs", "ts", "rb",
             "pl", "php", "ps1", "lua", "exe", "dll", "so", "dylib", "jar", "json", "yaml", "yml", "env", "properties",
@@ -461,19 +482,27 @@ public final class SkillVaultConverter {
          * them, since import leaves rewriting scripts to skill-creator.
          */
         private final Map<String, List<String>> removed = new LinkedHashMap<>();
-        /** Kept text files too large to read for keys, named in a check. */
-        private final List<String> unread = new ArrayList<>();
+        /** Kept files JClaw did not read for keys, each with why, named in a check. */
+        private final Map<String, String> unread = new LinkedHashMap<>();
         /** Kept files holding a word the redactor masks that JClaw does not take for a key, named in a check. */
         private final List<String> leftWords = new ArrayList<>();
         private final Set<String> credentialsValues = new HashSet<>();
         private final Map<String, Kind> kinds = new HashMap<>();
-        /** Documents left out because JClaw found no text in them, or they were too large to read. */
+        /**
+         * Files left out for their text: a document JClaw found none in or could not read for its size, and a file
+         * named as text whose encoding JClaw cannot read.
+         */
         private final Set<String> textless = new HashSet<>();
         /** Documents whose text reached the character cap, which a check names. */
         private final List<String> truncated = new ArrayList<>();
         private final Map<String, String> collisions = new HashMap<>();
         /** Folders that move whole, old {@code folder/} to new, so the relative paths inside them hold. */
         private final Map<String, String> keptFolders = new LinkedHashMap<>();
+        /**
+         * Folders that move whole into tools/, decided before any file is read, so a document in one is used as it is
+         * when it is read: they hold code or a file used as it is, a file of named values aside.
+         */
+        private final Set<String> toToolsFolders = new HashSet<>();
         /** Files in a folder that moves whole whose own name changes too, as a document's does. */
         private final Set<String> renamed = new HashSet<>();
         private final Book book;
@@ -508,6 +537,12 @@ public final class SkillVaultConverter {
                     credentialsValues.add(path);
                     readValuesFile(path);
                 }
+            }
+            for (var path : kept) {
+                var folder = movingFolder(path);
+                if (folder == null || credentialsValues.contains(path) || isNamedValuesFile(path)) continue;
+                var kind = kind(path);
+                if (kind == Kind.CODE || kind == Kind.AS_IS) toToolsFolders.add(folder);
             }
             var inPlace = new LinkedHashMap<String, List<SkillKeyFinder.Found>>();
             for (var path : kept) {
@@ -547,9 +582,9 @@ public final class SkillVaultConverter {
                 }
             }
             scriptChecks(placed);
-            for (var path : unread) {
-                checks.add(Check.warning(("JClaw did not read %s for keys, since it is larger than %d MB: check that it"
-                        + " holds none.").formatted(placed.getOrDefault(path, path), MAX_SCANNED_BYTES / (1024 * 1024))));
+            for (var entry : unread.entrySet()) {
+                checks.add(Check.warning("JClaw did not read %s for keys, since %s: check that it holds none."
+                        .formatted(placed.getOrDefault(entry.getKey(), entry.getKey()), entry.getValue())));
             }
             for (var path : truncated) {
                 checks.add(Check.warning("%s holds only the first %,d characters of %s's text.".formatted(
@@ -592,11 +627,7 @@ public final class SkillVaultConverter {
                 text = text(path);
             }
             if (text == null) {
-                if (tooLargeToRead(path)) {
-                    unread.add(path);
-                } else if (!code && isKeyFileName(path)) {
-                    readValuesFile(path);
-                }
+                unreadable(path, code);
                 return;
             }
             var found = SkillKeyFinder.find(text, null);
@@ -610,6 +641,33 @@ public final class SkillVaultConverter {
             if (kind(path) != Kind.CODE && SkillKeyFinder.leavesAWord(text, null)) leftWords.add(path);
         }
 
+        /**
+         * A file outside {@code credentials/} JClaw cannot read as text is never published unread without a word: a key
+         * file is dropped, as is a file whose name says it is text, since its encoding hid whatever it holds; a
+         * text larger than JClaw reads, an archive, a database and any other file that is not binary are kept with a
+         * check that JClaw did not read them. A picture, a font or a program says nothing.
+         */
+        private void unreadable(String path, boolean code) throws IOException {
+            var file = dir.resolve(path);
+            var lower = fileName(path).toLowerCase(Locale.ROOT);
+            if (tooLargeToRead(path)) {
+                unread.put(path, "it is larger than %d MB".formatted(MAX_SCANNED_BYTES / (1024 * 1024)));
+            } else if (!code && isKeyFileName(path)) {
+                if (lower.endsWith(".key") && startsWith(head(file, 4), 'P', 'K', 3, 4)) unread.put(path, ARCHIVE);
+                else readValuesFile(path);
+            } else if (SkillLoader.isTextFile(path) || endsWithAny(lower, TEXT_DOCUMENTS)
+                    || endsWithAny(lower, MARKDOWN_EXTENSIONS)) {
+                textless.add(path);
+                leftOut.add(new LeftOut(path, "a file whose text is in an encoding JClaw cannot read"));
+                checks.add(Check.warning(("%s was left out: %s, so it could not check it for keys. Save it as UTF-8"
+                        + " to keep it.").formatted(path, UNREADABLE_ENCODING)));
+            } else if (endsWithAny(lower, ARCHIVES)) {
+                unread.put(path, ARCHIVE);
+            } else if (!code && !holdsNul(head(file, SNIFFED_BYTES))) {
+                unread.put(path, UNREADABLE_ENCODING);
+            }
+        }
+
         // -------------------------------------------------------------- values
 
         /** Declare every value the file holds and remove it; one that cannot be read is removed with a check line. */
@@ -618,7 +676,7 @@ public final class SkillVaultConverter {
             if (text == null) {
                 var file = dir.resolve(path);
                 boolean large = Files.size(file) > MAX_SCANNED_BYTES;
-                boolean binary = large || holdsNul(file);
+                boolean binary = large || holdsNul(Files.readAllBytes(file));
                 valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(), large ? "too large to read"
                         : binary ? "a binary file, which JClaw cannot read names from" : "text in an encoding JClaw cannot read"));
                 checks.add(Check.dropped(path, large ? "JClaw does not read a file this large"
@@ -656,20 +714,27 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * A file outside {@code credentials/} that holds values and nothing else, or keys and nothing else, as a PEM
-         * file does. A document never is one. In a file of values, or in JSON or YAML, every value the redactor masks
-         * counts, whatever its shape and however deep it sits, unless the file is a template whose values are
-         * examples.
+         * A file outside {@code credentials/} that is read into the vault. A file of named values or a key file is,
+         * whatever its values look like (comment 17431), unless it is a template whose values are examples; a document
+         * never is. Other JSON or YAML is data unless it holds a real value, since a spec, a file of endpoints and a
+         * page's labels all name keys; another file of {@code NAME=value} lines is one when the redactor masks a value
+         * in it; and any other file is one when it holds keys and nothing else, as a PEM file does.
          */
         private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
             if (SkillValueFiles.isDocument(path)) return false;
+            boolean template = isTemplate(path);
+            if (!template && (isNamedValuesFile(path) || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) return true;
+            if (SkillValueFiles.isStructured(path, text)) return !template && !found.isEmpty();
             if (SkillValueFiles.onlyValues(path, text)) {
-                return !found.isEmpty() || !isTemplate(path) && SkillKeyFinder.flagsAValue(text);
-            }
-            if (SkillValueFiles.isStructured(path, text)) {
-                return !isTemplate(path) && (!found.isEmpty() || SkillKeyFinder.flagsAValue(text));
+                return !found.isEmpty() || !template && SkillKeyFinder.flagsAValue(text);
             }
             return !found.isEmpty() && coversAll(text, found);
+        }
+
+        /** A file of named values, or one that holds a key and nothing else, by its name alone. */
+        private static boolean isNamedValuesFile(String path) {
+            return !isTemplate(path) && (SkillValueFiles.isNamedValuesFile(path)
+                    || endsWithAny(fileName(path).toLowerCase(Locale.ROOT), KEY_ONLY_EXTENSIONS));
         }
 
         /** A check's place: each script's lines as they were found, then dropped files, then warnings. */
@@ -786,12 +851,12 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * A document whose text Tika extracts: a PDF or a word processor's anywhere, and a web page outside tools/,
-         * where one is used as it is.
+         * A document whose text Tika extracts: a PDF or a word processor's anywhere, and a web page outside tools/ and
+         * the folders that move there, where one is used as it is.
          */
         private boolean isRichDocument(String path) throws IOException {
             return kind(path) == Kind.DOCUMENT && endsWithAny(fileName(path).toLowerCase(Locale.ROOT),
-                    path.startsWith(TOOLS) ? OFFICE_DOCUMENTS : RICH_DOCUMENTS);
+                    usedAsIs(path) ? OFFICE_DOCUMENTS : RICH_DOCUMENTS);
         }
 
         private static boolean endsWithAny(String lower, Set<String> extensions) {
@@ -838,14 +903,15 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * {@code path} under the name it takes where it lands: a document's as Markdown, and in references/ a
-         * license's with {@code .md} for its extension, its text unchanged.
+         * {@code path} under the name it takes where it lands: a document's as Markdown, but in tools/ only a PDF's or
+         * a word processor's, since there a text file or a page is used as it is; and in references/ a license's with
+         * {@code .md} for its extension, its text unchanged.
          */
         private String renamed(String path, Kind kind, boolean underReferences) {
             int slash = path.lastIndexOf('/');
             var folder = path.substring(0, slash + 1);
             var name = path.substring(slash + 1);
-            if (kind == Kind.DOCUMENT) {
+            if (kind == Kind.DOCUMENT && (underReferences || endsWithAny(name.toLowerCase(Locale.ROOT), OFFICE_DOCUMENTS))) {
                 int dot = name.lastIndexOf('.');
                 return folder + (dot > 0 ? name.substring(0, dot) : name) + ".md";
             }
@@ -870,8 +936,9 @@ public final class SkillVaultConverter {
 
         /**
          * Where each file that moves goes, by its old path; a file that stays is not in the map. What stays takes its
-         * path first, then files at the root, then those in references/ that become Markdown or leave it, then
-         * flattened folders and the documents that leave tools/, then the folders that move whole.
+         * path first, then files at the root and the code and data directly in references/, then the files in
+         * references/ that become Markdown, then flattened folders and the documents that leave tools/, then the
+         * folders that move whole.
          */
         private Map<String, String> place(List<String> kept) throws IOException {
             var takenBy = new HashMap<String, String>();
@@ -881,32 +948,28 @@ public final class SkillVaultConverter {
             var folders = new LinkedHashMap<String, List<String>>();
             for (var path : kept) {
                 if (removed.containsKey(path) || textless.contains(path) || path.equals(SKILL_MD)) continue;
-                var top = top(path);
+                var folder = movingFolder(path);
                 if (path.startsWith(TOOLS)) {
                     if (isRichDocument(path)) flattened.add(path);
                     else takenBy.put(path, path);
-                } else if (top == null) {
+                } else if (folder != null) {
+                    folders.computeIfAbsent(folder, _ -> new ArrayList<>()).add(path);
+                } else if (top(path) == null) {
                     roots.add(path);
                 } else if (path.startsWith(REFERENCES)) {
-                    var sub = top(path.substring(REFERENCES.length()));
-                    if (sub == null) inReferences.add(path);
-                    else folders.computeIfAbsent(REFERENCES + sub + "/", _ -> new ArrayList<>()).add(path);
-                } else if (TOOL_FOLDERS.contains(top) || REFERENCE_FOLDERS.contains(top)) {
-                    flattened.add(path);
-                } else {
-                    folders.computeIfAbsent(top + "/", _ -> new ArrayList<>()).add(path);
-                }
-            }
-            var toTools = new HashSet<String>();
-            for (var entry : folders.entrySet()) {
-                for (var path : entry.getValue()) {
                     var kind = kind(path);
-                    if (kind == Kind.CODE || kind == Kind.AS_IS) toTools.add(entry.getKey());
+                    // references/ holds Markdown only: code and data there go to tools/ as a root file would.
+                    if (kind == Kind.CODE || kind == Kind.AS_IS) roots.add(path);
+                    else inReferences.add(path);
+                } else {
+                    flattened.add(path);
                 }
             }
             var inPlace = new ArrayList<String>(inReferences);
             for (var entry : folders.entrySet()) {
-                if (entry.getKey().startsWith(REFERENCES) && !toTools.contains(entry.getKey())) inPlace.addAll(entry.getValue());
+                if (entry.getKey().startsWith(REFERENCES) && !toToolsFolders.contains(entry.getKey())) {
+                    inPlace.addAll(entry.getValue());
+                }
             }
             for (var path : inPlace) {
                 if (destinationInReferences(path).equals(path)) takenBy.put(path, path);
@@ -914,7 +977,8 @@ public final class SkillVaultConverter {
 
             var placed = new LinkedHashMap<String, String>();
             for (var path : roots) {
-                var to = unique(destination(path, path), takenBy);
+                var rest = path.startsWith(REFERENCES) ? path.substring(REFERENCES.length()) : path;
+                var to = unique(destination(path, rest), takenBy);
                 takenBy.put(to, path);
                 placed.put(path, to);
             }
@@ -942,7 +1006,7 @@ public final class SkillVaultConverter {
             }
             for (var entry : folders.entrySet()) {
                 var folder = entry.getKey();
-                boolean tools = toTools.contains(folder);
+                boolean tools = toToolsFolders.contains(folder);
                 if (folder.startsWith(REFERENCES) && !tools) continue;
                 var name = folder.substring(folder.startsWith(REFERENCES) ? REFERENCES.length() : 0, folder.length() - 1);
                 var base = (tools ? TOOLS : REFERENCES) + name;
@@ -967,6 +1031,26 @@ public final class SkillVaultConverter {
         /** Where a file in references/ that does not leave it ends: its own path, or the Markdown name it takes. */
         private String destinationInReferences(String path) throws IOException {
             return renamed(path, kind(path), true);
+        }
+
+        /**
+         * The folder {@code path} moves whole with, as {@code data/} or {@code references/examples/}, or null for a file
+         * in tools/, at the root, directly in references/, or in a folder whose files are flattened.
+         */
+        private static @Nullable String movingFolder(String path) {
+            var top = top(path);
+            if (top == null || path.startsWith(TOOLS) || TOOL_FOLDERS.contains(top) || REFERENCE_FOLDERS.contains(top)) {
+                return null;
+            }
+            if (!path.startsWith(REFERENCES)) return top + "/";
+            var sub = top(path.substring(REFERENCES.length()));
+            return sub == null ? null : REFERENCES + sub + "/";
+        }
+
+        /** Whether {@code path} is used as it is where it lands: it is in tools/, or in a folder that moves whole there. */
+        private boolean usedAsIs(String path) {
+            var folder = movingFolder(path);
+            return path.startsWith(TOOLS) || folder != null && toToolsFolders.contains(folder);
         }
 
         /**
@@ -1191,8 +1275,8 @@ public final class SkillVaultConverter {
             return decode(Files.readAllBytes(file));
         }
 
-        private static boolean holdsNul(Path file) throws IOException {
-            for (var b : Files.readAllBytes(file)) {
+        private static boolean holdsNul(byte[] bytes) {
+            for (var b : bytes) {
                 if (b == 0) return true;
             }
             return false;
@@ -1203,9 +1287,7 @@ public final class SkillVaultConverter {
             var file = dir.resolve(path);
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) <= MAX_SCANNED_BYTES) return false;
             var start = head(file, SNIFFED_BYTES);
-            for (var b : start) {
-                if (b == 0) return false;
-            }
+            if (holdsNul(start)) return false;
             var decoder = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT);

@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -55,7 +56,13 @@ public final class GithubSkillFetcher {
 
     private GithubSkillFetcher() {}
 
-    public record FetchResult(boolean ok, int fileCount, String message) {}
+    /** {@code leftOut}: the repository clutter the fetch skipped, which the import's result names as left out. */
+    public record FetchResult(boolean ok, int fileCount, String message, List<SkillVaultConverter.LeftOut> leftOut) {
+
+        FetchResult(boolean ok, int fileCount, String message) {
+            this(ok, fileCount, message, List.of());
+        }
+    }
 
     /**
      * Fetch {@code owner/repo}'s {@code skillId} skill into {@code stagedDir},
@@ -86,9 +93,13 @@ public final class GithubSkillFetcher {
 
         // Clutter the converter would leave out is never fetched, and the limits are checked before the first request.
         var wanted = new ArrayList<Blob>();
+        var leftOut = new LinkedHashMap<String, SkillVaultConverter.LeftOut>();
         long listedBytes = 0;
         for (var blob : tree) {
-            if (!underPrefix(blob.path(), prefix) || SkillVaultConverter.leftOutAs(relativize(blob.path(), prefix)) != null) {
+            if (!underPrefix(blob.path(), prefix)) continue;
+            var clutter = SkillVaultConverter.leftOutAs(relativize(blob.path(), prefix));
+            if (clutter != null) {
+                leftOut.putIfAbsent(clutter.path(), clutter);
                 continue;
             }
             wanted.add(blob);
@@ -124,7 +135,7 @@ public final class GithubSkillFetcher {
             }
         }
         if (n == 0) return new FetchResult(false, 0, "no files downloaded for skill '" + skillId + "'");
-        return new FetchResult(true, n, "fetched %d files".formatted(n));
+        return new FetchResult(true, n, "fetched %d files".formatted(n), List.copyOf(leftOut.values()));
     }
 
     private static FetchResult tooLarge(String skillId, String owner, String repo) {

@@ -38,6 +38,11 @@ final class SkillKeyFinder {
     /** A host name, as a declaration's example hosts give it: {@code public-api.gamma.app}, {@code nas.lan:5001}. */
     private static final Pattern HOST = Pattern.compile("(?:[a-z0-9-]{1,63}+\\.)++[a-z]{2,24}+(?::\\d{1,5}+)?");
     private static final Pattern BESIDE = Pattern.compile("([A-Za-z_][\\w.-]{0,127}+)$");
+    /** A URL, as a {@code token_uri} gives one: an endpoint, unless a run in it reads as a key, as a webhook's does. */
+    private static final Pattern URL = Pattern.compile("(?i)[a-z][a-z0-9+.-]{1,31}+://\\S++");
+    private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
+    /** The name of the header a key goes in, as an API spec gives it: {@code X-API-Key}. */
+    private static final Pattern HEADER_NAME = Pattern.compile("(?i)x(?:-[a-z]++)++");
     private static final Set<String> NO_NAME = Set.of("AUTHORIZATION", "COOKIE", "BEARER", "BASIC", "U", "USER", "P");
 
     private static final List<Shape> SHAPES = List.of(
@@ -149,26 +154,41 @@ final class SkillKeyFinder {
     }
 
     /**
-     * Whether a masked run holds a value rather than a reference to one, a placeholder, or code. A run with a key's
-     * shape is a value unless it is plainly a placeholder.
+     * Whether a masked run holds a value rather than a reference to one, a placeholder, code, or what a spec or a
+     * config of endpoints names beside a key's name: a URL, a header's name, or a JSON or YAML structure. A run with a
+     * key's shape is a value unless it is plainly a placeholder.
      */
     static boolean isAValue(String raw) {
         var v = stripEdges(raw);
         if (holdsNothing(v)) return false;
         boolean shaped = !SecretRedactor.redactShapes(v).equals(v);
         if (shaped) return true;
+        var trimmed = raw.strip();
+        if (trimmed.startsWith("{") || trimmed.startsWith("[") || HEADER_NAME.matcher(v).matches()) return false;
+        if (URL.matcher(v).matches()) return holdsAKeyRun(v);
         // A key is one word; a run with a space in it is the prose a header's mask runs on into.
         if (v.chars().anyMatch(Character::isWhitespace) || CODE.matcher(v).find() || HOST.matcher(v).matches()) return false;
         // A bare word with no digit is a variable or a word of prose, not a key: token=token, password: required.
         return !(IDENTIFIER.matcher(v).matches() && v.chars().noneMatch(Character::isDigit));
     }
 
+    /** Whether {@code v} holds a run of 20 or more letters and digits mixing both, as a webhook URL's token does. */
+    private static boolean holdsAKeyRun(String v) {
+        for (var part : NOT_ALPHANUMERIC.split(v)) {
+            if (part.length() >= 20 && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Whether the redactor masks a run in {@code text} that {@link #find} leaves only because it is one word with no
      * digit, as a password of plain words is: such a run may be a value JClaw does not replace, so a check names its
      * file. It must end its line, as a value written out does, since a label in prose runs on into more words
-     * ({@code secret: using it}); a reference, a placeholder and code are none. Positions in {@code ignore} are never
-     * read.
+     * ({@code secret: using it}); a reference, a placeholder and code are none, and so is a label that repeats its
+     * own name, as {@code "password": "Password"} does in a file of a page's labels. Positions in {@code ignore} are
+     * never read.
      */
     static boolean leavesAWord(String text, @Nullable Span ignore) {
         for (var span : maskedSpans(text)) {
@@ -178,7 +198,8 @@ final class SkillKeyFinder {
             int lineEnd = text.indexOf('\n', span.end());
             var rest = text.substring(span.end(), lineEnd < 0 ? text.length() : lineEnd);
             if (!holdsNothing(v) && !isAValue(raw) && IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find()
-                    && LINE_END.matcher(rest).matches()) {
+                    && LINE_END.matcher(rest).matches()
+                    && !SkillValueFiles.name(v).equals(besideName(text, span.start()))) {
                 return true;
             }
         }

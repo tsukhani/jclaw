@@ -588,6 +588,38 @@ describe('an old-format library skill', () => {
       + 'Markdown. Converting moves them and updates the paths SKILL.md gives for them:'])
   })
 
+  it('a card whose only move is a PDF in tools/ names documents in tools/, not files outside it', async () => {
+    const { paragraphs, rows } = await layoutText({ ...EMPTY, moved: [
+      { from: 'tools/manual.pdf', to: 'references/manual.md', files: 1, linkUpdated: false, note: TEXT_ONLY },
+    ] })
+
+    expect(paragraphs).toEqual(['It keeps documents in tools/ that are not Markdown. Converting moves them and updates '
+      + 'the paths SKILL.md gives for them:'])
+    expect(rows).toEqual([`tools/manual.pdf → to references/manual.md · ${TEXT_ONLY}`])
+  })
+
+  it('a card for moves from all three places names each', async () => {
+    const { paragraphs } = await layoutText({ ...EMPTY, moved: [
+      { from: 'README.md', to: 'references/README.md', files: 1, linkUpdated: false, note: null },
+      { from: 'references/colors.csv', to: 'tools/colors.csv', files: 1, linkUpdated: false, note: null },
+      { from: 'tools/manual.pdf', to: 'references/manual.md', files: 1, linkUpdated: false, note: TEXT_ONLY },
+    ] })
+
+    expect(paragraphs).toEqual(['It keeps files outside tools/ and references/, files in references/ that are not '
+      + 'Markdown, and documents in tools/ that are not Markdown. Converting moves them and updates the paths SKILL.md '
+      + 'gives for them:'])
+  })
+
+  it('a card names a file converting leaves out for its encoding, and not as clutter', async () => {
+    expect(await layoutText({ ...EMPTY, leftOut: [
+      { path: 'tools/notes.txt', why: 'a file whose text is in an encoding JClaw cannot read' },
+    ] })).toEqual({
+      paragraphs: ['Converting leaves out tools/notes.txt: a file whose text is in an encoding JClaw cannot read, so '
+        + 'JClaw cannot check it for keys.'],
+      rows: [],
+    })
+  })
+
   it('a card names a document converting leaves out, with its reason, even when nothing moves', async () => {
     const scan = { path: 'scan.pdf', why: 'a document with no text JClaw can read' }
 
@@ -652,5 +684,20 @@ describe('a rendered code block', () => {
 
     expect(pre.attributes('tabindex')).toBeUndefined()
     expect(pre.attributes('role')).toBeUndefined()
+  })
+})
+
+describe('a rendered SKILL.md', () => {
+  it('leaves its front matter out, so its first heading is the body\'s', async () => {
+    const skillMd = '---\nname: web-search\ndescription: >-\n  Search the web.\nmetadata:\n  jclaw-icon: 🔎\n---\n# Web search\n\nBody.\n'
+    registerEndpoint('/api/skills/web-search/files', () => ({ files: [{ path: 'SKILL.md', isText: true }], tools: [], commands: [], author: '' }))
+    registerEndpoint('/api/skills/web-search/files/SKILL.md', () => ({ content: skillMd }))
+    setupApi()
+    const component = await mountSuspended(Skills, { route: '/skills/web-search', attachTo: document.body })
+    await vi.waitFor(() => expect(component.find('.prose-skill h1').exists()).toBe(true))
+
+    const prose = component.find('.prose-skill')
+    expect(prose.findAll('h1, h2, h3, h4, h5, h6').map(h => `${h.element.tagName} ${text(h.element)}`)).toEqual(['H1 Web search'])
+    expect(text(prose.element)).toBe('Web search Body.')
   })
 })
