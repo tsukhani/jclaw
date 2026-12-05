@@ -1,4 +1,7 @@
 import com.google.gson.JsonParser;
+import models.Agent;
+import models.Conversation;
+import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -7,6 +10,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.ConversationService;
+import services.Tx;
+
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Functional HTTP tests for {@code ApiProvidersController.discoverModels}.
@@ -42,6 +50,14 @@ class ApiProvidersControllerTest extends FunctionalTest {
         ConfigService.delete("provider.test-provider.apiKey");
         ConfigService.delete("provider.test-provider.models");
         ConfigService.delete("provider.vllm.baseUrl");
+        for (var key : List.of("subagent.modelProvider", "subagent.modelId", "subagent.acp.modelProvider",
+                "subagent.acp.modelId", "caption.provider", "caption.model", "chromeBridge.find.provider",
+                "chromeBridge.find.model", "skillsPromotion.provider", "skillsPromotion.model",
+                "transcription.diarization.provider", "transcription.diarization.model", "router.classifier.provider",
+                "router.classifier.model", "router.chat.models", "router.coding.models", "router.summarize.models",
+                "memory.jpa.vector.provider", "memory.jpa.vector.model", "memory.rerank.provider", "memory.rerank.model")) {
+            ConfigService.delete(key);
+        }
         ConfigService.clearCache();
     }
 
@@ -709,6 +725,413 @@ class ApiProvidersControllerTest extends FunctionalTest {
         var saved = ConfigService.get("provider.test-provider.models");
         assertFalse(saved.contains("promptPrice"),
                 "a non-numeric price must be stripped, not persisted: " + saved);
+    }
+
+    @Test
+    void addModelWritesSupportsVideoAndSupportsToolsAsTheSettingsFormDoes() {
+        login();
+        configureProvider();
+
+        assertIsOk(POST("/api/providers/test-provider/models", "application/json",
+                "{\"id\":\"m\",\"supportsVideo\":true,\"supportsTools\":false}"));
+
+        assertEquals(json("[{\"id\":\"m\",\"name\":\"m\",\"contextWindow\":0,\"maxTokens\":0,\"supportsThinking\":false,"
+                        + "\"supportsVision\":false,\"supportsAudio\":false,\"supportsVideo\":true,\"supportsTools\":false}]"),
+                storedModels());
+    }
+
+    // --- updateModel (PUT) and deleteModel (DELETE), JF-720 ---
+
+    private static final String MODELS_KEY = "provider.test-provider.models";
+    private static final String MODELS_URL = "/api/providers/test-provider/models/";
+    private static final String ENTRY_A = "{\"id\":\"vendor/a\",\"name\":\"A\",\"contextWindow\":200000,\"maxTokens\":8000,"
+            + "\"supportsThinking\":true,\"alwaysThinks\":true,\"thinkingLevels\":[\"low\",\"high\"],\"supportsVision\":false,"
+            + "\"supportsAudio\":false,\"promptPrice\":0.3,\"completionPrice\":1.2,\"pricingNote\":\"kept\"}";
+    private static final String ENTRY_B = "{\"id\":\"vendor/b\",\"name\":\"B\",\"contextWindow\":1000}";
+
+    @Test
+    void updateModelRequiresAuth() {
+        assertEquals(401, PUT(MODELS_URL + "vendor/a", "application/json", "{}").status.intValue());
+    }
+
+    @Test
+    void deleteModelRequiresAuth() {
+        assertEquals(401, DELETE(MODELS_URL + "vendor/a").status.intValue());
+    }
+
+    @Test
+    void updateAndDeleteOfAnUnconfiguredProviderAreNotFound() {
+        login();
+        var notConfigured = List.of("404", "not_found", "Provider 'test-provider' is not configured");
+        assertEquals(List.of(notConfigured, notConfigured), List.of(
+                statusCodeAndMessage(PUT(MODELS_URL + "vendor/a", "application/json", "{\"name\":\"x\"}")),
+                statusCodeAndMessage(DELETE(MODELS_URL + "vendor/a"))));
+    }
+
+    @Test
+    void updateChangesOnlyTheFieldsItNamesAndKeepsTheRestAsStored() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A + "," + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/a", "application/json",
+                "{\"contextWindow\":1000000,\"name\":\"MiniMax M4\"}");
+
+        var updated = ENTRY_A.replace("\"name\":\"A\"", "\"name\":\"MiniMax M4\"")
+                .replace("\"contextWindow\":200000", "\"contextWindow\":1000000");
+        assertIsOk(resp);
+        assertEquals(json("{\"provider\":\"test-provider\",\"model\":" + updated + ",\"count\":2}"), json(getContent(resp)));
+        assertEquals(json("[" + updated + "," + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void updateRemovesAPriceSentAsNullAndStoresAPriceSentAsANumber() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/a", "application/json", "{\"promptPrice\":null,\"completionPrice\":2.5}"));
+
+        assertEquals(json("[" + ENTRY_A.replace("\"promptPrice\":0.3,", "")
+                .replace("\"completionPrice\":1.2", "\"completionPrice\":2.5") + "]"), storedModels());
+    }
+
+    @Test
+    void updateTurningThinkingOffDropsAlwaysThinksAndTheLadder() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/a", "application/json", "{\"supportsThinking\":false}"));
+
+        assertEquals(json("[" + ENTRY_A.replace("\"supportsThinking\":true,\"alwaysThinks\":true,"
+                + "\"thinkingLevels\":[\"low\",\"high\"]", "\"supportsThinking\":false") + "]"), storedModels());
+    }
+
+    @Test
+    void updateWritesSupportsVideoAndSupportsToolsAsTheSettingsFormDoes() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/b", "application/json", "{\"supportsVideo\":true,\"supportsTools\":false}"));
+        var withToolsOff = storedModels();
+        // Absent supportsTools reads as supported, so the form writes the key only to say no.
+        assertIsOk(PUT(MODELS_URL + "vendor/b", "application/json", "{\"supportsTools\":true}"));
+
+        var b = "{\"id\":\"vendor/b\",\"name\":\"B\",\"contextWindow\":1000,\"supportsVideo\":true";
+        assertEquals(List.of(json("[" + b + ",\"supportsTools\":false}]"), json("[" + b + "}]")),
+                List.of(withToolsOff, storedModels()));
+    }
+
+    @Test
+    void updateOfAModelTheProviderDoesNotListIsNotFoundAndStoresNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/a", "application/json", "{\"name\":\"x\"}");
+
+        assertEquals(List.of("404", "not_found", "Provider 'test-provider' lists no model 'vendor/a'"),
+                statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void updateNamingAnotherIdIsRefusedAndStoresNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/b", "application/json", "{\"id\":\"vendor/c\",\"name\":\"C\"}");
+
+        assertEquals(List.of("400", "invalid_request",
+                        "A model's id cannot change: delete 'vendor/b' and add 'vendor/c' instead"),
+                statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void updateNamingItsOwnIdChangesTheOtherFields() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/b", "application/json", "{\"id\":\"vendor/b\",\"maxTokens\":4096}"));
+
+        assertEquals(json("[{\"id\":\"vendor/b\",\"name\":\"B\",\"contextWindow\":1000,\"maxTokens\":4096}]"), storedModels());
+    }
+
+    @Test
+    void updateWithNoJsonObjectBodyIsRefused() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/b", "application/json", "[]");
+
+        assertEquals(List.of("400", "invalid_request", "The body must be a JSON object of the fields to change"),
+                statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void updateAndDeleteReportAWriteTheConfigRulesRefuseAndStoreNothing() {
+        // A list saved before the name was reserved: set() runs no write rule, as that row's own save did not.
+        var provider = services.decision.BasetenDecision.PROVIDER;
+        var key = "provider." + provider + ".models";
+        login();
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set(key, "[{\"id\":\"jf720-model\"}]");
+        try {
+            var refusal = List.of("400", "invalid_request",
+                    "The provider name 'baseten-decision' is reserved for the model router's Baseten classifier.");
+            var url = "/api/providers/" + provider + "/models/jf720-model";
+
+            assertEquals(List.of(refusal, refusal), List.of(
+                    statusCodeAndMessage(PUT(url, "application/json", "{\"name\":\"x\"}")),
+                    statusCodeAndMessage(DELETE(url))));
+            assertEquals("[{\"id\":\"jf720-model\"}]", ConfigService.get(key));
+        } finally {
+            ConfigService.delete("provider." + provider + ".baseUrl");
+            ConfigService.delete(key);
+            llm.ProviderRegistry.refresh();
+        }
+    }
+
+    @Test
+    void deleteRemovesTheOneEntryWhoseIdHasASlashAndAColonAndKeepsTheOthersInOrder() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A + ",{\"id\":\"vendor/m4-20261203:nitro\"}," + ENTRY_B + "]");
+
+        var resp = DELETE(MODELS_URL + "vendor/m4-20261203:nitro");
+
+        assertIsOk(resp);
+        assertEquals(json("{\"provider\":\"test-provider\",\"removed\":\"vendor/m4-20261203:nitro\",\"count\":2,"
+                + "\"clearedChats\":[]}"), json(getContent(resp)));
+        assertEquals(json("[" + ENTRY_A + "," + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void deleteOfAModelTheProviderDoesNotListIsNotFound() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertEquals(List.of("404", "not_found", "Provider 'test-provider' lists no model 'vendor/a'"),
+                statusCodeAndMessage(DELETE(MODELS_URL + "vendor/a")));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @ParameterizedTest(name = "deleteIsRefusedWhileAnAgentsSlotNamesTheModel[{0}]")
+    @CsvSource({"modelId", "fallbackModelId", "compactionModel", "memoryAutocaptureModel"})
+    void deleteIsRefusedWhileAnAgentsSlotNamesTheModel(String field) {
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"m\"}," + ENTRY_B + "]");
+        var agentId = seedAgent("jf720-agent", field);
+
+        var resp = DELETE(MODELS_URL + "m");
+
+        assertRefusedNaming(resp, "[{\"kind\":\"agent\",\"id\":\"" + agentId + "\",\"name\":\"jf720-agent\","
+                + "\"field\":\"" + field + "\"}]");
+        assertEquals(json("[{\"id\":\"m\"}," + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void deleteSucceedsOnceTheReferenceIsRepointed() {
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"m\"}," + ENTRY_B + "]");
+        var agentId = seedAgent("jf720-repointed", "fallbackModelId");
+        assertEquals(409, DELETE(MODELS_URL + "m").status.intValue());
+
+        Tx.run(() -> {
+            Agent agent = Agent.findById(agentId);
+            agent.fallbackModelId = "vendor/b";
+            agent.save();
+        });
+
+        assertIsOk(DELETE(MODELS_URL + "m"));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void deleteIsRefusedWhileALiveTaskPinsTheModelButNotWhileAFinishedOneDoes() {
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"m\"}]");
+        var agentId = seedAgent("jf720-tasks", null);
+        var live = new java.util.ArrayList<String>();
+        for (var status : Task.Status.values()) {
+            var id = seedTask(agentId, "jf720-" + status, status);
+            if (status != Task.Status.COMPLETED && status != Task.Status.CANCELLED && status != Task.Status.FAILED) {
+                live.add("{\"kind\":\"task\",\"id\":\"" + id + "\",\"name\":\"jf720-" + status + "\",\"field\":\"modelId\"}");
+            }
+        }
+
+        assertRefusedNaming(DELETE(MODELS_URL + "m"), "[" + String.join(",", live) + "]");
+        assertEquals(json("[{\"id\":\"m\"}]"), storedModels());
+    }
+
+    @ParameterizedTest(name = "deleteIsRefusedWhileASettingNamesTheModel[{1}]")
+    @CsvSource(delimiter = '|', value = {
+            "subagent.modelProvider             | subagent.modelId",
+            "subagent.acp.modelProvider         | subagent.acp.modelId",
+            "caption.provider                   | caption.model",
+            "chromeBridge.find.provider         | chromeBridge.find.model",
+            "skillsPromotion.provider           | skillsPromotion.model",
+            "transcription.diarization.provider | transcription.diarization.model",
+            "router.classifier.provider         | router.classifier.model"
+    })
+    void deleteIsRefusedWhileASettingNamesTheModel(String providerKey, String modelKey) {
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"m\"}]");
+        ConfigService.set(providerKey, "test-provider");
+        ConfigService.set(modelKey, "m");
+
+        assertRefusedNaming(DELETE(MODELS_URL + "m"),
+                "[{\"kind\":\"setting\",\"id\":\"" + modelKey + "\",\"name\":null,\"field\":null}]");
+        assertEquals(json("[{\"id\":\"m\"}]"), storedModels());
+    }
+
+    @Test
+    void deleteIsRefusedWhileARouterListNamesTheModel() {
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"m\"}]");
+        var list = "[{\"provider\":\"other\",\"model\":\"x\"},{\"provider\":\"test-provider\",\"model\":\"m\"}]";
+        ConfigService.set("router.chat.models", list);
+        ConfigService.set("router.coding.models", list);
+        ConfigService.set("router.summarize.models", "[{\"provider\":\"other\",\"model\":\"m\"}]");
+
+        assertRefusedNaming(DELETE(MODELS_URL + "m"),
+                "[{\"kind\":\"setting\",\"id\":\"router.chat.models\",\"name\":null,\"field\":null},"
+                        + "{\"kind\":\"setting\",\"id\":\"router.coding.models\",\"name\":null,\"field\":null}]");
+    }
+
+    @Test
+    void deleteIgnoresTheMemoryEmbeddingAndRerankerSettings() {
+        // Their pickers read the provider's live catalog first, so the saved entry is not what they run on.
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"m\"}]");
+        for (var prefix : List.of("memory.jpa.vector.", "memory.rerank.")) {
+            ConfigService.set(prefix + "provider", "test-provider");
+            ConfigService.set(prefix + "model", "m");
+        }
+
+        assertIsOk(DELETE(MODELS_URL + "m"));
+        assertEquals(json("[]"), storedModels());
+    }
+
+    @Test
+    void deleteClearsEveryChatChoiceNamingTheModelAndListsThoseChats() {
+        login();
+        configureProvider();
+        seedModels("[{\"id\":\"vendor/m\"}," + ENTRY_B + "]");
+        var agentId = seedAgent("jf720-chats", null);
+        var named = List.of(seedChat(agentId, "test-provider", "vendor/m"), seedChat(agentId, "test-provider", "vendor/m"));
+        var otherModel = seedChat(agentId, "test-provider", "vendor/b");
+        var otherProvider = seedChat(agentId, "other", "vendor/m");
+
+        var resp = DELETE(MODELS_URL + "vendor/m");
+
+        assertIsOk(resp);
+        assertEquals(json("{\"provider\":\"test-provider\",\"removed\":\"vendor/m\",\"count\":1,\"clearedChats\":["
+                + named.get(0) + "," + named.get(1) + "]}"), json(getContent(resp)));
+        assertEquals(Arrays.asList(null, null, "test-provider/vendor/b", "other/vendor/m"),
+                chatChoices(named.get(0), named.get(1), otherModel, otherProvider));
+    }
+
+    private static void seedModels(String json) {
+        ConfigService.set(MODELS_KEY, json);
+    }
+
+    private static com.google.gson.JsonElement storedModels() {
+        return json(ConfigService.get(MODELS_KEY));
+    }
+
+    private static com.google.gson.JsonElement json(String raw) {
+        return JsonParser.parseString(raw);
+    }
+
+    private static List<String> statusCodeAndMessage(play.mvc.Http.Response resp) {
+        var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+        return List.of(String.valueOf(resp.status), body.get("code").getAsString(), body.get("message").getAsString());
+    }
+
+    /** The refusal's own fields; the shared error envelope's {@code type} and {@code template} are ApiResponses'. */
+    private static void assertRefusedNaming(play.mvc.Http.Response resp, String references) {
+        var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
+        var owned = new com.google.gson.JsonObject();
+        for (var key : List.of("code", "message", "references")) owned.add(key, body.get(key));
+        assertEquals(json("{\"code\":\"conflict\",\"message\":\"Model 'm' of provider 'test-provider' is still in use: "
+                        + "point each reference at another model, then delete it\",\"references\":" + references + "}"),
+                owned);
+        assertEquals(409, resp.status.intValue());
+    }
+
+    /** An agent on another provider, with {@code field}'s slot, when given, on test-provider's {@code m}. */
+    private static Long seedAgent(String name, @org.jspecify.annotations.Nullable String field) {
+        return Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = name;
+            agent.modelProvider = "other";
+            agent.modelId = "x";
+            agent.enabled = true;
+            if (field != null) {
+                switch (field) {
+                    case "modelId" -> { agent.modelProvider = "test-provider"; agent.modelId = "m"; }
+                    case "fallbackModelId" -> { agent.fallbackProvider = "test-provider"; agent.fallbackModelId = "m"; }
+                    case "compactionModel" -> { agent.compactionProvider = "test-provider"; agent.compactionModel = "m"; }
+                    case "memoryAutocaptureModel" -> {
+                        agent.memoryAutocaptureProvider = "test-provider";
+                        agent.memoryAutocaptureModel = "m";
+                    }
+                    default -> throw new IllegalArgumentException(field);
+                }
+            }
+            agent.save();
+            return agent.id;
+        });
+    }
+
+    private static Long seedTask(Long agentId, String name, Task.Status status) {
+        return Tx.run(() -> {
+            var task = new Task();
+            task.agent = Agent.findById(agentId);
+            task.name = name;
+            task.description = "the prompt of " + name;
+            task.type = Task.Type.IMMEDIATE;
+            task.status = status;
+            task.modelProvider = "test-provider";
+            task.modelId = "m";
+            task.save();
+            return task.id;
+        });
+    }
+
+    private static Long seedChat(Long agentId, String provider, String modelId) {
+        return Tx.run(() -> {
+            var chat = ConversationService.create(Agent.findById(agentId), "web", null);
+            ConversationService.setModelOverride(chat, provider, modelId);
+            return chat.id;
+        });
+    }
+
+    /** Each chat's saved choice as provider/model, or null where it has none. */
+    private static List<String> chatChoices(Long... ids) {
+        return Tx.run(() -> {
+            var out = new java.util.ArrayList<String>();
+            for (var id : ids) {
+                Conversation chat = Conversation.findById(id);
+                out.add(chat.modelIdOverride == null ? null : chat.modelProviderOverride + "/" + chat.modelIdOverride);
+            }
+            return out;
+        });
     }
 
     // --- internal providers (JCLAW-936) ---

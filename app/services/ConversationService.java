@@ -137,6 +137,24 @@ public class ConversationService {
     }
 
     /**
+     * Clear every conversation's override naming {@code provider}'s {@code modelId}, as {@link #clearModelOverride}
+     * does for one, and return their ids in id order. For a model leaving its provider's list: an override wins
+     * whether or not its model is listed ({@link ModelOverrideResolver#configured}), so one left behind would keep
+     * calling the removed model. Same transaction contract as {@link #setModelOverride}.
+     */
+    public static List<Long> clearModelOverridesNaming(String provider, String modelId) {
+        var em = JPA.em();
+        var ids = em.createQuery("SELECT c.id FROM Conversation c WHERE c.modelProviderOverride = :provider "
+                        + "AND c.modelIdOverride = :modelId ORDER BY c.id", Long.class)
+                .setParameter("provider", provider).setParameter("modelId", modelId).getResultList();
+        if (!ids.isEmpty()) {
+            em.createQuery("UPDATE Conversation c SET c.modelProviderOverride = null, c.modelIdOverride = null "
+                    + "WHERE c.id IN :ids").setParameter("ids", ids).executeUpdate();
+        }
+        return ids;
+    }
+
+    /**
      * Set or clear the conversation-scoped thinking override (JCLAW-1196). Same transaction
      * contract as {@link #setModelOverride}; does not count as activity.
      *

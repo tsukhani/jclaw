@@ -768,6 +768,21 @@ class JClawApiToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void discoverListsTheRoutesThatChangeAndRemoveAProvidersModel() {
+        var lines = asOwner("{\"action\":\"discover\",\"filter\":\"/api/providers/{name}/models/\"}", null)
+                .lines().filter(l -> l.startsWith("- ")).toList();
+        assertEquals(List.of(
+                "- DELETE /api/providers/{name}/models/{<.+>modelId} - Remove one of a provider's models by its id, "
+                        + "written into the path as it is, slashes included; a 409 lists the agents, live tasks and "
+                        + "settings still on it, and chats that picked it go back to their agent's model",
+                "- PUT /api/providers/{name}/models/{<.+>modelId} - Change one of a provider's models by its id, "
+                        + "written into the path as it is, slashes included; only the fields sent change, and a "
+                        + "price sent as null is removed  [body: id, name, contextWindow, maxTokens, "
+                        + "supportsThinking, alwaysThinks, thinkingLevels, supportsVision, supportsAudio, supportsVideo, "
+                        + "supportsTools, promptPrice, completionPrice, cachedReadPrice, cacheWritePrice]"), lines);
+    }
+
+    @Test
     void discoverIncludesOpenEndpoints() {
         var out = asOwner("{\"action\":\"discover\"}", null);
         assertTrue(out.contains("/api/status"), "OPEN /api/status must be discovered: " + out);
@@ -860,6 +875,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             DELETE /api/conversations/{id}/thinking-override
             DELETE /api/mcp-servers/{id}
             DELETE /api/prompts/{id}
+            DELETE /api/providers/{name}/models/{<.+>modelId}
             DELETE /api/scrape-jobs/{id}
             DELETE /api/subagent-runs
             DELETE /api/subagent-runs/{id}
@@ -1005,6 +1021,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             PUT /api/conversations/{id}/thinking-override
             PUT /api/mcp-servers/{id}
             PUT /api/prompts/{id}
+            PUT /api/providers/{name}/models/{<.+>modelId}
             PUT /api/router/models/{taskClass}
             WS /api/voice""".split("\n")));
 

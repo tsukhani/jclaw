@@ -28,8 +28,8 @@ import java.util.regex.Pattern;
  */
 public final class ChromeFinder {
 
-    static final String PROVIDER_KEY = "chromeBridge.find.provider";
-    static final String MODEL_KEY = "chromeBridge.find.model";
+    public static final String PROVIDER_KEY = "chromeBridge.find.provider";
+    public static final String MODEL_KEY = "chromeBridge.find.model";
 
     private static final int MAX_PICKS = 3;
     private static final int MAX_ANSWER_TOKENS = 100;

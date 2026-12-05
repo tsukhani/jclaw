@@ -20,10 +20,12 @@ import play.mvc.Controller;
 import play.mvc.With;
 import play.mvc.results.Result;
 import services.ConfigService;
+import services.ConversationService;
 import services.LoadTestRunner;
 import services.LocalProviderProbeSupport;
 import services.ModelDiscoveryService;
 import services.PricingRefreshService;
+import services.ProviderModelReferences;
 import services.discovery.DiscoveryResult;
 import services.video.VideoInterpretationClient;
 import services.video.VideoInterpretationRouter;
@@ -293,13 +295,10 @@ public class ApiProvidersController extends Controller {
     /**
      * POST /api/providers/{name}/models — append a model to the provider's
      * configured list by its {@code id}. Only {@code id} is required; {@code name}
-     * defaults to the id's last path segment, and the optional capability/context
-     * fields ({@code contextWindow}, {@code maxTokens}, {@code supportsThinking},
-     * {@code supportsVision}, {@code supportsAudio}, {@code alwaysThinks}) plus the
-     * four price fields mirror the Settings "add model" form exactly. Unset prices
-     * are omitted from the saved JSON (matching the frontend), so they don't poison
-     * the cost-computation fallbacks. Rejects a duplicate id with 409, and a list the
-     * config write rules refuse with 400 and their reason.
+     * defaults to the id's last path segment, and the other fields of
+     * {@link ModelInfoRequest} are written as the Settings "add model" form writes
+     * them ({@link #applyModelFields}). Rejects a duplicate id with 409, and a list
+     * the config write rules refuse with 400 and their reason.
      */
     @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ModelInfoRequest.class)))
@@ -328,33 +327,132 @@ public class ApiProvidersController extends Controller {
             }
         }
 
-        var displayName = body.has("name") && !body.get("name").isJsonNull()
-                && !body.get("name").getAsString().isBlank()
-                ? body.get("name").getAsString().trim()
-                : deriveName(id);
+        var entry = buildModelObject(body, id);
+        models.add(entry);
+        writeModels(key, models);
 
-        models.add(buildModelObject(body, id, displayName));
-        var rejection = ConfigService.setWithSideEffects(key, gson.toJson(models));
-        // A 400, as PUT /api/router/models answers, so main tells a request to correct from a write it may not make.
-        if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
-
-        renderJSON(gson.toJson(new AddModelResponse(name, new ModelRef(id, displayName), models.size())));
+        renderJSON(gson.toJson(new AddModelResponse(name,
+                new ModelRef(id, entry.get(KEY_NAME).getAsString()), models.size())));
     }
 
-    /** Documents the {@link #addModel} request body for the OpenAPI schema. */
+    /**
+     * PUT /api/providers/{name}/models/{modelId} — change one model of the provider's
+     * list. Only the fields the body names change, each written as {@link #addModel}
+     * writes it, and every other key of the stored entry stays, fields the Settings
+     * form does not know included. The id never changes: agents, tasks and settings
+     * name a model by it.
+     */
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ModelInfoRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = UpdateModelResponse.class)))
+    @Operation(summary = "Change one of a provider's models by its id, written into the path as it is, slashes "
+            + "included; only the fields sent change, and a price sent as null is removed")
+    @AgentAccess(value = OPEN,
+            reason = "changes a model every model picker shows: the operator and main only "
+                    + "(RequestPrincipal.requireOperatorOrMain); the list it writes passes the config write rules")
+    public static void updateModel(String name, String modelId) {
+        RequestPrincipal.requireOperatorOrMain("change a provider's model");
+        requireConfiguredProvider(name);
+
+        var body = JsonBodyReader.readJsonBody();
+        if (body == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The body must be a JSON object of the fields to change");
+            throw ApiResponses.unreachable();
+        }
+        var bodyId = body.get(KEY_ID);
+        if (bodyId != null && bodyId.isJsonPrimitive() && !modelId.equals(bodyId.getAsString().trim())) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "A model's id cannot change: delete '%s' and add '%s' instead".formatted(modelId, bodyId.getAsString().trim()));
+        }
+
+        var key = modelsKey(name);
+        var models = parseModelsArray(ConfigService.get(key));
+        var index = requireListed(name, models, modelId);
+        var entry = models.get(index).getAsJsonObject().deepCopy();
+        applyModelFields(entry, body);
+        models.set(index, entry);
+        writeModels(key, models);
+
+        renderJSON(gson.toJson(new UpdateModelResponse(name, entry, models.size())));
+    }
+
+    /**
+     * DELETE /api/providers/{name}/models/{modelId} — remove one model from the
+     * provider's list. Refused with 409 while an agent, a live task or a setting
+     * still names it ({@link ProviderModelReferences}); a chat whose saved model
+     * choice names it goes back to its agent's model instead (operator decision on
+     * JF-720), and the reply lists those chats.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DeleteModelResponse.class)))
+    @Operation(summary = "Remove one of a provider's models by its id, written into the path as it is, slashes "
+            + "included; a 409 lists the agents, live tasks and settings still on it, and chats that picked it go back "
+            + "to their agent's model")
+    @AgentAccess(value = OPEN,
+            reason = "removes a model every model picker shows: the operator and main only "
+                    + "(RequestPrincipal.requireOperatorOrMain), refused while an agent, a live task or a setting names it")
+    public static void deleteModel(String name, String modelId) {
+        RequestPrincipal.requireOperatorOrMain("remove a provider's model");
+        requireConfiguredProvider(name);
+
+        var key = modelsKey(name);
+        var models = parseModelsArray(ConfigService.get(key));
+        var index = requireListed(name, models, modelId);
+        var references = ProviderModelReferences.find(name, modelId);
+        if (!references.isEmpty()) {
+            ApiResponses.error(409, ApiResponses.CONFLICT, ("Model '%s' of provider '%s' is still in use: point each "
+                    + "reference at another model, then delete it").formatted(modelId, name), "references", references);
+        }
+        models.remove(index);
+        writeModels(key, models);
+        // After the write, so a write the config rules refuse leaves every chat's choice as it was.
+        var clearedChats = ConversationService.clearModelOverridesNaming(name, modelId);
+
+        renderJSON(gson.toJson(new DeleteModelResponse(name, modelId, models.size(), clearedChats)));
+    }
+
+    /**
+     * The body of {@link #addModel} and {@link #updateModel}, documented for the OpenAPI schema. Add takes the id
+     * from the body and fills what it leaves out; update takes the id from the path and changes only the fields sent.
+     * A price that is null or negative is left unset, which update applies by removing it; {@code supportsTools} is
+     * stored only as {@code false}, since unset reads as supported.
+     */
     @SuppressWarnings("unused")
     public record ModelInfoRequest(String id,
                                    String name,
                                    int contextWindow,
                                    int maxTokens,
                                    boolean supportsThinking,
+                                   boolean alwaysThinks,
+                                   List<String> thinkingLevels,
                                    boolean supportsVision,
                                    boolean supportsAudio,
-                                   boolean alwaysThinks,
-                                   double promptPrice,
-                                   double completionPrice,
-                                   double cachedReadPrice,
-                                   double cacheWritePrice) {}
+                                   boolean supportsVideo,
+                                   @Nullable Boolean supportsTools,
+                                   @Nullable Double promptPrice,
+                                   @Nullable Double completionPrice,
+                                   @Nullable Double cachedReadPrice,
+                                   @Nullable Double cacheWritePrice) {}
+
+    /** The stored entry after the change, every key it holds included. */
+    public record UpdateModelResponse(String provider, JsonObject model, int count) {}
+
+    /** {@code clearedChats}: the conversations whose saved model choice named the model, now on their agent's. */
+    public record DeleteModelResponse(String provider, String removed, int count, List<Long> clearedChats) {}
+
+    /** The index of {@code modelId} in {@code models}, or a 404 naming both. */
+    private static int requireListed(String provider, JsonArray models, String modelId) {
+        for (var i = 0; i < models.size(); i++) {
+            var el = models.get(i);
+            if (el.isJsonObject() && modelId.equals(JsonArgs.optString(el.getAsJsonObject(), KEY_ID, ""))) return i;
+        }
+        ApiResponses.error(404, ApiResponses.NOT_FOUND, "Provider '%s' lists no model '%s'".formatted(provider, modelId));
+        throw ApiResponses.unreachable();
+    }
+
+    private static void writeModels(String key, JsonArray models) {
+        var rejection = ConfigService.setWithSideEffects(key, gson.toJson(models));
+        // A 400, as PUT /api/router/models answers, so main tells a request to correct from a write it may not make.
+        if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
+    }
 
     private static String modelsKey(String name) {
         return PROVIDER_CONFIG_PREFIX + name + ".models";
@@ -522,29 +620,72 @@ public class ApiProvidersController extends Controller {
         }
     }
 
-    /**
-     * Build the saved-model JSON object, mirroring the frontend's
-     * {@code modelFormToSaved}: include the capability/context fields, enforce
-     * {@code alwaysThinks ⇒ supportsThinking}, and omit any price left unset
-     * ({@code < 0}) so it doesn't reach the cost-computation fallbacks.
-     */
-    private static JsonObject buildModelObject(JsonObject body, String id, String name) {
+    private static final String KEY_ID = "id";
+    private static final String KEY_NAME = "name";
+    private static final String KEY_SUPPORTS_THINKING = "supportsThinking";
+    private static final String KEY_ALWAYS_THINKS = "alwaysThinks";
+    private static final String KEY_SUPPORTS_TOOLS = "supportsTools";
+    private static final List<String> INT_FIELDS = List.of("contextWindow", "maxTokens");
+    private static final List<String> FLAG_FIELDS =
+            List.of(KEY_SUPPORTS_THINKING, KEY_ALWAYS_THINKS, SUPPORTS_VISION, "supportsAudio", "supportsVideo");
+    private static final List<String> PRICE_FIELDS =
+            List.of("promptPrice", "completionPrice", "cachedReadPrice", "cacheWritePrice");
+
+    /** A new entry: every field the Settings form always writes, at its default, then the body's fields. */
+    private static JsonObject buildModelObject(JsonObject body, String id) {
         var m = new JsonObject();
-        m.addProperty("id", id);
-        m.addProperty("name", name);
-        m.addProperty("contextWindow", JsonArgs.optInt(body, "contextWindow", 0));
-        m.addProperty("maxTokens", JsonArgs.optInt(body, "maxTokens", 0));
-        boolean thinking = JsonArgs.optBool(body, "supportsThinking");
-        m.addProperty("supportsThinking", thinking);
-        if (thinking && JsonArgs.optBool(body, "alwaysThinks")) m.addProperty("alwaysThinks", true);
-        if (thinking) addThinkingLevelsIfSet(m, body);
-        m.addProperty(SUPPORTS_VISION, JsonArgs.optBool(body, SUPPORTS_VISION));
-        m.addProperty("supportsAudio", JsonArgs.optBool(body, "supportsAudio"));
-        addPriceIfSet(m, body, "promptPrice");
-        addPriceIfSet(m, body, "completionPrice");
-        addPriceIfSet(m, body, "cachedReadPrice");
-        addPriceIfSet(m, body, "cacheWritePrice");
+        m.addProperty(KEY_ID, id);
+        m.addProperty(KEY_NAME, deriveName(id));
+        for (var field : INT_FIELDS) m.addProperty(field, 0);
+        for (var field : FLAG_FIELDS) {
+            if (!KEY_ALWAYS_THINKS.equals(field)) m.addProperty(field, false);
+        }
+        applyModelFields(m, body);
         return m;
+    }
+
+    /**
+     * Write each model field {@code body} names onto {@code entry} as the Settings form's {@code modelFormToSaved}
+     * writes it, leaving every other key of the entry as it is. A price left unset (null, negative or not a number)
+     * is removed rather than stored, so it never reaches the cost-computation fallbacks.
+     */
+    private static void applyModelFields(JsonObject entry, JsonObject body) {
+        if (body.has(KEY_NAME)) {
+            var given = body.get(KEY_NAME).isJsonPrimitive() ? body.get(KEY_NAME).getAsString().trim() : "";
+            entry.addProperty(KEY_NAME, given.isEmpty() ? deriveName(JsonArgs.optString(entry, KEY_ID, "")) : given);
+        }
+        for (var field : INT_FIELDS) {
+            if (body.has(field)) entry.addProperty(field, JsonArgs.optInt(body, field, 0));
+        }
+        for (var field : FLAG_FIELDS) {
+            if (body.has(field)) entry.addProperty(field, JsonArgs.optBool(body, field));
+        }
+        if (body.has(KEY_THINKING_LEVELS)) {
+            entry.remove(KEY_THINKING_LEVELS);
+            addThinkingLevelsIfSet(entry, body);
+        }
+        if (body.has(KEY_SUPPORTS_TOOLS)) {
+            // Unset reads as supported (LlmTypes.ModelInfo#supportsTools), so the form stores the flag only to say no.
+            var tools = body.get(KEY_SUPPORTS_TOOLS);
+            if (tools.isJsonPrimitive() && tools.getAsJsonPrimitive().isBoolean() && !tools.getAsBoolean()) {
+                entry.addProperty(KEY_SUPPORTS_TOOLS, false);
+            } else {
+                entry.remove(KEY_SUPPORTS_TOOLS);
+            }
+        }
+        for (var field : PRICE_FIELDS) {
+            if (body.has(field)) {
+                entry.remove(field);
+                addPriceIfSet(entry, body, field);
+            }
+        }
+        // alwaysThinks implies supportsThinking, and a ladder means nothing without it: the form drops both.
+        if (!JsonArgs.optBool(entry, KEY_SUPPORTS_THINKING)) {
+            entry.remove(KEY_ALWAYS_THINKS);
+            entry.remove(KEY_THINKING_LEVELS);
+        } else if (!JsonArgs.optBool(entry, KEY_ALWAYS_THINKS)) {
+            entry.remove(KEY_ALWAYS_THINKS);
+        }
     }
 
     /** Wire key for a model's advertised reasoning-effort ladder. */

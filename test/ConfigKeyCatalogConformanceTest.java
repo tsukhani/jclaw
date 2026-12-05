@@ -83,6 +83,9 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "services/ChromeBridgePolicy.java: get(key(agent.name, ALLOWED_SITES)",
             "services/PricingRefreshService.java: get(configKey",
             "services/PricingRefreshService.java: set(configKey",
+            // The six provider/model setting pairs ProviderModelReferences.SETTINGS names, each key cataloged.
+            "services/ProviderModelReferences.java: get(pair.getKey()",
+            "services/ProviderModelReferences.java: get(pair.getValue()",
             "services/openaicompat/OpenAiCompatibleClientBase.java: get(baseUrlKey",
             "services/openaicompat/OpenAiCompatibleClientBase.java: get(apiKeyKey",
             "services/tts/TtsReferenceVoice.java: get(configKey(engine)",

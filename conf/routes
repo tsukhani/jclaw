@@ -261,6 +261,8 @@ POST    /api/providers/{name}/embedding-probe   ApiProvidersController.embedding
 GET     /api/providers/{name}/video-models      ApiProvidersController.videoModels
 GET     /api/providers/{name}/models            ApiProvidersController.models
 POST    /api/providers/{name}/models            ApiProvidersController.addModel
+PUT     /api/providers/{name}/models/{<.+>modelId}  ApiProvidersController.updateModel
+DELETE  /api/providers/{name}/models/{<.+>modelId}  ApiProvidersController.deleteModel
 POST    /api/providers/refresh-prices           ApiProvidersController.refreshPrices
 
 # Decision providers — the Ollama decision server's reachability and decision models,

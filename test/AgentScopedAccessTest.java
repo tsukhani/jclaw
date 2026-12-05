@@ -224,6 +224,25 @@ class AgentScopedAccessTest extends FunctionalTest {
         });
     }
 
+    @Test
+    void aCustomAgentCannotChangeOrRemoveAProvidersModel() {
+        withRegisteredModel("m1", provider -> {
+            var modelsKey = "provider." + provider + ".models";
+            var before = Tx.run(() -> ConfigService.get(modelsKey));
+            var url = "/api/providers/" + provider + "/models/m1";
+
+            var update = asAgent(() -> PUT(agentRequest(callerAgentId), url, "application/json", "{\"contextWindow\":2}"));
+            var delete = asAgent(() -> DELETE(agentRequest(callerAgentId), url));
+
+            assertEquals(List.of(
+                            List.of("403", AGENT_SCOPE, "Only the operator or the main agent may change a provider's model."),
+                            List.of("403", AGENT_SCOPE, "Only the operator or the main agent may remove a provider's model.")),
+                    List.of(List.of(String.valueOf(update.status), field(update, "code"), field(update, "message")),
+                            List.of(String.valueOf(delete.status), field(delete, "code"), field(delete, "message"))));
+            assertEquals(before, Tx.run(() -> ConfigService.get(modelsKey)));
+        });
+    }
+
     /** Runs {@code body} with a provider of this class's own registering {@code model}, then removes it. */
     private static void withRegisteredModel(String model, Consumer<String> body) {
         var provider = "scope-test-" + UUID.randomUUID().toString().substring(0, 8);

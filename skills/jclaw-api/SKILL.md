@@ -1,9 +1,9 @@
 ---
 name: jclaw-api
 description: >-
-  Operate JClaw itself from chat — list/create/update agents, add or test MCP servers, change the model router's lists, read config. Use whenever the user asks to change JClaw's own configuration rather than perform an external task.
+  Operate JClaw itself from chat — list/create/update agents, add or test MCP servers, add, change or remove a provider's models, change the model router's lists, read config. Use whenever the user asks to change JClaw's own configuration rather than perform an external task.
 metadata:
-  version: "1.1.18"
+  version: "1.1.19"
   author: Tarun Sukhani
   jclaw-icon: "⚙️"
   jclaw-tools: jclaw_api
@@ -31,7 +31,7 @@ The tool returns `HTTP <status>\n<body>` so you can read both. A 4xx response ca
 These staples don't need a discover round-trip first; run `action="discover"` for anything else.
 
 - **Agents** — `GET /api/agents` lists your own agent, and `main` lists every agent; `POST /api/agents` body `name`, `modelProvider`, `modelId` (create: `main` only); `PUT /api/agents/{id}` (update, any agent's: `main` only; any other agent, even for its own row, gets 403 `agent_scope` and asks the user to make the change). An agent other than `main` reads only its own settings; another agent's get 403 `agent_scope`. A `modelProvider`/`modelId` you change must be a model the provider registers, or the update is refused: add it to the provider first.
-- **Provider models** — `GET /api/providers/{name}/models` lists what a provider registers; `POST /api/providers/{name}/models` body `id` (and optionally `name`) adds one. Only `main` may add a model; any other agent asks the user, or `main`, to add it first. A model the write rules refuse is a 400 that gives the reason.
+- **Provider models** — `GET /api/providers/{name}/models` lists what a provider registers; `POST /api/providers/{name}/models` body `id` (and optionally `name`, `contextWindow`, `maxTokens` and the other fields `discover` lists) adds one. `PUT /api/providers/{name}/models/{id}` changes one, with the id written into the path as it is, slashes and colons included (`/api/providers/openrouter/models/minimax/minimax-m4:nitro`): send only the fields to change, a price as `null` to remove it; the id itself never changes, so a new id is a delete and an add. `DELETE` on the same path removes one. While an agent's model, fallback, compaction or memory auto-capture model, a live task, or a setting still names it, the delete is a 409 whose `references` list each one (`kind`, `id`, `name`, and the agent or task `field` to change): repoint those first, then delete again. A chat that picked the model with `/model` goes back to its agent's model, and the reply lists those chats in `clearedChats`. Only `main` adds, changes or removes a model; any other agent asks the user, or `main`, to do it. A model the write rules refuse is a 400 that gives the reason.
 - **MCP servers** (add, change or remove: `main` only; any other agent gets 403 `agent_scope` and asks the user) — `POST /api/mcp-servers` body `name`, `enabled`, `transport` (`STDIO` or `HTTP`), then `command`/`args`/`env` or `url`/`headers`; confirm it boots with `POST /api/mcp-servers/{id}/test`. `PUT /api/mcp-servers/{id}` changes only what it carries: send just the fields to change, and in `env`/`headers` just the keys to change, with `null` to remove one. A `url` on another scheme, host or port drops the saved `headers` unless the same request sends their values, and a saved header's mask sent with such a `url` is a 400 that names the header.
 - **Config** — `GET /api/config` (all, masked: a secret reads back as `****`, none of its characters) or `GET /api/config/{key}`.
 - **Prompts** — the library is shared: every agent lists every prompt with `GET /api/prompts` and reads one whole with `GET /api/prompts/{id}`. Creating, changing and deleting a prompt (`POST /api/prompts`, `PUT` and `DELETE /api/prompts/{id}`) is `main`'s only; any other agent gets 403 `agent_scope` and asks the user, or `main`, to make the change.
