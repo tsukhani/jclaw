@@ -1,0 +1,463 @@
+import agents.AgentRunner;
+import agents.QueueDrainOrchestrator;
+import channels.ChannelStreamingSink;
+import channels.ChannelTransport;
+import channels.TelegramChannel;
+import channels.TelegramStreamingSink;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import llm.LlmResilience;
+import llm.ProviderRegistry;
+import models.Agent;
+import models.Conversation;
+import models.Message;
+import models.TelegramBinding;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import play.test.UnitTest;
+import services.AgentService;
+import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationService;
+import services.Tx;
+import utils.CircuitBreakers;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+/**
+ * JF-263: a Telegram, Slack or WhatsApp turn keeps its conversation until every message of its reply is sent, so the
+ * reply of a message waiting behind it cannot reach the chat in between; a web turn frees its conversation before its
+ * terminal frame, so a client that fires its next request on that frame is never told "queued".
+ */
+class ChannelReplyOrderTest extends UnitTest {
+
+    private static final String MODEL = "reply-order-model";
+    private static final String PEER = "6363";
+    private static final String ASK = "Tell me the story.";
+    private static final String NEXT = "Which planet, and which river?";
+    private static final String REPLY = "Jupiter, and the Rajang.";
+    private static final String QUEUED = "Your message has been queued and will be processed shortly.";
+    /** Two paragraphs over Telegram's 4096-character cap, so the story goes out as two messages, (1/2) and (2/2). */
+    private static final String STORY = "a".repeat(3000) + "\n\n" + "b".repeat(3000);
+    private static final String BAD_REQUEST = "{\"error\":{\"message\":\"bad request\"}}";
+    private static final String MESSAGE_SENT =
+            "{\"ok\":true,\"result\":{\"message_id\":1,\"chat\":{\"id\":1,\"type\":\"private\"},\"date\":1,\"text\":\"mock\"}}";
+    /**
+     * Telegram's round trip for each message sent. Against the local model stub, a next turn that started when the
+     * conversation was freed has its reply out well inside it.
+     */
+    private static final long SEND_MS = 800;
+
+    private HttpServer llmServer;
+    private String provider;
+    private Long agentId;
+    /** Held until the test opens {@code release}: the first model call, so the test can queue a message behind it. */
+    private final CountDownLatch reached = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+    private final AtomicBoolean firstTaken = new AtomicBoolean();
+    /** When set, the first model call fails with it instead of answering. */
+    private volatile @Nullable Integer firstStatus;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        ToolRegistryFixture.canonicalForTest();
+        provider = "reply-order-" + UUID.randomUUID().toString().substring(0, 8);
+        llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        llmServer.createContext("/chat/completions", this::answer);
+        llmServer.start();
+        var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
+        Tx.run(() -> {
+            ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
+            ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+            ConfigService.set("provider." + provider + ".models",
+                    "[{\"id\":\"" + MODEL + "\",\"name\":\"Reply order\",\"contextWindow\":100000,\"maxTokens\":4096}]");
+            return null;
+        });
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
+        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+            ProviderRegistry.refresh();
+            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
+        }
+        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        agentId = Tx.run(() -> {
+            var agent = AgentService.create(provider, provider, MODEL);
+            agent.enabled = true;
+            agent.save();
+            return agent.id;
+        });
+    }
+
+    @AfterEach
+    void tearDown() {
+        try {
+            release.countDown();
+            if (llmServer != null) llmServer.stop(0);
+            Tx.run(() -> {
+                for (var suffix : new String[] {".baseUrl", ".apiKey", ".models"}) {
+                    ConfigService.delete("provider." + provider + suffix);
+                }
+                return null;
+            });
+            ProviderRegistry.refresh();
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        } finally {
+            ToolRegistryFixture.release();
+        }
+    }
+
+    // --- the order the person's Telegram chat receives the two replies in ---
+
+    @Test
+    void aStreamedTelegramReplyReachesTheChatWholeBeforeTheWaitingMessagesReply() throws Exception {
+        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, conversationId) ->
+                AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
+                        id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null))));
+    }
+
+    @Test
+    void aWaitingMessagesReplyReachesTheChatWholeBeforeTheReplyOfTheMessageWaitingBehindIt() throws Exception {
+        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((_, conversationId) -> {
+            var waiting = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
+            long generation = ConversationQueue.tryAcquireOwnership(conversationId, waiting, null);
+            assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
+            QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(waiting));
+        }));
+    }
+
+    @Test
+    void aTelegramReactionsReplyReachesTheChatWholeBeforeTheWaitingMessagesReply() throws Exception {
+        // The reaction notifier's turn: run in full, its reply sent with the bot's own send.
+        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, _) ->
+                AgentRunner.processInboundForAgent(agent(), "telegram", PEER, ASK,
+                        (peer, text) -> TelegramChannel.forToken(token).sendText(peer, text, agent()))));
+    }
+
+    @Test
+    void aResumedTurnsReplyReachesTheChatWholeBeforeTheWaitingMessagesReply() throws Exception {
+        assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((_, conversationId) -> {
+            Conversation chat = Tx.run(() -> {
+                Conversation found = Conversation.findById(conversationId);
+                // The yielded run's announce: the request the resumed turn answers.
+                ConversationService.appendUserMessage(found, "[subagent result] " + ASK);
+                return found;
+            });
+            AgentRunner.resumeAndDeliver(agent(), chat);
+        }));
+    }
+
+    // --- Slack and WhatsApp: the waiting message runs only once the reply is sent ---
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"telegram", "slack", "whatsapp"})
+    void aStreamedChannelTurnsWaitingMessageStartsOnlyOnceItsSinkHasSentTheReply(String channel) throws Exception {
+        var peer = channel + "-peer-" + UUID.randomUUID();
+        var conversationId = conversation(channel, peer);
+        var sink = new SlowSink(conversationId);
+        AgentRunner.processInboundForAgentStreaming(agent(), channel, peer, ASK, _ -> sink);
+        queueBehindTheModelCall(conversationId, channel, peer);
+        sink.awaitEnd();
+        awaitIdle(conversationId);
+
+        assertEquals(List.of("seal " + STORY), sink.events());
+        assertEquals(List.of("user " + ASK, "assistant " + STORY), sink.rowsAtItsEnd(),
+                "while the reply was being sent the waiting message had not run");
+        assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
+                rows(conversationId));
+    }
+
+    @Test
+    void aStreamedChannelTurnsWaitingMessageStartsOnlyOnceItsSinkHasSentTheError() throws Exception {
+        firstStatus = 400;
+        var peer = "slack-peer-" + UUID.randomUUID();
+        var conversationId = conversation("slack", peer);
+        var sink = new SlowSink(conversationId);
+        AgentRunner.processInboundForAgentStreaming(agent(), "slack", peer, ASK, _ -> sink);
+        queueBehindTheModelCall(conversationId, "slack", peer);
+        sink.awaitEnd();
+        awaitIdle(conversationId);
+
+        assertEquals(List.of("error HTTP 400: " + BAD_REQUEST), sink.events());
+        assertEquals(List.of("user " + ASK), sink.rowsAtItsEnd(),
+                "while the error was being sent the waiting message had not run");
+        assertEquals(List.of("user " + ASK, "user " + NEXT, "assistant " + REPLY), rows(conversationId));
+    }
+
+    // --- web: the next request, fired on the terminal frame, starts ---
+
+    @Test
+    void aWebRequestFiredOnTheTerminalFrameOfTheTurnBeforeItStartsAndIsNotQueued() throws Exception {
+        release.countDown();
+        var conversationId = conversation("web", "admin");
+        var nextStart = new AtomicReference<AgentRunner.TurnStart>();
+        var nextReply = new AtomicReference<String>();
+        var nextEnded = new CountDownLatch(1);
+        var next = callbacks(content -> {
+            nextReply.set(content);
+            nextEnded.countDown();
+        });
+        var first = callbacks(_ -> {
+            try {
+                nextStart.set(AgentRunner.startStreaming(agent(), conversationId, "admin", NEXT, next, null, null)
+                        .get(30, TimeUnit.SECONDS));
+            } catch (Exception e) {
+                nextReply.set("not started: " + e);
+                nextEnded.countDown();
+            }
+        });
+        AgentRunner.startStreaming(agent(), conversationId, "admin", ASK, first, null, null).get(30, TimeUnit.SECONDS);
+        assertTrue(nextEnded.await(30, TimeUnit.SECONDS), "the next turn never ended");
+        awaitIdle(conversationId);
+
+        assertEquals(AgentRunner.TurnStart.Outcome.STARTED, nextStart.get().outcome());
+        assertEquals(REPLY, nextReply.get());
+        assertEquals(List.of("user " + ASK, "assistant " + STORY, "user " + NEXT, "assistant " + REPLY),
+                rows(conversationId));
+    }
+
+    // --- helpers ---
+
+    private interface FirstTurn {
+        void run(String token, Long conversationId) throws Exception;
+    }
+
+    /**
+     * Runs {@code first} on a Telegram chat whose every send takes {@link #SEND_MS}, queues {@link #NEXT} once its model
+     * call is under way, and returns the chat's messages in the order Telegram received them: a story part as its
+     * marker, any other as its text.
+     */
+    private List<String> chatWithAMessageWaitingBehind(FirstTurn first) throws Exception {
+        try (var telegram = new MockTelegramServer()) {
+            var token = bindTelegram(telegram);
+            telegram.respondWithDelay("sendMessage", 200, MESSAGE_SENT, SEND_MS);
+            try {
+                var conversationId = conversation("telegram", PEER);
+                var failure = new AtomicReference<Throwable>();
+                var turn = Thread.ofVirtual().start(() -> {
+                    try {
+                        first.run(token, conversationId);
+                    } catch (Throwable t) {
+                        failure.set(t);
+                    }
+                });
+                queueBehindTheModelCall(conversationId, "telegram", PEER);
+                turn.join(30_000);
+                assertFalse(turn.isAlive(), "the first turn's call never returned");
+                if (failure.get() != null) throw new AssertionError(failure.get());
+                awaitSent(telegram, 3);
+                awaitIdle(conversationId);
+                return sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList();
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    /** Waits for the first turn's model call, queues {@link #NEXT} behind it as an inbound message is, then lets it answer. */
+    private void queueBehindTheModelCall(Long conversationId, String channel, String peer) throws InterruptedException {
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first turn reached the model");
+            assertFalse(ConversationQueue.tryAcquire(conversationId,
+                    new ConversationQueue.QueuedMessage(NEXT, channel, peer, agent())),
+                    "test precondition: the message waits behind the running turn");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static String label(String text) {
+        if (text.startsWith("aaa") && text.endsWith("(1/2)")) return "(1/2)";
+        if (text.startsWith("bbb") && text.endsWith("(2/2)")) return "(2/2)";
+        return text;
+    }
+
+    private void answer(HttpExchange exchange) throws IOException {
+        // NEXT reaches a request only once its own turn saved it: no earlier turn's history holds it.
+        boolean answersNext = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8).contains(NEXT);
+        if (!answersNext && firstTaken.compareAndSet(false, true)) {
+            reached.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            var status = firstStatus;
+            if (status != null) {
+                var body = BAD_REQUEST.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(status, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+        }
+        LlmReplyFixture.send(exchange, completion(answersNext ? REPLY : STORY));
+    }
+
+    private static String completion(String content) {
+        var message = new JsonObject();
+        message.addProperty("role", "assistant");
+        message.addProperty("content", content);
+        var choice = new JsonObject();
+        choice.addProperty("index", 0);
+        choice.add("message", message);
+        choice.addProperty("finish_reason", "stop");
+        var choices = new JsonArray();
+        choices.add(choice);
+        var usage = new JsonObject();
+        usage.addProperty("prompt_tokens", 10);
+        usage.addProperty("completion_tokens", 5);
+        var root = new JsonObject();
+        root.add("choices", choices);
+        root.add("usage", usage);
+        return root.toString();
+    }
+
+    /**
+     * A channel's sink whose ending send takes as long as a slow channel's does: up to a second, or until a turn of the
+     * waiting message saves its request. It records the conversation's rows as it ends.
+     */
+    private static final class SlowSink implements ChannelStreamingSink {
+        private final Long conversationId;
+        private final List<String> events = new ArrayList<>(); // guarded by this
+        private final CountDownLatch ended = new CountDownLatch(1);
+        private volatile List<String> rowsAtItsEnd = List.of();
+
+        SlowSink(Long conversationId) {
+            this.conversationId = conversationId;
+        }
+
+        @Override public void startTypingHeartbeat() {
+            // the cue is the channel's own
+        }
+
+        @Override public void update(String token) {
+            // the live preview plays no part in the order
+        }
+
+        @Override public void seal(String fullText) {
+            end("seal " + fullText);
+        }
+
+        @Override public void errorFallback(Exception e) {
+            end("error " + e.getMessage());
+        }
+
+        @Override public void cancel() {
+            end("cancel");
+        }
+
+        @Override public void stop(@Nullable String notice) {
+            end("stop " + notice);
+        }
+
+        @Override public void toolProgress(@Nullable String toolName) {
+            // no tools run
+        }
+
+        @Override public void collectGeneratedAttachments(List<String> attachmentUuids) {
+            // no tools run
+        }
+
+        private void end(String event) {
+            synchronized (this) {
+                events.add(event);
+            }
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                while (!rows(conversationId).contains("user " + NEXT) && System.nanoTime() < deadline) {
+                    Thread.sleep(20);
+                }
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            rowsAtItsEnd = rows(conversationId);
+            ended.countDown();
+        }
+
+        synchronized List<String> events() {
+            return List.copyOf(events);
+        }
+
+        List<String> rowsAtItsEnd() {
+            return rowsAtItsEnd;
+        }
+
+        void awaitEnd() throws InterruptedException {
+            assertTrue(ended.await(30, TimeUnit.SECONDS), "the turn never ended its sink; heard " + events());
+        }
+    }
+
+    /** A web client's callbacks: its terminal frame, the reply or the error, goes to {@code onEnd}. */
+    private static AgentRunner.StreamingCallbacks callbacks(Consumer<String> onEnd) {
+        return new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { }, onEnd,
+                e -> onEnd.accept("error " + e.getMessage()), () -> onEnd.accept("cancelled"));
+    }
+
+    private static List<String> sentTexts(MockTelegramServer telegram) {
+        return telegram.requests().stream()
+                .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                .toList();
+    }
+
+    private static void awaitSent(MockTelegramServer telegram, int count) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (sentTexts(telegram).size() < count && System.nanoTime() < deadline) Thread.sleep(20);
+        assertEquals(count, sentTexts(telegram).size(), "Telegram received " + sentTexts(telegram));
+    }
+
+    private static void awaitIdle(Long conversationId) throws InterruptedException {
+        for (int i = 0; i < 600 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
+        assertFalse(ConversationQueue.isBusy(conversationId), "the conversation's turns never ended");
+    }
+
+    /** The conversation's rows in order, each as its role and content. */
+    private static List<String> rows(Long conversationId) {
+        return Tx.run(() -> {
+            List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            return messages.stream().map(m -> m.role + " " + m.content).toList();
+        });
+    }
+
+    private String bindTelegram(MockTelegramServer telegram) {
+        var token = "reply-order-" + System.nanoTime();
+        Tx.run(() -> {
+            var binding = new TelegramBinding();
+            binding.agent = Agent.findById(agentId);
+            binding.botToken = token;
+            binding.telegramUserId = PEER;
+            binding.transport = ChannelTransport.POLLING;
+            binding.enabled = true;
+            binding.save();
+            return null;
+        });
+        telegram.start();
+        TelegramChannel.installForTest(token, telegram.telegramUrl());
+        return token;
+    }
+
+    private Agent agent() {
+        return Tx.run(() -> Agent.findById(agentId));
+    }
+
+    private Long conversation(String channelType, String peerId) {
+        return Tx.run(() -> ConversationService.findOrCreate(Agent.findById(agentId), channelType, peerId).id);
+    }
+}

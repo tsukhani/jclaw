@@ -147,9 +147,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
                 var conversationId = conversation("telegram", PEER);
                 yieldOn = seedRunningRun(conversationId);
 
+                // The drain thread sends before it frees the conversation, which runQueued waits for (JF-263).
                 runQueued(conversationId);
-                // The drain thread sends only after it frees the queue: 500 ms lets a send that was coming arrive.
-                Thread.sleep(500);
 
                 assertEquals(0, telegram.countRequests("sendMessage"));
                 assertTrue(yielded(yieldOn), "the turn suspended on the run");
@@ -164,11 +163,10 @@ class YieldedTurnDeliveryTest extends UnitTest {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
             try {
+                // Sent before the drain thread frees the conversation, which runQueued waits for (JF-263).
                 runQueued(conversation("telegram", PEER));
-                awaitRequest(telegram, "sendMessage");
 
-                assertEquals(1, telegram.countRequests("sendMessage"));
-                assertTrue(telegram.requests().getLast().body().contains(REPLY), telegram.requests().getLast().body());
+                assertEquals(List.of(REPLY), sentTexts(telegram));
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -176,21 +174,26 @@ class YieldedTurnDeliveryTest extends UnitTest {
     }
 
     @Test
-    void aResumedTurnThatYieldsAgainSendsNothing() throws Exception {
+    void aResumedTurnThatYieldsAgainSendsNothingAndOneThatRepliesSendsTheReply() throws Exception {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
-                var deliver = AgentRunner.class.getDeclaredMethod("deliverResumed",
-                        Agent.class, Conversation.class, AgentRunner.RunResult.class);
-                deliver.setAccessible(true);
-                Conversation chat = Tx.run(() -> Conversation.findById(conversationId));
+                yieldOn = seedRunningRun(conversationId);
+                // The yielded run's announce: the request the resumed turn answers.
+                Conversation chat = Tx.run(() -> {
+                    Conversation found = Conversation.findById(conversationId);
+                    ConversationService.appendUserMessage(found, "[subagent result] the report is ready");
+                    return found;
+                });
 
-                deliver.invoke(null, agent(), chat, new AgentRunner.RunResult(AgentRunner.YIELDED_RESPONSE, chat, false));
-                assertEquals(0, telegram.countRequests("sendMessage"), "a yielded resume has no reply to send");
+                onFreshThread(() -> AgentRunner.resumeAndDeliver(agent(), chat));
+                assertEquals(List.of(), sentTexts(telegram), "a yielded resume has no reply to send");
+                assertTrue(yielded(yieldOn), "the resumed turn suspended on the run");
 
-                deliver.invoke(null, agent(), chat, new AgentRunner.RunResult(REPLY, chat, false));
-                assertEquals(1, telegram.countRequests("sendMessage"), "a resume with a reply sends it");
+                yieldOn = null;
+                onFreshThread(() -> AgentRunner.resumeAndDeliver(agent(), chat));
+                assertEquals(List.of(REPLY), sentTexts(telegram), "a resume with a reply sends it");
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -521,7 +524,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
         assertFalse(ConversationQueue.isBusy(conversationId), "the queued turn ended");
     }
 
-    /** Waits, up to 10 s, for {@code method} to reach the mock: the drain thread sends it after freeing the queue. */
+    /** Waits, up to 10 s, for {@code method} to reach the mock: a stop's notice is sent off the stop's thread. */
     private static void awaitRequest(MockTelegramServer telegram, String method) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (telegram.countRequests(method) == 0 && System.nanoTime() < deadline) Thread.sleep(20);

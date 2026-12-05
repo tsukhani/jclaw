@@ -53,9 +53,8 @@ final class ChannelInboundDispatcher {
 
         var conversation = Tx.run(() ->
                 ConversationService.findOrCreate(route.agent(), channelType, peerId));
-        var reply = AgentRunner.run(route.agent(), conversation, text, null, new AtomicBoolean(false),
-                notice -> sendResponse.accept(peerId, notice)).channelText();
-        if (reply != null) sendResponse.accept(peerId, reply);
+        AgentRunner.run(route.agent(), conversation, text, null, new AtomicBoolean(false),
+                reply -> sendResponse.accept(peerId, reply));
     }
 
     /**
@@ -92,9 +91,8 @@ final class ChannelInboundDispatcher {
         }
         var conversation = Tx.run(() ->
                 ConversationService.findOrCreate(agent, channelType, peerId));
-        var reply = AgentRunner.run(agent, conversation, text, null, new AtomicBoolean(false),
-                notice -> sendResponse.accept(peerId, notice)).channelText();
-        if (reply != null) sendResponse.accept(peerId, reply);
+        AgentRunner.run(agent, conversation, text, null, new AtomicBoolean(false),
+                reply -> sendResponse.accept(peerId, reply));
     }
 
     /**

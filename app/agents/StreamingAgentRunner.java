@@ -116,8 +116,9 @@ final class StreamingAgentRunner {
             // The turn's fenced sink, once acquired; the finally reads its drop count.
             final ConversationSink[] sinkRef = {null};
             // queueReleased is shared between the wrapper's terminal
-            // callbacks (which do the early release before cb.onComplete
-            // flushes the SSE terminal) and this finally block (which does
+            // callbacks (which release before a web turn's cb.onComplete
+            // flushes the SSE terminal, and after a channel turn's sink
+            // has sent its reply) and this finally block (which does
             // a defense-in-depth release for exception paths that didn't
             // reach a terminal callback). The CAS inside releaseQueueOnce
             // guarantees exactly one drain per turn regardless of which
@@ -220,6 +221,12 @@ final class StreamingAgentRunner {
      * response. The queueReleased CAS makes the release single-shot so the
      * outer finally block is a defense-in-depth path for exception cases.
      *
+     * <p>A Telegram, Slack or WhatsApp turn's completion and error release only once the handler returns (JF-263): its
+     * sink sends the reply as several messages (chunks, files, trailing text), and a message waiting behind the turn
+     * would otherwise run, and its reply reach the chat, between them. No client there fires on a terminal frame. A
+     * stopped turn still releases first: its stop already handed the conversation on, and sent its notice ahead of the
+     * next message's reply (JF-197b).
+     *
      * <p>{@code conversationIdRef} is captured as a 1-element array so the
      * caller can populate it AFTER the wrapper is constructed (during
      * {@link #resolveConversationAndAcquireQueue}). The terminal callbacks
@@ -246,11 +253,14 @@ final class StreamingAgentRunner {
                                                               TurnCancellation.Registration[] yieldKillRef) {
         var firstTokenSeen = new AtomicBoolean(false);
         boolean channelTurn = ConversationQueue.EXTERNAL_CHANNELS.contains(channelType);
+        Runnable release = () -> {
+            yieldKillRef[0].close();
+            QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
+        };
         Runnable stopped = () -> {
             writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
             broadcast.stopped();
-            yieldKillRef[0].close();
-            QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
+            release.run();
             try { cb.onCancel().run(); }
             finally { trace.mark(LatencyTrace.TERMINAL_SENT); trace.end(); }
         };
@@ -293,10 +303,13 @@ final class StreamingAgentRunner {
                         writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
                     }
                     broadcast.complete(content);
-                    yieldKillRef[0].close();
-                    QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
+                    if (!channelTurn) release.run();
                     try { cb.onComplete().accept(content); }
-                    finally { trace.mark(LatencyTrace.TERMINAL_SENT); trace.end(); }
+                    finally {
+                        if (channelTurn) release.run();
+                        trace.mark(LatencyTrace.TERMINAL_SENT);
+                        trace.end();
+                    }
                 },
                 error -> {
                     if (channelTurn && isCancelled.get() && ConversationQueue.channelStop(isCancelled) != null) {
@@ -304,10 +317,13 @@ final class StreamingAgentRunner {
                         return;
                     }
                     broadcast.error(error);
-                    yieldKillRef[0].close();
-                    QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
+                    if (!channelTurn) release.run();
                     try { cb.onError().accept(error); }
-                    finally { trace.mark(LatencyTrace.TERMINAL_SENT); trace.end(); }
+                    finally {
+                        if (channelTurn) release.run();
+                        trace.mark(LatencyTrace.TERMINAL_SENT);
+                        trace.end();
+                    }
                 },
                 stopped
         );

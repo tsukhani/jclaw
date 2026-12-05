@@ -40,6 +40,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * response. The {@code queueReleased} CAS makes the release single-shot
  * so the outer finally block remains a defense-in-depth path for
  * exception cases.
+ *
+ * <p>A Telegram, Slack or WhatsApp turn releases only once its reply is sent (JF-263): the streamed turn after its
+ * sink's seal or error returns, a sync or drained one after the send {@link AgentRunner} makes before releasing.
+ * The reply can go out as several messages, and a message waiting behind the turn would otherwise run, and its
+ * reply reach the chat, between them.
  */
 public final class QueueDrainOrchestrator {
 
@@ -71,7 +76,8 @@ public final class QueueDrainOrchestrator {
      * invocation (which reuses the queue ownership transferred by this
      * method's {@link ConversationQueue#drain} call). For external
      * channels (Telegram, Slack, WhatsApp), the response is dispatched
-     * back through the channel via {@link AgentRunner#dispatchToChannel},
+     * back through the channel via {@link AgentRunner#dispatchToChannel}
+     * before the run releases the conversation (JF-263),
      * unless the turn yielded or was stopped before its reply; an operator
      * stop sends {@link AgentRunner#STOP_NOTICE} in its place (JF-197b).
      * For web, the response is persisted to the DB, and an open chat page
@@ -148,11 +154,10 @@ public final class QueueDrainOrchestrator {
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
             var result = AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
-                    attachments, skipUserAppend, generation, pendingIds);
+                    attachments, skipUserAppend, generation, pendingIds,
+                    ConversationQueue.replyTarget(msg.agent(), msg.channelType(), msg.peerId()));
             // Stopped before its USER row consumed them, the rows would run the message again after a restart.
             if (result.stopped()) ConversationQueue.discardPending(pendingIds);
-            var text = result.channelText();
-            if (text != null) AgentRunner.dispatchToChannel(msg.agent(), msg.channelType(), msg.peerId(), text);
         } catch (Exception e) {
             EventLogger.error("queue", msg.agent().name, msg.channelType(),
                     "Failed to process queued message: %s".formatted(e.getMessage()));

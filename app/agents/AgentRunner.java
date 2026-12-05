@@ -381,20 +381,22 @@ public class AgentRunner {
     }
 
     /**
-     * {@link #run(Agent, Conversation, String, List, AtomicBoolean)} whose reply its caller sends with
-     * {@code stopNotice}, which a stop of the turn then sends its notice through itself (JF-197b).
+     * {@link #run(Agent, Conversation, String, List, AtomicBoolean)} whose {@link RunResult#channelText}, or the queued
+     * notice when the conversation is busy, goes to {@code reply}; a stop of the turn sends its notice there itself
+     * (JF-197b).
      */
     static RunResult run(Agent agent, Conversation conversation, String userMessage,
                          @Nullable List<AttachmentService.Input> attachments, AtomicBoolean turnCancel,
-                         @Nullable Consumer<String> stopNotice) {
+                         @Nullable Consumer<String> reply) {
         var queueMsg = new ConversationQueue.QueuedMessage(
                 userMessage, conversation.channelType, conversation.peerId, agent, attachments);
-        long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, turnCancel, stopNotice);
+        long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, turnCancel, reply);
         if (generation == ConversationQueue.NOT_ACQUIRED) {
+            if (reply != null) reply.accept(QUEUED_MESSAGE_RESPONSE);
             return new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
         }
         return runAfterAcquire(agent, conversation, userMessage, attachments, false, generation, true, true, List.of(),
-                turnCancel);
+                turnCancel, reply);
     }
 
     /**
@@ -415,7 +417,7 @@ public class AgentRunner {
         long generation = ConversationQueue.currentGeneration(conversation.id);
         boolean owned = ConversationQueue.isBusy(conversation.id);
         return runAfterAcquire(agent, conversation, userMessage, null, false, generation, owned, true, List.of(),
-                owned ? ConversationQueue.ownerCancel(conversation.id, generation) : null);
+                owned ? ConversationQueue.ownerCancel(conversation.id, generation) : null, null);
     }
 
     /**
@@ -432,7 +434,7 @@ public class AgentRunner {
         // A parent on a conversation nothing owns (a task fire's spawn) has no stop to fence against.
         return runAfterAcquire(agent, conversation, task, null, false,
                 ConversationQueue.currentGeneration(conversation.id), ConversationQueue.isBusy(conversation.id), false,
-                List.of(), null);
+                List.of(), null, null);
     }
 
     /**
@@ -448,13 +450,15 @@ public class AgentRunner {
      * @param skipUserAppend true to run without persisting {@code userMessage}
      * @param generation     the queue ownership generation the drain transferred
      * @param pendingIds     the drained messages' stored rows, deleted with the USER-row append (JCLAW-1521)
+     * @param reply          where the turn's {@link RunResult#channelText} goes, or null when it goes nowhere
      * @return the run outcome
      */
+    @SuppressWarnings("java:S107") // the drained turn's inputs, its ownership, its stored rows and where its reply goes
     static RunResult runWithOwnedQueue(Agent agent, Conversation conversation, String userMessage,
                                        List<AttachmentService.Input> attachments, boolean skipUserAppend,
-                                       long generation, List<Long> pendingIds) {
+                                       long generation, List<Long> pendingIds, @Nullable Consumer<String> reply) {
         return runAfterAcquire(agent, conversation, userMessage, attachments, skipUserAppend, generation, true, true,
-                pendingIds, ConversationQueue.ownerCancel(conversation.id, generation));
+                pendingIds, ConversationQueue.ownerCancel(conversation.id, generation), reply);
     }
 
     /**
@@ -483,6 +487,11 @@ public class AgentRunner {
      * conversation queue is currently owned by another turn
      */
     public static RunResult runYieldResume(Agent agent, Conversation conversation) {
+        return runYieldResume(agent, conversation, null);
+    }
+
+    /** {@link #runYieldResume(Agent, Conversation)} whose {@link RunResult#channelText} goes to {@code reply}. */
+    private static RunResult runYieldResume(Agent agent, Conversation conversation, @Nullable Consumer<String> reply) {
         // Empty text + skipUserAppend=true: the child's reply is already the persisted announce row.
         var queueMsg = new ConversationQueue.QueuedMessage(
                 "", conversation.channelType, conversation.peerId, agent, true);
@@ -493,23 +502,18 @@ public class AgentRunner {
         if (generation == ConversationQueue.NOT_ACQUIRED) {
             return new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
         }
-        return runAfterAcquire(agent, conversation, "", null, true, generation, true, true, List.of(), turnCancel);
+        return runAfterAcquire(agent, conversation, "", null, true, generation, true, true, List.of(), turnCancel,
+                reply);
     }
 
     /**
-     * {@link #runYieldResume}, then send the reply out on the conversation's channel (JCLAW-1272).
+     * {@link #runYieldResume}, sending the reply out on the conversation's channel (JCLAW-1272).
      * Web chat reads the persisted reply instead; a conversation busy with another turn queues this
      * one, and the queue's drain sends the reply when it runs.
      */
     public static void resumeAndDeliver(Agent agent, Conversation conversation) {
-        deliverResumed(agent, conversation, runYieldResume(agent, conversation));
-    }
-
-    /** The delivery half of {@link #resumeAndDeliver}, apart so a test can hand it a reply without a model call. */
-    static void deliverResumed(Agent agent, Conversation conversation, RunResult result) {
-        var text = result.channelText();
-        if (QUEUED_MESSAGE_RESPONSE.equals(result.response()) || text == null) return;
-        dispatchToChannel(agent, conversation.channelType, conversation.peerId, text);
+        runYieldResume(agent, conversation,
+                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId));
     }
 
     /**
@@ -771,13 +775,17 @@ public class AgentRunner {
      * The sync turn on a conversation it owns at {@code generation}, or, when it does not {@code release} it, inside
      * the turn that does. {@code turnCancel} is the owner's flag, which an operator stop sets (JF-197): the turn then
      * ends at its next checkpoint, or at its refused reply, as a {@link RunResult#stopped} result.
+     *
+     * <p>{@code reply} is sent the turn's {@link RunResult#channelText} before the conversation is released (JF-263): a
+     * channel's send can be several messages, and the reply of a message waiting behind the turn must not land among
+     * them. A send that throws still releases, then propagates.
      */
-    @SuppressWarnings("java:S107") // the drained turn's inputs, its ownership, its stored rows and its cancel flag
+    @SuppressWarnings("java:S107") // the drained turn's inputs, its ownership, its stored rows, cancel flag and reply
     private static RunResult runAfterAcquire(Agent agent, Conversation conversation, String userMessage,
                                              @Nullable List<AttachmentService.Input> attachments,
                                              boolean skipUserAppend, long generation, boolean fenced,
                                              boolean releases, List<Long> pendingIds,
-                                             @Nullable AtomicBoolean turnCancel) {
+                                             @Nullable AtomicBoolean turnCancel, @Nullable Consumer<String> reply) {
         final Long conversationId = conversation.id;
         // JCLAW-21: every persistence write inside the runner routes
         // through this sink. ConversationSink keeps existing chat
@@ -827,11 +835,16 @@ public class AgentRunner {
             }
             EventLogger.flush();
             if (broadcast != null) broadcast.endWith(result, failure);
-            if (releases) {
-                // JF-219: armed until the release, so a stop any time before it kills the runs the turn yielded on.
-                var yieldedOn = result != null && result.yielded() ? result.yieldedRunIds() : List.<Long>of();
-                try (var _ = ToolCallLoopRunner.killOnCancel(turnCancel, yieldedOn)) {
-                    QueueDrainOrchestrator.processQueueDrain(conversationId, generation);
+            try {
+                var text = result == null ? null : result.channelText();
+                if (reply != null && text != null) reply.accept(text);
+            } finally {
+                if (releases) {
+                    // JF-219: armed until the release, so a stop any time before it kills the runs the turn yielded on.
+                    var yieldedOn = result != null && result.yielded() ? result.yieldedRunIds() : List.<Long>of();
+                    try (var _ = ToolCallLoopRunner.killOnCancel(turnCancel, yieldedOn)) {
+                        QueueDrainOrchestrator.processQueueDrain(conversationId, generation);
+                    }
                 }
             }
         }
