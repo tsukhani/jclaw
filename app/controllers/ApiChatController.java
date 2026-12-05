@@ -165,12 +165,27 @@ public class ApiChatController extends Controller {
         var messageText = QuotedReply.fold(body.get("message").getAsString(), parseQuote(body));
         Long conversationId = (body.has(KEY_CONVERSATION_ID) && !body.get(KEY_CONVERSATION_ID).isJsonNull())
                 ? body.get(KEY_CONVERSATION_ID).getAsLong() : null;
+        if (conversationId != null) refuseAnotherAgentsConversation(agent, conversationId);
 
         var attachments = parseAttachments(body);
         var overrides = conversationId == null ? parseOverrides(body) : null;
 
         return new ChatContext(agent, messageText, conversationId, session.get("username"), attachments, overrides,
                 JsonArgs.optLong(body, "stopTurn"));
+    }
+
+    /**
+     * Renders a 400 and throws when the conversation is another agent's: the turn or command would run as
+     * {@code agent} inside it, and every route runs its own lookup by id alone. A missing conversation passes, to the
+     * not-found answer each route already gives.
+     */
+    private static void refuseAnotherAgentsConversation(Agent agent, Long conversationId) {
+        var owner = Tx.run(() -> ConversationService.agentIdOf(conversationId));
+        if (owner != null && !owner.equals(agent.id)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "Conversation %d does not belong to agent %d".formatted(conversationId, agent.id));
+            throw ApiResponses.unreachable();
+        }
     }
 
     /** JCLAW-1299: the quoted block for a reply, or null when the body quotes nothing. */

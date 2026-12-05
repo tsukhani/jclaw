@@ -919,6 +919,60 @@ class ApiChatControllerTest extends FunctionalTest {
     }
 
     // =====================
+    // JF-215: a body naming one agent and another agent's conversation
+    // =====================
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource(delimiter = '|', value = {
+            "/api/chat/send   | What time is it?",
+            "/api/chat/stream | What time is it?",
+            "/api/chat/turn   | What time is it?",
+            "/api/chat/send   | /reset",
+            "/api/chat/stream | /reset",
+            "/api/chat/turn   | /reset"
+    })
+    void aConversationOfAnotherAgentIsRefusedWithNothingWrittenAndNoTurnStarted(String endpoint, String message)
+            throws Exception {
+        login();
+        try (var model = HeldModel.answering()) {
+            var owner = seedWebChat(model);
+            var other = seedWebChat(model);
+            var body = turnBody(new Seeded(other.agentId(), owner.conversationId()), message);
+            try {
+                var response = POST(endpoint, "application/json", body);
+
+                assertEquals(400, response.status.intValue(), getContent(response));
+                assertEquals(errorBody(utils.ApiResponses.INVALID_REQUEST, "Conversation %d does not belong to agent %d"
+                                .formatted(owner.conversationId(), other.agentId())),
+                        json(response));
+            } finally {
+                awaitIdle(owner.conversationId());
+            }
+            assertEquals(List.of(), transcript(owner.conversationId()), "no row is written in the named conversation");
+            assertEquals(List.of(0, false), conversationState(owner.conversationId()),
+                    "a command does not act on the named conversation either");
+            assertEquals(List.of(other.conversationId()), conversationsOf(other.agentId()),
+                    "the agent the body names gets no conversation of its own instead");
+            assertEquals(0, model.calls.get(), "no turn started");
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/send", "/api/chat/stream", "/api/chat/turn"})
+    void aConversationOfTheNamedAgentRunsItsTurnOnEveryChatRoute(String endpoint) throws Exception {
+        login();
+        try (var model = HeldModel.answering()) {
+            var chat = seedWebChat(model);
+            try {
+                assertIsOk(POST(endpoint, "application/json", turnBody(chat, "What time is it?")));
+            } finally {
+                awaitIdle(chat.conversationId());
+            }
+            assertEquals(List.of("user What time is it?", "assistant " + TURN_REPLY), transcript(chat.conversationId()));
+        }
+    }
+
+    // =====================
     // JF-202: POST /api/chat/turn — a turn no request holds, rendered from the conversation's stream
     // =====================
 
@@ -2347,6 +2401,36 @@ class ApiChatControllerTest extends FunctionalTest {
         return Tx.run(() -> {
             List<models.Message> rows = models.Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return rows.stream().map(m -> m.role + " " + m.content).toList();
+        });
+    }
+
+    /** The body {@code ApiResponses.error} renders for {@code code}, its template included. */
+    private static JsonElement errorBody(String code, String message) {
+        var template = utils.ErrorTemplates.forCode(code);
+        var parts = new java.util.LinkedHashMap<String, Object>();
+        parts.put("whatBroke", template.whatBroke());
+        parts.put("whatToCheck", template.whatToCheck());
+        parts.put("howToRetry", template.howToRetry());
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("type", "error");
+        body.put("code", code);
+        body.put("message", message);
+        body.put("template", parts);
+        return JsonParser.parseString(utils.GsonHolder.GSON.toJson(body));
+    }
+
+    /** The conversation's message count, and whether a {@code /reset} has cut its context. */
+    private static List<Object> conversationState(long conversationId) {
+        return Tx.run(() -> {
+            models.Conversation c = models.Conversation.findById(conversationId);
+            return List.<Object>of(c.messageCount, c.contextSince != null);
+        });
+    }
+
+    private static List<Long> conversationsOf(long agentId) {
+        return Tx.run(() -> {
+            List<models.Conversation> rows = models.Conversation.find("agent.id = ?1 ORDER BY id", agentId).fetch();
+            return rows.stream().map(c -> c.id).toList();
         });
     }
 

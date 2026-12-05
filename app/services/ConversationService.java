@@ -738,6 +738,13 @@ public class ConversationService {
         return Conversation.findById(id);
     }
 
+    /** The id of the agent the conversation belongs to, or null when there is no such conversation. */
+    public static @Nullable Long agentIdOf(Long conversationId) {
+        var owners = JPA.em().createQuery("SELECT c.agent.id FROM Conversation c WHERE c.id = :id", Long.class)
+                .setParameter("id", conversationId).getResultList();
+        return owners.isEmpty() ? null : owners.getFirst();
+    }
+
     /**
      * JCLAW-153: entity-lookup accessor for a single {@link Message} so
      * controllers route through the service layer instead of calling
