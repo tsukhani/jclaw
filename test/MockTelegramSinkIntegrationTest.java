@@ -649,6 +649,168 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         }
     }
 
+    // ==================== JF-223: a stopped turn's ack reaction ====================
+
+    private static final String CLEARED = "(cleared)";
+
+    private static String reaction(int messageId, String emoji) {
+        return CHAT_ID + "/" + messageId + " " + emoji;
+    }
+
+    /** Each setMessageReaction the bot sent, in order, as {@link #reaction}: its emoji, or {@link #CLEARED}. */
+    private List<String> reactionsSent() {
+        return server.requests().stream()
+                .filter(r -> r.method().equalsIgnoreCase("setMessageReaction"))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject())
+                .map(b -> {
+                    var emojis = b.getAsJsonArray("reaction").asList().stream()
+                            .map(e -> e.getAsJsonObject().get("emoji").getAsString())
+                            .toList();
+                    return CHAT_ID.equals(b.get("chat_id").getAsString())
+                            ? reaction(b.get("message_id").getAsInt(), emojis.isEmpty() ? CLEARED : String.join(",", emojis))
+                            : "wrong chat " + b;
+                })
+                .toList();
+    }
+
+    private List<String> sentTexts() {
+        return sentMessages().stream().map(m -> m.get("text").getAsString()).toList();
+    }
+
+    @Test
+    void aStopClearsTheWorkingReactionAndNothingAfterItSetsAnother() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        try {
+            var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 24L, "private", 4321, null);
+            pokePending(sink, "Half an answer");
+            TelegramStreamingSinkTestHooks.flush(sink);
+
+            sink.stop(NOTICE);
+            sink.stop(NOTICE);
+            sink.seal("Half an answer, and the rest.");
+            sink.errorFallback(new RuntimeException("late"));
+
+            assertEquals(List.of(reaction(4321, "👀"), reaction(4321, CLEARED)), reactionsSent());
+            assertEquals(List.of("Half an answer", NOTICE), sentTexts());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
+    @Test
+    void aStopTheTurnsOwnStopAnsweredStillClearsTheWorkingReaction() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        try {
+            var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 25L, "private", 4321, null);
+
+            sink.stop(null);
+
+            assertEquals(List.of(reaction(4321, "👀"), reaction(4321, CLEARED)), reactionsSent());
+            assertEquals(List.of(), sentTexts());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
+    @Test
+    void aCancelClearsTheWorkingReactionAndNothingAfterItSetsAnother() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        try {
+            var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 26L, "private", 555, null);
+            pokePending(sink, "Half an answer");
+            TelegramStreamingSinkTestHooks.flush(sink);
+
+            sink.cancel();
+            sink.cancel();
+            sink.seal("Half an answer, and the rest.");
+            sink.stop(NOTICE);
+
+            assertEquals(List.of(reaction(555, "👀"), reaction(555, CLEARED)), reactionsSent());
+            assertEquals(List.of("Half an answer"), sentTexts());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
+    @Test
+    void aStopOrCancelAfterTheReplyWasDeliveredLeavesTheSuccessReaction() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        try {
+            var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 27L, "private", 4321, null);
+
+            sink.seal("The whole reply.");
+            sink.stop(NOTICE);
+            sink.cancel();
+
+            assertEquals(List.of(reaction(4321, "👀"), reaction(4321, "✅")), reactionsSent());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
+    @Test
+    void aStopOrCancelAfterAnErrorLeavesTheErrorReaction() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        try {
+            var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 28L, "private", 777, null);
+
+            sink.errorFallback(new RuntimeException("boom"));
+            sink.cancel();
+            sink.stop(NOTICE);
+
+            assertEquals(List.of(reaction(777, "👀"), reaction(777, "❌")), reactionsSent());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
+    @Test
+    void withTheAckReactionOffAStopAndACancelSetNoReaction() {
+        services.ConfigService.delete("telegram.ackReaction"); // → default off
+        var stopped = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 29L, "private", 4321, null);
+        var canceled = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 31L, "private", 4322, null);
+
+        stopped.stop(NOTICE);
+        canceled.cancel();
+
+        assertEquals(List.of(), reactionsSent());
+        assertEquals(List.of(NOTICE), sentTexts());
+    }
+
+    @Test
+    void withNoMessageToReactToAStopAndACancelSetNoReaction() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        try {
+            var stopped = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 32L, "private");
+            var canceled = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 33L, "private");
+
+            stopped.stop(NOTICE);
+            canceled.cancel();
+
+            assertEquals(List.of(), reactionsSent());
+            assertEquals(List.of(NOTICE), sentTexts());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
+    @Test
+    void aStopWhoseReactionTelegramRefusesStillSendsTheNotice() {
+        services.ConfigService.set("telegram.ackReaction", "on");
+        server.respondWith("setMessageReaction", 400,
+                "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: REACTION_INVALID\"}");
+        try {
+            var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 34L, "private", 4321, null);
+
+            sink.stop(NOTICE);
+
+            assertEquals(List.of(reaction(4321, "👀"), reaction(4321, CLEARED)), reactionsSent());
+            assertEquals(List.of(NOTICE), sentTexts());
+        } finally {
+            services.ConfigService.delete("telegram.ackReaction");
+        }
+    }
+
     private static void assertReactionBody(MockTelegramServer server, String emojiEscape, int messageId) {
         boolean found = server.requests().stream()
                 .filter(r -> r.method().equalsIgnoreCase("setMessageReaction"))

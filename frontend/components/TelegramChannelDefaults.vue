@@ -54,7 +54,7 @@ function choices(...values: string[]) {
         fallback="off"
         :options="choices('off', 'on')"
         label-width="w-72"
-        tip="on marks the message being answered with 👀 while the agent works, then ✅ or ❌ when it finishes."
+        tip="on marks the message being answered with 👀 while the agent works, then ✅ or ❌ when it finishes. A stopped reply clears it."
       />
       <SettingsConfigField
         config-key="telegram.notifier.policy"

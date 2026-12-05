@@ -127,8 +127,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * {@code telegram.ackReaction} ({@code off} default | {@code on}). When on,
      * the sink places {@link #ACK_WORKING} on the triggering message at turn
      * start, swaps to {@link #ACK_SUCCESS} on seal, or {@link #ACK_ERROR} on
-     * error. The reacted-to message is the sink's {@code replyToMessageId} (the
-     * inbound message id); no-op when that is null or the feature is off.
+     * error, and clears it on cancel or stop. The reacted-to message is the
+     * sink's {@code replyToMessageId} (the inbound message id); no-op when that
+     * is null or the feature is off.
      */
     private static final String CFG_ACK_REACTION = TelegramSettings.ACK_REACTION;
     private static final String ACK_ON = "on";
@@ -580,8 +581,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * (JCLAW-181 follow-up: typing-indicator leak on cancel); a stop
      * calls {@link #stop} instead. Quiesces the sink without sending anything new:
      * cancels the typing heartbeat, drops any pending flush, marks the sink
-     * sealed so late tokens become no-ops, and clears stream-checkpoint state
-     * so the recovery job does not try to resume an abandoned turn.
+     * sealed so late tokens become no-ops, clears stream-checkpoint state
+     * so the recovery job does not try to resume an abandoned turn, and
+     * clears the ack reaction.
      *
      * <p>Distinct from {@link #errorFallback}: no error message is sent and
      * any partial placeholder is left in place. The partial placeholder (when
@@ -619,6 +621,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         // assertions in tests deterministic.
         awaitInFlightFlush();
         clearStreamCheckpoint();
+        ackCleared();
         return true;
     }
 
@@ -813,14 +816,15 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     }
 
     /**
-     * Place {@code emoji} on the triggering message when the ack lifecycle is
-     * enabled and a reply target exists. Routes through the merged
+     * Place {@code emoji} on the triggering message, or clear the bot's reaction
+     * there when it is null, when the ack lifecycle is enabled and a reply
+     * target exists. Routes through the merged
      * {@link TelegramChannel#setMessageReaction}, which already swallows API
      * failures (returns false, logs) — so a missing {@code can_set_message_reaction}
      * permission never throws into the streaming path. No-op when the feature is
      * off or {@link #replyToMessageId} is null.
      */
-    private void ackReaction(String emoji) {
+    private void ackReaction(@Nullable String emoji) {
         if (!ackReactionEnabled() || replyToMessageId == null) return;
         TelegramChannel.setMessageReaction(botToken, chatId, replyToMessageId, emoji);
     }
@@ -830,6 +834,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     private void ackSuccess() { ackReaction(ACK_SUCCESS); }
 
     private void ackError() { ackReaction(ACK_ERROR); }
+
+    // No emoji of its own: a left 👀 claims the work goes on, and a stop's notice already says it ended (JF-223).
+    private void ackCleared() { ackReaction(null); }
 
     private void scheduleFlushLocked() {
         if (scheduledFlush != null && !scheduledFlush.isDone()) return;
