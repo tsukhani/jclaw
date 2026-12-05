@@ -782,7 +782,7 @@ describe('Chat page — the Background section (JF-207)', () => {
     expect(component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-outcome"]').text())
       .toBe('stopped on request')
     await vi.waitFor(() => expect(component.find('[data-testid="chat-progress-announcer"]').text())
-      .toBe('Background: https://held.test/ stopped'))
+      .toBe('https://held.test/ stopped'))
   })
 
   it('badges the closed rail\'s toggle with the work running when the window has no room to dock it', async () => {

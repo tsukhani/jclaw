@@ -138,7 +138,7 @@ describe('Chat page — async-spawn announce card (JCLAW-270)', () => {
     ])
     // Fixture: parent prompt → assistant tool-call → the announce row of a
     // run the agent waited on (user-role; a background spawn's system-role
-    // announce is left to the subagent list) with structured metadata. The announce row carries no content beyond
+    // announce renders the same card) with structured metadata. The announce row carries no content beyond
     // its plain-text fallback; the chat view's render path picks the card
     // off the messageKind discriminator and reads the metadata payload.
     registerEndpoint('/api/conversations/50/messages', () => [

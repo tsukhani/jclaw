@@ -15,12 +15,18 @@ export interface ConfirmOptions {
    * Comparison is case-sensitive and ignores leading/trailing whitespace.
    */
   requireText?: string
+  /**
+   * Where focus goes once the dialog has closed, read then; by default the control that had focus when it opened.
+   * For an action that takes that control away, such as a Stop that goes once pressed.
+   */
+  returnFocusTo?: () => HTMLElement | null | undefined
 }
 
-interface ConfirmState extends Required<Omit<ConfirmOptions, 'requireText'>> {
+interface ConfirmState extends Required<Omit<ConfirmOptions, 'requireText' | 'returnFocusTo'>> {
   open: boolean
   resolve: ((value: boolean) => void) | null
   requireText: string | null
+  returnFocusTo: (() => HTMLElement | null | undefined) | null
 }
 
 // Module-level singleton state — a single <ConfirmDialog /> mounted at the
@@ -33,6 +39,7 @@ const state = reactive<ConfirmState>({
   cancelText: 'Cancel',
   variant: 'default',
   requireText: null,
+  returnFocusTo: null,
   resolve: null,
 })
 
@@ -47,6 +54,7 @@ function confirm(opts: ConfirmOptions): Promise<boolean> {
   state.cancelText = opts.cancelText ?? 'Cancel'
   state.variant = opts.variant ?? 'default'
   state.requireText = opts.requireText ?? null
+  state.returnFocusTo = opts.returnFocusTo ?? null
   state.open = true
 
   return new Promise<boolean>((resolve) => {

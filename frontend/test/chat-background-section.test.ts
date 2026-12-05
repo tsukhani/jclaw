@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
+import { TooltipProvider } from 'reka-ui'
 import { setResponseStatus } from 'h3'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
@@ -62,10 +63,11 @@ async function mountSection() {
   const Host = defineComponent({
     setup() {
       const work = useChatBackgroundWork(ref(601))
-      return () => h('div', [
+      // ChatShell's, which the rail's sections render inside.
+      return () => h(TooltipProvider, { delayDuration: 100 }, () => h('div', [
         work.loadedFor.value === 601 ? h(ChatBackgroundSection, { work, conversationId: 601 }) : null,
         h(ConfirmDialog),
-      ])
+      ]))
     },
   })
   const wrapper = await mountSuspended(Host, { attachTo: document.body })
@@ -111,7 +113,8 @@ describe('ChatBackgroundSection — the list', () => {
     expect(w.find('[data-testid="chat-background-running"]').attributes('aria-label')).toBe('Running background work')
     expect(rowKeys(w, 'running')).toEqual(['SUBAGENT#41', 'SCRAPE#7'])
     expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').text()).toBe('research')
-    expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').attributes('title')).toBe('research · bwapi-helper')
+    // No hover-only text: a native title has no focus or touch path to it.
+    expect(row(w, 'SUBAGENT#41').find('[data-testid="chat-background-name"]').attributes('title')).toBeUndefined()
     expect(metaLine(w, 'SUBAGENT#41')).toBe('Subagent · Running 0:48 Stop')
     expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Running 0:02 Stop')
     expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').attributes('aria-label')).toBe('Stop https://held.test/')
@@ -256,6 +259,32 @@ describe('ChatBackgroundSection — Stop', () => {
 
     expect(document.activeElement).toBe(w.find('[data-testid="chat-rail-section-background-toggle"]').element)
   })
+
+  it('puts focus back on a coding run\'s Stop when its confirmation is canceled, and on the heading once the kill is sent', async () => {
+    registerEndpoint('/api/subagent-runs/418/kill', { method: 'POST', handler: () => new Promise(() => {}) })
+    serve([hook])
+    const w = await mountSection()
+    const stop = () => row(w, 'CODING#418').find('[data-testid="chat-background-stop"]')
+    const dialogButton = (text: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(b => b.textContent?.trim() === text)!
+    // Past the dialog's leave transition, when a focus its trap held would have dropped to <body>.
+    const closed = () => new Promise(resolve => setTimeout(resolve, 250))
+
+    ;(stop().element as HTMLButtonElement).focus()
+    await stop().trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(dialogButton('Cancel'))
+    dialogButton('Cancel').click()
+    await closed()
+    expect(document.activeElement).toBe(stop().element)
+
+    await stop().trigger('click')
+    await flushPromises()
+    dialogButton('Kill run').click()
+    await closed()
+    expect(metaLine(w, 'CODING#418')).toBe('Coding run · Stopping… 4:12')
+    expect(document.activeElement).toBe(w.find('[data-testid="chat-rail-section-background-toggle"]').element)
+  })
 })
 
 describe('ChatBackgroundSection — how an ended row leaves', () => {
@@ -355,6 +384,19 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
 
     expect(row(w, 'CODING#418').find('[data-testid="chat-background-expand"]').attributes('aria-label'))
       .toBe('Show steps of Fix the cert-renewal hook')
+  })
+
+  it('names its icon-only chevron in a tooltip that opens on keyboard focus, in the words it is named by', async () => {
+    registerEndpoint('/api/subagent-runs/418/steps', () => [])
+    serve([hook])
+    const w = await mountSection()
+    const chevron = row(w, 'CODING#418').find('[data-testid="chat-background-expand"]')
+
+    ;(chevron.element as HTMLButtonElement).focus()
+    await chevron.trigger('focus')
+
+    await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim())
+      .toBe('Show steps of Fix the cert-renewal hook'))
   })
 
   it('offers no expansion for a scrape, a task run, or a subagent run that writes into this conversation', async () => {

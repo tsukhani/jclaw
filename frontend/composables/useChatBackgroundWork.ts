@@ -77,7 +77,8 @@ export interface ChatBackgroundWork {
   isStopping: (row: BackgroundRow) => boolean
   /** Why the last Stop failed, until the next one. */
   stopError: (row: BackgroundRow) => string | null
-  stop: (row: BackgroundRow) => Promise<void>
+  /** @param returnFocusTo where focus goes once a coding run's confirmation closes, as `useConfirm` takes it */
+  stop: (row: BackgroundRow, returnFocusTo?: () => HTMLElement | null | undefined) => Promise<void>
   /** Counts time an ended row spent in view; at {@link ENDED_ROW_SHOWN_MS} it leaves. */
   seen: (row: BackgroundRow, ms: number) => void
   refresh: () => Promise<void>
@@ -99,7 +100,8 @@ function stopFailure(details: ApiErrorDetails | null): string {
   const status = details?.status
   if (status == null) return 'JClaw didn\'t answer'
   if (status >= 500) return 'JClaw hit an error'
-  return details?.message ? details.message.replace(/\.$/, '') : `JClaw refused it (${status})`
+  // Without an ApiResponses body (Play's bare badRequest()), `message` is the transport's method, URL and status.
+  return details?.code && details.message ? details.message.replace(/\.$/, '') : `JClaw refused it (${status})`
 }
 
 function endedLine(row: BackgroundRow): string {
@@ -180,7 +182,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
       const justEnded = nextEnded.filter(r => !known.has(r.key) || before.has(r.key))
       if (started || justEnded.length) arrivals.value++
       const shown = justEnded.filter(r => !dropped.has(scoped(convo, r.key)))
-      if (shown.length) announce(`Background: ${shown.map(endedLine).join('. ')}`)
+      if (shown.length) announce(shown.map(endedLine).join('. '))
     }
     // The server's ended window passes, so the memory of those rows goes with it.
     const listed = new Set(nextEnded.map(r => scoped(convo, r.key)))
@@ -232,7 +234,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
 
   const { confirm } = useConfirm()
 
-  async function stop(row: BackgroundRow): Promise<void> {
+  async function stop(row: BackgroundRow, returnFocusTo?: () => HTMLElement | null | undefined): Promise<void> {
     const convo = loadedFor.value
     if (asked.has(row.key) || row.stopping) return
     if (row.kind === 'CODING') {
@@ -242,6 +244,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
         message: `Stop coding run "${row.name}"? The external harness will be force-terminated.`,
         confirmText: 'Kill run',
         variant: 'danger',
+        returnFocusTo,
       })
       if (!ok) return
     }
@@ -255,16 +258,18 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     const { mutate, errorDetails } = useApiMutation()
     const done = await mutate(url, { method: 'POST', body })
     if (loadedFor.value !== convo) return
-    if (done === null) {
-      asked.delete(row.key)
-      // It ended on its own before the Stop arrived: the next read shows how.
-      if (errorDetails.value?.status !== 409) {
-        const reason = stopFailure(errorDetails.value)
-        errors.set(row.key, `Couldn't stop it: ${reason}.`)
-        announce(`Couldn't stop ${row.name}: ${reason}.`)
-      }
+    if (done !== null) {
+      await refresh()
+      return
     }
+    asked.delete(row.key)
+    // Each kind refuses work that already ended in its own way (a scrape 409s, a task run 400s), so the read after
+    // the refusal decides: work it lists as ended stopped on its own, and that read announces how.
     await refresh()
+    if (loadedFor.value !== convo || !runningRows.value.some(r => r.key === row.key)) return
+    const reason = stopFailure(errorDetails.value)
+    errors.set(row.key, `Couldn't stop it: ${reason}.`)
+    announce(`Couldn't stop ${row.name}: ${reason}.`)
   }
 
   function seen(row: BackgroundRow, ms: number) {

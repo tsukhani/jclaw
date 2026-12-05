@@ -15,6 +15,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { CheckCircleIcon, ClockIcon, ExclamationTriangleIcon, StopCircleIcon, StopIcon, XCircleIcon } from '@heroicons/vue/16/solid'
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
+import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import ChatBackgroundDetail from '~/components/chat/background/ChatBackgroundDetail.vue'
 import {
   formatElapsed,
@@ -67,8 +68,6 @@ const statusTone = (row: BackgroundRow) => {
   return 'text-blue-700 dark:text-blue-300'
 }
 const spins = (row: BackgroundRow) => row.status === 'RUNNING' || props.work.isStopping(row)
-// The agent doing the work, as the Subagents page names a run beside its label.
-const nameTitle = (row: BackgroundRow) => (row.agentName && row.agentName !== row.name ? `${row.name} · ${row.agentName}` : undefined)
 
 // A subagent run that wrote into this conversation itself already shows in its transcript.
 const expandable = (row: BackgroundRow) => row.kind === 'CODING'
@@ -81,6 +80,7 @@ function toggleRow(row: BackgroundRow) {
 }
 const detailId = (row: BackgroundRow) => `chat-background-detail-${row.key.replace('#', '-')}`
 const rowWhat = (row: BackgroundRow) => (row.kind === 'CODING' ? 'steps' : 'transcript')
+const toggleLabel = (row: BackgroundRow) => `${expanded.value.has(row.key) ? 'Hide' : 'Show'} ${rowWhat(row)} of ${row.name}`
 
 // ---- the ten seconds an ended row shows ----
 
@@ -155,11 +155,17 @@ let hadFocus = false
 watch(rowsShape, () => {
   hadFocus = !!sectionEl()?.contains(document.activeElement)
 }, { flush: 'pre' })
+const disclosure = () => sectionEl()?.querySelector<HTMLElement>('h3 button') ?? null
 watch(rowsShape, () => {
   const active = document.activeElement
   if (!hadFocus || (active && active !== document.body)) return
-  sectionEl()?.querySelector<HTMLElement>('h3 button')?.focus()
+  disclosure()?.focus()
 }, { flush: 'post' })
+// A coding run's confirmation (D47) holds focus while Kill run takes the row's Stop away, so it is told where to
+// put focus back: the Stop when canceled, the disclosure once the kill went.
+const stopButton = (row: BackgroundRow) =>
+  sectionEl()?.querySelector<HTMLElement>(`[data-testid="chat-background-row-${row.key}"] [data-testid="chat-background-stop"]`) ?? null
+const stop = (row: BackgroundRow) => props.work.stop(row, () => stopButton(row) ?? disclosure())
 
 const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-md text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
 </script>
@@ -199,24 +205,27 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
           <span
             data-testid="chat-background-name"
             class="min-w-0 flex-1 truncate text-sm leading-5 text-fg-primary"
-            :title="nameTitle(row)"
           >{{ row.name }}</span>
-          <button
+          <ChatShellTip
             v-if="expandable(row)"
-            type="button"
-            data-testid="chat-background-expand"
-            :aria-expanded="expanded.has(row.key)"
-            :aria-controls="expanded.has(row.key) ? detailId(row) : undefined"
-            :aria-label="`${expanded.has(row.key) ? 'Hide' : 'Show'} ${rowWhat(row)} of ${row.name}`"
-            :class="ROW_BTN"
-            @click="toggleRow(row)"
+            :text="toggleLabel(row)"
           >
-            <ChevronDownIcon
-              class="w-3.5 h-3.5 transition-transform motion-reduce:transition-none"
-              :class="expanded.has(row.key) ? '' : '-rotate-90'"
-              aria-hidden="true"
-            />
-          </button>
+            <button
+              type="button"
+              data-testid="chat-background-expand"
+              :aria-expanded="expanded.has(row.key)"
+              :aria-controls="expanded.has(row.key) ? detailId(row) : undefined"
+              :aria-label="toggleLabel(row)"
+              :class="ROW_BTN"
+              @click="toggleRow(row)"
+            >
+              <ChevronDownIcon
+                class="w-3.5 h-3.5 transition-transform motion-reduce:transition-none"
+                :class="expanded.has(row.key) ? '' : '-rotate-90'"
+                aria-hidden="true"
+              />
+            </button>
+          </ChatShellTip>
         </div>
         <div class="mt-0.5 pl-6 flex items-center gap-1.5 text-xs">
           <span class="text-fg-muted">{{ KIND_WORD[row.kind] }}</span>
@@ -250,7 +259,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
             :aria-label="`Stop ${row.name}`"
             class="ml-auto inline-flex items-center gap-1 h-6 px-1.5 -my-0.5 rounded-md text-xs font-medium text-red-700 dark:text-red-400
                    hover:bg-red-50 dark:hover:bg-red-400/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current"
-            @click="work.stop(row)"
+            @click="stop(row)"
           >
             <StopIcon
               class="w-3.5 h-3.5"
@@ -302,7 +311,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
           :ref="(el: unknown) => trackEnded(row.key, el)"
           :data-key="row.key"
           :data-testid="`chat-background-row-${row.key}`"
-          class="rounded-md px-1.5 py-1.5 hover:bg-muted/70"
+          class="rounded-md px-1.5 py-1.5"
         >
           <div class="flex items-center gap-2">
             <component
@@ -313,7 +322,6 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
             <span
               data-testid="chat-background-name"
               class="min-w-0 flex-1 truncate text-sm leading-5 text-fg-primary"
-              :title="nameTitle(row)"
             ><span class="sr-only">{{ KIND_WORD[row.kind] }}: </span>{{ row.name }}</span>
           </div>
           <p
@@ -354,15 +362,15 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
       View all:
       <NuxtLink
         :to="`/subagents?parentConversationId=${conversationId}`"
-        class="underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
       >Subagents</NuxtLink>,
       <NuxtLink
         to="/scrapes"
-        class="underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
       >Scrapes</NuxtLink>,
       <NuxtLink
         to="/tasks"
-        class="underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
       >Tasks</NuxtLink>
     </p>
   </ChatRailSection>

@@ -208,7 +208,7 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
 
     expect(api.arrivals.value).toBe(1)
     expect(api.announcement.value)
-      .toBe('Background: https://held.test/ failed: Blocked by a captcha after 3 pages. research completed')
+      .toBe('https://held.test/ failed: Blocked by a captcha after 3 pages. research completed')
   })
 
   it('announces work that started and ended between two reads, and names a stop and a time limit', async () => {
@@ -219,7 +219,7 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
     await api.refresh()
     await flushPromises()
 
-    expect(api.announcement.value).toBe('Background: nightly-digest timed out. research stopped')
+    expect(api.announcement.value).toBe('nightly-digest timed out. research stopped')
   })
 
   it('says nothing for an ended row it already listed', async () => {
@@ -360,18 +360,29 @@ describe('useChatBackgroundWork — Stop', () => {
     expect(api.stopError(api.running.value[0]!)).toBe('Couldn\'t stop it: Scrape job 7 belongs to another agent.')
   })
 
-  it('treats a Stop that found the work already ended as no failure, and shows how it ended', async () => {
+  // POST /api/task-runs/{id}/cancel answers a run that is no longer RUNNING with Play's bare badRequest(): a 400
+  // whose body is the framework's text, not an ApiResponses envelope (ApiTasksControllerCancelRunTest).
+  function refuseTaskRunCancelAsPlayDoes(onRefusal: () => void = () => {}) {
     registerEndpoint('/api/task-runs/12/cancel', { method: 'POST', handler: (event) => {
-      serve(601, [], [bgEnded(digest, 'COMPLETED', 'COMPLETED', 'Digest sent')])
-      setResponseStatus(event, 409)
-      return { type: 'error', code: 'conflict', message: 'Task run 12 is not running.' }
+      onRefusal()
+      setResponseStatus(event, 400)
+      return 'Bad request'
     } })
-    serve(601, [digest])
-    const { api } = await mountWork(ref(601))
+  }
+
+  function heard(api: ChatBackgroundWork): string[] {
     const said: string[] = []
     watch(api.announcement, (text) => {
       if (text) said.push(text)
     }, { flush: 'sync' })
+    return said
+  }
+
+  it('treats a refused Stop on work that had already ended as no failure, and shows how it ended', async () => {
+    refuseTaskRunCancelAsPlayDoes(() => serve(601, [], [bgEnded(digest, 'COMPLETED', 'COMPLETED', 'Digest sent')]))
+    serve(601, [digest])
+    const { api } = await mountWork(ref(601))
+    const said = heard(api)
 
     await api.stop(api.running.value[0]!)
     await flushPromises()
@@ -379,7 +390,41 @@ describe('useChatBackgroundWork — Stop', () => {
     expect(api.running.value).toEqual([])
     expect(keys(api.ended.value)).toEqual(['TASK#12'])
     expect(api.stopError(api.ended.value[0]!)).toBeNull()
-    expect(said).toEqual(['Background: nightly-digest completed'])
+    expect(said).toEqual(['nightly-digest completed'])
+  })
+
+  it('says JClaw refused a Stop whose refusal carries no reason, while the work still runs', async () => {
+    refuseTaskRunCancelAsPlayDoes()
+    serve(601, [digest])
+    const { api } = await mountWork(ref(601))
+    const said = heard(api)
+
+    await api.stop(api.running.value[0]!)
+    await flushPromises()
+
+    expect(keys(api.running.value)).toEqual(['TASK#12'])
+    expect(api.isStopping(api.running.value[0]!)).toBe(false)
+    expect(api.stopError(api.running.value[0]!)).toBe('Couldn\'t stop it: JClaw refused it (400).')
+    expect(said).toEqual(['Couldn\'t stop nightly-digest: JClaw refused it (400).'])
+  })
+
+  it('reads the list again before it says a Stop failed', async () => {
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: (event) => {
+      serve(601, [], [bgEnded(crawl, 'COMPLETED', 'SUCCEEDED', 'Scraped 3 pages')])
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'conflict', message: 'Scrape job 7 has already finished.' }
+    } })
+    serve(601, [crawl])
+    const { api } = await mountWork(ref(601))
+    const said = heard(api)
+    const before = reads.get(601)!
+
+    await api.stop(api.running.value[0]!)
+    await flushPromises()
+
+    expect(reads.get(601)).toBe(before + 1)
+    expect(api.stopError(api.ended.value[0]!)).toBeNull()
+    expect(said).toEqual(['https://held.test/ completed'])
   })
 })
 

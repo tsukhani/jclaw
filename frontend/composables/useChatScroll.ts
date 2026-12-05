@@ -42,7 +42,7 @@ export function useChatScroll(
   const messagesEl = ref<HTMLElement | null>(null)
   let scrollRaf: number | null = null
 
-  // A viewport that shrinks (an expanded subagent chip above it) keeps scrollTop, dropping a reader off the bottom.
+  // A viewport that shrinks (a panel growing above it) keeps scrollTop, dropping a reader off the bottom.
   const BOTTOM_SLACK_PX = 24
   let pinnedToBottom = true
   // Set by the reader's own scrolling alone: content that grows under a reader at the bottom leaves them following a turn.

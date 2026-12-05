@@ -62,9 +62,16 @@ watch(() => state.open, async (open) => {
     else if (state.variant === 'danger') cancelBtn.value?.focus()
     else confirmBtn.value?.focus()
   }
-  else if (lastFocus.value) {
-    lastFocus.value.focus()
+  else {
+    const back = lastFocus.value
+    const returnFocusTo = state.returnFocusTo
     lastFocus.value = null
+    // After the render that unmounts the FocusScope: its trap pulls an earlier focus back into the dialog, which then
+    // leaves the DOM and drops focus to <body> (WCAG 2.4.3).
+    await nextTick()
+    if (state.open) return
+    const target = returnFocusTo ? returnFocusTo() : back
+    if (target?.isConnected) target.focus()
   }
 })
 

@@ -230,6 +230,71 @@ describe('ConfirmDialog — named, and Tab stays inside it', () => {
   })
 })
 
+describe('ConfirmDialog — focus goes back to what opened it', () => {
+  // Past the leave transition, which is when a focus the dialog's trap held would have fallen to <body>.
+  const closed = () => new Promise(resolve => setTimeout(resolve, 250))
+
+  async function openFrom(label: string) {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const opener = document.createElement('button')
+    opener.textContent = label
+    document.body.appendChild(opener)
+    opener.focus()
+    const promise = useConfirm().confirm({ message: 'Stop it?', confirmText: 'Stop', variant: 'danger' })
+    await flushPromises()
+    expect(document.activeElement).toBe(findButton('Cancel'))
+    return { opener, promise }
+  }
+
+  it('after Cancel', async () => {
+    const { opener, promise } = await openFrom('Stop research')
+    findButton('Cancel')!.click()
+    expect(await promise).toBe(false)
+    await closed()
+
+    expect(getDialog()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('after Escape', async () => {
+    const { opener, promise } = await openFrom('Stop research')
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(await promise).toBe(false)
+    await closed()
+
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('where its caller says, read once it has closed, when its action took that control away', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const opener = document.createElement('button')
+    const heading = document.createElement('button')
+    document.body.append(heading, opener)
+    opener.focus()
+    const promise = useConfirm().confirm({
+      message: 'Stop it?',
+      confirmText: 'Stop',
+      returnFocusTo: () => (opener.isConnected ? opener : heading),
+    })
+    await flushPromises()
+    findButton('Stop')!.click()
+    expect(await promise).toBe(true)
+    opener.remove()
+    await closed()
+
+    expect(document.activeElement).toBe(heading)
+  })
+
+  it('after its action, while the control that opened it is still there', async () => {
+    const { opener, promise } = await openFrom('Stop research')
+    findButton('Stop')!.click()
+    expect(await promise).toBe(true)
+    await closed()
+
+    expect(document.activeElement).toBe(opener)
+  })
+})
+
 describe('ConfirmDialog — Enter acts on the focused button', () => {
   // What a browser does with Enter on a focused button: it clicks it, unless a keydown handler prevented the default.
   function pressEnterOn(button: HTMLButtonElement) {
