@@ -117,11 +117,14 @@ public final class JclawEditApprovals {
      *                      folder's ending in {@code /}
      * @param hidden        the folders inside {@code checkout} it may neither read nor write, as relative paths
      * @param hiddenOutside the folders outside {@code checkout} it may neither read nor write, as absolute paths
+     * @param writableOutside what it writes outside {@code checkout}, as absolute paths
+     * @param hiddenHome    the secrets in the home folder it may neither read nor write, relative to that folder
      */
     public record Request(String id, long conversationId, @Nullable Long recordId, @Nullable String toolCallId,
                           String turn, int ordinal, String agent, String task, String harness, String harnessName,
                           String command, String checkout, List<Folder> writable, List<String> readOnly,
-                          List<String> hidden, List<String> hiddenOutside, String raisedAt, String expiresAt) {
+                          List<String> hidden, List<String> hiddenOutside, List<String> writableOutside,
+                          List<String> hiddenHome, String raisedAt, String expiresAt) {
 
         public Map<String, Object> toMap() {
             var out = new LinkedHashMap<String, Object>();
@@ -146,6 +149,8 @@ public final class JclawEditApprovals {
             out.put("readOnly", readOnly);
             out.put("hidden", hidden);
             out.put("hiddenOutside", hiddenOutside);
+            out.put("writableOutside", writableOutside);
+            out.put("hiddenHome", hiddenHome);
             out.put("raisedAt", raisedAt);
             out.put("expiresAt", expiresAt);
             return out;
@@ -354,6 +359,7 @@ public final class JclawEditApprovals {
                 readOnlyNames(fence),
                 fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList(),
                 fence.hiddenOutside().stream().map(Path::toString).toList(),
+                HarnessSandbox.jclawEditWritableOutside(harnessAllowances()), HarnessSandbox.homeSecrets(),
                 raisedAt.toString(), expiresAt.toString());
         var waiting = new Waiting(request, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the request can be answered, so the question always precedes its answer.
@@ -414,10 +420,19 @@ public final class JclawEditApprovals {
         return Duration.ofSeconds(seconds > 0 ? seconds : DEFAULT_WAIT_SECONDS);
     }
 
-    /** {@code fence}'s read-only entries that exist, relative to the checkout, a folder's ending in {@code /}. */
+    /**
+     * The state the harness the run would start declares ({@link HarnessAdapter#sandboxAllowances}), all of it, though
+     * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less.
+     */
+    private static List<String> harnessAllowances() {
+        var adapter = SubagentAcpRunner.resolveAdapter();
+        return adapter == null ? List.of() : adapter.sandboxAllowances();
+    }
+
+    /** What in the checkout {@code fence} keeps the run from changing that exists, relative to it, a folder's ending in {@code /}. */
     static List<String> readOnlyNames(HarnessSandbox.JclawEditFence fence) {
         var names = new ArrayList<String>();
-        for (var p : fence.readOnly()) {
+        for (var p : fence.unchanged()) {
             if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) continue;
             var name = fence.checkout().relativize(p).toString();
             names.add(Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? name + "/" : name);
@@ -431,7 +446,7 @@ public final class JclawEditApprovals {
      */
     public static List<Folder> writableFolders(HarnessSandbox.JclawEditFence fence) {
         var checkout = fence.checkout();
-        var closed = new HashSet<Path>(fence.readOnly());
+        var closed = new HashSet<Path>(fence.unchanged());
         closed.addAll(fence.hiddenInside());
         var names = new ArrayList<String>();
         try (var entries = Files.list(checkout)) {

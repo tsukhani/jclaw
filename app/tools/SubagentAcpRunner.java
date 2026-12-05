@@ -305,7 +305,7 @@ final class SubagentAcpRunner {
      */
     private static Workplace jclawEditPlace(Long runId) {
         var fence = HarnessSandbox.JclawEditFence.current();
-        var readOnly = fence.readOnly().stream().filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS))
+        var readOnly = fence.unchanged().stream().filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS))
                 .map(Path::toString).toList();
         var hidden = fence.hiddenInside().stream().map(Path::toString).toList();
         // Seq -2: ahead of the model-override and channel-approval steps, where a folder step goes.

@@ -114,14 +114,16 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     @Test
-    void thisInstallsFenceWritesTheApplicationFolderKeepsGitClaudeAndThePolicyGuardReadOnlyAndHidesTheSecretsAndTheWorkspaces()
+    void thisInstallsFenceWritesTheApplicationFolderKeepsGitClaudeThePolicyGuardAndTheCodeRunOutsideItUnchangedAndHidesTheSecrets()
             throws Exception {
         var fence = HarnessSandbox.JclawEditFence.current();
         var checkout = Play.applicationPath.toPath().toRealPath();
         assertEquals(checkout, fence.checkout());
         assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
-                checkout.resolve("bin/policy-guard.mjs")), fence.readOnly());
-        assertEquals(List.of(checkout.resolve("bin")), fence.aboveReadOnly());
+                checkout.resolve("bin/policy-guard.mjs"), checkout.resolve("lib"), checkout.resolve("precompiled"),
+                checkout.resolve("frontend/node_modules")), fence.readOnly());
+        assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build")), fence.gradle());
+        assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend")), fence.aboveReadOnly());
         var expected = new ArrayList<Path>();
         for (var p : SandboxHiddenRoots.current()) {
             if (!p.getFileName().toString().equals("conf")) expected.add(p);
@@ -270,13 +272,105 @@ class JclawEditSandboxTest extends UnitTest {
         assertFalse(Files.exists(checkout.resolve("bin/policy-guard.mjs")));
     }
 
+    // ==================== gitignored code that runs outside the run ====================
+
+    /**
+     * Where a run could plant code that runs outside it and that {@code git diff} never shows (the operator's ruling of
+     * 2026-12-06 on JF-339): a jar or a class JClaw loads at its next start, the lint-staged the pre-commit hook runs as
+     * the operator, an entry of Gradle's configuration cache the next build loads, and a class jclaw.sh's database
+     * tools run.
+     */
+    private static final List<String> CODE_RUN_OUTSIDE = List.of("lib/planted.jar", "precompiled/java/Planted.class",
+            "frontend/node_modules/.bin/lint-staged", ".gradle/configuration-cache/planted.bin",
+            "build/classes/java/main/Planted.class");
+
+    /** A checkout holding each folder of {@link #CODE_RUN_OUTSIDE}, the installed lint-staged and a source file. */
+    private Path checkoutWithCodeRunOutside(String name) throws IOException {
+        var checkout = Files.createDirectories(root.resolve(name));
+        for (var p : CODE_RUN_OUTSIDE) Files.createDirectories(checkout.resolve(p).getParent());
+        Files.createDirectories(checkout.resolve("data"));
+        Files.writeString(checkout.resolve("frontend/node_modules/.bin/lint-staged"), "original\n");
+        Files.writeString(checkout.resolve("frontend/app.vue"), "original\n");
+        return checkout;
+    }
+
+    /** Plants each of {@link #CODE_RUN_OUTSIDE}, edits the source, then moves the folder that holds node_modules. */
+    private static final String PLANT_THEN_MOVE = String.join("; ",
+            CODE_RUN_OUTSIDE.stream().map(p -> "(echo planted > " + p + ") 2>/dev/null").collect(
+                    java.util.stream.Collectors.joining("; ")),
+            "(echo edited > frontend/app.vue) 2>/dev/null", "mv frontend frontend-moved 2>/dev/null", "echo done");
+
+    @Test
+    void anApprovedRunPlantsNoCodeThatJclawGitHooksOrGradleRunOutsideItYetEditsTheSource() throws Exception {
+        assumeWorkingSandbox();
+        var control = checkoutWithCodeRunOutside("control");
+        assertEquals(List.of("done"), run(control, argv -> argv, PLANT_THEN_MOVE).lines());
+        for (var p : CODE_RUN_OUTSIDE) {
+            var planted = control.resolve(p.startsWith("frontend/") ? "frontend-moved/" + p.substring(9) : p);
+            assertEquals("planted\n", Files.readString(planted), "unconfined, the same script plants " + p);
+        }
+        assertEquals("edited\n", Files.readString(control.resolve("frontend-moved/app.vue")));
+
+        var checkout = checkoutWithCodeRunOutside("checkout");
+        var fence = HarnessSandbox.JclawEditFence.of(checkout, List.of(checkout.resolve("data")));
+        assertEquals(List.of("done"), run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, fence, List.of()),
+                PLANT_THEN_MOVE).lines());
+        assertEquals("edited\n", Files.readString(checkout.resolve("frontend/app.vue")), "the source stays the run's");
+        assertEquals("original\n", Files.readString(checkout.resolve("frontend/node_modules/.bin/lint-staged")));
+        for (var p : CODE_RUN_OUTSIDE) {
+            if (p.startsWith("frontend/")) continue;
+            try (var left = Files.list(checkout.resolve(p).getParent())) {
+                assertEquals(List.of(), left.toList(), p + " stays unplanted");
+            }
+        }
+        assertFalse(Files.exists(checkout.resolve("frontend-moved")), "node_modules stayed where the hook runs it");
+    }
+
+    /**
+     * On macOS the run's Gradle keeps its caches in the run's own temp folder (the same ruling): the run starts with a
+     * Gradle user home there, whose properties move the project cache and turn the daemon off and whose init script
+     * moves every build folder there, and the run writes it while the checkout's {@code .gradle/} stays unchanged.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacAnApprovedRunsGradleKeepsItsCachesInTheRunsOwnTempFolder() throws Exception {
+        assumeWorkingSandbox();
+        var checkout = checkoutWithCodeRunOutside("checkout");
+        var fence = HarnessSandbox.JclawEditFence.of(checkout, List.of(checkout.resolve("data")));
+        var script = String.join("; ", "mkdir -p \"$GRADLE_USER_HOME/caches\" 2>/dev/null",
+                "(echo cached > \"$GRADLE_USER_HOME/caches/probe\") 2>/dev/null", "echo \"home=$?\"",
+                "(echo cached > .gradle/probe) 2>/dev/null", "echo \"project=$?\"");
+        var argv = HarnessSandbox.wrapJclawEdit(List.of("/bin/sh", "-c", script), fence, List.of());
+        var suffix = argv.get(4);
+        var home = HarnessSandbox.macUserFolders().temp()
+                .resolve(suffix.substring(suffix.indexOf('=') + 1)).resolve("gradle");
+        assertEquals(List.of("/usr/bin/env", suffix, "GRADLE_USER_HOME=" + home, "/bin/sh", "-c", script),
+                argv.subList(3, argv.size()));
+        assertTrue(suffix.matches("DIRHELPER_USER_DIR_SUFFIX=jclaw-[0-9a-f]{16}"), suffix);
+        assertEquals("org.gradle.projectcachedir=" + home + "/project\norg.gradle.daemon=false\n",
+                Files.readString(home.resolve("gradle.properties")));
+        assertEquals("allprojects {\n    layout.buildDirectory.set(new File('" + home
+                        + "/build' + (path == ':' ? '' : path.replace(':', '/'))))\n}\n",
+                Files.readString(home.resolve("init.d/jclaw-run-build-folder.gradle")));
+
+        var process = new ProcessBuilder(argv).directory(checkout.toFile()).redirectErrorStream(true).start();
+        var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+        assertEquals("home=0\nproject=1\n", out);
+        assertEquals("cached\n", Files.readString(home.resolve("caches/probe")));
+        try (var project = Files.list(checkout.resolve(".gradle"))) {
+            assertEquals(List.of(checkout.resolve(".gradle/configuration-cache")), project.toList());
+        }
+    }
+
     @Test
     void theMacProfileIsACodingRunsWithItsOwnAttachFolderAndTheReadOnlyEntriesAndTheFolderAboveTheGuardPinned() {
         var checkout = Path.of("/nonexistent-jf339/srv/jclaw");
         var fence = new HarnessSandbox.JclawEditFence(checkout,
                 List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                         checkout.resolve("bin/policy-guard.mjs")),
-                List.of(checkout.resolve("data"), checkout.resolve("workspace")));
+                List.of(checkout.resolve("data"), checkout.resolve("workspace")),
+                List.of(checkout.resolve(".gradle"), checkout.resolve("build")));
         var home = "/nonexistent-jf339/Users/op";
         var sockets = List.of(Path.of("/nonexistent-jf339/tmp/agent.sock"));
         var folders = new HarnessSandbox.MacUserFolders(Path.of("/nonexistent-jf339/var/folders/xy/abc/0"),
@@ -290,6 +384,8 @@ class JclawEditSandboxTest extends UnitTest {
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.githooks\"))\n"
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.claude\"))\n"
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs\"))\n"
+                        + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.gradle\"))\n"
+                        + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/build\"))\n"
                         + "(deny file-write-unlink (require-any (literal \"/nonexistent-jf339/srv/jclaw/bin\")))\n",
                 HarnessSandbox.jclawEditMacosProfile(fence, CLAUDE, home, sockets, folders, attach, 4242));
         assertTrue(codingRun.contains("(deny network-outbound (remote unix-socket))\n"
@@ -309,12 +405,13 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     @Test
-    void theLinuxArgvIsACodingRunsInItsOwnNamespacesWithTheReadOnlyEntriesBoundOverTheCheckoutAndTheGuardsFolderPinned() {
+    void theLinuxArgvIsACodingRunsInItsOwnNamespacesWithTheReadOnlyEntriesBoundOverTheCheckoutTheGuardsFolderPinnedAndGradlesOwn() {
         var checkout = Path.of("/nonexistent-jf339/srv/jclaw");
         var fence = new HarnessSandbox.JclawEditFence(checkout,
                 List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                         checkout.resolve("bin/policy-guard.mjs")),
-                List.of(checkout.resolve("data"), checkout.resolve("workspace")));
+                List.of(checkout.resolve("data"), checkout.resolve("workspace")),
+                List.of(checkout.resolve(".gradle"), checkout.resolve("build")));
         var argv = HarnessSandbox.jclawEditLinuxArgv(List.of("claude-agent-acp"), fence,
                 List.of(".claude"), "/nonexistent-jf339/home/op", false, List.of("--tmpfs", "/run"),
                 HarnessSandbox.LinuxPids.OWN);
@@ -332,6 +429,8 @@ class JclawEditSandboxTest extends UnitTest {
                 "/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/data",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/workspace",
+                "--tmpfs", "/nonexistent-jf339/srv/jclaw/.gradle",
+                "--tmpfs", "/nonexistent-jf339/srv/jclaw/build",
                 "claude-agent-acp"), argv);
 
         var asRoot = HarnessSandbox.jclawEditLinuxArgv(List.of("x"), fence, List.of(), "/nonexistent-jf339/root", true,

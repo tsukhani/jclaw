@@ -595,7 +595,12 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             // holding a transaction: its Tx.run would join that one.
             runId = SubagentRunStore.insertSubagentRun(parentAgentId, bootstrap.childAgentId(), parentConvIdFinal,
                     parentTaskRunId, bootstrap.childConvId(), parsed.label(), SubagentAcpRunner.isAcpRuntime(args));
-            if (approval != null) approval.started(runId);
+            if (approval != null) {
+                approval.started(runId);
+                // The harness's reply is outside content, which readsOutsideContent left unmarked for this call. Marked
+                // before the run can start, so no failure once it has run leaves the conversation free to ask again.
+                if (parentConvIdFinal != null) ConversationService.noteReadOutsideContent(parentConvIdFinal);
+            }
             summaryError = summary.errorReason();
         } catch (RuntimeException e) {
             if (approval != null) approval.failed("JClaw could not set the run up");
@@ -635,11 +640,8 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
 
         boolean acpBridged = SubagentAcpRunner.isAcpRuntime(args);
         var spawn = new Spawn(runId, bootstrap, parentAgent.name, parsed, acpBridged, handOffs);
-        var result = parsed.asyncRequested() ? dispatchAsync(spawn, parentConv)
+        return parsed.asyncRequested() ? dispatchAsync(spawn, parentConv)
                 : runSyncSpawn(spawn, parentConvIdFinal, inlineRanAsSession ? INLINE_RAN_AS_SESSION : null, resultExtras);
-        // The harness's reply is outside content, which readsOutsideContent left unmarked for this call.
-        if (editsJclaw && parentConvIdFinal != null) ConversationService.noteReadOutsideContent(parentConvIdFinal);
-        return result;
     }
 
     /** A child whose run row is written, on its way to running. */

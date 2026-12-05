@@ -18,6 +18,7 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
 import services.AgentService;
@@ -250,10 +251,15 @@ class JclawEditSpawnTest extends UnitTest {
         }
     }
 
-    /** The read-only entries of {@code root} that exist, as the prompt names them: a folder's with a trailing slash. */
+    /**
+     * What in {@code root} the run never changes and that exists, as the prompt names it, a folder's with a trailing
+     * slash: git's, Claude Code's and the policy guard (D6a, 2026-12-05), the gitignored code JClaw and the pre-commit
+     * hook load, and Gradle's state (2026-12-06).
+     */
     private static List<String> readOnlyNamesIn(Path root) {
         var out = new ArrayList<String>();
-        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs")) {
+        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
+                "frontend/node_modules", ".gradle", "build")) {
             var p = root.resolve(n);
             if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
                 out.add(Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? n + "/" : n);
@@ -300,8 +306,11 @@ class JclawEditSpawnTest extends UnitTest {
         assertNotNull(request.recordId());
         assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
                 request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
-                writableIn(root, Set.of(".git", ".githooks", ".claude", "certs", "data", "logs")), readOnly,
+                writableIn(root, Set.of(".git", ".githooks", ".claude", "lib", "precompiled", ".gradle", "build", "certs",
+                        "data", "logs")), readOnly,
                 List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm), hiddenOutside,
+                OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.of(),
+                List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"),
                 "2026-12-05T09:00:00Z", "2026-12-05T09:05:00Z"), request);
         assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));
         assertFalse(reply.isDone(), "the spawn waits for the operator");
@@ -384,7 +393,8 @@ class JclawEditSpawnTest extends UnitTest {
     private static String approvedStep(Path root) {
         var jvm = TestJvm.number();
         var readOnly = new ArrayList<String>();
-        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs")) {
+        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
+                "frontend/node_modules", ".gradle", "build")) {
             if (Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)) readOnly.add(root.resolve(n).toString());
         }
         return "editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
@@ -482,6 +492,30 @@ class JclawEditSpawnTest extends UnitTest {
                 "runId", runId)), records(chat.conversationId()));
         assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()),
                 "the harness's reply is outside content once the call returns");
+    }
+
+    /**
+     * An approved run's conversation counts as having read outside content from the moment its harness can run, so no
+     * failure after that (a throw while the run's end is saved, or the inline end marker written into the transcript)
+     * leaves the conversation free to raise another request with the harness's output in its context.
+     */
+    @Test
+    void anApprovedRunsConversationCountsAsHavingReadOutsideContentWhileItsHarnessStillRuns() throws Exception {
+        var release = dir.resolve("release");
+        Files.writeString(harness, "#!/bin/sh\ncat >/dev/null 2>&1\ntouch " + sentinel + "\nwhile [ ! -f " + release
+                + " ]; do sleep 0.05; done\npwd -P\n");
+        var chat = chat("web");
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        answer(awaitRequest(chat.conversationId()).id(), "approve");
+        var deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!Files.exists(sentinel) && System.nanoTime() < deadline) Thread.sleep(20);
+        assertTrue(Files.exists(sentinel), "the harness started");
+
+        assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()), "marked before the harness ends");
+        Files.createFile(release);
+        var result = JsonParser.parseString(reply.get(30, TimeUnit.SECONDS)).getAsJsonObject();
+        assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+        assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()));
     }
 
     // ==================== through the executor, as a model's tool round runs it ====================

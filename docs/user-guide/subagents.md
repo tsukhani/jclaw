@@ -233,9 +233,9 @@ JClaw asks only in the web chat, in your own conversation, while the page is ope
 When JClaw asks, a prompt docks above the message box, headed **Approve a coding run that edits JClaw**. It shows:
 
 - the agent, the coding harness and the **Task**, with the whole task further down;
-- **Can write**: everything in JClaw's folder except what follows. Folders that something outside the run uses, such as `conf/`, which JClaw reads when it next starts, are listed under **Used outside this run**;
-- **Read only**: `.git/`, `.githooks/`, `.claude/` and `bin/policy-guard.mjs`. The run cannot commit, change your Git hooks or settings, or change the settings and hooks Claude Code runs in this folder. Its changes stay uncommitted for you to review;
-- **Stays hidden**: JClaw's `data/`, `certs/` and `logs/` folders, the agents' workspaces, JClaw's backups and the secrets in your home folder. The run can neither read nor change them.
+- **Can write**: everything in JClaw's folder except what follows. Folders that something outside the run uses, such as `conf/`, which JClaw reads when it next starts, are listed under **Used outside this run**. On a Mac, the prompt also names what the run can write outside JClaw's folder: the coding harness's own settings, such as `~/.claude` for Claude Code, and the temporary folders;
+- **Read only**: `.git/`, `.githooks/`, `.claude/`, `bin/policy-guard.mjs`, `lib/`, `precompiled/`, `frontend/node_modules/`, `.gradle/` and `build/`, those that exist. The run cannot commit, change your Git hooks or settings, change the settings and hooks Claude Code runs in this folder, or change the code that JClaw, your Git hooks and your next build load. Its build writes to a folder of its own, so it can still build and test JClaw's Java code, but it cannot run the web interface's tests, which write into `frontend/node_modules/`. Its changes stay uncommitted for you to review;
+- **Stays hidden**: JClaw's `data/`, `certs/` and `logs/` folders, the agents' workspaces, JClaw's backups, and `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.kube` and `~/.netrc` in your home folder. The run can neither read nor change them.
 
 Press **Approve** to start the run, or **Decline** to refuse it. If you do not answer by the time the prompt shows, the run does not start. The wait is set by `telegram.approval.timeout-seconds`, five minutes unless you change it. The run is always confined, even when `subagent.acp.sandbox` is off.
 

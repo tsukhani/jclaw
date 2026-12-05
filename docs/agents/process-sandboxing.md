@@ -614,16 +614,29 @@ files an agent's own edit waits on the operator to change) can be neither read n
 can be read but not written: `.git/` and `.githooks/`, which git reads and runs as the operator at the next command or
 commit (the operator's ruling D6a on JF-339), and `.claude/` and `bin/policy-guard.mjs`, since Claude Code runs the hooks
 `.claude/`'s settings name, the gitignored `settings.local.json`'s included, as the operator on every tool call in the
-checkout or a worktree under `.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339). So the run leaves its
-changes uncommitted, and no folder above a read-only file (`bin/`) may be moved aside, which would carry the file away
-from the path its rule names. `conf/` stays writable, as under the `MainFence`, since editing JClaw includes its
-configuration. On macOS the profile is `keyConfinedMacosProfile`'s with the run's own attach folder (JF-682's
+checkout or a worktree under `.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339). The gitignored code
+that runs outside the run is read-only too: `lib/` and `precompiled/`, which JClaw loads at its next start, and
+`frontend/node_modules/`, whose lint-staged the pre-commit hook runs (the operator's ruling of 2026-12-06 on JF-339).
+`JclawEditFence.gradle` (`.gradle/` and `build/`, whose configuration cache the next build loads and whose classes
+`jclaw.sh` runs) the run never changes either, and its Gradle keeps its own state elsewhere: on macOS a Gradle user home
+in the run's temp folder (`HarnessSandbox.newJclawEditGradleHome`: `GRADLE_USER_HOME`, a `gradle.properties` moving the
+project cache there with the daemon off, an init script moving every build folder there), on Linux an empty tmpfs of
+the run's own over each, with the user home in its home tmpfs. Measured on macOS on 2026-12-06: a confined Claude Code
+run compiled the checkout and ran a test class, while its writes to `lib/`, `precompiled/`, `node_modules/.bin/`,
+`.gradle/` and `build/` were refused; a fresh Gradle home costs about 80 s and 650 MB for the first build (the wrapper's
+distribution and every dependency), 6 s for the next, and stays until macOS's dirhelper clears the temp folder. Vitest
+cannot run there: Vite writes `node_modules/.vite-temp` and the Nuxt test environment `node_modules/.cache`, which the
+read-only rule refuses; `vue-tsc` runs. So the run leaves its changes uncommitted, and no folder above a read-only entry
+(`bin/`, `frontend/`) may be moved aside, which would carry the entry away from the path its rule names. `conf/` stays
+writable, as under the `MainFence`, since editing JClaw includes its configuration. On macOS the run also writes its
+harness's own state (`HarnessAdapter.sandboxAllowances`, `~/.claude` and `~/.claude.json` for Claude Code) and the
+shared temp folders, which the approval prompt names (`HarnessSandbox.jclawEditWritableOutside`). On macOS the profile is `keyConfinedMacosProfile`'s with the run's own attach folder (JF-682's
 unix-socket and signal denies, JF-695's attach rule and `(deny lsopen)`), started through `/usr/bin/env
 DIRHELPER_USER_DIR_SUFFIX=<name>` as any key-confined run is, then the read-only rules; so the run attaches only to the
 JVMs it starts, never to another install's JClaw, an IDE, a Gradle daemon or JClaw's own new JVM after a restart. On
 Linux it is the coding run's bwrap argv in a user namespace, a PID namespace and a session of its own, with runtime
-folders of its own, the read-only entries bound read-only over the checkout and each folder above one bound onto itself
-first, since the kernel renames no mount point (bwrap binds only a path that exists, so a missing `.githooks/` stays
+folders of its own, the read-only entries bound read-only over the checkout, the Gradle folders under a tmpfs, and each
+folder above a read-only entry bound onto itself first, since the kernel renames no mount point (bwrap binds only a path that exists, so a missing `.githooks/` stays
 writable there, while the macOS rule covers it either way). Without those denies the run could signal and attach to
 JVMs whose memory holds what the hidden folders hide, and act through any local service. It fails closed: where no
 sandbox starts, the operator is not asked at all (`HarnessSandbox.jclawEditUnavailable`, D18, which on macOS also checks

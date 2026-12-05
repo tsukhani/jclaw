@@ -1,8 +1,13 @@
 import services.ConfigService;
 import tools.HarnessSandbox;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -16,15 +21,15 @@ import java.util.List;
  */
 public final class ShellSandboxDefaults {
 
-    /** The folders each macOS wrap under either key made in this JVM since the last {@link #reset()}. */
+    /** The folders each macOS wrap made in this JVM since the last {@link #reset()}. */
     private static final List<String> RUN_FOLDERS = Collections.synchronizedList(new ArrayList<>());
 
     private ShellSandboxDefaults() {}
 
     /**
      * Clear the keys and the override, so each reads its shipped default, and remove the folders of the macOS runs
-     * confined under either key since the last reset, which have ended by now: each stays in the operator's own temp,
-     * cache and user folders otherwise (JF-695).
+     * confined under either key, or approved to edit JClaw, since the last reset, which have ended by now: each stays in
+     * the operator's own temp, cache and user folders otherwise (JF-695).
      */
     public static void reset() {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
@@ -38,7 +43,19 @@ public final class ShellSandboxDefaults {
         }
         if (made.isEmpty()) return;
         var folders = HarnessSandbox.macUserFolders();
-        for (var name : made) HarnessSandbox.removeAttachFolders(folders, name);
+        for (var name : made) {
+            // An approved self-edit run's Gradle home (JF-339): the production sweep leaves a folder holding files for
+            // macOS's dirhelper, three days on.
+            var gradle = folders.temp().resolve(name).resolve("gradle");
+            if (Files.isDirectory(gradle, LinkOption.NOFOLLOW_LINKS)) {
+                try (var files = Files.walk(gradle)) {
+                    for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            HarnessSandbox.removeAttachFolders(folders, name);
+        }
     }
 
     /**

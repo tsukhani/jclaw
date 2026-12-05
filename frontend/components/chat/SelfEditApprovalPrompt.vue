@@ -34,8 +34,22 @@ const uid = useId()
 const groups = computed(() => folderGroups(props.request.writable))
 const hidden = computed(() => hiddenOrder(props.request.hidden).map(withSlash))
 const readOnly = computed(() => props.request.readOnly)
-const exceptText = computed(() => joined([...hidden.value, ...readOnly.value]))
+// The sentence names the hidden folders and leaves the read-only entries, nine in a source checkout, to their own row.
+const exceptText = computed(() => joined(hidden.value))
+const exceptTail = computed(() => {
+  if (!readOnly.value.length) return ''
+  return hidden.value.length ? ', and what it can only read' : 'what it can only read'
+})
 const readOnlyText = computed(() => joined(readOnly.value))
+const outsideText = computed(() => joined(props.request.writableOutside))
+const hiddenText = computed(() => {
+  const items = [
+    ...hidden.value.map(text => ({ text, code: true })),
+    { text: 'JClaw\'s backups', code: false },
+    ...props.request.hiddenHome.map(name => ({ text: `~/${name}`, code: true })),
+  ]
+  return joined(items.map(i => i.text)).map(({ sep }, i) => ({ ...items[i]!, sep }))
+})
 const deadline = computed(() => timeOfDay(props.request.expiresAt) ?? 'its deadline')
 const counted = computed(() => props.requestCount > 1)
 
@@ -221,13 +235,17 @@ defineExpose({
               class="mt-0.5 sm:mt-0 text-fg-primary"
             >
               <p data-testid="self-edit-approval-writable-sentence">
-                Everything in <code class="font-mono text-xs text-fg-strong">{{ request.checkout }}</code> except
+                Everything in <code class="font-mono text-xs text-fg-strong">{{ request.checkout }}</code><template
+                  v-if="exceptText.length || exceptTail"
+                >
+                  except
+                </template>
                 <template
                   v-for="{ name, sep } in exceptText"
                   :key="name"
                 >
                   <code class="font-mono text-xs text-fg-strong">{{ name }}</code>{{ sep }}
-                </template>: {{ request.writable.length }} folders and the files directly in it.
+                </template>{{ exceptTail }}: {{ request.writable.length }} folders and the files directly in it.
               </p>
 
               <div
@@ -301,6 +319,20 @@ defineExpose({
                   {{ othersOpen ? 'Show fewer' : `Show all ${groups.others.length}` }}
                 </button>
               </div>
+
+              <p
+                v-if="outsideText.length"
+                data-testid="self-edit-approval-writable-outside"
+                class="mt-2"
+              >
+                Also outside it:
+                <template
+                  v-for="{ name, sep } in outsideText"
+                  :key="name"
+                >
+                  <code class="font-mono text-xs text-fg-strong">{{ name }}</code>{{ sep }}
+                </template>.
+              </p>
             </dd>
           </div>
 
@@ -333,12 +365,16 @@ defineExpose({
               class="mt-0.5 sm:mt-0 text-fg-primary"
             >
               <template
-                v-for="h in hidden"
-                :key="h"
+                v-for="{ text: name, code, sep } in hiddenText"
+                :key="name"
               >
-                <code class="font-mono text-xs text-fg-strong">{{ h }}</code>,
-              </template>
-              JClaw's backups and the secrets in your home folder. The run can neither read nor change them.
+                <code
+                  v-if="code"
+                  class="font-mono text-xs text-fg-strong"
+                >{{ name }}</code><template v-else>
+                  {{ name }}
+                </template>{{ sep }}
+              </template>. The run can neither read nor change them.
             </dd>
           </div>
 
@@ -397,31 +433,34 @@ defineExpose({
           data-testid="self-edit-approval-deadline"
           class="mr-auto text-xs text-fg-muted"
         >If you do not answer by {{ deadline }}, the run does not start.</span>
-        <button
-          type="button"
-          data-testid="self-edit-approval-decline"
-          class="px-3 py-1.5 text-xs border border-border text-fg-strong hover:bg-muted transition-colors
-                 aria-disabled:not-focus-visible:opacity-40 aria-disabled:cursor-not-allowed
-                 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          :class="{ 'pointer-events-none': !armed }"
-          :aria-disabled="sending || undefined"
-          @click="answer('decline')"
-        >
-          Decline
-        </button>
-        <button
-          type="button"
-          data-testid="self-edit-approval-approve"
-          class="px-3 py-1.5 text-xs border transition-colors aria-disabled:not-focus-visible:opacity-40 aria-disabled:cursor-not-allowed
-                 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-600 dark:border-emerald-500
-                 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40
-                 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          :class="{ 'pointer-events-none': !armed }"
-          :aria-disabled="sending || undefined"
-          @click="answer('approve')"
-        >
-          Approve
-        </button>
+        <!-- One flex item, so where the footer wraps both answers go to the next line together, at its right. -->
+        <div class="ml-auto flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            data-testid="self-edit-approval-decline"
+            class="px-3 py-1.5 text-xs border border-border text-fg-strong hover:bg-muted transition-colors
+                   aria-disabled:not-focus-visible:opacity-40 aria-disabled:cursor-not-allowed
+                   focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            :class="{ 'pointer-events-none': !armed }"
+            :aria-disabled="sending || undefined"
+            @click="answer('decline')"
+          >
+            Decline
+          </button>
+          <button
+            type="button"
+            data-testid="self-edit-approval-approve"
+            class="px-3 py-1.5 text-xs border transition-colors aria-disabled:not-focus-visible:opacity-40 aria-disabled:cursor-not-allowed
+                   bg-emerald-50 dark:bg-emerald-950/40 border-emerald-600 dark:border-emerald-500
+                   text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40
+                   focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            :class="{ 'pointer-events-none': !armed }"
+            :aria-disabled="sending || undefined"
+            @click="answer('approve')"
+          >
+            Approve
+          </button>
+        </div>
       </div>
     </div>
   </section>

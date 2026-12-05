@@ -354,6 +354,10 @@ export interface JclawEditRequest {
   /** Folders inside the checkout the run may neither read nor write, relative to it. */
   hidden: string[]
   hiddenOutside: string[]
+  /** What the run writes outside the checkout, as absolute paths: on macOS its harness's state and the temp folders. */
+  writableOutside: string[]
+  /** The secrets in the home folder the run may neither read nor write, relative to that folder. */
+  hiddenHome: string[]
   raisedAt: string
   expiresAt: string
 }

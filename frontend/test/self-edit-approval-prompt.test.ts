@@ -46,9 +46,11 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(c.findAll('[data-testid="self-edit-approval-outside"] li').map(li => [li.find('code').text(), li.find('span').text()]))
       .toEqual([['conf/', 'JClaw reads it when it next starts']])
     expect(c.findAll('[data-testid="self-edit-approval-others"] li').map(li => li.text())).toEqual(['app/', 'frontend/', 'test/'])
+    expect(text(c, 'writable-outside')).toBe(
+      'Also outside it: /Users/op/.claude, /Users/op/.claude.json, /private/tmp and /private/var/folders.')
     expect(c.find('[data-testid="self-edit-approval-read-only"]').exists()).toBe(false)
-    expect(text(c, 'hidden')).toBe(
-      'data/, certs/, logs/, workspace/, JClaw\'s backups and the secrets in your home folder. The run can neither read nor change them.')
+    expect(text(c, 'hidden')).toBe('data/, certs/, logs/, workspace/, JClaw\'s backups, ~/.ssh, ~/.aws, ~/.gnupg, '
+      + '~/.config/gcloud, ~/.kube and ~/.netrc. The run can neither read nor change them.')
     expect(text(c, 'deadline')).toBe(`If you do not answer by ${clock('2026-12-05T06:27:00Z')}, the run does not start.`)
   })
 
@@ -66,12 +68,32 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
     expect(text(c, 'count')).toBe('Request 2 of 2')
   })
 
-  it('lists the folders and files it can only read as the server names them, and excepts them after the hidden ones', async () => {
-    const c = await mountPrompt(editRequest({ readOnly: ['.git/', '.githooks/', '.claude/', 'bin/policy-guard.mjs'] }))
-    expect(text(c, 'read-only')).toBe(
-      '.git/, .githooks/, .claude/ and bin/policy-guard.mjs. The run can read them but not change them.')
-    expect(text(c, 'writable-sentence')).toBe('Everything in /Users/op/Programming/jclaw except data/, certs/, logs/, '
-      + 'workspace/, .git/, .githooks/, .claude/ and bin/policy-guard.mjs: 4 folders and the files directly in it.')
+  it('lists what it can only read as the server names it, and the Can write sentence points to that row', async () => {
+    const c = await mountPrompt(editRequest({ readOnly: ['.git/', '.githooks/', '.claude/', 'bin/policy-guard.mjs', 'lib/',
+      'precompiled/', 'frontend/node_modules/', '.gradle/', 'build/'] }))
+    expect(text(c, 'read-only')).toBe('.git/, .githooks/, .claude/, bin/policy-guard.mjs, lib/, precompiled/, '
+      + 'frontend/node_modules/, .gradle/ and build/. The run can read them but not change them.')
+    expect(text(c, 'writable-sentence')).toBe('Everything in /Users/op/Programming/jclaw except data/, certs/, logs/ and '
+      + 'workspace/, and what it can only read: 4 folders and the files directly in it.')
+  })
+
+  it('words the Can write sentence for a checkout with nothing hidden, nothing read-only, or neither', async () => {
+    const readOnly = await mountPrompt(editRequest({ hidden: [], readOnly: ['.git/'] }))
+    expect(text(readOnly, 'writable-sentence')).toBe(
+      'Everything in /Users/op/Programming/jclaw except what it can only read: 4 folders and the files directly in it.')
+    expect(text(readOnly, 'hidden')).toBe('JClaw\'s backups, ~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.kube and '
+      + '~/.netrc. The run can neither read nor change them.')
+    const hiddenOnly = await mountPrompt(editRequest({ hidden: ['data'] }))
+    expect(text(hiddenOnly, 'writable-sentence')).toBe(
+      'Everything in /Users/op/Programming/jclaw except data/: 4 folders and the files directly in it.')
+    const neither = await mountPrompt(editRequest({ hidden: [], readOnly: [] }))
+    expect(text(neither, 'writable-sentence')).toBe(
+      'Everything in /Users/op/Programming/jclaw: 4 folders and the files directly in it.')
+  })
+
+  it('names nothing written outside the checkout where the server sends nothing, as on Linux', async () => {
+    const c = await mountPrompt(editRequest({ writableOutside: [] }))
+    expect(c.find('[data-testid="self-edit-approval-writable-outside"]').exists()).toBe(false)
   })
 
   it('shows all sixteen other folders, and past sixteen the first twelve until asked for the rest', async () => {
