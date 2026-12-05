@@ -16,11 +16,13 @@ import { test, expect } from './helpers'
  * own API, the calls those panels will make, and its init script puts placeholder rows into each slot body.
  *
  * Reduced motion makes the slide-in instant, so a box is read where it ends; the one check that needs the slide turns
- * motion back on.
+ * motion back on. Every check runs in light and in dark, the schemes M1's shots were taken in.
  */
 const CONVERSATION_ID = 999_676_001
 /** No checklist, so nothing docks above the composer: the 390×400 host alone is all the room an overlay has. */
 const PLAIN_ID = 999_676_002
+/** A transcript that scrolls at 1024×768, for where a slot docking mid-session leaves the reader. */
+const LONG_ID = 999_676_003
 const NOW = '2026-12-05T07:40:00Z'
 
 const agent = (id: number, name: string, isMain: boolean, modelId: string) => ({
@@ -43,6 +45,7 @@ const conversation = (id: number, checklist: typeof CHECKLIST | null) => ({
 const conversations: Record<number, ReturnType<typeof conversation>> = {
   [CONVERSATION_ID]: conversation(CONVERSATION_ID, CHECKLIST),
   [PLAIN_ID]: conversation(PLAIN_ID, null),
+  [LONG_ID]: conversation(LONG_ID, null),
 }
 
 const messages = Array.from({ length: 8 }, (_, i) => ({
@@ -54,6 +57,15 @@ const messages = Array.from({ length: 8 }, (_, i) => ({
     : `Question ${i + 1} about the overnight webhook outage`,
   createdAt: NOW, toolCalls: null, toolResults: null,
 }))
+// Each reply runs to several lines, so a column a docking slot narrows rewraps it and the transcript grows.
+const longMessages = Array.from({ length: 30 }, (_, i) => ({
+  ...messages[i % 2]!,
+  id: 101 + i,
+  content: i % 2
+    ? `Answer ${i}: ${'the webhook answered 200 again once the token was rotated, and the guests who waited overnight got their replies within a minute of the fix. '.repeat(3)}`
+    : `Question ${i + 1}: what happened to the webhook between two and four in the morning, and who noticed it first?`,
+}))
+const transcripts: Record<number, typeof messages> = { [CONVERSATION_ID]: messages, [PLAIN_ID]: messages, [LONG_ID]: longMessages }
 
 const MODELS = JSON.stringify([{ id: 'anthropic/claude-sonnet-5', name: 'Claude Sonnet 5', contextWindow: 200000 }])
 
@@ -91,7 +103,8 @@ async function serveChat(page: Page) {
     const convo = own ? conversations[Number(own[1])] : undefined
     if (convo && !own![2]) return route.fulfill({ json: convo })
     if (convo && own![2] === '/messages') {
-      return route.fulfill({ json: Number(url.searchParams.get('offset') ?? 0) === 0 ? messages : [] })
+      const later = ['before', 'after', 'offset'].some(cursor => Number(url.searchParams.get(cursor) ?? 0) > 0)
+      return route.fulfill({ json: later ? [] : transcripts[convo.id] })
     }
     if (convo && own![2] === '/queue') return route.fulfill({ json: { busy: false, queueSize: 0, stoppable: false, pending: [] } })
     if (url.pathname in ANSWERS) return route.fulfill({ json: ANSWERS[url.pathname] })
@@ -112,15 +125,16 @@ type VNodeLike = {
 }
 
 /**
- * Runs before the page's scripts: a clean browser (no slot or section closed, no star nudge over the rail's header),
- * `e2eChatShell()` to reach the frame the chat page provides, and placeholder content in every slot body the frame
- * mounts. The frame is found by walking the mounted tree from the app's root to ChatShell and reading what its page
- * provides under the `chat-shell` key: the built bundle keeps that tree, while the element-to-component links a dev
- * server adds are gone there.
+ * Runs before the page's scripts: a clean browser (no slot or section closed, no star nudge over the rail's header, no
+ * stored theme, so the emulated color scheme decides it), `e2eChatShell()` to reach the frame the chat page provides,
+ * and placeholder content in every slot body the frame mounts. The frame is found by walking the mounted tree from the
+ * app's root to ChatShell and reading what its page provides under the `chat-shell` key: the built bundle keeps that
+ * tree, while the element-to-component links a dev server adds are gone there.
  */
 async function prepare(page: Page) {
   await page.addInitScript(() => {
     localStorage.setItem('jclaw-star-nudge-seen', '1')
+    localStorage.removeItem('jclaw-theme')
     const shell = () => {
       const app = (document.querySelector('#__nuxt') as unknown as { __vue_app__?: { _container: { _vnode: VNodeLike } } })?.__vue_app__
       const stack: unknown[] = [app?._container._vnode]
@@ -170,13 +184,17 @@ async function prepare(page: Page) {
   await serveChat(page)
 }
 
-type Report = 'outline' | 'outline-none' | 'rail' | 'rail-reachable' | 'rail-emptied'
+type Report = 'outline' | 'outline-none' | 'rail' | 'rail-reachable' | 'rail-emptied' | 'pause'
 
-/** Reports in one call land in one tick: one load, which the frame orders rail first. */
+/**
+ * Reports in one call land in one tick: one load, which the frame orders rail first. A `pause` waits 300 ms in the page,
+ * well inside the frame's 1 s load window however slowly the test drives the page.
+ */
 async function report(page: Page, ...what: Report[]) {
-  await page.evaluate((what) => {
+  await page.evaluate(async (what) => {
     const shell = (window as unknown as { e2eChatShell: () => ShellApi }).e2eChatShell()
     for (const w of what) {
+      if (w === 'pause') await new Promise(resolve => setTimeout(resolve, 300))
       if (w === 'outline') shell.setAvailable('outline', true, 'e2e')
       if (w === 'outline-none') shell.setAvailable('outline', false, 'e2e')
       if (w === 'rail') {
@@ -205,6 +223,8 @@ async function openConversation(page: Page, id: number, size: { width: number, h
   await prepare(page)
   await page.goto(`/chat?conversation=${id}`)
   await expect(page.locator('[data-testid="chat-messages-scroll"]')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'the page follows the emulated color scheme')
+    .toBe(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches))
   if (conversations[id]!.checklist) await expect(page.locator('[data-testid="chat-dock"]')).toContainText('Rebuild the timeline')
   if (reports.length) await report(page, ...reports)
 }
@@ -282,8 +302,43 @@ async function expectComposerTakesTyping(page: Page, open: Locator) {
   await input.fill('')
 }
 
-test.describe('UAT-27 Chat side-panel frame', () => {
-  test.use({ reducedMotion: 'reduce' })
+const scroller = (page: Page) => page.locator('[data-testid="chat-messages-scroll"]')
+
+type ReaderPlace = { first: number, offset: number, fromBottom: number, height: number }
+/**
+ * Where the reader is: the first transcript row in view (the rows are the scroller's first child's children, as
+ * useChatScroll observes them), its top's offset from the scroller's top, the distance from the bottom and the
+ * transcript's height. Read until two frames agree, so a wheel's smooth scroll or a resize has settled.
+ */
+async function readerPlace(page: Page): Promise<ReaderPlace> {
+  const read = () => scroller(page).evaluate(el => new Promise<ReaderPlace>((resolve) => {
+    requestAnimationFrame(() => {
+      const top = el.getBoundingClientRect().top
+      const rows = [...(el.firstElementChild?.children ?? [])]
+      const first = rows.findIndex(row => row.getBoundingClientRect().bottom > top)
+      resolve({
+        first,
+        offset: Math.round(rows[first]!.getBoundingClientRect().top - top),
+        fromBottom: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
+        height: el.scrollHeight,
+      })
+    })
+  }))
+  let last = await read()
+  for (let i = 0; i < 60; i++) {
+    const next = await read()
+    if (JSON.stringify(next) === JSON.stringify(last)) return next
+    last = next
+  }
+  throw new Error(`the transcript never settled: ${JSON.stringify(last)}`)
+}
+
+for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side-panel frame, ${scheme}`, () => {
+  test.use({ reducedMotion: 'reduce', colorScheme: scheme })
+
+  test.beforeEach(async ({ page }) => {
+    expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(scheme === 'dark')
+  })
 
   test('with no panel content the conversation takes the whole page, with no slot and no toggle', async ({ page }) => {
     await openChat(page, { width: 1440, height: 900 })
@@ -296,7 +351,7 @@ test.describe('UAT-27 Chat side-panel frame', () => {
     await expectComposerAndCardsUncovered(page)
   })
 
-  test('at 1440 both slots dock, 256 · 624 · 320, and one 49 px line runs across the page', async ({ page }) => {
+  test('at 1440 both slots dock, 256 · 624 · 320, one 49 px line runs across the page, and the composer takes typing (§10.6)', async ({ page }) => {
     await openChat(page, { width: 1440, height: 900 }, 'rail', 'outline')
     await expect(docked(page, 'rail')).toBeVisible()
 
@@ -310,6 +365,8 @@ test.describe('UAT-27 Chat side-panel frame', () => {
     expect((await box(page.locator('[data-testid="chat-header"]'))).height).toBe(49)
     await expect(page.locator('[data-testid="chat-shell-scrim"]')).toHaveCount(0)
     await expectComposerAndCardsUncovered(page)
+    await expectComposerTakesTyping(page, docked(page, 'rail'))
+    await expect(docked(page, 'outline')).toBeVisible()
   })
 
   test('at 1440 a docked slot\'s toggle hides and shows it with focus kept on the toggle (shell.md §10.1)', async ({ page }) => {
@@ -353,6 +410,32 @@ test.describe('UAT-27 Chat side-panel frame', () => {
     await page.keyboard.press('Escape')
     await expect(overlay(page, 'outline')).toHaveCount(0)
     await expect(toggle(page, 'outline')).toBeFocused()
+  })
+
+  test('at 1024 a rail reported within 1 s of the outline counts as the same load and docks first (all-panels)', async ({ page }) => {
+    await openChat(page, { width: 1024, height: 768 }, 'outline', 'pause', 'rail')
+
+    await expect(docked(page, 'rail')).toBeVisible()
+    expect((await box(docked(page, 'rail'))).width).toBe(288)
+    await expect(docked(page, 'outline')).toHaveCount(0)
+    await expect(toggle(page, 'outline')).toHaveAttribute('aria-label', 'Show outline')
+  })
+
+  test('at 1024 a rail reported after the load is a newcomer: the docked outline keeps its place, and the rail waits behind its badged toggle without taking focus (dock-newcomer)', async ({ page }) => {
+    await openChat(page, { width: 1024, height: 768 }, 'outline')
+    // The load window closes 1 s after the first report, and the outline it held for the rail docks then.
+    await page.waitForTimeout(1200)
+    expect(await docked(page, 'outline').count()).toBe(1)
+    const input = page.locator('#chat-message-input')
+    await input.focus()
+
+    await report(page, 'rail')
+
+    await expect(toggle(page, 'rail')).toHaveAttribute('aria-label', 'Show activity, 5 items: 2 waiting, 3 running')
+    await expect(docked(page, 'rail')).toHaveCount(0)
+    await expect(overlay(page, 'rail')).toHaveCount(0)
+    expect((await box(docked(page, 'outline'))).width).toBe(256)
+    await expect(input).toBeFocused()
   })
 
   test('an overlay\'s heading, focused from the keyboard, paints its 2 px focus ring', async ({ page }) => {
@@ -515,6 +598,23 @@ test.describe('UAT-27 Chat side-panel frame', () => {
     await expect(toggle(page, 'rail')).toBeFocused()
   })
 
+  test('at 390 Enter on the rail toggle with the outline drawer open swaps one drawer for the other (§10.4)', async ({ page }) => {
+    await openChat(page, { width: 390, height: 844 }, 'rail', 'outline')
+    await toggle(page, 'outline').press('Enter')
+    await expectOpen(overlay(page, 'outline'))
+    await expect(page.locator('#chat-outline-title-overlay')).toBeFocused()
+
+    await toggle(page, 'rail').press('Enter')
+
+    await expectOpen(overlay(page, 'rail'))
+    await expect(overlay(page, 'outline')).toHaveCount(0)
+    await expect(page.locator('#chat-rail-title-overlay')).toBeFocused()
+    await expect(page.locator('[data-testid="chat-shell-scrim"]')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(overlay(page, 'rail')).toHaveCount(0)
+    await expect(toggle(page, 'rail')).toBeFocused()
+  })
+
   test('the drawer is 85% of the host until that passes 320 px', async ({ page }) => {
     const drawerWidth = () => overlay(page, 'rail').evaluate(el => el.getBoundingClientRect().width)
     await openChat(page, { width: 360, height: 800 }, 'rail')
@@ -575,4 +675,42 @@ test.describe('UAT-27 Chat side-panel frame', () => {
     await outlineToggle.click()
     await expect(overlay(page, 'outline')).toBeVisible()
   })
+
+  // Each dock narrows the conversation column, so every reply rewraps: 784 to 496 px at 1024, and 880 to 624 at 1440.
+  const midSession = [
+    { slot: 'rail', size: { width: 1024, height: 768 }, before: [] },
+    { slot: 'outline', size: { width: 1440, height: 900 }, before: ['rail'] },
+  ] as const
+
+  for (const { slot, size, before } of midSession) {
+    test(`at ${size.width} the ${slot} docking mid-session leaves a reader at the bottom at the bottom (§4 keepViewport)`, async ({ page }) => {
+      await openConversation(page, LONG_ID, size, ...before)
+      for (const docks of before) await expect(docked(page, docks)).toBeVisible()
+      const start = await readerPlace(page)
+      expect(start.fromBottom).toBe(0)
+
+      await report(page, slot)
+      await expect(docked(page, slot)).toBeVisible()
+
+      await expect.poll(async () => (await readerPlace(page)).height, 'the rewrapped transcript').toBeGreaterThan(start.height)
+      expect((await readerPlace(page)).fromBottom).toBe(0)
+    })
+
+    test(`at ${size.width} the ${slot} docking mid-session keeps the first message in view at its offset for a reader mid-transcript (§4 keepViewport)`, async ({ page }) => {
+      await openConversation(page, LONG_ID, size, ...before)
+      for (const docks of before) await expect(docked(page, docks)).toBeVisible()
+      const view = await box(scroller(page))
+      await page.mouse.move(view.left + view.width / 2, view.top + view.height / 2)
+      await page.mouse.wheel(0, -1000)
+      const start = await readerPlace(page)
+      expect(start.fromBottom, 'the wheel took the reader up the transcript').toBeGreaterThan(500)
+
+      await report(page, slot)
+      await expect(docked(page, slot)).toBeVisible()
+
+      await expect.poll(async () => (await readerPlace(page)).height, 'the rewrapped transcript').toBeGreaterThan(start.height)
+      const end = await readerPlace(page)
+      expect({ first: end.first, offset: end.offset }).toEqual({ first: start.first, offset: start.offset })
+    })
+  }
 })
