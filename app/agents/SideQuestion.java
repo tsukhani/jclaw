@@ -19,6 +19,7 @@ import services.SideThreads;
 import services.Tx;
 import utils.ChannelErrorTemplates;
 import utils.ErrorRendering;
+import utils.ErrorTemplate;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,8 +65,15 @@ public final class SideQuestion {
     /** The question and its answer, which {@link SideThreads} now holds. */
     public record Answered(SideThreads.Exchange exchange) implements Outcome {}
 
-    /** Nothing was kept; {@code reply} says why, in place of an answer. */
-    public record Unanswered(String reply) implements Outcome {}
+    /**
+     * Nothing was kept; {@code reply} says why, in place of an answer. {@code failure} is the template a failed model
+     * call rendered {@code reply} from, for the chat page to lay out in its parts; null for a reason with none.
+     */
+    public record Unanswered(String reply, @Nullable ErrorTemplate failure) implements Outcome {
+        public Unanswered(String reply) {
+            this(reply, null);
+        }
+    }
 
     private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {}
 
@@ -99,7 +107,8 @@ public final class SideQuestion {
             EventLogger.record("WARN", LOG_CATEGORY, agent.name, channelType,
                     "Side question on conversation %d failed: %s".formatted(conversationId, e.getMessage()),
                     ChannelErrorTemplates.operatorDetail(e));
-            return new Unanswered(failureReply(e, channelType));
+            var failure = failureFor(e, channelType);
+            return new Unanswered(failureReply(failure, channelType), failure);
         }
         var fallback = target.fallback();
         var answeredOn = failedOver.get() && fallback != null ? fallback.provider() : target.provider();
@@ -118,10 +127,16 @@ public final class SideQuestion {
      * details, so it goes only to the event log, and a channel's reader, who cannot act on the provider, is told only
      * that the question went unanswered.
      */
-    private static String failureReply(RuntimeException e, String channelType) {
-        return ChannelType.WEB.value.equals(channelType)
-                ? ErrorRendering.RICH.render(ChannelErrorTemplates.forTurnFailure(e))
-                : ErrorRendering.PLAIN.render(ChannelErrorTemplates.forChannelReader());
+    private static ErrorTemplate failureFor(RuntimeException e, String channelType) {
+        return isWeb(channelType) ? ChannelErrorTemplates.forTurnFailure(e) : ChannelErrorTemplates.forChannelReader();
+    }
+
+    private static String failureReply(ErrorTemplate failure, String channelType) {
+        return (isWeb(channelType) ? ErrorRendering.RICH : ErrorRendering.PLAIN).render(failure);
+    }
+
+    private static boolean isWeb(String channelType) {
+        return ChannelType.WEB.value.equals(channelType);
     }
 
     /** The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback. */

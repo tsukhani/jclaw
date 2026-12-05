@@ -11,13 +11,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Each conversation's {@code /btw} thread (JF-213): its side questions and their answers, newest last. Held in server
  * memory only, one store for every channel, so a page reload finds a thread and a restart forgets it; nothing here is
  * ever written to the database. A thread goes when its conversation is deleted, and once {@link #IDLE} passes with no
- * read or write.
+ * read or write. Each change is published as {@link NotificationBus#BUS_CONVERSATION_BTW}, so every open chat page
+ * shows the same thread.
  */
 public final class SideThreads {
 
@@ -66,12 +68,19 @@ public final class SideThreads {
             all.addAll(added);
             return newest(all, limit);
         });
+        changed(conversationId);
         return exchange;
     }
 
     /** Drop the threads of {@code conversationIds}. */
     public static void forget(Collection<Long> conversationIds) {
-        THREADS.invalidateAll(conversationIds);
+        for (var id : conversationIds) {
+            if (THREADS.asMap().remove(id) != null) changed(id);
+        }
+    }
+
+    private static void changed(Long conversationId) {
+        NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_BTW, Map.of("conversationId", conversationId));
     }
 
     /**

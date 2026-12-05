@@ -304,6 +304,7 @@ GET     /api/conversations/{id}/usage           ApiConversationsController.getUs
 GET     /api/conversations/{id}/compactions     ApiConversationsController.getCompactions
 GET     /api/conversations/{id}/outline         ApiConversationsController.getOutline
 GET     /api/conversations/{id}/btw             ApiConversationsController.getSideThread
+DELETE  /api/conversations/{id}/btw             ApiConversationsController.dismissSideThread
 DELETE  /api/conversations/{id}/messages/{mid}  ApiConversationsController.deleteMessage
 GET     /api/conversations/{id}/queue           ApiConversationsController.getQueueStatus
 GET     /api/conversations/{id}/stream          ApiConversationsController.stream

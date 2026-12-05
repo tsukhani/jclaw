@@ -1,0 +1,245 @@
+import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { useApiMutation } from '~/composables/useApiMutation'
+import { useEventBus } from '~/composables/useEventBus'
+import { useLatestRequest } from '~/composables/useLatestRequest'
+import type { ChatShellApi } from '~/composables/useChatShell'
+import type { ApiErrorDetails } from '~/types/api'
+
+/** One side question and its answer, as `SideThreads.Exchange` is sent. */
+export interface BtwExchange {
+  id: number
+  question: string
+  answer: string
+  askedAt: string
+}
+
+/** `GET /api/conversations/{id}/btw`'s answer. */
+export interface BtwThread {
+  limit: number
+  exchanges: BtwExchange[]
+}
+
+/** Why a side question went unanswered, in the failed-turn template's parts; a reason of its own has only the first. */
+export interface BtwFailure {
+  whatBroke: string
+  whatToCheck: string | null
+  howToRetry: string | null
+}
+
+/** What the By the way section lists: the thread's exchanges, then this tab's questions not yet answered. */
+export interface BtwEntry {
+  key: string
+  state: 'answered' | 'pending' | 'error'
+  question: string
+  askedAt: string
+  answer?: string
+  failure?: BtwFailure
+}
+
+/** `POST /api/chat/turn`'s answer to a `/btw`. */
+interface BtwTurnAnswer {
+  status: string
+  content?: string
+  btw?: BtwExchange
+  btwFailure?: BtwFailure
+}
+
+// The server reads a command as its name, any `@bot` suffix, then its arguments.
+const BTW_COMMAND = /^\/btw(?:@\S*)?\s+(\S[\s\S]*)$/i
+
+/** The question a message asks with `/btw`, or null when it is not one, or names no question. */
+export function sideQuestionOf(text: string): string | null {
+  return BTW_COMMAND.exec(text.trim())?.[1]?.trim() ?? null
+}
+
+export interface UseChatBtwDeps {
+  selectedConvoId: Ref<number | null>
+  selectedAgentId: Ref<number | null>
+  shell: Pick<ChatShellApi, 'setAvailable'>
+}
+
+/**
+ * The open conversation's `/btw` thread (JF-213) for the rail's By the way section. The server holds the thread, so a
+ * reload or another tab shows the same one: it is read when the conversation opens, on each `conversation.btw` event
+ * and when the bus reconnects. A question this tab asks shows at once as pending, then as its answer, or as why it went
+ * unanswered with Retry; those two stay in this tab only, as the server keeps nothing for a question it did not answer.
+ */
+export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatBtwDeps) {
+  const thread = ref<BtwExchange[]>([])
+  const limit = ref<number | null>(null)
+  const local = ref<BtwEntry[]>([])
+  /** The entry the section brings into view, expanding itself: the operator asked it here and waits on it. */
+  const revealKey = ref<string | null>(null)
+  /** Bumped when exchanges this tab did not ask arrive, so a collapsed section shows its unseen dot. */
+  const arrivals = ref(0)
+  const announcement = ref('')
+  const reads = useLatestRequest()
+  /** The exchanges this tab already shows or asked, so a reread tells another tab's arrivals from its own. */
+  const known = new Set<number>()
+
+  const entries = computed<BtwEntry[]>(() => [
+    ...thread.value.map(x => ({ key: `x${x.id}`, state: 'answered' as const, question: x.question, askedAt: x.askedAt, answer: x.answer })),
+    ...local.value,
+  ])
+
+  let announceTimer: ReturnType<typeof setTimeout> | undefined
+  if (getCurrentScope()) onScopeDispose(() => clearTimeout(announceTimer))
+  function announce(text: string) {
+    // Cleared after a while, so the same words said again are announced again.
+    announcement.value = text
+    clearTimeout(announceTimer)
+    announceTimer = setTimeout(() => {
+      announcement.value = ''
+    }, 4000)
+  }
+
+  async function load() {
+    const token = reads.begin()
+    const id = selectedConvoId.value
+    if (id == null) return
+    let read: BtwThread
+    try {
+      read = await $fetch<BtwThread>(`/api/conversations/${id}/btw`)
+    }
+    catch {
+      // The thread shown stays: an unread thread is not an empty one.
+      return
+    }
+    if (!reads.isCurrent(token) || selectedConvoId.value !== id) return
+    const exchanges = Array.isArray(read.exchanges) ? read.exchanges : []
+    let foreign = false
+    for (const x of exchanges.filter(x => !known.has(x.id))) {
+      // The bus can bring this tab's own answer before its request answers: it replaces the pending entry, and the
+      // request's answer still announces it.
+      const asked = local.value.find(e => e.state === 'pending' && e.question === x.question)
+      if (asked) settle(asked.key, null)
+      else foreign = true
+      known.add(x.id)
+    }
+    if (foreign) arrivals.value++
+    thread.value = exchanges
+    limit.value = read.limit
+  }
+
+  function keep(exchange: BtwExchange) {
+    known.add(exchange.id)
+    if (!thread.value.some(x => x.id === exchange.id)) thread.value = [...thread.value, exchange]
+  }
+
+  function settle(key: string, change: Partial<BtwEntry> | null) {
+    local.value = change
+      ? local.value.map(e => (e.key === key ? { ...e, ...change } : e))
+      : local.value.filter(e => e.key !== key)
+  }
+
+  async function ask(text: string, question: string, key: string = crypto.randomUUID()) {
+    const conversationId = selectedConvoId.value
+    const agentId = selectedAgentId.value
+    if (conversationId == null || agentId == null) return
+    const pending: BtwEntry = { key, state: 'pending', question, askedAt: new Date().toISOString() }
+    local.value = local.value.some(e => e.key === key)
+      ? local.value.map(e => (e.key === key ? pending : e))
+      : [...local.value, pending]
+    revealKey.value = key
+    const post = useApiMutation()
+    const answer = await post.mutate<BtwTurnAnswer>('/api/chat/turn', {
+      method: 'POST',
+      body: { agentId, conversationId, message: text },
+    })
+    // Another conversation opened meanwhile: an answer is in that one's thread, and its next read shows it there.
+    if (selectedConvoId.value !== conversationId) return
+    const failure = failureOf(answer, post.errorDetails.value)
+    if (answer?.btw) {
+      // A Dismiss while it was asked took its entry away; the server kept the answer, so it shows as every tab shows it.
+      keep(answer.btw)
+      settle(key, null)
+      announce('Side answer ready')
+      revealKey.value = `x${answer.btw.id}`
+      return
+    }
+    if (!local.value.some(e => e.key === key)) return
+    settle(key, { state: 'error', failure })
+    announce(`Side question not answered: ${failure.whatBroke}`)
+    revealKey.value = key
+  }
+
+  /**
+   * Takes the message the operator sent when it asks a side question about an open conversation; the page then leaves
+   * it out of the transcript. A bare `/btw`, or one in a New conversation, is the server's to answer as a command.
+   */
+  function askSide(text: string): boolean {
+    const question = sideQuestionOf(text)
+    if (question == null || selectedConvoId.value == null || selectedAgentId.value == null) return false
+    void ask(text.trim(), question)
+    return true
+  }
+
+  function retry(key: string) {
+    const entry = local.value.find(e => e.key === key && e.state === 'error')
+    if (entry) void ask(`/btw ${entry.question}`, entry.question, key)
+  }
+
+  async function dismiss() {
+    const id = selectedConvoId.value
+    if (id == null) return
+    const del = useApiMutation()
+    const read = await del.mutate<BtwThread>(`/api/conversations/${id}/btw`, { method: 'DELETE' })
+    if (selectedConvoId.value !== id) return
+    if (!read) {
+      announce(`Couldn't dismiss the side answers: ${del.error.value ?? 'JClaw didn\'t answer'}`)
+      return
+    }
+    reads.begin()
+    thread.value = []
+    local.value = []
+    limit.value = read.limit
+    announce('Side answers dismissed')
+  }
+
+  watch(selectedConvoId, () => {
+    reads.begin()
+    thread.value = []
+    local.value = []
+    limit.value = null
+    revealKey.value = null
+    known.clear()
+    void load()
+  }, { immediate: true })
+
+  // Reported with the conversation too, since the frame forgets every report when another one opens.
+  watch([selectedConvoId, () => entries.value.length > 0], ([, has]) => {
+    shell.setAvailable('rail', has, 'btw')
+  }, { immediate: true })
+
+  const { onEvent, onOpen } = useEventBus()
+  onEvent('conversation.btw', (data) => {
+    const id = (data as { conversationId?: unknown } | null)?.conversationId
+    if (id != null && id === selectedConvoId.value) void load()
+  })
+  // The bus replays nothing, so a change published while it was down is read here.
+  onOpen(() => void load())
+
+  return {
+    entries,
+    limit,
+    revealKey,
+    arrivals,
+    announcement,
+    askSide,
+    retry,
+    dismiss,
+    revealed: () => {
+      revealKey.value = null
+    },
+  }
+}
+
+function failureOf(answer: BtwTurnAnswer | null, error: ApiErrorDetails | null): BtwFailure {
+  if (answer?.btwFailure) {
+    return { whatBroke: answer.btwFailure.whatBroke, whatToCheck: answer.btwFailure.whatToCheck, howToRetry: answer.btwFailure.howToRetry }
+  }
+  if (answer) return { whatBroke: answer.content || 'The side question was not answered.', whatToCheck: null, howToRetry: null }
+  if (error?.template) return { ...error.template }
+  if (error?.status == null) return { whatBroke: 'JClaw didn\'t answer, so the side question was not asked.', whatToCheck: null, howToRetry: null }
+  return { whatBroke: error.message, whatToCheck: null, howToRetry: null }
+}

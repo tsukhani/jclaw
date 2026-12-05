@@ -720,6 +720,20 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), SideThreads.of(id))));
     }
 
+    /**
+     * DELETE /api/conversations/{id}/btw — clear the conversation's {@code /btw} thread, on every open chat page, and
+     * answer the empty thread. The conversation itself is untouched.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SideThreadView.class)))
+    @Operation(summary = "Clear the side questions asked in a conversation with /btw; the conversation is untouched")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the operator's /btw panel on the chat page; /btw itself is the operator's alone")
+    public static void dismissSideThread(Long id) {
+        requireConversation(id);
+        SideThreads.forget(List.of(id));
+        renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), List.of())));
+    }
+
     private static CompactionView compactionView(SessionCompaction s, Conversation conversation) {
         var setAside = conversation.contextSince != null && !s.compactedAt.isAfter(conversation.contextSince);
         String status;

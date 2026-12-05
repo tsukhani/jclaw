@@ -2,6 +2,7 @@ import agents.SideQuestion;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
 import models.Message;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,19 +11,26 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.ConversationQueue;
+import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
 import slash.Commands;
+import utils.ErrorRendering;
+import utils.LlmErrorTemplates;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 /**
- * JF-213 over HTTP: a {@code /btw} sent as a chat turn answers its exchange and starts no turn, even beside a running
- * one; {@code GET /api/conversations/{id}/btw} returns the thread for the chat page's panel; and the answer's tokens
- * reach the cost dashboard under its conversation's agent and channel.
+ * JF-213 over HTTP: a {@code /btw} sent as a chat turn answers its exchange, or the failed-turn template in its parts,
+ * and starts no turn, even beside a running one; {@code GET /api/conversations/{id}/btw} returns the thread for the
+ * chat page's panel and {@code DELETE} clears it; and the answer's tokens reach the cost dashboard under its
+ * conversation's agent and channel.
  */
 class ApiSideThreadTest extends FunctionalTest {
 
@@ -90,6 +98,93 @@ class ApiSideThreadTest extends FunctionalTest {
             assertEquals(List.of("user What comes next?", "assistant " + HeldModel.REPLY),
                     transcript(chat.conversationId()));
         }
+    }
+
+    @Test
+    void aBtwWhoseModelCallFailsAnswersTheFailedTurnTemplateInItsPartsAndNeverTheProvidersMessage() throws Exception {
+        var detail = "upstream-request-" + UUID.randomUUID().toString().substring(0, 8);
+        try (var model = new HeldModel((_, exchange, _) -> refuse(exchange, detail))) {
+            var chat = seed(model);
+
+            var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK)));
+
+            var template = LlmErrorTemplates.forFailure(new LlmErrorTemplates.Failure(
+                    LlmErrorTemplates.Remedy.UNCLASSIFIED, model.provider, HeldModel.MODEL, null, null));
+            var failure = new JsonObject();
+            failure.addProperty("code", template.code());
+            failure.addProperty("whatBroke", template.whatBroke());
+            failure.addProperty("whatToCheck", template.whatToCheck());
+            failure.addProperty("howToRetry", template.howToRetry());
+            var expected = new JsonObject();
+            expected.addProperty("status", "command");
+            expected.addProperty("conversationId", chat.conversationId());
+            expected.addProperty("content", ErrorRendering.RICH.render(template));
+            expected.addProperty("saved", false);
+            expected.add("btwFailure", failure);
+            assertEquals(expected, answer);
+            assertFalse(answer.toString().contains(detail), answer.toString());
+            assertEquals(List.of(), SideThreads.of(chat.conversationId()));
+            assertEquals(List.of(), transcript(chat.conversationId()));
+        }
+    }
+
+    @Test
+    void aBtwThatGoesUnansweredForAReasonOfItsOwnAnswersThatReasonWithNoFailureParts() {
+        var seeded = Tx.run(() -> {
+            var agent = services.AgentService.create("btw-route-agent-" + UUID.randomUUID().toString().substring(0, 8),
+                    "no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), HeldModel.MODEL);
+            agent.enabled = true;
+            agent.save();
+            return new Seeded(agent.id, services.ConversationService.create(agent, "web", "admin").id);
+        });
+        conversations.add(seeded.conversationId());
+
+        var answer = json(POST("/api/chat/turn", "application/json", turnBody(seeded, "/btw " + ASK)));
+
+        var expected = new JsonObject();
+        expected.addProperty("status", "command");
+        expected.addProperty("conversationId", seeded.conversationId());
+        expected.addProperty("content", SideQuestion.NO_PROVIDER);
+        expected.addProperty("saved", false);
+        assertEquals(expected, answer);
+    }
+
+    @Test
+    void dismissingTheThreadClearsItOnEveryPageAndLeavesTheConversationAlone() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, "Hello")))
+                    .get("status").getAsString());
+            awaitIdle(chat.conversationId());
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw When does it run?"));
+            var transcriptBefore = transcript(chat.conversationId());
+
+            var heard = new CopyOnWriteArrayList<Object>();
+            var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+                if (NotificationBus.BUS_CONVERSATION_BTW.equals(type)) heard.add(data.get("conversationId"));
+            });
+            String dismissed;
+            try {
+                var response = DELETE("/api/conversations/" + chat.conversationId() + "/btw");
+                assertIsOk(response);
+                dismissed = getContent(response);
+            } finally {
+                unsubscribe.run();
+            }
+
+            assertEquals("{\"limit\":20,\"exchanges\":[]}", dismissed);
+            assertEquals("{\"limit\":20,\"exchanges\":[]}",
+                    getContent(GET("/api/conversations/" + chat.conversationId() + "/btw")));
+            assertEquals(List.of(chat.conversationId()), heard);
+            assertEquals(List.of("user Hello", "assistant " + HeldModel.REPLY), transcriptBefore);
+            assertEquals(transcriptBefore, transcript(chat.conversationId()));
+        }
+    }
+
+    @Test
+    void dismissingTheThreadOfAConversationThatIsNotThereAnswers404() {
+        assertEquals(404, DELETE("/api/conversations/987654321/btw").status.intValue());
     }
 
     @Test
@@ -182,6 +277,16 @@ class ApiSideThreadTest extends FunctionalTest {
         });
         conversations.add(seeded.conversationId());
         return seeded;
+    }
+
+    /** Refuses the call as a provider does, with {@code detail} in the error body only the event log may show. */
+    private static void refuse(HttpExchange exchange, String detail) throws IOException {
+        var body = ("{\"error\":{\"message\":\"model overloaded, request " + detail
+                + "\",\"type\":\"invalid_request\"}}").getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(400, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
     }
 
     private static String turnBody(Seeded chat, String message) {

@@ -6,10 +6,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.ConfigService;
+import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
 
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
@@ -64,6 +67,32 @@ class SideThreadsTest extends UnitTest {
 
         assertEquals(List.of(), SideThreads.of(conversation));
         assertEquals(List.of(theirs), SideThreads.of(other));
+    }
+
+    @Test
+    void eachExchangeAddedTellsTheOpenChatPagesWhichConversationChanged() {
+        var heard = listen(() -> {
+            SideThreads.add(conversation, "Mine?", "Yes.");
+            SideThreads.add(other, "Theirs?", "Also yes.");
+        });
+
+        assertEquals(List.of(conversation, other), heard);
+    }
+
+    @Test
+    void forgettingTellsTheOpenChatPagesOnlyOfTheThreadsItDropped() {
+        SideThreads.add(conversation, "Mine?", "Yes.");
+
+        var heard = listen(() -> SideThreads.forget(List.of(conversation, other)));
+
+        assertEquals(List.of(conversation), heard);
+    }
+
+    @Test
+    void forgettingAConversationWithNoThreadTellsNoOne() {
+        var heard = listen(() -> SideThreads.forget(List.of(conversation)));
+
+        assertEquals(List.of(), heard);
     }
 
     @ParameterizedTest(name = "limit {0}: {1} asked keeps {2}, from question {3}")
@@ -140,5 +169,23 @@ class SideThreadsTest extends UnitTest {
         assertEquals(List.of(asked), SideThreads.of(conversation), "the read a day ago started the day again");
         now.addAndGet(day);
         assertEquals(List.of(), SideThreads.of(conversation), "a whole day unused, it is gone");
+    }
+
+    /** The conversations {@code action} told the chat pages about, in order; other classes' events are left out. */
+    private List<Long> listen(Runnable action) {
+        var heard = new CopyOnWriteArrayList<Long>();
+        var mine = Set.of(conversation, other);
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BTW.equals(type) && data.get("conversationId") instanceof Long id
+                    && mine.contains(id)) {
+                heard.add(id);
+            }
+        });
+        try {
+            action.run();
+        } finally {
+            unsubscribe.run();
+        }
+        return List.copyOf(heard);
     }
 }

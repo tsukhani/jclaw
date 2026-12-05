@@ -35,6 +35,7 @@ import services.SideThreads;
 import services.SubagentRegistry;
 import services.Tx;
 import utils.AppClock;
+import utils.ErrorTemplate;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -210,27 +211,28 @@ public final class Commands {
      * @param pick          the model or thinking pick a command typed in an empty New conversation answered with,
      *                      for the page to hold as that conversation's pick ({@link #executeInNewChat}); null otherwise
      * @param sideAnswer    the exchange a {@code /btw} added to the conversation's side thread; null otherwise
+     * @param sideFailure   the template a {@code /btw} whose model call failed rendered its reply from; null otherwise
      */
     public record Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
                          @Nullable Pick pick, @Nullable CompactionOutcome compaction,
-                         SideThreads.@Nullable Exchange sideAnswer) {
+                         SideThreads.@Nullable Exchange sideAnswer, @Nullable ErrorTemplate sideFailure) {
         public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
                       @Nullable Pick pick, @Nullable CompactionOutcome compaction) {
-            this(conversation, responseText, command, saved, pick, compaction, null);
+            this(conversation, responseText, command, saved, pick, compaction, null, null);
         }
 
         public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved,
                       @Nullable Pick pick) {
-            this(conversation, responseText, command, saved, pick, null, null);
+            this(conversation, responseText, command, saved, pick, null, null, null);
         }
 
         public Result(@Nullable Conversation conversation, String responseText, Command command, boolean saved) {
-            this(conversation, responseText, command, saved, null, null, null);
+            this(conversation, responseText, command, saved, null, null, null, null);
         }
 
         /** A reply delivered but not saved. */
         public Result(@Nullable Conversation conversation, String responseText, Command command) {
-            this(conversation, responseText, command, false, null, null, null);
+            this(conversation, responseText, command, false, null, null, null, null);
         }
     }
 
@@ -669,8 +671,9 @@ public final class Commands {
                 + current.id + (outcome instanceof SideQuestion.Answered ? "" : ", not answered"));
         return switch (outcome) {
             case SideQuestion.Answered(var exchange) -> new Result(current, SIDE_ANSWER_LABEL + exchange.answer(),
-                    Command.BTW, false, null, null, exchange);
-            case SideQuestion.Unanswered(var reply) -> new Result(current, reply, Command.BTW);
+                    Command.BTW, false, null, null, exchange, null);
+            case SideQuestion.Unanswered(var reply, var failure) -> new Result(current, reply, Command.BTW, false,
+                    null, null, null, failure);
         };
     }
 

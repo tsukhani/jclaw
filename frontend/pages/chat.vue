@@ -69,6 +69,8 @@ import ChatRail from '~/components/chat/shell/ChatRail.vue'
 import ChatOutline from '~/components/chat/outline/ChatOutline.vue'
 import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
 import { useChatOutline } from '~/composables/useChatOutline'
+import ChatBtwSection from '~/components/chat/panels/ChatBtwSection.vue'
+import { useChatBtw } from '~/composables/useChatBtw'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
@@ -412,6 +414,9 @@ const {
 })
 const outlineRunning = computed(() => streaming.value || backgroundBusy.value)
 
+// Made after the reset above, so its report for the conversation that opened lands after the frame forgot the last one.
+const btw = useChatBtw({ selectedConvoId, selectedAgentId, shell: chatShell })
+
 const {
   chips: subagentChips,
   runsTotal: subagentRunsTotal,
@@ -695,6 +700,7 @@ const {
   applyPick,
   quote: pendingQuote,
   liveChecklist,
+  askSide: btw.askSide,
 })
 watch(compactedTick, (tick) => {
   meterRowRevision.value = tick
@@ -851,6 +857,7 @@ watch(backgroundBusy, (busy) => {
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.
 const progressAnnouncement = computed(() => {
+  if (btw.announcement.value) return btw.announcement.value
   if (queuedAnnouncement.value) return queuedAnnouncement.value
   if (checklistAnnouncement.value) return checklistAnnouncement.value.text
   if (streaming.value) return streamProgressLabel.value
@@ -2045,6 +2052,19 @@ function exportConversation() {
                 @leave="checklistLeave"
               />
             </Transition>
+          </template>
+          <template #btw>
+            <ChatBtwSection
+              v-if="btw.entries.value.length"
+              :entries="btw.entries.value"
+              :limit="btw.limit.value"
+              :agent-id="selectedAgentId"
+              :reveal-key="btw.revealKey.value"
+              :arrivals="btw.arrivals.value"
+              @dismiss="btw.dismiss()"
+              @retry="btw.retry"
+              @revealed="btw.revealed()"
+            />
           </template>
         </ChatRail>
       </template>

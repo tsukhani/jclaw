@@ -288,6 +288,7 @@ class SideQuestionTest extends UnitTest {
         var result = btw(convo, ASK);
 
         assertEquals(SideQuestion.NO_PROVIDER, result.responseText());
+        assertNull(result.sideFailure(), "a reason of its own has no failure template");
         assertEquals(List.of(), requests);
         assertEquals(List.of(), SideThreads.of(convo.id));
         assertEquals(List.of(), usageRows(convo.id));
@@ -304,6 +305,7 @@ class SideQuestionTest extends UnitTest {
         var failure = new LlmErrorTemplates.Failure(LlmErrorTemplates.Remedy.UNCLASSIFIED, model.provider,
                 HeldModel.MODEL, null, null);
         assertEquals(ErrorRendering.RICH.render(LlmErrorTemplates.forFailure(failure)), result.get().responseText());
+        assertEquals(LlmErrorTemplates.forFailure(failure), result.get().sideFailure());
         assertFalse(result.get().responseText().contains(PROVIDER_DETAIL), result.get().responseText());
         assertEquals(List.of(new EventLogger.Captured("WARN", "llm", convo.agent.name, "web",
                         "Side question on conversation %d failed: HTTP 400: %s".formatted(convo.id, REFUSAL),
@@ -325,6 +327,7 @@ class SideQuestionTest extends UnitTest {
         var logged = EventLogger.captureForTest(() -> result.set(btw(convo, ASK)));
 
         assertEquals(ErrorRendering.PLAIN.render(ChannelErrorTemplates.forChannelReader()), result.get().responseText());
+        assertEquals(ChannelErrorTemplates.forChannelReader(), result.get().sideFailure());
         assertEquals(List.of("Side question on conversation %d failed: HTTP 400: %s".formatted(convo.id, REFUSAL)),
                 sideQuestionFailures(logged).stream().map(EventLogger.Captured::message).toList());
         assertNull(result.get().sideAnswer());

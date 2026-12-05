@@ -1,0 +1,364 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { setResponseStatus } from 'h3'
+import { createFetchError } from 'ofetch'
+import Chat from '~/pages/chat.vue'
+import ChatShell from '~/components/chat/shell/ChatShell.vue'
+import type { ChatShellFrame } from '~/composables/useChatShell'
+import type { BtwExchange } from '~/composables/useChatBtw'
+import { serveConversation } from './conversation-endpoint'
+import { fakeConversationStreams, serveTurnStart } from './conversation-stream'
+
+/**
+ * JF-213: `/btw` in Chat asks a side question the rail's By the way section answers, apart from the transcript; the
+ * thread is the server's, so it shows again on a reload and in every tab, and Dismiss clears it there.
+ */
+
+const bus = vi.hoisted(() => ({
+  handlers: [] as Array<{ type: string, handler: (data: unknown, type: string) => void }>,
+}))
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => {
+    const on = (type: string, handler: (data: unknown, type: string) => void) => {
+      bus.handlers.push({ type, handler })
+    }
+    return { on, off: () => {}, onEvent: on, onOpen: () => {} }
+  },
+}))
+function emitBus(type: string, data: unknown) {
+  for (const entry of bus.handlers) {
+    if (entry.type === type) entry.handler(data, type)
+  }
+}
+
+// A request to one of these paths gets no response at all, as when JClaw is down.
+const unreachable = vi.hoisted(() => new Set<string>())
+mockNuxtImport('$fetch', () => (url: string, opts?: Record<string, unknown>) => (unreachable.has(url)
+  ? Promise.reject(createFetchError({ request: url, options: opts ?? {}, error: new TypeError('fetch failed') } as never))
+  : (globalThis.$fetch as unknown as (u: string, o?: Record<string, unknown>) => Promise<unknown>)(url, opts)))
+
+enableAutoUnmount(afterEach)
+afterAll(() => {
+  for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
+})
+
+const CONVO = 2130
+const ASKED = 'which file are you editing right now?'
+const ANSWER = 'None yet. I\'m still reading `bin/hooks/reload-nginx.sh`, and I **haven\'t** changed it.'
+// LlmErrorTemplates' RATE_LIMITED, as forTurnFailure returns it for a classified provider failure.
+const RATE_LIMITED = {
+  code: 'llm_rate_limited',
+  whatBroke: 'OpenRouter is rate-limiting calls for model anthropic/claude-sonnet-5.',
+  whatToCheck: 'Not a fault in the request — the provider is throttling us. Every retry allowed for this call has already been spent.',
+  howToRetry: 'Wait, then send again. If it keeps happening, check the rate limits on the plan behind the OpenRouter key.',
+}
+
+const exchange = (id: number, question: string, answer: string, askedAt = '2026-12-05T07:35:20Z'): BtwExchange =>
+  ({ id, question, answer, askedAt })
+
+/** What GET /api/conversations/{CONVO}/btw answers, as the test sets it, and how often it was read. */
+let thread: { limit: number, exchanges: BtwExchange[] }
+let threadReads: number
+let dismissals: number
+let dismissFails: boolean
+
+beforeEach(() => {
+  fakeConversationStreams()
+  bus.handlers.length = 0
+  unreachable.clear()
+  localStorage.clear()
+  clearNuxtData()
+  thread = { limit: 20, exchanges: [] }
+  threadReads = 0
+  dismissals = 0
+  dismissFails = false
+  registerEndpoint('/api/agents', () => [
+    { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+      enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+  ])
+  registerEndpoint('/api/config', () => ({
+    entries: [
+      { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
+      { key: 'provider.ollama-cloud.models', value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
+    ],
+  }))
+  registerEndpoint('/api/conversations', () => [{ id: CONVO, agentId: 1, agentName: 'main', channelType: 'web',
+    peerId: 'admin', messageCount: 2, preview: 'Plan the migration', createdAt: '2026-12-05T07:00:00Z', updatedAt: '2026-12-05T07:00:00Z' }])
+  registerEndpoint('/api/subagent-runs', () => [])
+  registerEndpoint('/api/mcp-servers/elicitations', () => [])
+  registerEndpoint(`/api/conversations/${CONVO}/queue`, () => ({ busy: false, queueSize: 0, stoppable: false, pending: [] }))
+  serveConversation(CONVO, [
+    { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+    { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
+  ])
+  registerEndpoint(`/api/conversations/${CONVO}/btw`, {
+    method: 'GET',
+    handler: () => {
+      threadReads++
+      return structuredClone(thread)
+    },
+  })
+  registerEndpoint(`/api/conversations/${CONVO}/btw`, {
+    method: 'DELETE',
+    handler: (event) => {
+      dismissals++
+      if (dismissFails) {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal_error', message: 'An unexpected error occurred.', template: null }
+      }
+      thread = { limit: thread.limit, exchanges: [] }
+      return structuredClone(thread)
+    },
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+/** The chat page on CONVO, laid out as a 1440 px window measures it, so a rail with content docks. */
+async function openChat(): Promise<VueWrapper> {
+  const component = await mountSuspended(Chat, { attachTo: document.body })
+  await flushPromises()
+  const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
+  shell.width.value = 1200
+  shell.hostHeight.value = 600
+  await (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(CONVO)
+  await flushPromises()
+  return component
+}
+
+async function send(component: VueWrapper, text: string) {
+  await component.find<HTMLTextAreaElement>('#chat-message-input').setValue(text)
+  await component.find('form').trigger('submit.prevent')
+  await flushPromises()
+}
+
+const section = (c: VueWrapper) => c.find('[data-testid="chat-rail-section-btw"]')
+const entries = (c: VueWrapper) => c.findAll('[data-testid="chat-btw-entry"]')
+const text = (c: VueWrapper, selector: string) => c.find(selector).text().replace(/\s+/g, ' ').trim()
+const announced = (c: VueWrapper) => text(c, '[data-testid="chat-progress-announcer"]')
+const transcript = (c: VueWrapper) => text(c, '[data-testid="chat-messages-scroll"]')
+
+/** A turn route that holds each `/btw` until the test answers it. */
+function holdTurns() {
+  const held: Array<(answer: object) => void> = []
+  const bodies = serveTurnStart(() => new Promise<object>((resolve) => {
+    held.push(resolve)
+  }))
+  return { bodies, held }
+}
+
+describe('By the way (JF-213)', () => {
+  it('shows a /btw as answering in the rail, then its answer, and leaves the transcript and the box\'s attachments alone', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const { bodies, held } = holdTurns()
+    const component = await openChat()
+    const before = transcript(component)
+    expect(component.find('#chat-rail-panel').exists()).toBe(false)
+    const vm = component.vm as unknown as { addAttachments: (files: File[]) => void, attachedFiles: File[] }
+    vm.addAttachments([new File(['a'], 'notes.txt', { type: 'text/plain' })])
+    await flushPromises()
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    expect(bodies).toEqual([{ agentId: 1, conversationId: CONVO, message: `/btw ${ASKED}` }])
+    expect(component.find<HTMLTextAreaElement>('#chat-message-input').element.value).toBe('')
+    expect(vm.attachedFiles.map(f => f.name)).toEqual(['notes.txt'])
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['pending'])
+    expect(text(component, '[data-testid="chat-btw-question"]')).toBe(`You asked: ${ASKED}`)
+    expect(text(component, '[data-testid="chat-btw-pending"]')).toBe('Answering…')
+    expect(text(component, '[data-testid="chat-rail-section-btw-count"]')).toBe('1')
+
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    held[0]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(41, ASKED, ANSWER) })
+
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
+    expect(component.find('[data-testid="chat-btw-answer"]').html()).toContain('<code>bin/hooks/reload-nginx.sh</code>')
+    expect(component.find('[data-testid="chat-btw-answer"]').html()).toContain('<strong>haven\'t</strong>')
+    expect(component.find('[data-testid="chat-btw-entry"] time').attributes('datetime')).toBe('2026-12-05T07:35:20Z')
+    expect(announced(component)).toBe('Side answer ready')
+    expect(transcript(component)).toBe(before)
+  })
+
+  it('shows the thread the server holds when the conversation opens, oldest first, with its cap', async () => {
+    thread = { limit: 5, exchanges: [exchange(7, 'how many guests wrote in?', 'Fourteen.'), exchange(8, 'and overnight?', 'Nine.')] }
+
+    const component = await openChat()
+
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(entries(component).map(e => text(e as unknown as VueWrapper, '[data-testid="chat-btw-question"]')))
+      .toEqual(['You asked: how many guests wrote in?', 'You asked: and overnight?'])
+    expect(entries(component).map(e => text(e as unknown as VueWrapper, '[data-testid="chat-btw-answer"]'))).toEqual(['Fourteen.', 'Nine.'])
+    expect(text(component, '[data-testid="chat-rail-section-btw-count"]')).toBe('2')
+    expect(text(component, '[data-testid="chat-btw-cap"]'))
+      .toBe('Keeps the last 5, for a day after the last question. Type /btw and a question to ask another.')
+  })
+
+  it('keeps the rail away while the conversation has no thread', async () => {
+    const component = await openChat()
+
+    expect(threadReads).toBe(1)
+    expect(section(component).exists()).toBe(false)
+    expect(component.find('#chat-rail-panel').exists()).toBe(false)
+    expect(component.find('#chat-rail-toggle').exists()).toBe(false)
+  })
+
+  it('lays out a failed /btw in the failed-turn template\'s parts, and Retry asks it again', async () => {
+    const { bodies, held } = holdTurns()
+    const component = await openChat()
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    held[0]!({ status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED })
+
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['error']))
+    const error = component.find('[data-testid="chat-btw-error"]')
+    expect(error.findAll('p').map(p => p.text())).toEqual([RATE_LIMITED.whatBroke, RATE_LIMITED.whatToCheck, RATE_LIMITED.howToRetry])
+    expect(announced(component)).toBe(`Side question not answered: ${RATE_LIMITED.whatBroke}`)
+    const retry = component.find('[data-testid="chat-btw-retry"]')
+    expect(retry.attributes('aria-label')).toBe(`Retry: ${ASKED}`)
+
+    await retry.trigger('click')
+    await flushPromises()
+    expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['pending'])
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(42, ASKED, ANSWER) })
+
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
+    expect(bodies.map(b => b.message)).toEqual([`/btw ${ASKED}`, `/btw ${ASKED}`])
+  })
+
+  it('shows a reason of the server\'s own, with no template, as the failure\'s one line', async () => {
+    const noProvider = 'No LLM provider is configured for this agent, so the side question was not answered. Add one in Settings.'
+    serveTurnStart(() => ({ status: 'command', conversationId: CONVO, content: noProvider, saved: false }))
+    const component = await openChat()
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-btw-error"]').exists()).toBe(true))
+    const error = component.find('[data-testid="chat-btw-error"]')
+    expect(error.findAll('p').map(p => p.text())).toEqual([noProvider, ''])
+    expect(error.find('[data-testid="chat-btw-retry"]').exists()).toBe(true)
+  })
+
+  it('shows the template of a request the server refused', async () => {
+    const template = { whatBroke: 'The request could not be handled.', whatToCheck: 'The log entry says why.', howToRetry: 'Send it again.' }
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: (event) => {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal_error', message: 'An unexpected error occurred.', template }
+      },
+    })
+    const component = await openChat()
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-btw-error"]').exists()).toBe(true))
+    expect(component.find('[data-testid="chat-btw-error"]').findAll('p').map(p => p.text()))
+      .toEqual([template.whatBroke, template.whatToCheck, template.howToRetry])
+  })
+
+  it('says JClaw did not answer when the request never reached it', async () => {
+    unreachable.add('/api/chat/turn')
+    const component = await openChat()
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(component.find('[data-testid="chat-btw-error"]').exists()).toBe(true))
+    expect(component.find('[data-testid="chat-btw-error"]').findAll('p').map(p => p.text()))
+      .toEqual(['JClaw didn\'t answer, so the side question was not asked.', ''])
+  })
+
+  it('dismisses the thread on the server, and the section and the rail go', async () => {
+    thread = { limit: 20, exchanges: [exchange(7, 'how many guests wrote in?', 'Fourteen.')] }
+    const component = await openChat()
+
+    await component.find('[data-testid="chat-btw-dismiss"]').trigger('click')
+
+    await vi.waitFor(() => expect(section(component).exists()).toBe(false))
+    expect(dismissals).toBe(1)
+    expect(component.find('#chat-rail-panel').exists()).toBe(false)
+    expect(announced(component)).toBe('Side answers dismissed')
+  })
+
+  it('keeps the thread when the server refuses the dismissal, and says so', async () => {
+    thread = { limit: 20, exchanges: [exchange(7, 'how many guests wrote in?', 'Fourteen.')] }
+    dismissFails = true
+    const component = await openChat()
+
+    await component.find('[data-testid="chat-btw-dismiss"]').trigger('click')
+
+    await vi.waitFor(() => expect(dismissals).toBe(1))
+    await vi.waitFor(() => expect(announced(component)).not.toBe(''))
+    expect(entries(component)).toHaveLength(1)
+    expect(announced(component)).toBe('Couldn\'t dismiss the side answers: An unexpected error occurred.')
+  })
+
+  it('reads the thread again on its conversation\'s event only, and a collapsed section marks what arrived', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ btw: 'closed' }))
+    thread = { limit: 20, exchanges: [exchange(7, 'how many guests wrote in?', 'Fourteen.')] }
+    const component = await openChat()
+    expect(threadReads).toBe(1)
+
+    emitBus('conversation.btw', { conversationId: CONVO + 1 })
+    await flushPromises()
+    expect(threadReads).toBe(1)
+
+    thread = { limit: 20, exchanges: [...thread.exchanges, exchange(8, 'asked in another tab', 'Answered there.')] }
+    emitBus('conversation.btw', { conversationId: CONVO })
+
+    await vi.waitFor(() => expect(text(component, '[data-testid="chat-rail-section-btw-count"]')).toBe('2'))
+    expect(threadReads).toBe(2)
+    expect(component.find('[data-testid="chat-rail-section-btw-toggle"]').attributes('aria-expanded')).toBe('false')
+    expect(component.find('[data-testid="chat-rail-section-btw-unseen"]').exists()).toBe(true)
+  })
+
+  it('expands a collapsed section for an answer asked here', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ btw: 'closed' }))
+    thread = { limit: 20, exchanges: [exchange(7, 'how many guests wrote in?', 'Fourteen.')] }
+    serveTurnStart(() => ({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(41, ASKED, ANSWER) }))
+    const component = await openChat()
+    expect(component.find('[data-testid="chat-rail-section-btw-toggle"]').attributes('aria-expanded')).toBe('false')
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered', 'answered']))
+    expect(component.find('[data-testid="chat-rail-section-btw-toggle"]').attributes('aria-expanded')).toBe('true')
+  })
+
+  it('copies the answer\'s Markdown, not its rendering', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    const component = await openChat()
+
+    await component.find('[data-testid="chat-btw-copy"]').trigger('click')
+    await flushPromises()
+
+    expect(writeText).toHaveBeenCalledWith(ANSWER)
+    expect(component.find('[data-testid="chat-btw-copy"]').attributes('aria-label')).toBe('Copied')
+  })
+
+  it('sends a bare /btw to the server as a command, whose reply shows in the transcript as before', async () => {
+    const usage = 'Put the question after the command, for example `/btw what are you working on?`.'
+    const bodies = serveTurnStart(() => ({ status: 'command', conversationId: CONVO, content: usage, saved: false }))
+    const component = await openChat()
+
+    await send(component, '/btw')
+
+    const vm = component.vm as unknown as { messages: Array<{ role: string, content: string | null }> }
+    await vi.waitFor(() => expect(vm.messages.map(m => [m.role, m.content])).toEqual([
+      ['user', 'Plan the migration in three steps.'], ['assistant', 'Step one backs up the database.'],
+      ['user', '/btw'], ['assistant', usage],
+    ]))
+    expect(bodies.map(b => b.message)).toEqual(['/btw'])
+    expect(section(component).exists()).toBe(false)
+  })
+})
