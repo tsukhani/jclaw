@@ -1,5 +1,6 @@
 package services;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import llm.LlmResilience;
@@ -87,6 +88,13 @@ public final class LoadTestRunner {
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get(HttpKeys.APPLICATION_JSON);
     private static final Duration TURN_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration WARMUP_TIMEOUT = Duration.ofSeconds(60);
+    /** Recorded by every trace that got past its prologue, at its end: one per streamed turn. */
+    private static final String TRACE_ENDED = "prologue";
+    /**
+     * A turn's trace ends just after its terminal frame goes out, so this is only how long a run waits for a turn that
+     * left no trace.
+     */
+    private static final Duration TRACE_END_WAIT = Duration.ofSeconds(1);
 
     /**
      * Default real-provider name when {@link Request#realProvider} is true and
@@ -406,12 +414,14 @@ public final class LoadTestRunner {
             runWarmup(ctx);
 
             var segmentsBefore = snapshotTrackedSegments();
+            long tracesEndedBefore = readSegmentSnapshot("web", TRACE_ENDED)[0];
             long persistMarker = AppClock.now().toEpochMilli();
 
             long startNs = System.nanoTime();
             runConcurrentWorkers(ctx, conversationIds);
             long wall = (System.nanoTime() - startNs) / 1_000_000L;
 
+            awaitTracesEnded(tracesEndedBefore, metrics.streamedCompletions.get(), deadlines);
             var serverSegments = computeSegmentDeltas(segmentsBefore);
             long avgTtftMs = extractServerTtftMs(serverSegments);
 
@@ -617,15 +627,14 @@ public final class LoadTestRunner {
     private static void runWarmup(WorkerCtx ctx) {
         long conversationId = createConversations(ctx.agentId(), 1)[0];
         var resetPoint = LatencyStats.captureResetPoint();
-        // Its outcome is discarded: a failure here surfaces in the run itself.
+        long endedBefore = readSegmentSnapshot("web", TRACE_ENDED)[0];
+        // A failure here surfaces in the run itself.
+        LoadTestTurnClient.Outcome outcome;
         try (var driver = openDriver(ctx, conversationId, WARMUP_TIMEOUT)) {
-            driver.run(turnBody(ctx.agentId(), ctx.messageFor().apply(0), conversationId));
+            outcome = driver.runTurn(turnBody(ctx.agentId(), ctx.messageFor().apply(0), conversationId));
         }
-        // Give the LatencyStats recording path a beat to complete before the
-        // real run starts, so the warmup sample doesn't race with the reset.
-        try { Thread.sleep(50); } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
+        // Its sample is recorded after the reset otherwise, and counted as the run's.
+        awaitTracesEnded(endedBefore, outcome.completed() && !outcome.queued() ? 1 : 0, ctx.deadlines());
         resetPoint.run();
     }
 
@@ -664,6 +673,19 @@ public final class LoadTestRunner {
         return serverSegments;
     }
 
+    /**
+     * Wait until {@code expected} more turns have ended their traces. A turn's segments reach {@link LatencyStats} only
+     * at {@code LatencyTrace.end()}, after its terminal frame is out, so its client can return first: without the
+     * wait, the deltas miss turns the clients timed, and cleanup can delete a conversation under a turn still ending.
+     * Bounded, since a turn with no trace, such as a slash command's, never arrives.
+     */
+    private static void awaitTracesEnded(long endedBefore, int expected, ScheduledExecutorService scheduler) {
+        long giveUpAt = System.nanoTime() + TRACE_END_WAIT.toNanos();
+        while (readSegmentSnapshot("web", TRACE_ENDED)[0] - endedBefore < expected && System.nanoTime() < giveUpAt) {
+            if (!LoadTestTurnClient.pause(scheduler)) return;
+        }
+    }
+
     private static long extractServerTtftMs(List<SegmentBreakdown> serverSegments) {
         var ttftSeg = serverSegments.stream()
                 .filter(s -> "ttft".equals(s.segment())).findFirst().orElse(null);
@@ -680,6 +702,8 @@ public final class LoadTestRunner {
         final AtomicInteger success = new AtomicInteger();
         final AtomicInteger error = new AtomicInteger();
         final AtomicInteger queued = new AtomicInteger();
+        /** Turns that completed after starting at once, each of which records {@link #TRACE_ENDED} when it ends. */
+        final AtomicInteger streamedCompletions = new AtomicInteger();
         final AtomicLong totalDuration = new AtomicLong();
         final AtomicLong minDur = new AtomicLong(Long.MAX_VALUE);
         final AtomicLong maxDur = new AtomicLong(Long.MIN_VALUE);
@@ -732,36 +756,28 @@ public final class LoadTestRunner {
     }
 
     /** One simulated client's way of running a turn, on its run's {@link Path}. */
-    private interface TurnDriver extends AutoCloseable {
-        LoadTestTurnClient.Outcome run(String body);
+    interface TurnDriver extends AutoCloseable {
+        LoadTestTurnClient.Outcome runTurn(String body);
 
         @Override
         default void close() {}
     }
 
+    @MustBeClosed
     private static TurnDriver openDriver(WorkerCtx ctx, long conversationId, Duration timeout) {
-        if (ctx.req().path() == Path.STREAM) {
-            return body -> {
-                // Never busy here, since this path releases before its terminal frame; asked anyway, so a run on each
-                // path sends the server the same requests.
-                LoadTestTurnClient.awaitIdle(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
-                        ctx.deadlines(), timeout);
-                return streamTurn(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), body, ctx.req().compress(),
-                        timeout);
-            };
+        if (ctx.req().path() == Path.TURN) {
+            return new LoadTestTurnClient(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
+                    ctx.req().compress(), ctx.deadlines(), timeout);
         }
-        var turnClient = new LoadTestTurnClient(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
-                ctx.req().compress(), ctx.deadlines(), timeout);
-        return new TurnDriver() {
-            @Override
-            public LoadTestTurnClient.Outcome run(String body) {
-                return turnClient.runTurn(body);
+        return body -> {
+            long waiting = System.nanoTime();
+            // Never busy here, since this path releases before its terminal frame; asked anyway, so a run on each
+            // path sends the server the same requests.
+            if (!LoadTestTurnClient.awaitIdle(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
+                    ctx.deadlines(), timeout)) {
+                return LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - waiting) / 1_000_000L);
             }
-
-            @Override
-            public void close() {
-                turnClient.close();
-            }
+            return streamTurn(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), body, ctx.req().compress(), timeout);
         };
     }
 
@@ -779,7 +795,7 @@ public final class LoadTestRunner {
         long t0 = System.nanoTime();
         LoadTestTurnClient.Outcome outcome;
         try {
-            outcome = driver.run(body);
+            outcome = driver.runTurn(body);
         } catch (RuntimeException _) {
             outcome = LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - t0) / 1_000_000L);
         }
@@ -790,6 +806,7 @@ public final class LoadTestRunner {
         if (outcome.queued()) metrics.queued.incrementAndGet();
         if (outcome.completed()) {
             metrics.success.incrementAndGet();
+            if (!outcome.queued()) metrics.streamedCompletions.incrementAndGet();
             metrics.turnDurationMs[workerIdx][t] = d;
             if (outcome.ttftMs() >= 0) metrics.turnTtftMs[workerIdx][t] = outcome.ttftMs();
         } else {

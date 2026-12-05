@@ -1,5 +1,6 @@
 package services;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import okhttp3.Call;
@@ -27,14 +28,15 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Each turn starts once its conversation is idle ({@link #awaitIdle}), outside its timed window: the server publishes
  * a turn's terminal frame before it releases the conversation, so a start sent the moment that frame arrives can queue
- * behind the turn it follows, which no person typing the next message does.
+ * behind the turn it follows, which no person typing the next message does. A turn whose conversation is not seen idle
+ * fails unstarted, since a start answered {@code queued} would read the frames of whatever holds the conversation.
  *
  * <p>A turn whose end the client cannot see (its deadline passed, the stream closed, or the start got no answer) is
  * stopped, and a turn whose start was refused may have begun on the stream before the refusal: either way the
  * subscription is dropped, and the next turn opens a fresh one once the conversation is idle, which replays nothing, so
  * none of the earlier turn's frames is read as the next one's. Not thread-safe: one worker drives one client.
  */
-public final class LoadTestTurnClient implements AutoCloseable {
+public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
 
     /**
      * A turn as the client saw it.
@@ -62,6 +64,8 @@ public final class LoadTestTurnClient implements AutoCloseable {
 
     private enum Kind { INIT, TOKEN, COMPLETE, ENDED, CLOSED, DEADLINE }
 
+    private enum QueueState { IDLE, BUSY, UNREADABLE }
+
     /**
      * {@code turn} names the turn a deadline belongs to, so one that fired as its turn ended is not the next one's;
      * {@code turnId} is the id an {@code init} carries, which a stop names (JF-226).
@@ -85,8 +89,10 @@ public final class LoadTestTurnClient implements AutoCloseable {
     /**
      * @param deadlines   where each turn's deadline waits: a worker blocks on its queue untimed, since many virtual
      *                    threads parked on timed waits stall (JDK-8373224)
-     * @param turnTimeout how long a turn may take from its start's send to its terminal frame
+     * @param turnTimeout how long a turn may take from its start's send to its terminal frame, and how long it waits
+     *                    for its conversation to be idle before that
      */
+    @MustBeClosed
     public LoadTestTurnClient(OkHttpClient http, String baseUrl, String cookie, long conversationId, boolean compress,
                               ScheduledExecutorService deadlines, Duration turnTimeout) {
         this.http = http;
@@ -99,8 +105,14 @@ public final class LoadTestTurnClient implements AutoCloseable {
     }
 
     /** Start one turn with {@code body}, a {@code POST /api/chat/turn} body naming this client's conversation. */
+    @Override
     public Outcome runTurn(String body) {
-        awaitIdle(http, baseUrl, cookie, conversationId, deadlines, turnTimeout);
+        long waiting = System.nanoTime();
+        if (!awaitIdle(http, baseUrl, cookie, conversationId, deadlines, turnTimeout)) {
+            // What holds the conversation may already have frames on this subscription.
+            closeSubscription();
+            return Outcome.failed(-1, msSince(waiting, System.nanoTime()));
+        }
         long opening = System.nanoTime();
         var sub = subscription;
         if (sub != null && sub.ended) {
@@ -131,7 +143,12 @@ public final class LoadTestTurnClient implements AutoCloseable {
             }
             return switch (status) {
                 case "started" -> read(events, turn, t0, false);
-                case "queued" -> read(events, turn, t0, true);
+                case "queued" -> {
+                    var outcome = read(events, turn, t0, true);
+                    // It may have ended on the frames of the turn it queued behind, its own still to come here.
+                    closeSubscription();
+                    yield outcome;
+                }
                 case "command" -> new Outcome(true, false, -1, msSince(t0, System.nanoTime()));
                 default -> {
                     // A 500 can come after the turn began on the stream, its frames on their way to this subscription.
@@ -236,37 +253,47 @@ public final class LoadTestTurnClient implements AutoCloseable {
     }
 
     /**
-     * Return once {@code GET /api/conversations/{id}/queue} reports the conversation idle, or after {@code limit}, when
-     * the start that follows finds out why. A busy conversation is asked again after a few milliseconds, waited out on
-     * {@code scheduler}: the caller blocks untimed, since many virtual threads parked on timed waits stall
-     * (JDK-8373224).
+     * Whether {@code GET /api/conversations/{id}/queue} reported the conversation idle within {@code limit}. False once
+     * {@code limit} passes with a turn still holding it, or at an answer that cannot be read, which says nothing about
+     * what holds it. A busy conversation is asked again after a few milliseconds.
      */
-    public static void awaitIdle(OkHttpClient http, String baseUrl, String cookie, long conversationId,
-                                 ScheduledExecutorService scheduler, Duration limit) {
+    public static boolean awaitIdle(OkHttpClient http, String baseUrl, String cookie, long conversationId,
+                                    ScheduledExecutorService scheduler, Duration limit) {
         var request = new Request.Builder().url(baseUrl + "/api/conversations/" + conversationId + "/queue")
                 .header("Cookie", cookie).get().build();
         long giveUpAt = System.nanoTime() + limit.toNanos();
-        while (busy(http, request) && System.nanoTime() < giveUpAt) {
-            var again = new CompletableFuture<Void>();
-            try {
-                scheduler.schedule(() -> again.complete(null), IDLE_POLL_NANOS, TimeUnit.NANOSECONDS);
-            } catch (RejectedExecutionException _) {
-                return;
-            }
-            again.join();
+        while (true) {
+            var state = queueState(http, request);
+            if (state != QueueState.BUSY) return state == QueueState.IDLE;
+            if (System.nanoTime() >= giveUpAt || !pause(scheduler)) return false;
         }
     }
 
-    /** Whether the conversation reports a turn holding it; an unreadable answer counts as idle. */
-    private static boolean busy(OkHttpClient http, Request request) {
+    /**
+     * Wait a few milliseconds on {@code scheduler}, or answer false when it no longer takes work. The caller blocks
+     * untimed, since many virtual threads parked on timed waits stall (JDK-8373224).
+     */
+    static boolean pause(ScheduledExecutorService scheduler) {
+        var again = new CompletableFuture<Void>();
+        try {
+            scheduler.schedule(() -> again.complete(null), IDLE_POLL_NANOS, TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException _) {
+            return false;
+        }
+        again.join();
+        return true;
+    }
+
+    private static QueueState queueState(OkHttpClient http, Request request) {
         var call = http.newCall(request);
         call.timeout().timeout(10, TimeUnit.SECONDS);
         try (var response = call.execute()) {
-            if (response.code() != 200) return false;
+            if (response.code() != 200) return QueueState.UNREADABLE;
             var answer = JsonParser.parseString(response.body().string()).getAsJsonObject();
-            return answer.has("busy") && answer.get("busy").getAsBoolean();
+            if (!answer.has("busy")) return QueueState.UNREADABLE;
+            return answer.get("busy").getAsBoolean() ? QueueState.BUSY : QueueState.IDLE;
         } catch (IOException | RuntimeException _) {
-            return false;
+            return QueueState.UNREADABLE;
         }
     }
 
@@ -322,19 +349,24 @@ public final class LoadTestTurnClient implements AutoCloseable {
         private void read() {
             // One token event per turn: the reader needs only the first, and a reply streams hundreds.
             boolean tokenSinceEnd = false;
-            try (var source = response.body().source()) {
-                String line;
-                while ((line = source.readUtf8Line()) != null) {
-                    var event = eventOf(line, System.nanoTime());
-                    if (event == null || (event.kind() == Kind.TOKEN && tokenSinceEnd)) continue;
-                    tokenSinceEnd = event.kind() == Kind.TOKEN;
-                    events.add(event);
+            try (response) {
+                try {
+                    var source = response.body().source();
+                    String line;
+                    while ((line = source.readUtf8Line()) != null) {
+                        var event = eventOf(line, System.nanoTime());
+                        if (event == null || (event.kind() == Kind.TOKEN && tokenSinceEnd)) continue;
+                        tokenSinceEnd = event.kind() == Kind.TOKEN;
+                        events.add(event);
+                    }
+                } catch (IOException | RuntimeException _) {
+                    // Closed under the read, by the server or by close(); reported below either way.
+                } finally {
+                    // Before the body closes, so whoever sees the stream released also sees it ended.
+                    ended = true;
+                    events.add(Event.of(Kind.CLOSED, System.nanoTime()));
                 }
-            } catch (IOException | RuntimeException _) {
-                // Closed under the read, by the server or by close(); reported below either way.
             }
-            ended = true;
-            events.add(Event.of(Kind.CLOSED, System.nanoTime()));
         }
 
         /**

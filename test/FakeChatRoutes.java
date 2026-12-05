@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -105,10 +106,17 @@ final class FakeChatRoutes implements Interceptor {
     private final Map<Long, Integer> turnsStarted = new ConcurrentHashMap<>();
     /** The conversations a turn holds now. */
     private final Set<Long> busy = ConcurrentHashMap.newKeySet();
+    /** The conversations {@link #hold} holds, apart from {@link #busy}, which a turn's end clears. */
+    private final Set<Long> heldOutside = ConcurrentHashMap.newKeySet();
     private final AtomicLong ids = new AtomicLong();
     /** Queue polls answered busy, and starts answered queued because a turn held the conversation. */
     final AtomicInteger busyAnswers = new AtomicInteger();
     final AtomicInteger startsWhileBusy = new AtomicInteger();
+    /** Trips when a client closes its end of a conversation stream. */
+    final CountDownLatch clientClosedAStream = new CountDownLatch(1);
+    /** The {@code /queue} answer in place of the real one; a code of 0 for the real one. */
+    private volatile int queueAnswerCode;
+    private volatile String queueAnswerBody = "";
 
     /** {@code script} gets the conversation and how many turns it started before this one. */
     FakeChatRoutes(BiFunction<Long, Integer, Turn> script) {
@@ -133,6 +141,21 @@ final class FakeChatRoutes implements Interceptor {
     /** Ends every stream still open, so no reader is left waiting on one. */
     void closeAll() {
         streams.values().forEach(Pipe::cancel);
+    }
+
+    /** Hold {@code conversation} as a turn this client never started would, one whose stop failed. */
+    void hold(long conversation) {
+        heldOutside.add(conversation);
+    }
+
+    void release(long conversation) {
+        heldOutside.remove(conversation);
+    }
+
+    /** Answer {@code GET /api/conversations/{id}/queue} with {@code code} and {@code body}, or as the server does for 0. */
+    void answerQueueWith(int code, String body) {
+        queueAnswerCode = code;
+        queueAnswerBody = body;
     }
 
     @Override
@@ -168,6 +191,7 @@ final class FakeChatRoutes implements Interceptor {
                 public void close() throws IOException {
                     pipe.cancel();
                     super.close();
+                    clientClosedAStream.countDown();
                 }
             };
             return respond(chain, 200, ResponseBody.create(Okio.buffer(source), EVENT_STREAM, -1));
@@ -175,7 +199,9 @@ final class FakeChatRoutes implements Interceptor {
         var queue = QUEUE.matcher(path);
         if (queue.matches()) {
             log.add("GET " + path);
-            boolean held = busy.contains(Long.parseLong(queue.group(1)));
+            if (queueAnswerCode != 0) return respond(chain, queueAnswerCode, ResponseBody.create(queueAnswerBody, JSON));
+            long conversation = Long.parseLong(queue.group(1));
+            boolean held = busy.contains(conversation) || heldOutside.contains(conversation);
             if (held) busyAnswers.incrementAndGet();
             return respond(chain, 200, ResponseBody.create("{\"busy\":" + held + ",\"queueSize\":0}", JSON));
         }
@@ -212,7 +238,7 @@ final class FakeChatRoutes implements Interceptor {
         var pipe = streams.get(conversation);
         var answer = turn.answer();
         if (pipe != null && !turn.frames().isEmpty()) {
-            boolean waits = !busy.add(conversation);
+            boolean waits = heldOutside.contains(conversation) || !busy.add(conversation);
             if (waits && STARTED.equals(answer)) {
                 startsWhileBusy.incrementAndGet();
                 answer = QUEUED;
@@ -225,7 +251,7 @@ final class FakeChatRoutes implements Interceptor {
     private void publish(Pipe pipe, long conversation, Turn turn, boolean waits) {
         try {
             if (waits) {
-                while (!busy.add(conversation)) Thread.sleep(1);
+                while (heldOutside.contains(conversation) || !busy.add(conversation)) Thread.sleep(1);
             }
             if (turn.framesAfterMs() > 0) Thread.sleep(turn.framesAfterMs());
             BufferedSink sink = Okio.buffer(pipe.sink());

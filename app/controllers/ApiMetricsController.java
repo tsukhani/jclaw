@@ -812,7 +812,8 @@ public class ApiMetricsController extends Controller {
 
     /**
      * Parsed loadtest request — collapses the body-parsing branch tower into one record carrier. With
-     * {@code compare}, {@code path} is {@code TURN} and a {@code STREAM} run goes first at the same settings.
+     * {@code compare}, {@code path} is {@code TURN}, and a {@code STREAM} run at the same settings goes before or
+     * after it in {@link LoadTestRunner#nextCompareOrder}'s order.
      */
     private record LoadtestInput(int concurrency, int turns, int ttftMs, int tokensPerSecond,
                                  int responseTokens, int simulatedToolCalls, int toolSleepMs,

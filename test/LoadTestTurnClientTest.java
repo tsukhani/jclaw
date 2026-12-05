@@ -1,3 +1,4 @@
+import com.google.errorprone.annotations.MustBeClosed;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -35,10 +36,12 @@ class LoadTestTurnClientTest extends UnitTest {
         if (routes != null) routes.closeAll();
     }
 
+    @MustBeClosed
     private LoadTestTurnClient client(BiFunction<Long, Integer, FakeChatRoutes.Turn> script, Duration timeout) {
         return client(new FakeChatRoutes(script), timeout);
     }
 
+    @MustBeClosed
     private LoadTestTurnClient client(FakeChatRoutes fake, Duration timeout) {
         routes = fake;
         return new LoadTestTurnClient(fake.client(), "http://127.0.0.1:1", "PLAY_SESSION=x", CONVERSATION, false,
@@ -91,6 +94,64 @@ class LoadTestTurnClientTest extends UnitTest {
             assertEquals(-1, outcome.ttftMs(), outcome::toString);
             assertTrue(outcome.durationMs() >= 300, outcome::toString);
             assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aTurnThatQueuedLeavesNoneOfItsFramesForTheNextTurn() {
+        // Its read ends at the complete frame of the turn it queued behind, before its own init and complete arrive.
+        try (var client = client((_, n) -> n == 0
+                ? FakeChatRoutes.Turn.queued(100, FakeChatRoutes.COMPLETE, FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE)
+                : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.COMPLETE)
+                        .after(150), Duration.ofSeconds(10))) {
+            var queued = client.runTurn(BODY);
+            var next = client.runTurn(BODY);
+
+            assertTrue(queued.queued(), queued::toString);
+            assertTrue(next.completed(), next::toString);
+            assertTrue(next.ttftMs() >= 150 && next.ttftMs() <= next.durationMs(), next::toString);
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aTurnWhoseConversationIsStillHeldPastItsLimitFailsUnstartedAndTheNextSubscribesAfresh() {
+        try (var client = client((_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE),
+                Duration.ofMillis(300))) {
+            assertTrue(client.runTurn(BODY).completed());
+            routes.hold(CONVERSATION);
+            var held = client.runTurn(BODY);
+            routes.release(CONVERSATION);
+            var next = client.runTurn(BODY);
+
+            assertFalse(held.completed(), held::toString);
+            assertEquals(-1, held.ttftMs(), held::toString);
+            assertTrue(held.durationMs() >= 300, held::toString);
+            assertTrue(next.completed(), next::toString);
+            assertEquals(0, routes.startsWhileBusy.get());
+            assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
+        }
+    }
+
+    @Test
+    void aTurnWhoseConversationCannotBeSeenIdleFailsUnstartedWithoutAskingAgain() {
+        try (var client = client((_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE),
+                Duration.ofSeconds(10))) {
+            routes.answerQueueWith(500, "{\"error\":\"internal_error\"}");
+            var refused = client.runTurn(BODY);
+            routes.answerQueueWith(200, "{\"queueSize\":0}");
+            var unnamed = client.runTurn(BODY);
+            routes.answerQueueWith(200, "not json");
+            var malformed = client.runTurn(BODY);
+            routes.answerQueueWith(0, "");
+            var next = client.runTurn(BODY);
+
+            for (var failed : List.of(refused, unnamed, malformed)) {
+                assertFalse(failed.completed(), failed::toString);
+                assertEquals(-1, failed.ttftMs(), failed::toString);
+            }
+            assertTrue(next.completed(), next::toString);
+            assertEquals(List.of(IDLE, IDLE, IDLE, IDLE, SUBSCRIBE, START), routes.logged());
         }
     }
 
@@ -220,8 +281,8 @@ class LoadTestTurnClientTest extends UnitTest {
                 ? FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE).thenClose()
                 : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE), Duration.ofSeconds(10))) {
             assertTrue(client.runTurn(BODY).completed());
-            // Long enough for the client's reader to see the close the server sent after the complete frame.
-            Thread.sleep(200);
+            // The client's reader closes its end once it has read the close the server sent after the complete frame.
+            assertTrue(routes.clientClosedAStream.await(5, TimeUnit.SECONDS));
             var next = client.runTurn(BODY);
 
             assertTrue(next.completed(), next::toString);

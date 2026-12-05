@@ -181,6 +181,10 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
             assertEquals(10, bucket.ttftCount(), bucket::toString);
             assertTrue(bucket.ttftMeanMs() <= bucket.durationMeanMs(), bucket::toString);
         }
+        // The server's segments cover the same turns the clients timed, each worker's last one included.
+        for (var segment : List.of("prologue", "ttft", "stream_body", "terminal_tail")) {
+            assertEquals(50, segmentCount(result, segment), segment + " in " + result.serverSegments());
+        }
 
         var lines = List.copyOf(sent);
         assertFalse(lines.stream().anyMatch(l -> l.contains("/api/chat/stream")), lines::toString);
@@ -257,6 +261,12 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         assertEquals(4, baseline.get("successCount").getAsInt(), json.toString());
         assertEquals(0, json.get("queuedCount").getAsInt(), json.toString());
         assertEquals(0, baseline.get("queuedCount").getAsInt(), json.toString());
+        // Each run's segments cover the turns it timed, so the two means compare the same turns.
+        for (var run : List.of(json, baseline)) {
+            for (var segment : List.of("prologue", "terminal_tail")) {
+                assertEquals(4, segmentCountIn(run, segment), segment + " in " + run);
+            }
+        }
 
         var costs = json.getAsJsonArray("subscriberCost");
         var ttft = costs.get(0).getAsJsonObject();
@@ -281,6 +291,19 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
             assertEquals(segmentMean(json, segment), cost.get("withSubscriberMs").getAsLong(), cost.toString());
         }
         return json;
+    }
+
+    private static long segmentCount(LoadTestRunner.Result result, String segment) {
+        return result.serverSegments().stream().filter(s -> s.segment().equals(segment))
+                .mapToLong(LoadTestRunner.SegmentBreakdown::count).findFirst().orElseThrow();
+    }
+
+    private static long segmentCountIn(JsonObject run, String segment) {
+        for (var element : run.getAsJsonArray("serverSegments")) {
+            var s = element.getAsJsonObject();
+            if (segment.equals(s.get("segment").getAsString())) return s.get("count").getAsLong();
+        }
+        throw new AssertionError("no segment " + segment + " in " + run);
     }
 
     private static List<String> paths(JsonArray order) {
