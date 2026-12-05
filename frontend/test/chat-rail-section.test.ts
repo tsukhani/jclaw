@@ -102,16 +102,25 @@ describe('ChatRailSection', () => {
     expect(w.find('[data-testid="chat-rail-section-queue-unseen"]').exists()).toBe(false)
   })
 
-  it('marks an arrival in an open section scrolled out of the rail, and clears it once the section is in view', async () => {
-    let report: (visible: boolean) => void = () => {}
+  /** Each call is one observer callback, its records oldest first, as the browser queues them. */
+  function stubObserver() {
+    let report: (...visible: boolean[]) => void = () => {}
     vi.stubGlobal('IntersectionObserver', class {
       constructor(callback: IntersectionObserverCallback) {
-        report = visible => callback([{ isIntersecting: visible } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+        report = (...visible) => callback(
+          visible.map(isIntersecting => ({ isIntersecting }) as IntersectionObserverEntry),
+          this as unknown as IntersectionObserver,
+        )
       }
 
       observe() {}
       disconnect() {}
     })
+    return (...visible: boolean[]) => report(...visible)
+  }
+
+  it('marks an arrival in an open section scrolled out of the rail, and clears it once the section is in view', async () => {
+    const report = stubObserver()
     const w = await mountSection()
     report(false)
 
@@ -121,6 +130,28 @@ describe('ChatRailSection', () => {
     report(true)
     await flushPromises()
     expect(w.find('[data-testid="chat-rail-section-queue-unseen"]').exists()).toBe(false)
+  })
+
+  it('counts an open section in view when one callback reports it leaving and then entering, as an overlay that jumps in one frame does', async () => {
+    const report = stubObserver()
+    const w = await mountSection()
+    report(false, true)
+
+    await w.setProps({ arrivals: 1 })
+
+    expect(w.find('[data-testid="chat-rail-section-queue-unseen"]').exists()).toBe(false)
+    expect(toggle(w).text()).toBe('Queue2 waiting')
+  })
+
+  it('counts an open section out of view when one callback reports it entering and then leaving', async () => {
+    const report = stubObserver()
+    const w = await mountSection()
+    report(true, false)
+
+    await w.setProps({ arrivals: 1 })
+
+    expect(w.find('[data-testid="chat-rail-section-queue-unseen"]').exists()).toBe(true)
+    expect(toggle(w).text()).toBe('Queue2 waiting, new since you last looked')
   })
 
   it('shows its folded summary only while collapsed, inside the disclosure', async () => {

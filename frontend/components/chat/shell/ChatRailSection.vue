@@ -64,8 +64,10 @@ watch(() => props.arrivals, (now, before) => {
 let observer: IntersectionObserver | null = null
 onMounted(() => {
   if (!body.value || typeof IntersectionObserver === 'undefined') return
-  observer = new IntersectionObserver(([entry]) => {
-    bodyInView.value = !!entry?.isIntersecting
+  // Records come oldest first, and an overlay that jumps in one frame under reduced motion delivers its leaving and
+  // its entering in one callback: only the last says where the body is now.
+  observer = new IntersectionObserver((entries) => {
+    bodyInView.value = !!entries.at(-1)?.isIntersecting
     if (bodyInView.value && isOpen.value) unseen.value = false
   })
   observer.observe(body.value)
