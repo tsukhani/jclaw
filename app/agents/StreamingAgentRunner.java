@@ -271,6 +271,7 @@ final class StreamingAgentRunner {
         private volatile @Nullable List<Long> yieldedRunIds;
         private volatile @Nullable Exception failure;
         private volatile @Nullable Supplier<@Nullable String> usage;
+        private volatile Runnable afterSavedReply = () -> { };
         private final AtomicReference<@Nullable TurnOutcome> outcome = new AtomicReference<>();
 
         TurnTerminal(boolean unread) {
@@ -316,9 +317,17 @@ final class StreamingAgentRunner {
             failure = error;
         }
 
-        /** The turn's usage so far, as its reply would save it, or null while no round has counted. */
-        void countingUsage(Supplier<@Nullable String> usageJson) {
+        /**
+         * The turn's rounds so far: their usage as its reply would save it, or null while none has counted, and what a
+         * saved reply on them starts, the compaction the sync engine starts after its error reply.
+         */
+        void countingRounds(Supplier<@Nullable String> usageJson, Runnable afterReplySaved) {
             usage = usageJson;
+            afterSavedReply = afterReplySaved;
+        }
+
+        void savedReply() {
+            afterSavedReply.run();
         }
 
         @Nullable String usageJson() {
@@ -471,6 +480,7 @@ final class StreamingAgentRunner {
                         }
                         writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
                     }
+                    recordStopIfRefused(sinkRef, terminal);
                     completed.accept(content);
                 },
                 error -> {
@@ -484,6 +494,7 @@ final class StreamingAgentRunner {
                         completed.accept(saved);
                         return;
                     }
+                    recordStopIfRefused(sinkRef, terminal);
                     terminal.record(TurnOutcome.failed(terminal.conversationId(), error, ""));
                     broadcast.error(error);
                     if (!channelTurn) release.run();
@@ -511,7 +522,18 @@ final class StreamingAgentRunner {
         else if (failure instanceof LlmProvider.LlmException) reply = ToolCallLoopRunner.providerErrorReply(failure, sink.conversation());
         else return null;
         var usageJson = terminal.usageJson();
-        return sink.commit(() -> sink.appendAssistantMessage(reply, null, usageJson, null, false)) ? reply : null;
+        if (!sink.commit(() -> sink.appendAssistantMessage(reply, null, usageJson, null, false))) return null;
+        terminal.savedReply();
+        return reply;
+    }
+
+    /**
+     * A sink that refused a write means the turn lost its conversation, to a stop or, for an inline child, to its
+     * parent's stop: its reply is not saved, whatever its callbacks are then told.
+     */
+    private static void recordStopIfRefused(ConversationSink[] sinkRef, TurnTerminal terminal) {
+        var sink = sinkRef[0];
+        if (sink != null && sink.refused()) terminal.record(TurnOutcome.stopped(terminal.conversationId()));
     }
 
     /**
@@ -959,10 +981,12 @@ final class StreamingAgentRunner {
         // across every round (matches the frontend's live measurement).
         UsageMetricsBuilder.addRoundAndReport(turnUsage, accumulator, cb);
         var turnModel = modelInfo;
-        terminal.countingUsage(() -> turnUsage.hasProviderUsage() || turnUsage.hasJtokkitUsage()
-                ? UsageMetricsBuilder.buildUsageJson(turnUsage, turnModel, streamStartMs, agent, conversation,
-                        trace.streamBodyMs())
-                : null);
+        var turnPrimary = primary;
+        terminal.countingRounds(() -> turnUsage.hasProviderUsage() || turnUsage.hasJtokkitUsage()
+                        ? UsageMetricsBuilder.buildUsageJson(turnUsage, turnModel, streamStartMs, agent, conversation,
+                                trace.streamBodyMs())
+                        : null,
+                () -> CompactionGate.afterReply(agent, conversation, turnPrimary, turnUsage));
 
         // JCLAW-104: the image collector lives at turn scope (not per recursion level) so a screenshot
         // captured mid-chain still reaches buildImagePrefix when the final synthesis happens in round N.
@@ -981,9 +1005,19 @@ final class StreamingAgentRunner {
         }
 
         // A second cut-off in the turn (max tokens hit mid-tool-call): the call is not run.
-        var post = ToolCallLoopRunner.isCutOffToolCall(accumulator)
-                ? new StreamingPostAccumulator(cutOffReply(accumulator.content(), agent, channelType, cb), true)
-                : runPostAccumulatorToolLoop(accumulator, turn, messages);
+        StreamingPostAccumulator post;
+        try {
+            post = ToolCallLoopRunner.isCutOffToolCall(accumulator)
+                    ? new StreamingPostAccumulator(cutOffReply(accumulator.content(), agent, channelType, cb), true)
+                    : runPostAccumulatorToolLoop(accumulator, turn, messages);
+        } catch (LlmProvider.LlmException continuationFailed) {
+            // Told inside the turn's model binding, as round 1's failure is: a no-reader turn's saved error reply then
+            // starts its compaction on the model the turn ran on, not on the configured one (a router's is "auto").
+            EventLogger.error("llm", agent.name, channelType,
+                    "Streaming error: %s".formatted(continuationFailed.getMessage()));
+            cb.onError().accept(continuationFailed);
+            return;
+        }
 
         // JF-219: armed until the terminal below closes it, just before it releases the conversation, so a stop any
         // time until then kills the runs a yielded round waits on.

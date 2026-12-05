@@ -926,8 +926,9 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * A continuation call that failed ends the turn through onError, as a failed round 1 does and as the sync loop
-     * does, rather than reaching the empty-reply nudge: that retry resends the request the provider just refused.
+     * A continuation call that failed ends the turn through onError, as a failed round 1 does, rather than reaching the
+     * empty-reply nudge: that retry resends the request the provider just refused. The sync loop likewise ends the turn
+     * there, on its saved error reply.
      */
     private static RuntimeException continuationFailure(Exception error) {
         SubscriptionUsage.noteFailure(error);

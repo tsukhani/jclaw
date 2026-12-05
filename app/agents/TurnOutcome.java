@@ -10,8 +10,9 @@ import java.util.List;
  *
  * @param status         how the turn ended
  * @param conversationId the conversation the turn ran in; null when it was not found
- * @param reply          the reply the turn saved: the model's, the queued notice, or the error reply a turn no reader
- *                       is attached to saves for its failure; empty when it saved none
+ * @param reply          what the turn ended on: the model's saved reply, the queued notice it returned without saving
+ *                       a row, or the error reply a turn no reader is attached to saves for its failure; empty when
+ *                       it ended on none
  * @param truncated      whether the model's reply was cut off at its output limit
  * @param yieldedRunIds  the subagent runs a yielded turn resumes after
  * @param failure        what ended a {@link Status#FAILED} turn
@@ -26,7 +27,10 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
         YIELDED,
         /** Another turn holds the conversation, and this message waits in its queue. */
         QUEUED,
-        /** A stop or cancel ended the turn before its reply was saved. */
+        /**
+         * A stop or cancel ended the turn before its reply was saved, or the turn lost its conversation first, as an
+         * inline child does whose parent is stopped.
+         */
         STOPPED,
         /** The turn failed. */
         FAILED

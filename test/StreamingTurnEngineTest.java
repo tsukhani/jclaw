@@ -2,12 +2,17 @@ import agents.AgentRunner;
 import agents.ToolRegistry;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
+import agents.TurnRouting;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
+import llm.routing.ModelRouter;
+import llm.routing.RouterPolicy;
+import llm.routing.SubscriptionUsage;
+import llm.routing.TaskClass;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -22,6 +27,7 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.NotificationBus;
 import services.Tx;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
@@ -30,6 +36,7 @@ import utils.CircuitBreakers;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +61,9 @@ class StreamingTurnEngineTest extends UnitTest {
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String PROVIDER_ERROR_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
+    private static final String QUOTA_BODY = "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"out of credit\"}}";
+    /** A web turn's stop marker over the text it had streamed. */
+    private static final String STOPPED_MID_REPLY = "%s\n\n" + ConversationService.STOPPED_REPLY_NOTE;
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -95,6 +105,7 @@ class StreamingTurnEngineTest extends UnitTest {
                     ConfigService.delete("provider." + name + suffix);
                 }
                 CircuitBreakers.remove(LlmResilience.breakerName(name));
+                SubscriptionUsage.clearForTest(name);
             }
             ProviderRegistry.refresh();
             conversations.forEach(ConversationQueue::forgetForTest);
@@ -199,6 +210,39 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void aStopThatLandsAtTheRepliesCommitEndsTheTurnStoppedWithItsReplyUnsaved() throws Exception {
+        var convo = seedConversation("web");
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        script.add(exchange -> {
+            reached.countDown();
+            release.await(30, TimeUnit.SECONDS);
+            LlmReplyFixture.send(exchange, reply("Too late."));
+        });
+        var outcome = new AtomicReference<TurnOutcome>();
+        var turn = Thread.ofPlatform().start(() -> outcome.set(runOnCallerThread(convo, "Hi", acquire(), new Tab(),
+                false)));
+        var stopped = new AtomicBoolean();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
+            // Holding the queue's lock, the reply's commit waits on it past the turn's last cancel check; the stop
+            // lands there.
+            ConversationQueue.commitIfOwner(convo.id, ConversationQueue.currentGeneration(convo.id), null, () -> {
+                release.countDown();
+                awaitBlockedIn(turn, "commitIfOwner");
+                stopped.set(ConversationQueue.stop(convo.id));
+            });
+            turn.join(60_000);
+        } finally {
+            release.countDown();
+        }
+
+        assertTrue(stopped.get(), "test precondition: the turn still held the conversation");
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null), outcome.get());
+        assertEquals(List.of("user: Hi", "assistant: " + STOPPED_MID_REPLY.formatted("Too late.")), rows(convo.id));
+    }
+
+    @Test
     void aTurnStoppedBeforeItsCallEndsStoppedWithoutCallingTheModel() {
         script.add(json(reply("Not this.")));
         var convo = seedConversation("web");
@@ -224,7 +268,8 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, "", new TurnOwnership.Acquire(new AtomicBoolean(), true), new Tab(), false);
 
-        assertEquals(TurnOutcome.Status.REPLIED, outcome.status());
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Picked it up.", false, List.of(), null),
+                outcome);
         assertEquals(List.of("user: Saved by the announce", "assistant: Picked it up."), rows(convo.id));
         assertEquals(List.of("Saved by the announce"), userTexts(bodies.getFirst()).stream()
                 .filter(text -> !text.contains("## Current Date and Time")).toList(), "no empty user row is sent");
@@ -249,6 +294,86 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void anOwnedTurnWhoseGenerationWasStoppedEndsStoppedWithoutCallingTheModel() {
+        script.add(json(reply("Not this.")));
+        var convo = seedConversation("web");
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Queued earlier", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        var pendingId = seedPending(convo, "Queued earlier");
+        assertTrue(ConversationQueue.stop(convo.id), "test precondition: the drain's turn was stopped");
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, "Queued earlier",
+                new TurnOwnership.Owned(generation, false, List.of(pendingId)), tab, false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null), outcome);
+        assertTrue(tab.cancelled.get(), "the owner's flag at that generation is set, so the turn ends at its first check");
+        assertEquals(0, bodies.size());
+        assertEquals(List.of(), rows(convo.id));
+        assertNull(Tx.run(() -> PendingInbound.findById(pendingId)), "a stopped message's stored row does not run again");
+    }
+
+    @Test
+    void anOwnedTurnThatSkipsTheUserAppendAnswersTheRowAlreadySavedAndHandsTheQueueOn() {
+        script.add(json(reply("Picked it up.")));
+        var convo = seedConversation("web");
+        long generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("", "web", convo.peerId, convo.agent, true), new AtomicBoolean());
+        Tx.run(() -> {
+            ConversationService.appendUserMessage(ConversationService.findById(convo.id), "Saved by the announce");
+        });
+
+        var outcome = runOnCallerThread(convo, "", new TurnOwnership.Owned(generation, true, List.of()), new Tab(),
+                false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Picked it up.", false, List.of(), null),
+                outcome);
+        assertEquals(List.of("user: Saved by the announce", "assistant: Picked it up."), rows(convo.id));
+        assertEquals(List.of("Saved by the announce"), userTexts(bodies.getFirst()).stream()
+                .filter(text -> !text.contains("## Current Date and Time")).toList(), "no empty user row is sent");
+        assertFalse(ConversationQueue.isBusy(convo.id), "the turn's end hands the queue on, here to nobody");
+    }
+
+    @Test
+    void anInlineTurnWhoseParentIsStoppedDuringItsCallSavesNoReplyAndEndsStopped() {
+        var convo = seedConversation("web");
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        var stopped = new AtomicBoolean();
+        script.add(exchange -> {
+            stopped.set(ConversationQueue.stop(convo.id));
+            LlmReplyFixture.send(exchange, reply("Child done."));
+        });
+
+        var outcome = runOnCallerThread(convo, "Child task", new TurnOwnership.Inline(), new Tab(), false);
+
+        assertTrue(stopped.get(), "test precondition: the parent held the conversation when it was stopped");
+        assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null), outcome);
+        assertEquals(List.of("user: Child task", "assistant: " + ConversationService.STOP_MARKER_CONTENT),
+                rows(convo.id), "the child's reply went to a conversation its parent no longer held");
+    }
+
+    @Test
+    void anInlineTurnOnTheCallersThreadStampsItsRowsWithTheCallersSubagentRun() {
+        script.add(json(reply("Child done.")));
+        var convo = seedConversation("web");
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        var runId = seedRunningRun(convo);
+
+        var outcome = ConversationService.withSubagentRunIdMarker(runId,
+                () -> runOnCallerThread(convo, "Child task", new TurnOwnership.Inline(), new Tab(), false));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Child done.", false, List.of(), null),
+                outcome);
+        assertEquals(List.of("user: Child task", "assistant: Child done."), rows(convo.id));
+        assertEquals(List.of(runId, runId), subagentRunIds(convo.id));
+    }
+
+    @Test
     void anInlineTurnWritesIntoTheOwnersConversationAndNeverReleasesIt() {
         script.add(json(reply("Child done.")));
         var convo = seedConversation("web");
@@ -268,8 +393,8 @@ class StreamingTurnEngineTest extends UnitTest {
     // --- the no-reader mode ---
 
     @Test
-    void anUnreadTurnRetriesServerErrorsAsTheSyncEngineDoes() {
-        script.addAll(List.of(status(500, "down"), status(500, "down"), json(reply("Recovered."))));
+    void anUnreadTurnRetriesThreeServerErrorsAsTheSyncEngineDoes() {
+        script.addAll(List.of(status(500, "down"), status(500, "down"), status(500, "down"), json(reply("Recovered."))));
         var convo = seedConversation("web");
         var tab = new Tab();
 
@@ -277,9 +402,48 @@ class StreamingTurnEngineTest extends UnitTest {
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Recovered.", false, List.of(), null),
                 outcome);
-        assertEquals(3, bodies.size());
+        assertEquals(4, bodies.size());
         assertEquals("Recovered.", String.join("", tab.tokens), "an unread turn still streams to its callbacks");
         assertEquals(List.of("user: Hi", "assistant: Recovered."), rows(convo.id));
+    }
+
+    @Test
+    void anUnreadTurnWhoseFourthAttemptFailsSavesTheProviderErrorReply() {
+        script.addAll(List.of(status(500, "down"), status(500, "down"), status(500, "down"), status(500, "down"),
+                json(reply("Never sent."))));
+        var convo = seedConversation("web");
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
+
+        assertFailed(outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.ServerError.class,
+                "All retries exhausted for " + provider);
+        assertEquals(4, bodies.size());
+        assertEquals(List.of("user: Hi", "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
+    }
+
+    @Test
+    void anUnreadTurnRetriesARateLimit() {
+        script.addAll(List.of(status(429, "slow down"), json(reply("Recovered."))));
+        var convo = seedConversation("web");
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Recovered.", false, List.of(), null),
+                outcome);
+        assertEquals(2, bodies.size());
+    }
+
+    @Test
+    void anUnreadTurnDoesNotRetryAnExhaustedQuota() {
+        script.addAll(List.of(quotaExhausted(), json(reply("Never sent."))));
+        var convo = seedConversation("web");
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
+
+        assertFailed(outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.RateLimited.class,
+                "HTTP 429: " + QUOTA_BODY);
+        assertEquals(1, bodies.size());
+        assertEquals(List.of("user: Hi", "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
     }
 
     @Test
@@ -290,9 +454,8 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, true);
 
-        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
-        assertInstanceOf(LlmProvider.LlmException.ServerError.class, outcome.failure());
-        assertEquals("", outcome.reply());
+        assertFailed(outcome, convo.id, "", LlmProvider.LlmException.ServerError.class,
+                "HTTP 500: {\"error\":{\"message\":\"down\"}}");
         assertSame(outcome.failure(), tab.error.get());
         assertEquals(2, bodies.size());
         assertEquals(List.of("user: Hi"), rows(convo.id));
@@ -321,7 +484,8 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), true);
 
-        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
+        assertFailed(outcome, convo.id, "", LlmProvider.LlmException.ClientError.class,
+                "HTTP 400: {\"error\":{\"message\":\"refused\"}}");
         assertEquals(1, bodies.size());
         assertEquals(List.of("user: Hi"), rows(convo.id));
     }
@@ -334,9 +498,8 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, false);
 
-        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
-        assertInstanceOf(LlmProvider.LlmException.ClientError.class, outcome.failure());
-        assertEquals(PROVIDER_ERROR_REPLY, outcome.reply());
+        assertFailed(outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.ClientError.class,
+                "HTTP 400: {\"error\":{\"message\":\"refused\"}}");
         assertEquals(PROVIDER_ERROR_REPLY, tab.completed.get());
         assertNull(tab.error.get());
         assertEquals(List.of("user: Hi", "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
@@ -350,8 +513,8 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, ASK, acquire(), new Tab(), false);
 
-        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
-        assertEquals(PROVIDER_ERROR_REPLY, outcome.reply());
+        assertFailed(outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.ClientError.class,
+                "HTTP 400: {\"error\":{\"message\":\"refused\"}}");
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: " + PROVIDER_ERROR_REPLY),
                 rows(convo.id));
         var usageJson = lastRow(convo.id).usageJson;
@@ -369,10 +532,10 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, false);
 
-        var expected = ("No LLM provider configured: '%s' is not set up, and this agent has no configured fallback. "
-                + "Add it in Settings, or give the agent another provider or a fallback.").formatted(missing);
-        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
-        assertEquals(expected, outcome.reply());
+        var expected = missingProvider(missing);
+        assertFailed(outcome, convo.id, expected, RuntimeException.class, expected);
+        assertEquals(expected, tab.completed.get());
+        assertNull(tab.error.get());
         assertEquals(List.of("user: Hi", "assistant: " + expected), rows(convo.id));
         assertEquals(0, bodies.size());
     }
@@ -385,12 +548,62 @@ class StreamingTurnEngineTest extends UnitTest {
 
         var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, true);
 
-        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
-        assertEquals("", outcome.reply());
-        assertEquals(("No LLM provider configured: '%s' is not set up, and this agent has no configured fallback. "
-                + "Add it in Settings, or give the agent another provider or a fallback.").formatted(missing),
-                tab.error.get().getMessage());
+        assertFailed(outcome, convo.id, "", RuntimeException.class, missingProvider(missing));
+        assertSame(outcome.failure(), tab.error.get());
         assertEquals(List.of("user: Hi"), rows(convo.id));
+    }
+
+    @Test
+    void anUnreadRoutedTurnWithNoUsableModelSavesTheRouterUnavailableReply() {
+        noRouterModels();
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, false);
+
+        assertFailed(outcome, convo.id, TurnRouting.ROUTER_UNAVAILABLE_ERROR, RuntimeException.class,
+                TurnRouting.ROUTER_UNAVAILABLE_ERROR);
+        assertEquals(TurnRouting.ROUTER_UNAVAILABLE_ERROR, tab.completed.get());
+        assertNull(tab.error.get());
+        assertEquals(List.of("user: Hi", "assistant: " + TurnRouting.ROUTER_UNAVAILABLE_ERROR), rows(convo.id));
+        assertEquals(0, bodies.size());
+    }
+
+    @Test
+    void aReadRoutedTurnWithNoUsableModelIsToldThroughItsErrorCallbackAndSavesNoReply() {
+        noRouterModels();
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, true);
+
+        assertFailed(outcome, convo.id, "", RuntimeException.class, TurnRouting.ROUTER_UNAVAILABLE_ERROR);
+        assertSame(outcome.failure(), tab.error.get());
+        assertNull(tab.completed.get());
+        assertEquals(List.of("user: Hi"), rows(convo.id));
+        assertEquals(0, bodies.size());
+    }
+
+    @Test
+    void anUnreadTurnOnAWebConversationAnnouncesEachCommit() {
+        script.add(json(reply("Hello there.")));
+        var convo = seedConversation("web");
+
+        var heard = updatesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
+
+        assertEquals(List.of(Map.of("conversationId", convo.id), Map.of("conversationId", convo.id)), heard,
+                "no tab streams it, so a chat page open on it learns of the user row and of the reply");
+    }
+
+    @Test
+    void aReadTurnOnAWebConversationAnnouncesNothing() {
+        script.add(json(reply("Hello there.")));
+        var convo = seedConversation("web");
+
+        var heard = updatesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), true));
+
+        assertEquals(List.of(), heard, "the tab streaming it already shows its rows");
+        assertEquals(List.of("user: Hi", "assistant: Hello there."), rows(convo.id));
     }
 
     // --- helpers ---
@@ -437,6 +650,61 @@ class StreamingTurnEngineTest extends UnitTest {
         return new TurnOwnership.Acquire(new AtomicBoolean(), false);
     }
 
+    /** {@code outcome} is the failure the turn reported, with every other field as given. */
+    private static void assertFailed(TurnOutcome outcome, Long conversationId, String reply,
+                                     Class<? extends Exception> failure, String message) {
+        assertInstanceOf(failure, outcome.failure());
+        assertEquals(message, outcome.failure().getMessage());
+        assertEquals(new TurnOutcome(TurnOutcome.Status.FAILED, conversationId, reply, false, List.of(),
+                outcome.failure()), outcome);
+    }
+
+    private static String missingProvider(String provider) {
+        return ("No LLM provider configured: '%s' is not set up, and this agent has no configured fallback. "
+                + "Add it in Settings, or give the agent another provider or a fallback.").formatted(provider);
+    }
+
+    /** Unset already in a fresh JVM, and every class that sets them deletes them again. */
+    private static void noRouterModels() {
+        for (var c : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(c));
+    }
+
+    /** The {@code conversation.updated} payloads published for {@code conversationId} while {@code body} runs. */
+    private static List<Map<String, Object>> updatesWhile(Long conversationId, Runnable body) {
+        var heard = new CopyOnWriteArrayList<Map<String, Object>>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_UPDATED.equals(type)
+                    && conversationId.equals(data.get("conversationId"))) {
+                heard.add(data);
+            }
+        });
+        try {
+            body.run();
+        } finally {
+            unsubscribe.run();
+        }
+        return List.copyOf(heard);
+    }
+
+    private static void awaitBlockedIn(Thread thread, String method) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            var stack = thread.getStackTrace();
+            if (thread.getState() == Thread.State.BLOCKED && stack.length > 0
+                    && stack[0].getMethodName().equals(method)) {
+                return;
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
+        throw new AssertionError("the turn never waited in %s: %s".formatted(method,
+                Arrays.toString(thread.getStackTrace())));
+    }
+
     private void register(String name, String model) {
         ConfigService.set("provider." + name + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
@@ -451,10 +719,14 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     private Conversation seedConversation(String channelType, String agentProvider) {
+        return seedConversation(channelType, agentProvider, MODEL);
+    }
+
+    private Conversation seedConversation(String channelType, String agentProvider, String agentModel) {
         var peer = channelType + "-jf203-" + UUID.randomUUID();
         var convo = Tx.run(() -> {
             var agent = AgentService.create("jf203-" + UUID.randomUUID().toString().substring(0, 8), agentProvider,
-                    MODEL, null, null, false);
+                    agentModel, null, null, false);
             return ConversationService.create(agent, channelType, peer);
         });
         conversations.add(convo.id);
@@ -514,6 +786,15 @@ class StreamingTurnEngineTest extends UnitTest {
             var rendered = new ArrayList<String>();
             for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
             return rendered;
+        });
+    }
+
+    private static List<Long> subagentRunIds(Long conversationId) {
+        return Tx.run(() -> {
+            List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
+            var ids = new ArrayList<Long>();
+            for (var m : messages) ids.add(m.subagentRunId);
+            return ids;
         });
     }
 
@@ -578,6 +859,16 @@ class StreamingTurnEngineTest extends UnitTest {
             var bytes = ("{\"error\":{\"message\":\"" + message + "\"}}").getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(code, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        };
+    }
+
+    private static Responder quotaExhausted() {
+        return exchange -> {
+            var bytes = QUOTA_BODY.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(429, bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
         };

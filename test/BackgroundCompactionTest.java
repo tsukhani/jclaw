@@ -2,6 +2,8 @@ import agents.AgentRunner;
 import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.ToolRegistry;
+import agents.TurnOutcome;
+import agents.TurnOwnership;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -65,6 +67,10 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
     private final List<JsonObject> summaries = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new CopyOnWriteArrayList<>();
     private final AtomicInteger reportedPrompt = new AtomicInteger(AS_ESTIMATED);
+    /** What the ledger call reports for its prompt, as {@link #reportedPrompt} does for a reply. */
+    private final AtomicInteger ledgerPrompt = new AtomicInteger(AS_ESTIMATED);
+    /** Whether a call answering the ledger's result is refused with a 400. */
+    private final AtomicBoolean refuseContinuations = new AtomicBoolean();
     private final AtomicBoolean failSummaries = new AtomicBoolean();
     private final AtomicInteger summariesInFlight = new AtomicInteger();
     private final AtomicInteger mostSummariesAtOnce = new AtomicInteger();
@@ -87,7 +93,15 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
             var request = JsonParser.parseString(body).getAsJsonObject();
             if (!body.contains(SECTION)) {
                 turns.add(request);
-                LlmReplyFixture.send(exchange, readsTheLedger(request) ? ledgerCall(asEstimated(request))
+                if (refuseContinuations.get() && !readsTheLedger(request) && answersATool(request)) {
+                    var error = "{\"error\":{\"message\":\"bad request\"}}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(400, error.length);
+                    exchange.getResponseBody().write(error);
+                    exchange.close();
+                    return;
+                }
+                LlmReplyFixture.send(exchange, readsTheLedger(request)
+                        ? ledgerCall(ledgerPrompt.get() == AS_ESTIMATED ? asEstimated(request) : ledgerPrompt.get())
                         : reply("Reply " + turns.size(), reportedPrompt.get() == AS_ESTIMATED ? asEstimated(request)
                                 : reportedPrompt.get()));
                 return;
@@ -197,6 +211,29 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
 
         assertEquals(1, summaries.size());
         assertEquals(SummaryFixture.asSummary("SUMMARY 1"), latestCompaction(convo.id).summary);
+    }
+
+    @Test
+    void anUnreadStreamedTurnWhoseContinuationFailsHasTheSummaryItsErrorReplyBringsNearStored() throws Exception {
+        var agent = createAgent();
+        var convo = conversation(agent);
+        seed(convo, 26, 1200);
+        ToolRegistry.publish(List.of(ledgerTool("[]")));
+        commit();
+        int trigger = nextTurnTokens(agent, convo.id) * 100 / 95;
+        ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, String.valueOf(trigger));
+        ledgerPrompt.set(trigger);
+        refuseContinuations.set(true);
+        summaryGate = new CountDownLatch(1);
+
+        var outcome = streamUnread(agent, convo, "Next?");
+
+        assertEquals(TurnOutcome.Status.FAILED, outcome.status());
+        assertEquals("I'm sorry, I encountered an error communicating with the AI provider. Please try again.",
+                outcome.reply());
+        assertTrue(openGateAndAwait(convo.id).compacted(), "the saved error reply carries the ledger call's count");
+        assertEquals(2, turns.size(), "the ledger call, then the refused continuation");
+        assertEquals(1, summaries.size());
     }
 
     @Test
@@ -535,6 +572,27 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         assertTrue(done.await(60, TimeUnit.SECONDS), "the streamed turn must end within 60 s");
         if (failed.get() != null) throw failed.get();
         return completed.get();
+    }
+
+    /** The streaming engine's turn with no reader attached, on a thread holding no transaction, and how it ended. */
+    private static TurnOutcome streamUnread(Agent agent, Conversation convo, String message) throws Exception {
+        var outcome = new AtomicReference<TurnOutcome>();
+        var thread = Thread.ofVirtual().start(() -> {
+            var a = Tx.run(() -> (Agent) Agent.findById(agent.id));
+            var c = Tx.run(() -> (Conversation) Conversation.findById(convo.id));
+            var cb = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+                    _ -> { }, () -> { });
+            outcome.set(AgentRunner.runStreamingOnCallerThread(a, c, message, null,
+                    new TurnOwnership.Acquire(new AtomicBoolean(), false), cb, false, null));
+        });
+        thread.join(60_000);
+        assertFalse(thread.isAlive(), "the turn must finish within 60 s");
+        return outcome.get();
+    }
+
+    private static boolean answersATool(JsonObject request) {
+        var messages = request.getAsJsonArray("messages");
+        return "tool".equals(messages.get(messages.size() - 1).getAsJsonObject().get("role").getAsString());
     }
 
     /** A turn offered the ledger tool and not yet answered by it. */
