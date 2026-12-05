@@ -568,7 +568,8 @@ public class VoiceController extends WebSocketController {
      * <p>Every terminal callback — completion, error, cancellation — queues
      * {@code END_OF_TURN}. A consumer blocked on the queue would otherwise wait out
      * its whole timeout on any path that is not a clean finish. The completion of an
-     * utterance that queued is the exception: its reply comes through {@code waiter}.
+     * utterance that queued is the exception: its reply comes through {@code waiter}, so
+     * it queues {@link VoiceTurnSpeaker#QUEUED} and the speaker waits for that reply.
      */
     private static AgentRunner.StreamingCallbacks sentenceChunking(Queue<String> sentences, int maxRunOn,
                                                                    ConversationQueue.Waiter waiter) {
@@ -583,7 +584,10 @@ public class VoiceController extends WebSocketController {
                 },
                 _ -> { }, _ -> { }, _ -> { },
                 _ -> {
-                    if (waiter.queued()) return;
+                    if (waiter.queued()) {
+                        sentences.offer(VoiceTurnSpeaker.QUEUED);
+                        return;
+                    }
                     synchronized (pending) {
                         flushTail(pending, sentences);
                     }

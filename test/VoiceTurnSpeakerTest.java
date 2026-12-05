@@ -4,6 +4,7 @@ import services.tts.TtsEngine;
 import services.tts.TtsRouter;
 import services.voice.VoiceTurnSpeaker;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +61,9 @@ class VoiceTurnSpeakerTest extends UnitTest {
     }
 
     private static final LongConsumer IGNORE_FIRST_AUDIO = _ -> { };
+
+    /** How long a test's speaker waits on a silent stream, in place of 10 minutes. */
+    private static final Duration BACKSTOP = Duration.ofMillis(200);
 
     @Test
     void emitsReplyTextBeforeTheAudioItDescribes() {
@@ -216,5 +220,46 @@ class VoiceTurnSpeakerTest extends UnitTest {
 
         assertTrue(speaker.speakAll(queueOf(), IGNORE_FIRST_AUDIO));
         assertTrue(sink.frames.isEmpty());
+    }
+
+    @Test
+    void aStreamSilentPastTheBackstopEndsTheTurnWithNothingSpoken() {
+        // A stream that never ends must not hold the overlay's turn for good; turn_complete is still owed.
+        var sink = new RecordingSink();
+        var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
+        var sentences = new LinkedBlockingQueue<String>();
+
+        boolean ended = VoiceTurnSpeaker.callWithBackstopForTest(BACKSTOP,
+                () -> speaker.speakAll(sentences, IGNORE_FIRST_AUDIO));
+
+        assertTrue(ended);
+        assertEquals(List.of(), sink.frames);
+    }
+
+    @Test
+    void aStreamQueuedBehindAnotherTurnWaitsPastTheBackstopForItsReply() throws Exception {
+        // JF-702: the reply of an utterance that waits behind a turn the overlay did not start is that whole turn
+        // away; the backstop ending it there left the reply saved and never spoken.
+        var sink = new RecordingSink();
+        var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
+        var sentences = new LinkedBlockingQueue<String>();
+        sentences.offer(VoiceTurnSpeaker.QUEUED);
+        var late = Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(3 * BACKSTOP.toMillis());
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            sentences.offer("Here it is.");
+            sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
+        });
+
+        boolean ended = VoiceTurnSpeaker.callWithBackstopForTest(BACKSTOP,
+                () -> speaker.speakAll(sentences, IGNORE_FIRST_AUDIO));
+        late.join();
+
+        assertTrue(ended);
+        assertEquals(List.of("reply", "audio"), sink.types());
+        assertEquals(List.of("Here it is."), sink.texts());
     }
 }

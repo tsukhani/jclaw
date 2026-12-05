@@ -6,6 +6,8 @@ import play.Logger;
 import services.tts.TtsRouter;
 import services.tts.TtsText;
 
+import java.lang.ScopedValue.CallableOp;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
@@ -34,9 +36,18 @@ public final class VoiceTurnSpeaker {
     /** Sentinel the producer queues to mark the end of the reply stream. */
     public static final String END_OF_TURN = "";
 
+    /**
+     * Sentinel the producer queues once its utterance waits behind a turn the overlay did not start (JF-702): the
+     * reply is that turn and its own run away, so from then on the speaker waits with no backstop. Every way such an
+     * utterance ends queues {@link #END_OF_TURN}: its run's end, its drop from the queue, and its flag's cancel.
+     */
+    public static final String QUEUED = "\0";
+
     /** How long to wait on a silent queue before treating the stream as over. Long
      *  because a slow model is not a broken one; this is a backstop, not a policy. */
-    private static final long SENTENCE_TIMEOUT_MINUTES = 10;
+    private static final Duration BACKSTOP = Duration.ofMinutes(10);
+
+    private static final ScopedValue<Duration> BACKSTOP_FOR_TEST = ScopedValue.newInstance();
 
     /** Where frames go, and whether the peer is still listening. */
     public interface Sink {
@@ -87,6 +98,16 @@ public final class VoiceTurnSpeaker {
         this.synthesizer = synthesizer;
     }
 
+    /**
+     * Test seam: a speaker running on this thread inside {@code body} gives up on a silent stream after
+     * {@code backstop} rather than 10 minutes. {@code CapabilityRulesTest} fails the build if anything in {@code app/}
+     * calls it.
+     */
+    public static <T, X extends Throwable> T callWithBackstopForTest(Duration backstop, CallableOp<T, X> body)
+            throws X {
+        return ScopedValue.where(BACKSTOP_FOR_TEST, backstop).call(body);
+    }
+
     /** Audio chunks emitted so far. */
     public int chunksSent() {
         return chunks;
@@ -107,15 +128,21 @@ public final class VoiceTurnSpeaker {
      *         closed, or the thread was interrupted. None of those complete a turn.
      */
     public boolean speakAll(BlockingQueue<String> sentences, LongConsumer onFirstAudio) {
+        long backstopMs = BACKSTOP_FOR_TEST.orElse(BACKSTOP).toMillis();
+        boolean queued = false;
         while (!cancel.get()) {
             String sentence;
             try {
-                sentence = sentences.poll(SENTENCE_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+                sentence = queued ? sentences.take() : sentences.poll(backstopMs, TimeUnit.MILLISECONDS);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return false;
             }
             if (sentence == null || END_OF_TURN.equals(sentence)) return true;
+            if (QUEUED.equals(sentence)) {
+                queued = true;
+                continue;
+            }
             if (!speak(sentence, onFirstAudio)) return false;
         }
         return false;

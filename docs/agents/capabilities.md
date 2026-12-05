@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: thirty-three methods `app/` may never call, enforced by
+holds them too: thirty-four methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -50,7 +50,9 @@ what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and 
 run a hook before each kept file opens and each swap's move (JF-389). `SpeechEngines.callWithStubsForTest` binds
 the transcriber and synthesizer a voice turn uses, so a test drives `VoiceController.runTurn` with no ASR or TTS
 sidecar (JF-221), and `WaitingBeat.callWithIntervalForTest` how often a voice turn whose utterance waits in the queue
-tells the overlay it is still thinking, in place of every 30 s (JF-702). `HarnessSandbox.callWithMainFenceProbeForTest`
+tells the overlay it is still thinking, in place of every 30 s (JF-702), and
+`VoiceTurnSpeaker.callWithBackstopForTest` how long a voice turn's speaker waits on a silent reply stream before
+ending the turn, in place of 10 minutes (JF-702). `HarnessSandbox.callWithMainFenceProbeForTest`
 launches a stand-in for the probes of the Main Agent's user namespace, so a test takes the refusal a host with user
 namespaces turned off gets (JF-345), and, given one stand-in for the probe with `--perms` and one for the probe without
 it, the fence a bwrap older than 0.5.0 gets (JF-684).
