@@ -564,8 +564,10 @@ class BackgroundWorkTest extends UnitTest {
             BackgroundWork.announceTaskRun(run);
             BackgroundWork.announceTaskRun(reminder);
             new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(run))).onComplete("done");
-            new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(cut)))
-                    .onCancelled(TaskFireDeadline.idleNote(Duration.ofMinutes(10)), true);
+            var cutSink = new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(cut)));
+            cutSink.onCancelled(TaskFireDeadline.idleNote(Duration.ofMinutes(10)), true);
+            // A second close of a run already closed changes nothing, so it is announced to no chat.
+            cutSink.onCancelled("Canceled by operator", false);
             BackgroundWork.announceTaskRun(999_999_999L);
 
             assertEquals(List.of(

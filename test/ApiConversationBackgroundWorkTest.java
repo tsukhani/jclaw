@@ -1,3 +1,4 @@
+import agents.TaskRunSink;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -155,7 +156,7 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
     }
 
     @Test
-    void theOperatorsCancelOfATaskRunIsAnnouncedToItsChatAsStoppedAndARefusedOneIsNot() {
+    void theOperatorsCancelOfATaskRunIsAnnouncedToItsChatOnceAsStoppedAndARefusedOneIsNot() {
         var agent = agent("bwapi-cancel");
         var chat = Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "web", null).id);
         var run = Tx.run(() -> runningTaskRun(task(agent, "nightly-digest"), chat, AppClock.now()).id);
@@ -170,6 +171,8 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
             await(() -> !heard.isEmpty(), "the cancel is announced");
             // Play's bare badRequest() for a run that is no longer running, which the panel reads as having ended.
             assertEquals(400, POST("/api/task-runs/" + run + "/cancel", "application/json", "{}").status.intValue());
+            // The fire loop then bails on the cancel and closes the run itself, finding the cancel's stamp already there.
+            new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(run))).onCancelled("Canceled by operator", false);
             NotificationBus.awaitDetachedForTest();
 
             assertEquals(List.of("TASK " + run + " STOPPED"), List.copyOf(heard));

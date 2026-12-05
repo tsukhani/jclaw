@@ -15,6 +15,7 @@ import utils.AppClock;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * {@link AgentExecutionSink} backed by a {@link TaskRun}. Each
@@ -127,11 +128,13 @@ public class TaskRunSink implements AgentExecutionSink {
      * real fault and must propagate. Deliberately not an isShuttingDown() early-return: the
      * write usually succeeds even mid-shutdown, and skipping it would discard a terminal
      * status that would have persisted fine.
+     *
+     * <p>{@code write} answers whether it changed the row: a close that finds the run gone or already closed, as
+     * after the operator's cancel, announces nothing, since the writer that closed it announced it.
      */
-    private void persistTerminalStatus(String what, Runnable write) {
+    private void persistTerminalStatus(String what, BooleanSupplier write) {
         try {
-            write.run();
-            BackgroundWork.announceTaskRun(taskRunId);
+            if (write.getAsBoolean()) BackgroundWork.announceTaskRun(taskRunId);
         } catch (RuntimeException e) {
             if (!EventLogger.isShuttingDown()) throw e;
             // play.Logger, not EventLogger: this path exists because the DB is unreachable.
@@ -144,13 +147,13 @@ public class TaskRunSink implements AgentExecutionSink {
     public void onComplete(String outputSummary) {
         persistTerminalStatus("completion", () -> Tx.run(() -> {
             var fresh = (TaskRun) TaskRun.findById(taskRunId);
-            if (fresh == null) return null;
+            if (fresh == null) return false;
             fresh.completedAt = AppClock.now();
             fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();
             fresh.status = TaskRun.Status.COMPLETED;
             fresh.outputSummary = outputSummary;
             fresh.save();
-            return null;
+            return true;
         }));
     }
 
@@ -158,13 +161,13 @@ public class TaskRunSink implements AgentExecutionSink {
     public void onFailure(String error) {
         persistTerminalStatus("failure", () -> Tx.run(() -> {
             var fresh = (TaskRun) TaskRun.findById(taskRunId);
-            if (fresh == null) return null;
+            if (fresh == null) return false;
             fresh.completedAt = AppClock.now();
             fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();
             fresh.status = TaskRun.Status.FAILED;
             fresh.error = error;
             fresh.save();
-            return null;
+            return true;
         }));
     }
 
@@ -181,14 +184,14 @@ public class TaskRunSink implements AgentExecutionSink {
     public void onCancelled(String note, boolean announce) {
         persistTerminalStatus("cancellation", () -> Tx.run(() -> {
             var fresh = (TaskRun) TaskRun.findById(taskRunId);
-            if (fresh == null || fresh.status != TaskRun.Status.RUNNING) return null;
+            if (fresh == null || fresh.status != TaskRun.Status.RUNNING) return false;
             fresh.completedAt = AppClock.now();
             fresh.durationMs = Duration.between(fresh.startedAt, fresh.completedAt).toMillis();
             fresh.status = TaskRun.Status.CANCELLED;
             fresh.outputSummary = note;
             fresh.save();
             if (announce) TaskLifecycleEvents.publishRunCancelled(fresh.task.id, taskRunId);
-            return null;
+            return true;
         }));
     }
 
