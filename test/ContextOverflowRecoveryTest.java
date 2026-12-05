@@ -367,18 +367,15 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStreamedContinuationRefusedForAnotherReasonKeepsTodaysSynthesisRetry() throws Exception {
+    void aStreamedContinuationRefusedForAnotherReasonEndsTheTurnWithThatRefusal() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
-        var primary = serve("primary", calls, otherClientError(), otherClientError());
+        var primary = serve("primary", calls, otherClientError(), text("never sent"));
 
-        var result = runContinuation(provider("primary", primary), null);
+        var thrown = assertThrows(LlmProvider.LlmException.ClientError.class,
+                () -> runContinuation(provider("primary", primary), null));
 
-        assertEquals("*[The model returned no synthesis after tool calls. Tool results are in the conversation "
-                + "history above — try rephrasing your request or switching to a larger model.]*", result);
-        assertEquals(List.of("primary", "primary"), calls);
-        assertTrue(primary.bodies.get(1).contains("Do not call any more tools"),
-                "the second call is the synthesis nudge, not a trimmed resend");
-        assertTrue(primary.bodies.get(1).contains("Oldest question about the harbour"));
+        assertEquals("HTTP 400: " + otherClientError().body(), thrown.getMessage());
+        assertEquals(List.of("primary"), calls, "neither a trimmed resend nor a synthesis retry");
     }
 
     // ─── first streamed round ────────────────────────────────────────────────

@@ -1105,6 +1105,27 @@ public class AgentRunner {
     }
 
     /**
+     * The streaming engine's turn on the calling thread, returning how it ended once {@code cb}'s terminal callback has
+     * run (JF-203). The thread's bindings reach the turn, as {@link #runStreaming}'s forked thread drops them: an inline
+     * subagent's run marker, the current subagent run, the event-log capture. With no {@code reader}, its calls keep the
+     * sync engine's retries and failover, and a failure the sync engine answers ends in that reply, saved.
+     *
+     * @param ownership  how the turn holds the conversation's queue, and with it what may stop the turn
+     * @param cb         the turn's callbacks; its terminal one runs on this thread
+     * @param reader     whether {@code cb} shows the turn's output as it streams
+     * @param stopNotice where a stop's notice goes, for a channel turn that acquires the queue; else null
+     */
+    @SuppressWarnings("java:S107") // a turn's inputs, how it holds its conversation, its callbacks and who reads them
+    public static TurnOutcome runStreamingOnCallerThread(Agent agent, Conversation conversation, String userMessage,
+                                                         @Nullable List<AttachmentService.Input> attachments,
+                                                         TurnOwnership ownership, StreamingCallbacks cb,
+                                                         boolean reader, @Nullable Consumer<String> stopNotice) {
+        return StreamingAgentRunner.runOnCallerThread(new StreamingAgentRunner.TurnRequest(agent, conversation.id,
+                conversation.channelType, conversation.peerId, userMessage, attachments, ownership, cb, null, null,
+                stopNotice, null, reader));
+    }
+
+    /**
      * Agent id as a string for latency-metric tagging (JCLAW-515); null for a null/transient agent.
      * Package-private so the extracted {@link AgentPromptPreparer} / {@link StreamingAgentRunner} (JCLAW-678) share it.
      */

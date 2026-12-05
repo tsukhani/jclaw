@@ -354,7 +354,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     }
 
     @Test
-    void streamingContinuationWithNoSecondaryFailsFastOnAnOpenBreaker() throws Exception {
+    void streamingContinuationWithNoSecondaryEndsTheTurnOnAnOpenBreaker() throws Exception {
         streamingServer = new MockWebServer();
         streamingServer.start();
         var primary = openAiProviderForStreamingServer("jclaw1184-alone");
@@ -368,16 +368,17 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
             play.db.jpa.JPA.em().getTransaction().commit();
             play.db.jpa.JPA.em().getTransaction().begin();
 
-            String result = invokeHandleToolCallsStreaming(agent, convo, convo.id,
-                    new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
-                    List.of(toolCall("tc1", "noop_alone")), "",
-                    primary, recordingCallbacks(), "low", 0, new AtomicBoolean(false),
-                    new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",
-                    new ConversationSink(convo));
+            var thrown = assertThrows(LlmProvider.LlmException.ManuallyIsolated.class,
+                    () -> invokeHandleToolCallsStreaming(agent, convo, convo.id,
+                            new ArrayList<>(List.of(ChatMessage.user("hi"))), List.of(),
+                            List.of(toolCall("tc1", "noop_alone")), "",
+                            primary, recordingCallbacks(), "low", 0, new AtomicBoolean(false),
+                            new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",
+                            new ConversationSink(convo)));
 
-            assertNotNull(result, "today's behavior: the turn ends with the diagnostic fallback, not a hang");
-            assertEquals(0, streamingServer.getRequestCount(),
-                    "refused before the wire on both the continuation and its synthesis retry");
+            assertEquals("Circuit breaker for jclaw1184-alone was opened by the operator: not calling it until it "
+                    + "is restored", thrown.getMessage());
+            assertEquals(0, streamingServer.getRequestCount(), "refused before the wire, with no synthesis retry");
         } finally {
             CircuitBreakers.remove(LlmResilience.breakerName("jclaw1184-alone"));
         }

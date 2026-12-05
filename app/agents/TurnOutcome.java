@@ -1,0 +1,58 @@
+package agents;
+
+import org.jspecify.annotations.Nullable;
+
+import java.util.List;
+
+/**
+ * How a streamed turn ended (JF-203). Its terminal callback cannot say: {@code onComplete} carries only text, so a
+ * yield and an empty reply look alike and a truncated reply looks whole.
+ *
+ * @param status         how the turn ended
+ * @param conversationId the conversation the turn ran in; null when it was not found
+ * @param reply          the reply the turn saved: the model's, the queued notice, or the error reply a turn no reader
+ *                       is attached to saves for its failure; empty when it saved none
+ * @param truncated      whether the model's reply was cut off at its output limit
+ * @param yieldedRunIds  the subagent runs a yielded turn resumes after
+ * @param failure        what ended a {@link Status#FAILED} turn
+ */
+public record TurnOutcome(Status status, @Nullable Long conversationId, String reply, boolean truncated,
+                          List<Long> yieldedRunIds, @Nullable Exception failure) {
+
+    public enum Status {
+        /** The model's reply is saved. */
+        REPLIED,
+        /** The turn handed off to subagent runs and saved no reply; it resumes once they end. */
+        YIELDED,
+        /** Another turn holds the conversation, and this message waits in its queue. */
+        QUEUED,
+        /** A stop or cancel ended the turn before its reply was saved. */
+        STOPPED,
+        /** The turn failed. */
+        FAILED
+    }
+
+    public TurnOutcome {
+        yieldedRunIds = List.copyOf(yieldedRunIds);
+    }
+
+    static TurnOutcome replied(@Nullable Long conversationId, String reply, boolean truncated) {
+        return new TurnOutcome(Status.REPLIED, conversationId, reply, truncated, List.of(), null);
+    }
+
+    static TurnOutcome yielded(@Nullable Long conversationId, List<Long> runIds) {
+        return new TurnOutcome(Status.YIELDED, conversationId, "", false, runIds, null);
+    }
+
+    static TurnOutcome queued(@Nullable Long conversationId, String notice) {
+        return new TurnOutcome(Status.QUEUED, conversationId, notice, false, List.of(), null);
+    }
+
+    static TurnOutcome stopped(@Nullable Long conversationId) {
+        return new TurnOutcome(Status.STOPPED, conversationId, "", false, List.of(), null);
+    }
+
+    static TurnOutcome failed(@Nullable Long conversationId, Exception failure, String savedReply) {
+        return new TurnOutcome(Status.FAILED, conversationId, savedReply, false, List.of(), failure);
+    }
+}

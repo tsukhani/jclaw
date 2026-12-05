@@ -7,6 +7,7 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
+import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.Conversation;
 import models.MessageRole;
@@ -437,7 +438,7 @@ public final class ToolCallLoopRunner {
      * template in web chat; a channel reader keeps the generic reply, since the template names the provider and
      * the model (see {@link utils.ChannelErrorTemplates}), and so does voice, which reads its markdown aloud.
      */
-    private static String providerErrorReply(Exception e, Conversation conversation) {
+    static String providerErrorReply(Exception e, Conversation conversation) {
         var refusal = ContextWindowManager.contextWindowRefusal(e);
         var channel = conversation.channelType;
         if (refusal == null || (channel != null && !ChannelOriginTrust.WEB.equals(channel))) {
@@ -891,6 +892,7 @@ public final class ToolCallLoopRunner {
             accumulator = null;
         }
         if (accumulator == null) return cancelled(ctx, priorContent, round);
+        if (accumulator.error() != null) throw continuationFailure(accumulator.error());
 
         // A second cut-off in the turn: the tool arguments are an incomplete JSON fragment, so the call is
         // not run and the reader is told why.
@@ -923,6 +925,16 @@ public final class ToolCallLoopRunner {
         return new LoopOutcome(withImages(ctx, accumulator.content()), truncated);
     }
 
+    /**
+     * A continuation call that failed ends the turn through onError, as a failed round 1 does and as the sync loop
+     * does, rather than reaching the empty-reply nudge: that retry resends the request the provider just refused.
+     */
+    private static RuntimeException continuationFailure(Exception error) {
+        SubscriptionUsage.noteFailure(error);
+        return error instanceof RuntimeException failure ? failure
+                : new LlmProvider.LlmException("Streamed continuation failed: " + error.getMessage(), error);
+    }
+
     private static LoopOutcome cancelled(StreamingTurnContext ctx, String priorContent, int round) {
         return new LoopOutcome(CancellationManager.cancelledReturn(priorContent, ctx.collectedImages(),
                 ctx.channelType(), ctx.cb(), ctx.agent(), round));
@@ -949,7 +961,7 @@ public final class ToolCallLoopRunner {
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(), sendMessages, ctx.tools());
         // JCLAW-1184: secondary-aware like round 1, so a breaker that opened between rounds
         // routes the continuation instead of erroring the turn.
-        var accumulator = LlmProvider.chatStreamAccumulateWithFailover(ctx.provider(), ctx.fallback(),
+        var accumulator = StreamedCall.start(ctx.provider(), ctx.fallback(),
                 modelId, sendMessages, ctx.tools(), ctx.cb().onToken(), ctx.cb().onReasoning(),
                 maxTokens, ctx.thinkingMode(), ctx.channelType());
         if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, ctx.isCancelled(), ctx.agent(), null, ctx.cb())
@@ -1030,7 +1042,7 @@ public final class ToolCallLoopRunner {
                 ModelResolver.effectiveModelId(ctx.agent(), ctx.conversation()), NO_MODEL_CONFIGURED);
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(),
                 resend, ctx.tools());
-        var retry = LlmProvider.chatStreamAccumulateWithFailover(ctx.provider(), ctx.fallback(), modelId, resend,
+        var retry = StreamedCall.start(ctx.provider(), ctx.fallback(), modelId, resend,
                 ctx.tools(), ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, ctx.thinkingMode(),
                 ctx.channelType());
         if (!CancellationManager.awaitAccumulatorOrCancel(retry, ctx.isCancelled(), ctx.agent(),
@@ -1215,7 +1227,7 @@ public final class ToolCallLoopRunner {
                 ModelResolver.effectiveModelId(ctx.agent(), ctx.conversation()), NO_MODEL_CONFIGURED);
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(), retryMessages, tools);
 
-        var retry = LlmProvider.chatStreamAccumulateWithFailover(ctx.provider(), ctx.fallback(),
+        var retry = StreamedCall.start(ctx.provider(), ctx.fallback(),
                 modelId, retryMessages, tools, ctx.cb().onToken(), ctx.cb().onReasoning(),
                 maxTokens, null, ctx.channelType());
         var cancelled = awaitOrCancel(ctx, retry, priorContent, round);
