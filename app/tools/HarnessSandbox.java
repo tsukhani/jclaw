@@ -89,10 +89,11 @@ import java.util.function.Supplier;
  * the interpreter's own.
  *
  * <p>JF-682: a run either key confines can neither attach to JClaw's own JVM nor signal a process outside it. On macOS
- * it reaches only the Unix sockets outside it that a harness declares, name resolution's and the attach socket of any
- * other JVM already listening (JF-695), {@link #keyConfinedMacosProfile}; on Linux the services under {@code /run} are
- * out of its reach, {@link #linuxArgv(List, File, List, String, List, LinuxPids)}. JClaw's memory holds what the
- * hidden folders hide.
+ * LaunchServices still starts an app for it ({@code open}), which runs unconfined and can do both (measured; JF-695),
+ * and it reaches only the Unix sockets outside it that a harness declares, name resolution's and the attach socket of
+ * any other JVM already listening (JF-695), {@link #keyConfinedMacosProfile}; on Linux the services under
+ * {@code /run} are out of its reach, {@link #linuxArgv(List, File, List, String, List, LinuxPids)}. JClaw's memory
+ * holds what the hidden folders hide.
  */
 public final class HarnessSandbox {
 
@@ -1308,7 +1309,9 @@ public final class HarnessSandbox {
      * run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An attached
      * client could read from JClaw's memory what the hidden folders hide, and SIGQUIT is the first step of an attach.
      * The rule names JClaw's pid alone, so a JVM the run starts, a test JVM or a Gradle build, still attaches, and so
-     * does a JVM outside the run whose listener is already up ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}).
+     * does a JVM outside the run whose listener is already up ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}). Unlike a custom
+     * agent's profile this one has no {@link #MAC_DENY_LAUNCH_SERVICES}, so an app the run has {@code open} start runs
+     * unconfined and still attaches to JClaw (measured; JF-695).
      *
      * <p>With the network, a Unix socket takes the run's connection only at mDNSResponder's path, which name
      * resolution goes through, at a JVM's attach socket ({@link #MAC_ALLOW_JVM_ATTACH_SOCKETS}), and at each of

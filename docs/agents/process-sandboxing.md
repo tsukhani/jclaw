@@ -22,9 +22,10 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   `HarnessSandboxTest.linuxBindsTheWriteRootAfterTheHomeTmpfs` pins that order on every host.
   Allowances follow the write root as `--ro-bind-try`: readable here, but writable on macOS.
 
-A run either key below confines also signals nothing outside it and cannot attach to JClaw's own JVM. On macOS it
-reaches a Unix socket outside it only where its harness declares one, at name resolution's and at the attach socket of
-any other JVM already listening; on Linux the sockets under `/run` and `/var/run` are gone (JF-682, JF-695, below).
+A run either key below confines also signals nothing outside it and cannot attach to JClaw's own JVM itself. On macOS
+`open` still has LaunchServices start an app outside the sandbox that can, and the run reaches a Unix socket outside it
+only where its harness declares one, at name resolution's and at the attach socket of any other JVM already listening;
+on Linux the sockets under `/run` and `/var/run` are gone (JF-682, JF-695, below).
 
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
@@ -489,7 +490,8 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | A service on a loopback TCP port (macOS, Linux) | answered | Kept: the network is allowed, and a local port is part of it. `shell.sandbox.network=deny` closes it. |
 | The preferences daemon, `defaults` (macOS) | a write to a throwaway domain inside was read back outside | Kept, and not closed here: it is a Mach service, not a socket, and denying one takes its own measurement of which tools stop working. The keychain service is the same case: it answered a lookup for an item that does not exist, and reading a real item was not measured. The clipboard was empty, so it was not measured. |
 
-**A run under either key reaches neither JClaw's JVM nor a socket its harness did not declare (JF-682).** A coding
+**A run under either key reaches neither JClaw's JVM nor a socket its harness did not declare (JF-682), but on macOS
+`open` still starts an app that reaches both (JF-695).** A coding
 run under `subagent.acp.sandbox` and `main`'s `exec` under `shell.sandbox` kept the base profile, where `jcmd
 <JClaw's pid> VM.version` answered from inside (measured on macOS 27.2.1 for both): an attached client reads from
 JClaw's memory what the hidden folders hide. And a local service that runs unconfined as the operator acts outside
@@ -529,10 +531,15 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   but Seatbelt cannot tell a run's own JVM's socket from another's, so the rule names JClaw's pid alone (measured on
   macOS 27.2.1 with these socket, signal and attach rules, against a throwaway JVM whose listener an unconfined
   `jcmd` had started: `jcmd VM.version` answered, and `GC.heap_dump` wrote into a folder the run itself could not
-  write to). The user guide and `conf/application.conf` say so, and JF-682 comment 17410 puts the choice between
-  this and no attach at all on macOS to the operator. By the same rule, a run that outlives a restart may attach to
-  the new JClaw JVM (an inference). `open` is not refused either, as it is for a custom agent. All three are left
-  open: JF-695.
+  write to). The user guide and `conf/application.conf` say so, and the operator kept this over no attach at all on
+  macOS (JF-682 comment 17428, answering 17410). By the same rule, a run that outlives a restart may attach to the
+  new JClaw JVM (an inference). `open` is not refused either, as it is for a custom agent, and the app it starts runs
+  unconfined as the operator: from a coding run, and from main under the key with the network allowed and under
+  `shell.sandbox.network=deny` alike, the run's own `jcmd <JClaw's pid> VM.version` failed (`Operation not
+  permitted`), while `open -g -j -n` of an app in its write root returned 0 and the app's `jcmd` to that pid answered
+  `VM.version` into a file in the home folder, where the run itself could not write (measured on macOS 27.2.1 by a
+  throwaway probe through `HarnessSandbox.wrap` and `ShellExecTool`). The user guide and `conf/application.conf`
+  name this route too. All three are left open: JF-695, where the operator ruled to block `open` (comment 17433).
   Under `shell.sandbox.network=deny` `(deny network*)` already refuses every socket, a JVM's attach socket included,
   but the rename and link rule stays: such a run writes to the same temp folders as the runs that have the network,
   and a socket it gave a `.java_pid` name there, the launchd ssh-agent's under `/private/tmp` for one, would wait for
@@ -557,12 +564,13 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   answered both. `jcmd` to JClaw failed there already: a bwrap that is not setuid makes a user namespace anyway, and
   the run's own `/tmp` hides the socket. On the branch all pass but one case. Docker mounts no new procfs
   (`OWN_UNDER_OUTER_PROC`), so the run keeps the container's `/proc`, where the pid its shell gives a JVM it started
-  names no process: `jcmd` fails with `non existent JVM pid`, as `ps` does, and the second acceptance criterion does
-  not hold there (`SandboxJvmAttachTest.onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts`; JF-682 comment
-  17414 puts the Docker choice to the operator). Started with `--security-opt systempaths=unconfined`, the container
-  mounts the run's own procfs (`OWN`), and all three classes pass, a JVM the run starts attaching from a coding run
-  and from main under the key. With bwrap made setuid in the dev image (the container given `SYS_ADMIN`, `NET_ADMIN`
-  and `SYS_PTRACE`, which setuid bwrap keeps and a host's root has), the unfixed code let `jcmd` attach to JClaw:
+  names no process: `jcmd` fails with `non existent JVM pid`, as `ps` does, so there a run attaches to no JVM it
+  starts (`SandboxJvmAttachTest.onLinuxWithTheHostsProcACodingRunCannotAttachToAJvmItStarts`), which the operator
+  accepted, as for a custom agent's run (JF-682 comment 17428, answering 17414). Started with `--security-opt
+  systempaths=unconfined`, the container mounts the run's own procfs (`OWN`), and all three classes pass, a JVM the
+  run starts attaching from a coding run and from main under the key. With bwrap made setuid in the dev image (the
+  container given `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE`, which setuid bwrap keeps and a host's root has), the
+  unfixed code let `jcmd` attach to JClaw:
   `VM.version` answered from a coding run and from main under the key. On the branch the attach is refused there,
   and the three classes pass as in Docker's default shape, but for
   `SandboxSignalTest.aLaterRunCannotSignalWhatAnEarlierRunLeftAndExecStopsItForTheAgent`, a custom agent's test,
