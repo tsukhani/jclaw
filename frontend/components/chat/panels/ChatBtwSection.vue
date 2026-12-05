@@ -113,9 +113,10 @@ const now = () => Date.now()
             alt=""
             width="16"
             height="16"
-            class="h-4 w-4 shrink-0 select-none"
+            class="h-4 w-4 shrink-0 select-none motion-safe:animate-pulse"
           >
-          <span class="motion-safe:animate-pulse">Answering…</span>
+          <!-- The mascot pulses, not the words: at the pulse's half opacity muted text falls to about 2:1. -->
+          <span>Answering…</span>
         </p>
         <!-- The failed-turn template's parts, never a provider's own message: what broke is the title, what to check
              sits under it in full, and what to do sits beside Retry, the action it describes. -->
