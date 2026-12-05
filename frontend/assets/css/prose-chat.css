@@ -5,6 +5,10 @@
  * the surface bg/border/text — these rules only target nested markdown output
  * that the Vue template can't reach directly. */
 .prose-chat { overflow-wrap: anywhere; }
+
+/* ChatMessage makes a reply box a tab stop only while it overflows its column (markScrollRegion). */
+.prose-chat:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
 .prose-chat p { margin: 0.5em 0; }
 .prose-chat p:first-child { margin-top: 0; }
 .prose-chat p:last-child { margin-bottom: 0; }

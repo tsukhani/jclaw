@@ -24,6 +24,8 @@ import {
 import { routeClassLabel, routeDescription, routeOf } from '~/utils/model-route'
 import { thinkingHeaderLabel } from '~/utils/thinking'
 import { QUOTE_KIND_LABELS, splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
+import { markScrollRegion } from '~/utils/scroll-region'
+import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
 import type { Message, MessageAttachment, ScrapeJobRef, ToolCall } from '~/types/api'
 import ChatAttachmentChip from '~/components/chat/ChatAttachmentChip.vue'
@@ -99,6 +101,14 @@ const emit = defineEmits<{
 // JavaScript, where a `!` assertion is a parse error that drops the expression from its analysis.
 const quoted = computed(() => quotedParts(props.msg))
 const route = computed(() => routeOf(props.msg))
+
+const PROSE_REGION_LABEL = 'Reply content, scrolls sideways'
+const prose = ref<HTMLElement | null>(null)
+useScrollRegion(prose, PROSE_REGION_LABEL)
+// A streamed chunk can widen a table without resizing the box, and the observer sees only resizes.
+onUpdated(() => {
+  if (prose.value) markScrollRegion(prose.value, PROSE_REGION_LABEL)
+})
 
 /** ConversationService.STOP_MARKER_CONTENT: the marker of a turn stopped before any text streamed. */
 const STOP_MARKER_CONTENT = '(Stopped by the user before replying.)'
@@ -479,6 +489,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
         </div>
         <div
           v-else-if="msg._key === streamingMessageKey ? !!streamContent : !!msg.content"
+          ref="prose"
           v-structure-viewers="agentId"
           v-visual-figures
           v-youtube-embeds="msg._key !== streamingMessageKey"
