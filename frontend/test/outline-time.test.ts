@@ -62,7 +62,13 @@ describe('outline times (M1 D39)', () => {
   it('writes the full time as the settings pages do, with its weekday', () => {
     expect(fullTime('2026-12-05T01:44:00Z', KL)).toBe('Sat 5 Dec 2026 · 9:44 am')
     expect(fullTime('2026-12-05T01:44:12Z', KL)).toBe('Sat 5 Dec 2026 · 9:44:12 am')
+  })
+
+  it('gives a time element its offset and at most the milliseconds HTML\'s date-time allows', () => {
     expect(isoWithOffset('2026-12-05T01:44:00Z')).toBe('2026-12-05T01:44:00+00:00')
+    expect(isoWithOffset('2026-12-05T01:44:00.123Z')).toBe('2026-12-05T01:44:00.123+00:00')
+    expect(isoWithOffset('2026-12-05T01:44:00.1234Z')).toBe('2026-12-05T01:44:00.123+00:00')
+    expect(isoWithOffset('2026-12-05T01:44:00.123456Z')).toBe('2026-12-05T01:44:00.123+00:00')
   })
 })
 

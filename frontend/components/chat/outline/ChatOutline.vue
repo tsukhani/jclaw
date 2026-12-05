@@ -76,18 +76,21 @@ const active = ref('latest')
 const tabKey = computed(() => rows.value.some(r => r.key === active.value) ? active.value : 'latest')
 const focused = ref<string | null>(null)
 
-// The preview that shows, and what opened it. reka opens one on hover, keeps it while the pointer crosses onto it, and
-// closes it on a press, on Escape and on any scroll around its row. Focus lands on the li, outside reka's trigger, so
-// focus opens one here, and only blur, Escape or a press close it: arrowing down the list scrolls the column.
-const tip = ref<{ key: string, by: 'focus' | 'hover' } | null>(null)
-const tipKey = computed(() => tip.value?.key ?? null)
+// The preview that shows: the hovered row's, else the focused row's, as the mockup's hovered ?? focused, so a focused
+// row's preview comes back once the pointer leaves another row. reka opens one on hover, keeps it while the pointer
+// crosses onto it, and closes it on a press, on Escape and on any scroll around its row. Focus lands on the li, outside
+// reka's trigger, so focus opens one here, and only blur, Escape or a press close it: arrowing down the list scrolls
+// the column.
+const hovered = ref<string | null>(null)
+const focusTip = ref<string | null>(null)
+const tipKey = computed(() => hovered.value ?? focusTip.value)
 function onTipOpen(key: string, open: boolean) {
-  if (open) {
-    if (tip.value?.key !== key) tip.value = { key, by: 'hover' }
-  }
-  else if (tip.value?.key === key && tip.value.by === 'hover') {
-    tip.value = null
-  }
+  if (open) hovered.value = key
+  else if (hovered.value === key) hovered.value = null
+}
+function hideTip() {
+  hovered.value = null
+  focusTip.value = null
 }
 // A press focuses its row too, and a tap or a click jumps: neither opens the preview (F19). A tap focuses its row only
 // after its pointerup, so a press lasts until its click, or until a cancelled touch or a key ends it.
@@ -100,7 +103,7 @@ function onPress() {
     for (const type of PRESS_ENDS) window.removeEventListener(type, end, true)
   }
   for (const type of PRESS_ENDS) window.addEventListener(type, end, true)
-  tip.value = null
+  hideTip()
 }
 
 // The tab stop follows the prompt in view while the reader is elsewhere, so Tab lands where they are reading, and the
@@ -152,11 +155,14 @@ function focusKey(key: string) {
 function onFocus(key: string) {
   focused.value = key
   active.value = key
-  if (!pressing && key !== 'latest') tip.value = { key, by: 'focus' }
+  if (pressing || key === 'latest') return
+  // Focus moved after a hover, so the reader follows the focus, not the pointer resting elsewhere.
+  hovered.value = null
+  focusTip.value = key
 }
 function onBlur(key: string) {
   focused.value = null
-  if (tip.value?.key === key && tip.value.by === 'focus') tip.value = null
+  if (focusTip.value === key) focusTip.value = null
   followView()
 }
 
@@ -167,6 +173,8 @@ function activate(row: Row) {
 }
 
 function onKey(e: KeyboardEvent) {
+  // Alt+← is the browser's Back, and no key here takes a modifier.
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
   const list = rows.value
   const i = list.findIndex(r => r.key === tabKey.value)
   const cur = list[i]
@@ -200,8 +208,8 @@ function onKey(e: KeyboardEvent) {
       break
     case 'Escape':
       // Only while a preview shows: otherwise Escape is the overlay's, which closes it.
-      if (tip.value) {
-        tip.value = null
+      if (tipKey.value) {
+        hideTip()
         e.stopPropagation()
       }
       return

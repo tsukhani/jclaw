@@ -20,10 +20,19 @@ import java.util.regex.Pattern;
  */
 public final class ConversationOutline {
 
-    /** The chat clamps a preview to six lines, so the rest of a long paste would only travel. */
-    static final int PREVIEW_CHARS = 600;
+    /**
+     * The preview clamps to six lines, but the accessible description reads the prompt whole (M1-45), so only a paste
+     * past this is cut.
+     */
+    static final int PREVIEW_CHARS = 4_000;
     /** The chat cuts a line by its width; this only bounds what travels. */
     static final int LINE_CHARS = 200;
+    /**
+     * How much of each prompt is read: the preview's cap with room for the Markdown and blank lines that come off, so
+     * every refetch does not read a long conversation's pastes whole. A prompt opening with more code than this shows
+     * the code's first line.
+     */
+    static final int READ_CHARS = 2 * PREVIEW_CHARS;
 
     private static final Pattern FENCE = Pattern.compile("^(```|~~~)");
     private static final Pattern RULE = Pattern.compile("^([-*_]\\s*){3,}$");
@@ -87,26 +96,49 @@ public final class ConversationOutline {
         for (int i = 0; i < userRows.size(); i++) {
             var u = userRows.get(i);
             long id = (Long) u[0];
+            var content = contents.get(id);
             // Deleted since the rows were read.
-            if (!contents.containsKey(id)) continue;
+            if (content == null) continue;
             var names = files.getOrDefault(id, List.of());
-            var words = words(contents.get(id));
+            var words = words(content.text());
             if (words.isEmpty() && names.isEmpty()) continue;
+            var text = preview(words);
+            if (content.cut() && !text.endsWith("…")) text += "…";
             var receivedAt = (Instant) u[5];
             prompts.add(new Prompt(id, rows.get(i), u[4].toString(),
-                    receivedAt == null ? null : receivedAt.toString(), line(words), preview(words), names));
+                    receivedAt == null ? null : receivedAt.toString(), line(words), text, names));
         }
         return new Outline(all.size(), TimezoneResolver.appZone().getId(), prompts);
     }
 
-    private static Map<Long, @Nullable String> contents(List<Long> messageIds) {
+    /** The part of a prompt read, and whether more of it was left unread. */
+    private record Content(String text, boolean cut) {}
+
+    private static Map<Long, Content> contents(List<Long> messageIds) {
         if (messageIds.isEmpty()) return Map.of();
-        List<Object[]> rows = JPA.em().createQuery("SELECT m.id, m.content FROM Message m WHERE m.id IN :ids",
-                        Object[].class)
+        var em = JPA.em();
+        List<Object[]> rows = em.createQuery("SELECT m.id, SUBSTRING(m.content, 1, :n), LENGTH(m.content) FROM Message m"
+                        + " WHERE m.id IN :ids", Object[].class)
+                .setParameter("n", READ_CHARS)
                 .setParameter("ids", messageIds)
                 .getResultList();
-        var out = new HashMap<Long, @Nullable String>();
-        for (var r : rows) out.put((Long) r[0], (String) r[1]);
+        var out = new HashMap<Long, Content>();
+        var quoted = new ArrayList<Long>();
+        for (var r : rows) {
+            long id = (Long) r[0];
+            var text = r[1] == null ? "" : (String) r[1];
+            boolean cut = r[2] != null && ((Number) r[2]).longValue() > READ_CHARS;
+            // A reply's quote comes ahead of the operator's words and can fill the part read.
+            if (cut && QuotedReply.wordsAfterBlock(text) != null) quoted.add(id);
+            if (cut && Character.isHighSurrogate(text.charAt(text.length() - 1))) text = text.substring(0, text.length() - 1);
+            out.put(id, new Content(text, cut));
+        }
+        if (!quoted.isEmpty()) {
+            em.createQuery("SELECT m.id, m.content FROM Message m WHERE m.id IN :ids", Object[].class)
+                    .setParameter("ids", quoted)
+                    .getResultList()
+                    .forEach(r -> out.put((Long) r[0], new Content((String) r[1], false)));
+        }
         return out;
     }
 

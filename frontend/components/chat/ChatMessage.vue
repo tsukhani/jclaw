@@ -326,8 +326,9 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
             <span class="block text-xs font-medium">{{ quoted.label }}</span>{{ quoted.quoted }}
           </blockquote>{{ quoted.reply }}
         </div>
+        <!-- A prompt of files alone has no words, and its chips stand without an empty bubble. -->
         <div
-          v-else
+          v-else-if="msg.content"
           class="inline-block bg-muted rounded-2xl text-fg-strong px-4 py-2 text-base whitespace-pre-wrap break-words"
         >
           {{ msg.content }}

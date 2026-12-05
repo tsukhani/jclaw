@@ -487,7 +487,7 @@ export interface OutlinePrompt {
   receivedAt: string | null
   /** Its first line as plain text; empty for a prompt of attachments only. */
   line: string
-  /** Its words without a quoted reply's quote, as plain text with their line breaks, cut at 600 characters. */
+  /** Its words without a quoted reply's quote, as plain text with their line breaks, cut at 4,000 characters. */
   text: string
   attachments: string[]
 }

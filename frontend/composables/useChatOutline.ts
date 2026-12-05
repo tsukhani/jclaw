@@ -322,7 +322,18 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   async function jump(prompt: OutlinePrompt) {
     const token = ++jumps
     const current = () => token === jumps
-    await loadOlderUntil(() => rowFor(prompt.id) != null, current)
+    // Pages load in id order, so once one reaches the prompt's id an older one cannot hold its row.
+    const reached = () => rowFor(prompt.id) != null || messages.value.some(m => typeof m.id === 'number' && m.id <= prompt.id)
+    await loadOlderUntil(reached, current)
+    if (!current()) return
+    if (!rowFor(prompt.id)) {
+      // Deleted since the outline loaded, as from another tab; a page that failed to load proves nothing.
+      if (reached() || !deps.hasOlderMessages.value) {
+        say('That prompt is no longer in this conversation')
+        void load()
+      }
+      return
+    }
     // A view put within a screen of the top would load older rows under itself (useChatScroll's pullOlderNearTop), so
     // they load first, until the view the reveal puts it in sits clear of that band.
     await loadOlderUntil(() => {

@@ -73,7 +73,10 @@ export function fullTime(iso: string, zone: string): string {
   return `${weekday} ${formatDateTime(iso, zone)}`
 }
 
-/** The ISO value a `time` element carries, with its offset written out. */
+/**
+ * The ISO value a `time` element carries, with its offset written out. The server's instants keep microseconds, and
+ * HTML's date-time takes at most three fractional digits.
+ */
 export function isoWithOffset(iso: string): string {
-  return iso.replace(/Z$/, '+00:00')
+  return iso.replace(/(\.\d{3})\d+/, '$1').replace(/Z$/, '+00:00')
 }

@@ -13,7 +13,7 @@ const NOW = new Date('2026-12-05T12:00:00Z')
 
 const PROMPTS: OutlinePrompt[] = [
   { id: 1, row: 1, createdAt: '2026-12-04T09:12:00Z', receivedAt: null, line: 'Why does the Telegram webhook 404?', text: 'Why does the Telegram webhook 404?\nIt started after the renewal.', attachments: [] },
-  { id: 5, row: 5, createdAt: '2026-12-04T15:42:00Z', receivedAt: null, line: 'ok', text: 'ok', attachments: [] },
+  { id: 5, row: 5, createdAt: '2026-12-04T15:42:00.123456Z', receivedAt: null, line: 'ok', text: 'ok', attachments: [] },
   { id: 9, row: 9, createdAt: '2026-12-05T09:46:00Z', receivedAt: '2026-12-05T09:44:00Z', line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
   { id: 11, row: 11, createdAt: '2026-12-05T10:02:00Z', receivedAt: null, line: '', text: '', attachments: ['incident-timeline.png', 'guest-faq-notes.md'] },
 ]
@@ -109,7 +109,7 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
     }))
     expect(rows).toEqual([
       { line: 'Why does the Telegram webhook 404?', time: '9:12 am', touch: '4 Dec, 9:12 am', datetime: '2026-12-04T09:12:00+00:00' },
-      { line: 'ok', time: '3:42 pm', touch: '4 Dec, 3:42 pm', datetime: '2026-12-04T15:42:00+00:00' },
+      { line: 'ok', time: '3:42 pm', touch: '4 Dec, 3:42 pm', datetime: '2026-12-04T15:42:00.123+00:00' },
       { line: 'Rotate the token', time: '5 Dec, 9:44 am', touch: '5 Dec, 9:44 am', datetime: '2026-12-05T09:44:00+00:00' },
       { line: '2 attachments', time: '5 Dec, 10:02 am', touch: '5 Dec, 10:02 am', datetime: '2026-12-05T10:02:00+00:00' },
     ])
@@ -173,10 +173,11 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
 
     props.value = { outline: OUTLINE, running: true }
     await nextTick()
-    expect(text(latest())).toContain('Reply in progress')
+    const lines = () => [...latest().querySelectorAll('.block')].map(spoken)
+    expect(lines()).toEqual(['4–5 Dec · rows 1 to 161', 'Reply in progress'])
     props.value = { outline: OUTLINE, running: false }
     await nextTick()
-    expect(text(latest())).not.toContain('Reply in progress')
+    expect(lines()).toEqual(['4–5 Dec · rows 1 to 161'])
   })
 })
 
@@ -221,6 +222,25 @@ describe('ChatOutline: keys and jumps (APG tree, D38)', () => {
     document.querySelector<HTMLElement>('[data-testid="chat-outline-end"]')!.click()
     expect(events.start).toBe(2)
     expect(events.end).toBe(1)
+  })
+
+  it('leaves a key held with a modifier to the browser and moves nothing', async () => {
+    const { events } = await mountOutline()
+    promptItem(5).focus()
+    const keys = [{ key: 'ArrowLeft', altKey: true }, { key: 'Enter', metaKey: true }, { key: 'ArrowDown', shiftKey: true }, { key: 'Home', ctrlKey: true }]
+    const prevented: boolean[] = []
+    for (const init of keys) {
+      const e = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+      promptItem(5).dispatchEvent(e)
+      await flushPromises()
+      prevented.push(e.defaultPrevented)
+    }
+    expect(prevented).toEqual([false, false, false, false])
+    expect(document.activeElement).toBe(promptItem(5))
+    expect(events.jump).toEqual([])
+
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(promptItem(9))
   })
 
   it('moves its tab stop to the prompt in view while focus is elsewhere, and leaves it while focus is in the tree', async () => {
@@ -364,6 +384,28 @@ describe('ChatOutline: the preview (M1-45, F17, D40)', () => {
     expect(tip(preview())).toBe('2 attachments: incident-timeline.png, guest-faq-notes.md Sat 5 Dec 2026 · 10:02 am · row 11')
   })
 
+  it('shows the focused prompt\'s preview again once the pointer that hovered another row is elsewhere', async () => {
+    await mountOutline()
+    promptItem(1).focus()
+    await flushPromises()
+    const row = promptItem(9).firstElementChild!
+    pointer('enter', row)
+    await hoverDelay()
+    await flushPromises()
+    expect(tip(preview())).toBe('Rotate the token Sat 5 Dec 2026 · 9:44 am · row 9 Queued until 9:46 am')
+
+    pointer('leave', row)
+    // reka starts tracking the pointer past the row's grace area on the next tick.
+    await flushPromises()
+    document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 900, clientY: 900, pointerType: 'mouse' }))
+    await flushPromises()
+    expect(document.querySelectorAll('[data-testid="chat-outline-preview"]')).toHaveLength(1)
+    expect(tip(preview())).toBe('Why does the Telegram webhook 404? It started after the renewal. Fri 4 Dec 2026 · 9:12 am · row 1')
+
+    await key('Escape')
+    expect(preview()).toBeNull()
+  })
+
   it('keeps a preview focus opened while the outline\'s column scrolls to its row', async () => {
     await mountOutline()
     promptItem(11).focus()
@@ -456,6 +498,20 @@ describe('ChatOutlineSlim (M1-74)', () => {
     document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-beginning"]')!.click()
     document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-end"]')!.click()
     expect(events).toEqual({ start: 3, end: 1 })
+  })
+
+  it('leaves a key held with a modifier on Latest\'s mark to the browser', async () => {
+    const { events, expand } = await mountSlim()
+    mark().focus()
+    const prevented: boolean[] = []
+    for (const init of [{ key: 'Enter', metaKey: true }, { key: 'ArrowRight', altKey: true }, { key: ' ', shiftKey: true }]) {
+      const e = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+      mark().dispatchEvent(e)
+      prevented.push(e.defaultPrevented)
+    }
+    expect(prevented).toEqual([false, false, false])
+    expect(events.start).toBe(0)
+    expect(expand).not.toHaveBeenCalled()
   })
 
   it('keeps Latest\'s hovered preview while the pointer leaves the mark for it, and closes it on Escape from elsewhere', async () => {

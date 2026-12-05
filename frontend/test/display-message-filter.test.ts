@@ -60,6 +60,16 @@ describe('shouldDisplayMessage (JCLAW-75 regression — reasoning must render li
     expect(shouldDisplayMessage(msg, false)).toBe(true)
   })
 
+  it('keeps a prompt of attachments alone, saved or still sending while a reply streams', () => {
+    const files = [{ uuid: 'a', originalFilename: 'incident-timeline.png' }]
+    expect(shouldDisplayMessage({ role: 'user', id: 9, content: '', attachments: files }, false)).toBe(true)
+    expect(shouldDisplayMessage({ role: 'user', _key: 'k', id: null, content: '', attachments: files }, true)).toBe(true)
+  })
+
+  it('filters a prompt with neither words nor attachments', () => {
+    expect(shouldDisplayMessage({ role: 'user', id: 9, content: '', attachments: [] }, false)).toBe(false)
+  })
+
   it('filters a message with nothing renderable', () => {
     const msg = { role: 'assistant' }
     expect(shouldDisplayMessage(msg, false)).toBe(false)

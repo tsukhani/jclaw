@@ -31,10 +31,17 @@ const SHORT_ROWS: Message[] = [
 ]
 /** Holds SHORT's rows back while set. */
 let shortRows: Promise<void> | null = null
+/** A prompt of one file and no words, which the web chat saves with empty content. */
+const FILES_ONLY = 11
 /** 20 exchanges: odd ids are the operator's prompts, even ids the replies, a minute apart in 2024. */
 const ROWS: Array<Message & { id: number }> = Array.from({ length: 40 }, (_, i) => {
   const id = i + 1
   const createdAt = new Date(Date.UTC(2024, 11, 5, 1, id)).toISOString()
+  if (id === FILES_ONLY) {
+    return { id, role: 'user', content: '', createdAt, attachments: [
+      { uuid: 'att-11', originalFilename: 'guest-faq-notes.md', mimeType: 'text/markdown', sizeBytes: 42, kind: 'FILE' },
+    ] }
+  }
   return id % 2
     ? { id, role: 'user', content: `Prompt ${id} about the webhook`, createdAt }
     : { id, role: 'assistant', content: `Answer ${id}`, createdAt }
@@ -43,7 +50,8 @@ const OUTLINE: ConversationOutline = {
   rows: ROWS.length,
   timezone: 'UTC',
   prompts: ROWS.filter(r => r.role === 'user').map(r => ({
-    id: r.id, row: r.id, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!, attachments: [],
+    id: r.id, row: r.id, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!,
+    attachments: (r.attachments ?? []).map(a => a.originalFilename),
   })),
 }
 
@@ -137,7 +145,7 @@ describe('Chat page — the outline (JF-232)', () => {
     const component = await openConversation()
 
     const lines = component.findAll('#chat-outline-panel [data-testid="chat-outline-prompt-line"]').map(l => l.text())
-    expect(lines).toEqual(OUTLINE.prompts.map(p => p.line))
+    expect(lines).toEqual(OUTLINE.prompts.map(p => (p.id === FILES_ONLY ? '1 attachment' : p.line)))
   })
 
   it('jumps to a prompt\'s row on a click, wraps that row in the highlight and says where it went', async () => {
@@ -156,6 +164,22 @@ describe('Chat page — the outline (JF-232)', () => {
     expect(highlight.getAttribute('aria-hidden')).toBe('true')
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 5 Dec 2024')
     expect(component.get('#chat-outline-panel [data-prompt-id="21"]').attributes('aria-current')).toBe('location')
+  })
+
+  it('jumps to a prompt of attachments alone, whose row shows its file', async () => {
+    const component = await openConversation()
+    expect(component.get(`[data-message-id="${FILES_ONLY}"] a[href="/api/attachments/att-11"] .truncate`).text()).toBe('guest-faq-notes.md')
+
+    await component.get(`#chat-outline-panel [data-testid="chat-outline-prompt"][data-prompt-id="${FILES_ONLY}"]`).trigger('click')
+    await flushPromises()
+
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(10 * ROW_PX - 24)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
+      .toEqual([`${10 * ROW_PX - 8}px`, '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: 1 attachment, 5 Dec 2024')
+    expect(component.get(`#chat-outline-panel [data-prompt-id="${FILES_ONLY}"]`).attributes('aria-current')).toBe('location')
   })
 
   it('shows no outline for a short conversation opened next, though its outline answers while the last one\'s rows show', async () => {

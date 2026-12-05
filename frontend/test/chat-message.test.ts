@@ -66,6 +66,15 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(rows[0]!.text()).toContain('Rotate the token')
   })
 
+  it('shows a prompt of files alone as its chips, with no empty bubble under them', async () => {
+    const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 11, role: 'user', content: '', attachments: [
+      { uuid: 'att-11', originalFilename: 'guest-faq-notes.md', mimeType: 'text/markdown', sizeBytes: 42, kind: 'FILE' },
+    ] })) })
+    const row = c.get('[data-message-id="11"]')
+    expect(row.findAll('a[href^="/api/attachments/"]').map(a => a.get('.truncate').text())).toEqual(['guest-faq-notes.md'])
+    expect(row.findAll('.rounded-2xl')).toHaveLength(0)
+  })
+
   it('renders an assistant message\'s markdown body', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ role: 'assistant', content: '# Big Heading' })) })
     const body = c.find('.prose-chat')

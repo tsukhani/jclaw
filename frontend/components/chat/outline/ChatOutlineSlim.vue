@@ -31,6 +31,7 @@ const label = computed(() => `${LATEST_LABEL}, rows 1 to ${rows.value}${props.ru
 const tipOpen = ref(false)
 
 function onKey(e: KeyboardEvent) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
   if (e.key === 'Enter' || e.key === ' ') emit('start')
   else if (e.key === 'ArrowRight') shell?.expandSlim(MARK_ID)
   else if (e.key === 'Escape' && tipOpen.value) {

@@ -5,6 +5,7 @@
  * Rules (in order):
  *   - Tool-role messages are always hidden (they're tool call records,
  *     not user-facing).
+ *   - A user message with attachments always shows, words or not.
  *   - During streaming, the frontend-created placeholder (has `_key` but
  *     no DB `id`) is suppressed ONLY until it has something renderable —
  *     content or reasoning text. Pre-first-byte, this avoids a flash of
@@ -32,6 +33,7 @@ export interface DisplayMessageCandidate {
    *  rows (system-role with messageKind="subagent_announce") must render
    *  even though they have no LLM-shaped content. */
   messageKind?: string | null
+  attachments?: { length?: number } | null
 }
 
 function hasToolCalls(m: DisplayMessageCandidate): boolean {
@@ -51,6 +53,8 @@ export function shouldDisplayMessage(
   streaming: boolean,
 ): boolean {
   if (m.role === 'tool') return false
+  // A prompt of files alone is saved with empty content: its chips are the whole message.
+  if (m.role === 'user' && (m.attachments?.length ?? 0) > 0) return true
   // JCLAW-270: structured-card rows render based on messageKind, not on
   // content shape — their metadata payload carries the visual data.
   if (m.messageKind) return true

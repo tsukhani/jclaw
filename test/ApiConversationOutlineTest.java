@@ -110,6 +110,31 @@ class ApiConversationOutlineTest extends FunctionalTest {
     }
 
     @Test
+    void aPromptIsReadUpToItsFirst8000CharactersAndCutWhereTheReadEnds() {
+        // Blank lines collapse in the preview, so what lies past the read shows only by its absence.
+        var atTheRead = "x" + "\n".repeat(7_999);
+        var pastTheRead = atTheRead + "y";
+        var seeded = seed(user(atTheRead), user(pastTheRead));
+
+        var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
+
+        var ids = seeded.messageIds();
+        assertEquals(List.of(prompt(ids.get(0), 1, 0, "x", "x", List.of()), prompt(ids.get(1), 2, 1, "x", "x…", List.of())),
+                prompts);
+    }
+
+    @Test
+    void aQuotedReplyThatFillsTheReadIsReadWholeForTheWordsAfterIt() {
+        var quote = QuotedReply.webBlock("assistant", "q".repeat(15_000));
+        var seeded = seed(user(quote + "\n\nThen rotate the token"));
+
+        var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
+
+        assertEquals(List.of(prompt(seeded.messageIds().getFirst(), 1, 0, "Then rotate the token", "Then rotate the token",
+                List.of())), prompts);
+    }
+
+    @Test
     void aConversationWithNoRowsHasAnEmptyOutline() {
         var seeded = seed();
 

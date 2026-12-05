@@ -87,14 +87,14 @@ class ConversationOutlineLineTest extends UnitTest {
 
     @Test
     void aPreviewAtTheCapIsKeptWholeAndOneOverIsCut() {
-        assertEquals("a".repeat(600), ConversationOutline.preview("a".repeat(600)));
-        assertEquals("a".repeat(600) + "…", ConversationOutline.preview("a".repeat(601)));
+        assertEquals("a".repeat(4_000), ConversationOutline.preview("a".repeat(4_000)));
+        assertEquals("a".repeat(4_000) + "…", ConversationOutline.preview("a".repeat(4_001)));
     }
 
     @Test
     void anEmojiThePreviewCapWouldSplitIsLeftOutWhole() {
-        assertEquals("a".repeat(598) + "😀", ConversationOutline.preview("a".repeat(598) + "😀"));
-        assertEquals("a".repeat(599) + "…", ConversationOutline.preview("a".repeat(599) + "😀b"));
+        assertEquals("a".repeat(3_998) + "😀", ConversationOutline.preview("a".repeat(3_998) + "😀"));
+        assertEquals("a".repeat(3_999) + "…", ConversationOutline.preview("a".repeat(3_999) + "😀b"));
     }
 
     @Test
