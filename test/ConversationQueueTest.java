@@ -1648,6 +1648,31 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theTurnRunningOnAFlagIsFoundByItWhileItOwnsTheConversationAndNotAfter() {
+        long convId = 17018L;
+        try {
+            var flag = new AtomicBoolean();
+            var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "voice", "admin", agent), flag);
+            var a = ConversationQueue.ownerTurn(convId, gen);
+            assertNotNull(a, "test precondition: A owns the conversation");
+            var queuedFlag = new AtomicBoolean();
+            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("B", "voice", "admin", agent), queuedFlag), "test precondition: B queues");
+
+            assertEquals(a, ConversationQueue.ownerTurnOf(convId, flag));
+            assertNull(ConversationQueue.ownerTurnOf(convId, queuedFlag), "a queued message's flag owns nothing");
+            assertNull(ConversationQueue.ownerTurnOf(convId, new AtomicBoolean()), "nor a flag no turn was given");
+            assertNull(ConversationQueue.ownerTurnOf(17099L, flag), "nor any flag on a conversation with no queue");
+
+            assertEquals("B", ConversationQueue.drain(convId, gen).getFirst().text());
+            assertNull(ConversationQueue.ownerTurnOf(convId, flag), "A handed the conversation on");
+            assertNull(ConversationQueue.ownerTurnOf(convId, queuedFlag), "B runs drained, on a flag of the queue's");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
     void aStopNamingADrainedTurnThatHandedTheConversationOnChangesNothingAndTheNextRunsOn() {
         // No conversation holds this id, so A's, B's and C's stored copies fail too: a real one would run C's turn.
         long convId = -17015L;

@@ -487,6 +487,18 @@ public class ConversationQueue {
     }
 
     /**
+     * The {@link #ownerTurn id} of the turn running on {@code flag}, the cancel flag its caller gave it, while that turn
+     * owns {@code conversationId}; null once it no longer does, or when its message queued instead.
+     */
+    public static @Nullable Long ownerTurnOf(Long conversationId, AtomicBoolean flag) {
+        var state = queues.get(conversationId);
+        if (state == null) return null;
+        synchronized (state) {
+            return stoppableFlag(state) == flag ? state.ownerTurn : null;
+        }
+    }
+
+    /**
      * What the stop that set {@code flag} owes the channel its turn replies on; null when no stop of a Telegram, Slack or
      * WhatsApp conversation set it, as for a cancel with no stop behind it (JF-197b).
      */

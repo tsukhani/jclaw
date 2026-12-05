@@ -20,6 +20,7 @@ import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationDeletionCascade;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.Tx;
 import services.transcription.AsrSidecarClient;
@@ -67,10 +68,11 @@ import static controllers.AgentAccess.Level.OPEN;
  *
  * <p><b>Barge-in:</b> each turn runs on a virtual thread so the inbound loop
  * keeps running the VAD; when the endpointer detects the user speaking over an
- * in-flight turn, the server trips that turn's cancel flag and sends a {@code
- * flush} so the client drops its queued playback immediately. Generation is
- * canceled too — {@code AgentRunner.runStreaming} takes the same flag — so a
- * barged turn stops producing tokens, not just audio. Every frame carries a
+ * in-flight turn, the server stops that turn through its conversation's queue
+ * and sends a {@code flush} so the client drops its queued playback immediately.
+ * The stop frees the conversation at once, so the new utterance runs as its own
+ * turn instead of queueing behind the one it interrupted, and the barged turn's
+ * later writes are refused. Every frame carries a
  * monotonic {@code turn} id so the client discards straggler audio from a
  * superseded turn.
  *
@@ -188,7 +190,10 @@ public class VoiceController extends WebSocketController {
                             switch (type) {
                                 case "init" -> initSession(msg, username, asr, out, writeLock,
                                         current, turnSeq, sessionRef, bindingRef);
-                                case "cancel" -> cancelCurrent(current);  // client-initiated stop
+                                case "cancel" -> {  // client-initiated stop
+                                    var binding = bindingRef.get();
+                                    abandonTurn(current, binding == null ? null : binding.conversationId());
+                                }
                                 case "bye" -> {
                                     cancelCurrent(current);
                                     return;
@@ -350,12 +355,7 @@ public class VoiceController extends WebSocketController {
                     // Fresh utterance: drop any stale partial so the confirmer decides
                     // this turn's endpoint on this turn's transcript, not the last one's.
                     latestPartial.set(null);
-                    // Server-side barge-in: abandon any in-flight turn and flush the
-                    // client's playback the instant the user starts talking.
-                    if (current.get() != null) {
-                        cancelCurrent(current);
-                        send(out, writeLock, Map.of("type", "flush"));
-                    }
+                    bargeIn(current, binding.conversationId(), out, writeLock);
                     send(out, writeLock, Map.of("type", "state", "value", "capturing"));
                 }
 
@@ -385,6 +385,33 @@ public class VoiceController extends WebSocketController {
             // finally only closes a session it can reach via sessionRef.
             if (vad != null && !handedOff) vad.close();
         }
+    }
+
+    /** Server-side barge-in: {@link #abandonTurn abandon} the overlay's in-flight turn and flush the client's playback. */
+    private static void bargeIn(AtomicReference<AtomicBoolean> current, Long conversationId, Http.Outbound out,
+                                Object lock) {
+        if (abandonTurn(current, conversationId)) send(out, lock, Map.of("type", "flush"));
+    }
+
+    /**
+     * Cancel the overlay's in-flight turn and, while it still owns its conversation, stop it through the queue as the
+     * operator's Stop does, so the conversation is free for the next utterance at once (JF-222). A cancel alone reaches
+     * a turn waiting on its model only at the next 5 s poll of its flag, and an utterance arriving before then would
+     * queue behind it, where its reply is saved but never spoken. Voice's stop also drops any utterance still waiting:
+     * the newest replaces it. A turn the overlay did not start, such as a subagent's completion, is not stopped.
+     *
+     * @return whether the overlay had a turn in flight
+     */
+    private static boolean abandonTurn(AtomicReference<AtomicBoolean> current, @Nullable Long conversationId) {
+        // Cleared before the cancel: VoiceTurnSpeaker.endOnStop ends a turn that is still current with its own frames.
+        var turn = current.getAndSet(null);
+        if (turn == null) return false;
+        if (conversationId != null) {
+            var owner = ConversationQueue.ownerTurnOf(conversationId, turn);
+            if (owner != null) ConversationQueue.stopOperatorTurn(conversationId, VOICE_CHANNEL, false, owner);
+        }
+        TurnCancellation.cancel(turn);
+        return true;
     }
 
     /** Trip the in-flight turn's cancel flag (if any) and clear the slot. */
