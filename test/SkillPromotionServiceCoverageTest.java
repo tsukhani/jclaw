@@ -748,6 +748,30 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         }
     }
 
+    /** A password of plain words is no key by its shape, but a values file holding one is still left behind. */
+    @Test
+    void aValuesFileOfPlainWordsNeverReachesTheRegistry() throws Exception {
+        var staged = Files.createTempDirectory("skill-promote-words-");
+        try {
+            Files.writeString(staged.resolve("SKILL.md"), "---\nname: words-probe\ndescription: d\n---\n# Body\n");
+            Files.writeString(staged.resolve(".env"), "DB_PASSWORD=correcthorsebatterystaple\n");
+            Files.writeString(staged.resolve("config.json"), "{\"password\": \"open sesame 42\"}");
+
+            assertTrue(SkillPromotionService.publishToGlobal(staged, "words-probe"));
+
+            var global = globalSkillsDir.resolve("words-probe");
+            assertEquals(java.util.List.of("SKILL.md"), relativeFiles(global));
+            var skillMd = Files.readString(global.resolve("SKILL.md"));
+            assertFalse(skillMd.contains("correcthorsebatterystaple"), skillMd);
+            assertFalse(skillMd.contains("open sesame"), skillMd);
+            assertEquals(java.util.List.of("DB_PASSWORD", "PASSWORD"),
+                    SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());
+        } finally {
+            SkillPromotionService.deleteRecursive(staged);
+            SkillRegistryTool.deleteBySkill("words-probe");
+        }
+    }
+
     private static java.util.List<String> relativeFiles(Path dir) throws Exception {
         try (var walk = Files.walk(dir)) {
             return walk.filter(Files::isRegularFile).map(f -> dir.relativize(f).toString().replace('\\', '/')).sorted().toList();

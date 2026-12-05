@@ -159,7 +159,7 @@ The rest of this skill is organized by deliverable type. Read the reference file
 - **`references/react-setup.md`** — Pinned React+Babel CDN setup and gotchas (styles-object naming, scope sharing).
 - **`references/questions.md`** — Question banks for different deliverable types.
 
-The `references/assets/starters/` directory contains ready-made scaffolds you can copy into your project:
+The `tools/assets/starters/` directory contains ready-made scaffolds you can copy into your project:
 
 - `deck_stage.js` — Slide deck shell web component (scaling, keyboard nav, slide counter, localStorage, print-to-PDF)
 - `design_canvas.jsx` — Labeled grid for laying out 2+ static options

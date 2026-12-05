@@ -29,7 +29,7 @@ Point your AI rules file (`.cursorrules`, `.windsurfrules`, `AGENTS.md`, etc.) a
 
 ### Manual / any LLM
 
-Include the contents of `SKILL.md` in your system prompt. When a request matches the trigger description, load the relevant reference file from `references/` and any needed starter from `references/assets/starters/`.
+Include the contents of `SKILL.md` in your system prompt. When a request matches the trigger description, load the relevant reference file from `references/` and any needed starter from `tools/assets/starters/`.
 
 ---
 
@@ -38,17 +38,18 @@ Include the contents of `SKILL.md` in your system prompt. When a request matches
 ```
 claude-designer/
 ├── SKILL.md              Main workflow + design philosophy (always in context)
-└── references/           Deliverable-specific guides (read on demand)
-    ├── README.md         This file
-    ├── skill-card.md     Catalog card
-    ├── decks.md          Slide decks
-    ├── prototypes.md     Interactive hi-fi prototypes
-    ├── animated-video.md Timeline-based motion
-    ├── design-canvas.md  Side-by-side static variations
-    ├── frontend-design.md Aesthetic direction when no brand exists
-    ├── tweaks.md         In-page variant controls
-    ├── react-setup.md    Pinned React+Babel CDN + scope gotchas
-    ├── questions.md      Question banks per deliverable type
+├── references/           Deliverable-specific guides (read on demand)
+│   ├── README.md         This file
+│   ├── skill-card.md     Catalog card
+│   ├── decks.md          Slide decks
+│   ├── prototypes.md     Interactive hi-fi prototypes
+│   ├── animated-video.md Timeline-based motion
+│   ├── design-canvas.md  Side-by-side static variations
+│   ├── frontend-design.md Aesthetic direction when no brand exists
+│   ├── tweaks.md         In-page variant controls
+│   ├── react-setup.md    Pinned React+Babel CDN + scope gotchas
+│   └── questions.md      Question banks per deliverable type
+└── tools/
     └── assets/
         └── starters/     Copy-in scaffolds
             ├── deck_stage.js
@@ -81,7 +82,7 @@ This skill is designed to work in generic coding environments that have file rea
 - A `done` tool that auto-surfaces the file and returns console errors
 - A `fork_verifier_agent` background subagent
 - A `questions_v2` native UI for batch questions
-- A `copy_starter_component` tool (starters are in `references/assets/starters/` — copy them with normal file tools)
+- A `copy_starter_component` tool (starters are in `tools/assets/starters/` — copy them with normal file tools)
 - A `gen_pptx` native exporter
 - `show_to_user` for directing attention (just tell the user to open the file)
 
@@ -89,7 +90,7 @@ Where the original workflow used these, this skill falls back to:
 
 - **Verification** → open the HTML file in a browser, check the console, manually inspect
 - **Questions** → ask a batch in chat at the start; don't block on a structured form
-- **Starters** → `cp references/assets/starters/<name> ./project/` via normal file tools
+- **Starters** → `cp tools/assets/starters/<name> ./project/` via normal file tools
 - **Showing the user** → write the file and tell them the path
 - **PPTX export** → print-to-PDF from the deck's `@media print` rules; PPTX needs separate tooling
 

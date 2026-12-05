@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The viewer's card for a library skill not yet in the vault format (M3-31): one paragraph per cause the mark's rule
-// found (D21), from the converter's dry run, so it names what converting would declare, remove and move.
+// The viewer's card for a library skill not yet in the vault format (JF-410): one paragraph per cause the mark's
+// rule found, from the converter's dry run, so it names what converting would declare, remove and move.
 import { computed, useId } from 'vue'
 import { ArchiveBoxIcon } from '@heroicons/vue/24/outline'
 import type { SkillConversion, SkillValueFile } from '~/types/api'

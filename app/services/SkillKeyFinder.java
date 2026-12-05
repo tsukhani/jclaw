@@ -9,11 +9,12 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Where the keys in a skill's text file are, for the vault converter (JF-410, M3's D26): the runs
- * {@link SecretRedactor#redact} masks, less those that hold no value (a {@code $NAME} reference, a placeholder such as
- * {@code <your-api-key>}, or code that reads one, such as {@code os.environ["X"]}), each with the name written beside
- * it and the name its shape suggests. The redactor is built to over-mask a log, so this is what keeps a document's
- * examples and a script's own variables from being read as keys.
+ * Where the keys in a skill's text file are, for the vault converter (JF-410), which replaces each one in a document or
+ * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, less those that hold no value (a
+ * {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such as
+ * {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
+ * built to over-mask a log, so this is what keeps a document's examples and a script's own variables from being read
+ * as keys.
  */
 final class SkillKeyFinder {
 
@@ -135,19 +136,38 @@ final class SkillKeyFinder {
     }
 
     /**
+     * Whether the redactor masks anything in {@code text} that is not a reference or a placeholder. In a file of values
+     * that is a value, whatever its shape: there a password of plain words is as much a value as a key.
+     */
+    static boolean flagsAValue(String text) {
+        for (var span : maskedSpans(text)) {
+            if (!holdsNothing(stripEdges(text.substring(span.start(), span.end())))) return true;
+        }
+        return false;
+    }
+
+    /**
      * Whether a masked run holds a value rather than a reference to one, a placeholder, or code. A run with a key's
      * shape is a value unless it is plainly a placeholder.
      */
     static boolean isAValue(String raw) {
-        var v = EDGES.matcher(raw.strip()).replaceAll("");
-        if (v.isEmpty() || REFERENCE.matcher(v).matches() || PLACEHOLDER.matcher(v).find()) return false;
-        if (v.chars().distinct().count() <= 2) return false;
+        var v = stripEdges(raw);
+        if (holdsNothing(v)) return false;
         boolean shaped = !SecretRedactor.redactShapes(v).equals(v);
         if (shaped) return true;
         // A key is one word; a run with a space in it is the prose a header's mask runs on into.
         if (v.chars().anyMatch(Character::isWhitespace) || CODE.matcher(v).find() || HOST.matcher(v).matches()) return false;
         // A bare word with no digit is a variable or a word of prose, not a key: token=token, password: required.
         return !(IDENTIFIER.matcher(v).matches() && v.chars().noneMatch(Character::isDigit));
+    }
+
+    private static String stripEdges(String raw) {
+        return EDGES.matcher(raw.strip()).replaceAll("");
+    }
+
+    /** A reference to a value, a placeholder for one, or a run such as {@code xxxx} that no value is. */
+    private static boolean holdsNothing(String v) {
+        return v.isEmpty() || REFERENCE.matcher(v).matches() || PLACEHOLDER.matcher(v).find() || v.chars().distinct().count() <= 2;
     }
 
     /**

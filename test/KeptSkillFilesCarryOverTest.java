@@ -54,7 +54,10 @@ class KeptSkillFilesCarryOverTest extends UnitTest {
         assertEquals("v2", Files.readString(staging.resolve("SKILL.md")), "nothing else in the old copy comes over");
     }
 
-    /** JF-412: promotion leaves only blanked placeholders under credentials/, so the operator's file replaces one. */
+    /**
+     * JF-412: a library skill in the old format keeps blank placeholders under credentials/, so the operator's file
+     * replaces one.
+     */
     @Test
     void aBlankedCredentialsFileTheNewVersionShipsGivesWayToTheOperatorsFile() throws IOException {
         Files.createDirectories(oldCopy.resolve("credentials"));

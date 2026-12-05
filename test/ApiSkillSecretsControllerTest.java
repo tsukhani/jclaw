@@ -1699,7 +1699,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertEquals(List.of("config.env"), keptPaths(), "a file naming nothing the skill declares is never used up");
     }
 
-    // ==================== a converted declaration names its kept file and key (JF-410, M3's D15) ====================
+    // ==================== a converted declaration names its kept file and key (JF-410) ====================
 
     @Test
     void aConvertedDeclarationTakesTheKeyItNamesFromTheKeptJsonFileAndTheFileGoesOnceEachIsStored() throws Exception {

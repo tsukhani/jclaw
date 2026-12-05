@@ -1,18 +1,13 @@
 package services;
 
+import agents.SkillFrontmatter;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
-import org.yaml.snakeyaml.DumperOptions;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
-import org.yaml.snakeyaml.representer.Representer;
-import org.yaml.snakeyaml.resolver.Resolver;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
@@ -23,12 +18,13 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * How the vault converter (JF-410) reads a file of values: a skill's {@code credentials/} file, or a values file a key
- * was found in outside that folder. It names each value as the operator decided (M3's D23): a {@code NAME=value} or
+ * How the vault converter (JF-410) reads a file of values: a skill's {@code credentials/} file, or a file outside that
+ * folder holding values and nothing else. It names each value as the operator ruled on JF-410: a {@code NAME=value} or
  * {@code NAME: value} line by its name, a top-level JSON or YAML key by the key, prefixed with the file's stem unless
- * the stem is {@code config}, {@code credentials} or {@code secrets}, and a file with no top-level value of its own as
- * one whole value named after the file. A nested key's value is its JSON. The values are read only to tell a secret
- * from a setting and one file's value from another's; none is returned to a caller that writes or logs.
+ * the stem is {@code config}, {@code credentials} or {@code secrets}, and a file with no plain top-level value (string,
+ * number or boolean) as one whole value named after the file. A nested key beside plain ones is one value holding its
+ * JSON. The values are read only to tell a secret from a setting and one file's value from another's; none is returned
+ * to a caller that writes or logs.
  */
 final class SkillValueFiles {
 
@@ -43,7 +39,12 @@ final class SkillValueFiles {
     private static final Set<String> GENERIC_STEMS = Set.of("CONFIG", "CREDENTIALS", "SECRETS");
     /** A colon separates only before a space or the line's end, so a URL or a user:password pair is no assignment. */
     private static final Pattern ASSIGNMENT = Pattern.compile(
-            "\\s*+(?:export\\s++)?([A-Za-z_][\\w.-]{0,127}+)\\s*+(?:=|:(?=\\s|$))\\s*+(.*?)\\s*+");
+            "\\s*+(?:export\\s++)?([A-Za-z_][\\w.-]{0,127}+)\\s*+(=|:(?=\\s|$))\\s*+(.*?)\\s*+");
+    /** Prose and markup: outside credentials/ such a file keeps its text, each key in it replaced by its name. */
+    private static final Set<String> DOCUMENT_EXTENSIONS = Set.of(".md", ".markdown", ".mdx", ".rst", ".adoc", ".html",
+            ".htm", ".tex", ".org");
+    /** Files whose {@code NAME: value} lines are values; anywhere else such a line is a label in prose, as "Run:" is. */
+    private static final Set<String> COLON_EXTENSIONS = Set.of(".yaml", ".yml", ".properties");
     private static final Gson GSON = new Gson();
     private static final Pattern CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
     private static final Pattern NOT_NAME = Pattern.compile("[^A-Z0-9]++");
@@ -83,15 +84,18 @@ final class SkillValueFiles {
             var mapping = yamlMapping(text);
             if (mapping != null) return objectValues(path, stem, mapping, stripped);
         }
-        var assignments = assignments(text);
+        var assignments = assignments(text, Colons.ANY);
         if (assignments != null) return assignments;
         return List.of(new Value(wholeFileName(path), null, stripped));
     }
 
-    /** Whether {@code text} holds values and nothing else, so removing it loses nothing but the values (D26). */
+    /**
+     * Whether {@code text} holds values and nothing else, so removing it loses nothing but the values. A document never
+     * does: what it says around a key is kept, and the key replaced by its name.
+     */
     static boolean onlyValues(String path, String text) {
         var stripped = text.strip();
-        if (stripped.isEmpty()) return false;
+        if (stripped.isEmpty() || isDocument(path)) return false;
         if (isJson(path, stripped)) {
             try {
                 var parsed = JsonParser.parseString(stripped);
@@ -104,7 +108,16 @@ final class SkillValueFiles {
             var mapping = yamlMapping(text);
             return mapping != null && flat(mapping);
         }
-        return assignments(text) != null || stripped.lines().count() == 1 && !stripped.contains(" ");
+        var lower = path.toLowerCase(Locale.ROOT);
+        boolean colons = COLON_EXTENSIONS.stream().anyMatch(lower::endsWith);
+        return assignments(text, colons ? Colons.VALUED : Colons.NONE) != null
+                || stripped.lines().count() == 1 && !stripped.contains(" ");
+    }
+
+    /** Whether {@code path} names prose or markup by its extension. */
+    static boolean isDocument(String path) {
+        var lower = path.toLowerCase(Locale.ROOT);
+        return DOCUMENT_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
 
     private static boolean isJson(String path, String stripped) {
@@ -118,27 +131,23 @@ final class SkillValueFiles {
 
     /**
      * An object's values by top-level key, a nested one as its JSON, or the whole file ({@code text}) when no key
-     * holds a plain value.
+     * holds a plain value. A null is no value, so its key is not declared.
      */
     private static List<Value> objectValues(String path, String stem, JsonObject object, String text) {
-        if (object.isEmpty()) return List.of();
-        if (!holdsAPlainValue(object)) return List.of(new Value(wholeFileName(path), null, text));
+        var keys = object.entrySet().stream().filter(e -> !e.getValue().isJsonNull()).toList();
+        if (keys.isEmpty()) return List.of();
+        if (keys.stream().noneMatch(e -> e.getValue().isJsonPrimitive())) {
+            return List.of(new Value(wholeFileName(path), null, text));
+        }
         var out = new ArrayList<Value>();
-        for (var entry : object.entrySet()) {
+        for (var entry : keys) {
             out.add(new Value(keyName(stem, entry.getKey()), entry.getKey(), valueOf(entry.getValue())));
         }
         return out;
     }
 
     private static String valueOf(JsonElement v) {
-        return v.isJsonPrimitive() ? v.getAsString() : v.isJsonNull() ? "" : v.toString();
-    }
-
-    private static boolean holdsAPlainValue(JsonObject object) {
-        for (var entry : object.entrySet()) {
-            if (entry.getValue().isJsonPrimitive() || entry.getValue().isJsonNull()) return true;
-        }
-        return false;
+        return v.isJsonPrimitive() ? v.getAsString() : v.toString();
     }
 
     private static boolean flat(JsonObject object) {
@@ -151,23 +160,13 @@ final class SkillValueFiles {
 
     /**
      * A YAML document's top-level mapping as JSON, so a block scalar is its text and a nested key its JSON, or null
-     * when the text is no single mapping. Every scalar loads as a string, as {@code SkillFrontmatter} loads one: YAML
-     * 1.1 would read {@code no} as false and {@code 1.10} as 1.1. An alias to a collection is refused, since one can
-     * make the document contain itself.
+     * when the text is no single mapping. It loads as SKILL.md's front matter does, every scalar a string: YAML 1.1
+     * would read {@code no} as false and {@code 1.10} as 1.1.
      */
     private static @Nullable JsonObject yamlMapping(String text) {
-        var loading = new LoaderOptions();
-        loading.setMaxAliasesForCollections(0);
-        var dumping = new DumperOptions();
-        var yaml = new Yaml(new SafeConstructor(loading), new Representer(dumping), dumping, loading, new Resolver() {
-            @Override
-            protected void addImplicitResolvers() {
-                // none: see the method's Javadoc
-            }
-        });
         Object root;
         try {
-            root = yaml.load(text);
+            root = SkillFrontmatter.loader().load(text);
         } catch (YAMLException _) {
             return null;
         }
@@ -176,15 +175,23 @@ final class SkillValueFiles {
         return tree.isJsonObject() ? tree.getAsJsonObject() : null;
     }
 
+    /**
+     * Which {@code NAME: value} lines are assignments: any in a credentials file, only those with a value in a YAML or
+     * properties file, and none in another file, where "Run:" is a label in prose.
+     */
+    private enum Colons { ANY, VALUED, NONE }
+
     /** Each {@code NAME=value} line by its name, or null when a line that is not blank or a comment is no such line. */
-    private static @Nullable List<Value> assignments(String text) {
+    private static @Nullable List<Value> assignments(String text, Colons colons) {
         var out = new ArrayList<Value>();
         for (var line : text.split("\\R")) {
             var trimmed = line.strip();
             if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) continue;
             var m = ASSIGNMENT.matcher(line);
             if (!m.matches()) return null;
-            out.add(new Value(name(m.group(1)), m.group(1), unquote(m.group(2))));
+            boolean colon = m.group(2).equals(":");
+            if (colon && (colons == Colons.NONE || colons == Colons.VALUED && m.group(3).isEmpty())) return null;
+            out.add(new Value(name(m.group(1)), m.group(1), unquote(m.group(3))));
         }
         return out.isEmpty() ? null : out;
     }

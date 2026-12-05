@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { SkillConversion, SkillConversionCheck, SkillImportResult } from '~/types/api'
 import { announce, checkText, hasDetails, importHeadline, rowSummary, summary, valuesNote } from '~/utils/skill-conversion'
 
-// The wording every place showing a conversion reads (JF-410, mockup M3's D2 and D8), from the converter's record.
+// The wording every place showing a conversion reads (JF-410), from the converter's record.
 
 const EMPTY: SkillConversion = { declared: [], valueFiles: [], moved: [], leftOut: [], checks: [], declaresValues: false }
 const check = (over: Partial<SkillConversionCheck>): SkillConversionCheck => ({

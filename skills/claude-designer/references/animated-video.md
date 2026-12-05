@@ -6,7 +6,7 @@ Use this reference when the deliverable is a timeline-based motion design piece:
 
 ## Core architecture
 
-Animated videos use a Stage + Sprite + scrubber pattern. Copy `assets/starters/animations.jsx` into your project — it provides:
+Animated videos use a Stage + Sprite + scrubber pattern. Copy `tools/assets/starters/animations.jsx` into your project — it provides:
 
 - `<Stage>` — auto-scaling container with scrubber, play/pause, duration
 - `<Sprite start end>` — child element that's only rendered (or faded in/out) during a time range

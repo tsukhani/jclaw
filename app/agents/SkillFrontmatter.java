@@ -207,9 +207,14 @@ public final class SkillFrontmatter {
 
     // --- helpers ---
 
-    /** Every scalar loads as a string: {@code 1.0} would otherwise be a double and {@code no} false. */
-    private static Yaml loader() {
+    /**
+     * A YAML loader for text a skill brings, which the vault converter also reads values files with. Every scalar loads
+     * as a string: {@code 1.0} would otherwise be a double and {@code no} false. An alias to a collection is refused:
+     * one can make a document contain itself, and no walk of such a document ends.
+     */
+    public static Yaml loader() {
         var loading = new LoaderOptions();
+        loading.setMaxAliasesForCollections(0);
         var dumping = new DumperOptions();
         return new Yaml(new SafeConstructor(loading), new Representer(dumping), dumping, loading, new Resolver() {
             @Override

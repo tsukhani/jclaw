@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The Skills page's result for an upload or a promotion (M3-10). It keeps the info banner's styles, but stays until
-// dismissed or replaced by the next result: it carries details and, at times, a fix to make (D3, WCAG 2.2.1).
+// The Skills page's result for an upload or a promotion (JF-410). It keeps the info banner's styles, but stays until
+// dismissed or replaced by the next result: it carries details and, at times, a fix to make (WCAG 2.2.1).
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '~/components/ui/dialog'
 import { hasDetails, summary, valuesNote, type ConversionResult } from '~/utils/skill-conversion'
@@ -8,9 +8,9 @@ import { hasDetails, summary, valuesNote, type ConversionResult } from '~/utils/
 const props = defineProps<{ result: ConversionResult }>()
 defineEmits<{ dismiss: [] }>()
 
-// Inline details crowd out the lists below: measured in M3, at 390 × 844 even the collapsed banner leaves one Global
-// Skills row in view, and at 1024 × 768 a 240 px box of long details leaves one row of each list. So they open in a
-// dialog unless the viewport is at least 640 px wide and 860 px tall (D4).
+// Inline details crowd out the lists below: measured for JF-410, at 390 × 844 even the collapsed banner leaves one
+// Global Skills row in view, and at 1024 × 768 a 240 px box of long details leaves one row of each list. So they open
+// in a dialog unless the viewport is at least 640 px wide and 860 px tall.
 const query = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia('(min-width: 640px) and (min-height: 860px)') : null
 const wide = ref(query?.matches ?? true)
 function onQuery(e: MediaQueryListEvent) {
@@ -25,7 +25,7 @@ const detailsId = useId()
 const showsDetails = computed(() => hasDetails(props.result.conversion))
 const note = computed(() => valuesNote(props.result))
 
-// Capped at the smaller of 40vh and 240 px (D4); once they overflow they become a focusable region (2.1.1), as
+// Capped at the smaller of 40vh and 240 px, as measured above; once they overflow they become a focusable region (2.1.1), as
 // utils/scroll-region does sideways.
 const detailsBox = ref<HTMLElement | null>(null)
 function markRegion() {

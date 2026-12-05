@@ -1737,6 +1737,30 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("[]", needsValuesOf(agentId, "billing"));
     }
 
+    /** A values file is removed with its values declared, even when no value has a key's shape. */
+    @Test
+    void anUploadsValuesFileOfPlainWordsIsDeclaredAndNeverStored() throws Exception {
+        login();
+        var skillMd = "---\nname: words\ndescription: Reads a database.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Words\n";
+        var upload = zipFile("words/SKILL.md", skillMd, "words/.env", "DB_PASSWORD=correcthorsebatterystaple\n",
+                "words/config.json", "{\"password\": \"Abc(123)xyz789Qw\"}");
+
+        var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
+
+        assertIsOk(response);
+        var body = jsonBody(response);
+        assertEquals("imported", body.get("status").getAsString(), body.toString());
+        assertEquals("[{\"path\":\".env\",\"outcome\":\"removed\",\"names\":[\"DB_PASSWORD\"],\"why\":null},"
+                + "{\"path\":\"config.json\",\"outcome\":\"removed\",\"names\":[\"PASSWORD\"],\"why\":null}]",
+                conversion(body, "valueFiles"));
+        assertEquals(java.util.List.of("SKILL.md"), libraryFiles("words"));
+        var stored = Files.readString(globalSkillsDir.resolve("words/SKILL.md"));
+        assertFalse(stored.contains("correcthorsebatterystaple"), stored);
+        assertFalse(stored.contains("Abc(123)"), stored);
+        assertEquals(java.util.List.of("DB_PASSWORD [] # From .env (DB_PASSWORD)", "PASSWORD [] # From config.json (password)"),
+                declaredLines("words"));
+    }
+
     /** JF-353: a SKILL.md's secrets block names secrets by design, so naming one is not "holding a key". */
     @Test
     void anUploadThatDeclaresItsSecretsIsNotChangedByConverting() throws Exception {
@@ -1744,7 +1768,10 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var skillMd = "---\nname: weather\ndescription: Tells the weather.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Weather\n\n"
                 + "## Secrets\n\n```secrets\nWEATHER_API_KEY=api.example.com   # The service's API key\n```\n\n"
                 + "```bash\ncurl -s -H \"X-API-Key: $WEATHER_API_KEY\" \"https://api.example.com/v1/today\"\n```\n";
-        var upload = zipFile("weather/SKILL.md", skillMd);
+        var script = "#!/usr/bin/env python3\r\n# Prévision du jour\r\nimport os\r\nKEY = os.environ[\"WEATHER_API_KEY\"]\r\n";
+        var guide = "# Guide\n\nTempératures en °C, sans retour à la ligne final.";
+        var upload = zipFile("weather/SKILL.md", skillMd, "weather/tools/today.py", script,
+                "weather/references/guide.md", guide, "weather/references/LICENSE", "MIT License\n");
 
         var response = POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload));
 
@@ -1753,9 +1780,20 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("imported", body.get("status").getAsString(), body.toString());
         assertEquals("[]", conversion(body, "declared"));
         assertEquals("[]", conversion(body, "valueFiles"));
+        assertEquals("[]", conversion(body, "moved"));
+        assertEquals("[]", conversion(body, "checks"));
         assertEquals(java.util.List.of(), warnings(body));
         assertEquals(java.util.List.of("WEATHER_API_KEY [api.example.com] # The service's API key"), declaredLines("weather"),
                 "the imported skill still declares its secret");
+        var stored = globalSkillsDir.resolve("weather");
+        assertEquals(java.util.List.of("SKILL.md", "references/LICENSE", "references/guide.md", "tools/today.py"),
+                libraryFiles("weather"));
+        assertArrayEquals(script.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("tools/today.py")));
+        assertArrayEquals(guide.getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/guide.md")));
+        assertArrayEquals("MIT License\n".getBytes(StandardCharsets.UTF_8), Files.readAllBytes(stored.resolve("references/LICENSE")));
+        assertEquals("\n" + java.util.Objects.requireNonNull(SkillLoader.splitFrontmatter(skillMd).body()).strip() + "\n",
+                SkillLoader.splitFrontmatter(Files.readString(stored.resolve("SKILL.md"))).body(),
+                "the body as the import's conformance pass lays it out, a blank line after the front matter");
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -34,11 +35,11 @@ import java.util.regex.Pattern;
  * {@code tools/}, documents and data in {@code references/}, and no value anywhere. Each value a {@code credentials/}
  * file or another values file holds becomes a declaration and the file is removed; a key in any other text file is
  * replaced in place by {@code $NAME}; every other file moves into {@code tools/} or {@code references/}, SKILL.md's
- * paths following it; repository clutter is left out. The rules, and the operator's decisions on them, are in M3's
- * {@code decisions.md} (D21 to D27).
+ * paths following it; repository clutter is left out.
  *
  * <p>The converter reads values only to name and classify them. It returns the converted files and a record of what
- * it did, which never holds a value, a masked value or a value's length (D6), and it logs nothing.
+ * it did, which the Skills page shows and an event carries, so it never holds a value, a masked value or a value's
+ * length; and it logs nothing.
  */
 public final class SkillVaultConverter {
 
@@ -52,6 +53,8 @@ public final class SkillVaultConverter {
     public static final String SETTING = "setting";
     /** A text file larger than this is not read for keys, as a binary file is not. */
     private static final long MAX_SCANNED_BYTES = 2L * 1024 * 1024;
+    /** How much of a file too large to read is looked at to tell text from binary. */
+    private static final int SNIFFED_BYTES = 8192;
     private static final int MAX_DECLARED = 32;
     private static final String WHOLE_FILE = "the whole file";
 
@@ -76,11 +79,12 @@ public final class SkillVaultConverter {
     public record ValueFile(String path, String outcome, List<String> names, @Nullable String why) {}
 
     /**
-     * Something to act on, shown outside the details (M3-13): {@code script}, a tools/ file that still reads a file the
+     * Something to act on, shown outside a result's details: {@code script}, a tools/ file that still reads a file the
      * conversion removed ({@code reads}) and the {@code names} it should read instead; {@code moved}, one that still
      * names a path that moved to {@code movedTo}; {@code keys-replaced}, a script whose keys are now {@code $NAME}
-     * text; {@code dropped}, a file removed with nothing declared ({@code reason}); {@code warning}, an import's own
-     * warning ({@code text}).
+     * text; {@code dropped}, a file removed with nothing declared ({@code reason}); {@code warning}, the converter's or
+     * an import's own warning ({@code text}). A conversion lists them in that order of kinds: what breaks a script
+     * first, then what was lost, then the rest.
      */
     public record Check(String kind, @Nullable String script, @Nullable String reads, List<String> names,
                         @Nullable String movedTo, @Nullable String file, @Nullable String reason, @Nullable String text) {
@@ -119,14 +123,15 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * Whether the skill is in the old format (D21): converting it would do more than leave out clutter, because it
-         * keeps a {@code credentials/} folder, a file holding a key, or a file outside SKILL.md, tools/ and references/.
+         * Whether the skill is in the old format, which the Skills page marks: converting it would do more than leave
+         * out clutter, because it keeps a {@code credentials/} folder, a file holding a key, or a file outside SKILL.md,
+         * tools/ and references/.
          */
         public boolean oldFormat() {
             return !valueFiles.isEmpty() || !moved.isEmpty();
         }
 
-        /** This record with {@code warnings} after its own checks, as an import's result shows them (D1). */
+        /** This record with an import's {@code warnings} after its own checks, so a result shows them in one list. */
         public Conversion withWarnings(List<String> warnings) {
             if (warnings.isEmpty()) return this;
             var all = new ArrayList<>(checks);
@@ -141,7 +146,7 @@ public final class SkillVaultConverter {
     /** The converted skill, by path, and the record of what converting did. */
     public record Converted(Conversion conversion, Map<String, Output> files) {}
 
-    // ------------------------------------------------------------------ clutter (D27 rule 6)
+    // ------------------------------------------------------------------ clutter
 
     private static final Map<String, String> CLUTTER_DIRS_ANYWHERE = Map.ofEntries(
             Map.entry(".git", "version control files, not part of the skill"),
@@ -173,8 +178,9 @@ public final class SkillVaultConverter {
             ".pre-commit-config.yaml", "repository files, not part of the skill");
 
     /**
-     * What {@code path}, relative to a skill's root, is when it is repository clutter the skill is converted without
-     * (D27 rule 6): the left-out path, a folder ending in {@code /}, and why. Null for a file that is part of the skill.
+     * What {@code path}, relative to a skill's root, is when it is repository clutter the skill is converted without:
+     * the left-out path, a folder ending in {@code /}, and why. Null for a file that is part of the skill. A license is
+     * never clutter, since an outside skill's license may require its notice to travel with it.
      */
     static @Nullable LeftOut leftOutAs(String path) {
         var parts = path.split("/");
@@ -197,7 +203,7 @@ public final class SkillVaultConverter {
         return null;
     }
 
-    // ------------------------------------------------------------------ classes (D27 rules 1 to 3)
+    // ------------------------------------------------------------------ classes
 
     private static final Set<String> SCRIPT_EXTENSIONS = Set.of(".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs",
             ".ts", ".rb", ".pl", ".php", ".ps1", ".lua", ".exe", ".dll", ".so", ".dylib", ".jar");
@@ -207,8 +213,11 @@ public final class SkillVaultConverter {
     private static final Set<String> TOOL_FOLDERS = Set.of("scripts", "script", "bin");
     /** Flattened into references/; credentials/ reaches here only with its documents, the rest of it being values. */
     private static final Set<String> REFERENCE_FOLDERS = Set.of("docs", "doc", "reference", "refs", "credentials");
-    private static final Set<String> DOCUMENT_EXTENSIONS = Set.of(".md", ".markdown", ".mdx", ".rst", ".adoc", ".html",
-            ".htm", ".pdf");
+    /** The only names a credentials/ file is a document by, apart from a document's extension. */
+    private static final Set<String> README_NAMES = Set.of("readme", "readme.md", "readme.txt");
+    /** A file of values that shows the form they take, as {@code .env.example} does: its values are examples. */
+    private static final Pattern TEMPLATE_NAME = Pattern.compile(
+            "(?i)(?:^|[._-])(?:example|sample|template|tmpl|dist)(?:[._-]|$)");
 
     /** Each library folder's last answer, kept while its files keep their sizes and times. */
     private static final Map<Path, Fingerprinted> OLD_FORMAT_CACHE = new ConcurrentHashMap<>();
@@ -216,12 +225,12 @@ public final class SkillVaultConverter {
     private record Fingerprinted(String fingerprint, boolean oldFormat) {}
 
     /**
-     * Whether the library skill in {@code skillDir} is in the old format (D21), from the converter's own dry run. The
-     * answer is kept while the folder's files keep their sizes and times, so listing the library reads each skill once.
+     * Whether the library skill in {@code skillDir} is in the old format, from the converter's own dry run. The answer
+     * is kept while the folder's files keep their sizes and times, so listing the library reads each skill once.
      */
     public static boolean isOldFormat(Path skillDir) {
         var folder = skillDir.getFileName();
-        // Built-ins never take the mark (D21): no import can replace one, so nothing could clear it.
+        // Built-ins never take the mark: no import can replace one, so nothing could clear it.
         if (folder == null || BuiltInSkills.isBuiltIn(folder.toString())) return false;
         try {
             var fingerprint = fingerprint(skillDir);
@@ -275,8 +284,14 @@ public final class SkillVaultConverter {
         private final List<ValueFile> valueFiles = new ArrayList<>();
         private final List<Check> checks = new ArrayList<>();
         private final Map<String, String> rewritten = new HashMap<>();
-        /** Removed files and the names their values are declared under, for the script check (D8). */
+        /**
+         * Removed files and the names their values are declared under: a script that still reads one is named with
+         * them, since import leaves rewriting scripts to skill-creator.
+         */
         private final Map<String, List<String>> removed = new LinkedHashMap<>();
+        /** Kept text files too large to read for keys, named in a check. */
+        private final List<String> unread = new ArrayList<>();
+        private final Set<String> credentialsValues = new HashSet<>();
         private final Book book;
 
         Run(Path dir) throws IOException {
@@ -304,20 +319,25 @@ public final class SkillVaultConverter {
             }
 
             for (var path : kept) {
-                if (isCredentialsValues(path)) readValuesFile(path);
+                if (isCredentialsValues(path)) {
+                    credentialsValues.add(path);
+                    readValuesFile(path);
+                }
             }
             var inPlace = new LinkedHashMap<String, List<SkillKeyFinder.Found>>();
             for (var path : kept) {
-                if (isCredentialsValues(path)) continue;
+                if (credentialsValues.contains(path)) continue;
                 var text = path.equals(SKILL_MD) ? skillMdWithoutDeclaredValues() : text(path);
-                if (text == null) continue;
+                if (text == null) {
+                    if (!path.equals(SKILL_MD) && tooLargeToRead(path)) unread.add(path);
+                    continue;
+                }
                 var found = SkillKeyFinder.find(text, path.equals(SKILL_MD) ? declarationBlock(text) : null);
-                if (found.isEmpty()) continue;
-                // Code is kept whatever it holds: a module of constants is imported by the scripts beside it (D26).
+                // Code is kept whatever it holds: a module of constants is imported by the scripts beside it.
                 boolean code = path.equals(SKILL_MD) || isScript(path) || isTool(path);
-                if (!code && (SkillValueFiles.onlyValues(path, text) || coversAll(text, found))) {
+                if (!code && isValuesFile(path, text, found)) {
                     readValuesFile(path);
-                } else {
+                } else if (!found.isEmpty()) {
                     inPlace.put(path, found);
                 }
             }
@@ -344,6 +364,11 @@ public final class SkillVaultConverter {
                 if (isScript(at)) checks.add(Check.keysReplaced(at, entry.getValue()));
             }
             scriptChecks(placed);
+            for (var path : unread) {
+                checks.add(Check.warning(("JClaw did not read %s for keys, since it is larger than %d MB: check that it"
+                        + " holds none.").formatted(placed.getOrDefault(path, path), MAX_SCANNED_BYTES / (1024 * 1024))));
+            }
+            checks.sort(Comparator.comparingInt(Run::rank));
 
             var files = new LinkedHashMap<String, Output>();
             for (var path : kept) {
@@ -393,11 +418,41 @@ public final class SkillVaultConverter {
             removed.put(path, List.copyOf(names));
         }
 
-        /** A {@code credentials/} file read as values: any but a document, such as the folder's README. */
-        private static boolean isCredentialsValues(String path) {
+        /**
+         * A {@code credentials/} file read as values: any but a document, such as the folder's README, that JClaw can
+         * read for keys. One it cannot read, a PDF or one too large, is dropped, since no value may reach the library.
+         */
+        private boolean isCredentialsValues(String path) throws IOException {
             if (!path.startsWith(CREDENTIALS)) return false;
             var name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
-            return !name.startsWith("readme") && DOCUMENT_EXTENSIONS.stream().noneMatch(name::endsWith);
+            boolean document = README_NAMES.contains(name) || SkillValueFiles.isDocument(name);
+            return !document || text(path) == null;
+        }
+
+        /**
+         * A file outside {@code credentials/} that holds values and nothing else, or keys and nothing else, as a PEM
+         * file does. A document never is one. In a file of values every value the redactor masks counts, whatever
+         * its shape, unless the file is a template whose values are examples.
+         */
+        private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
+            if (SkillValueFiles.isDocument(path)) return false;
+            if (SkillValueFiles.onlyValues(path, text)) {
+                return !found.isEmpty() || !isTemplate(path) && SkillKeyFinder.flagsAValue(text);
+            }
+            return !found.isEmpty() && coversAll(text, found);
+        }
+
+        private static boolean isTemplate(String path) {
+            return TEMPLATE_NAME.matcher(path.substring(path.lastIndexOf('/') + 1)).find();
+        }
+
+        /** A check's place: each script's lines as they were found, then dropped files, then warnings. */
+        private static int rank(Check check) {
+            return switch (check.kind()) {
+                case "dropped" -> 1;
+                case "warning" -> 2;
+                default -> 0;
+            };
         }
 
         /** Whether the keys found are all the file holds, apart from space, as in a key file such as a PEM. */
@@ -477,7 +532,7 @@ public final class SkillVaultConverter {
             return false;
         }
 
-        // -------------------------------------------------------------- layout (D27)
+        // -------------------------------------------------------------- layout
 
         /** Where each file that moves goes, by its old path; a file that stays is not in the map. */
         private Map<String, String> place(List<String> kept) throws IOException {
@@ -506,8 +561,9 @@ public final class SkillVaultConverter {
                 var blocker = clash(takenBy, flat);
                 var to = blocker == null ? flat : unique(role + path, takenBy);
                 if (blocker != null) {
-                    var by = takenBy.get(blocker);
-                    collisions.put(path, blocker.equals(by) ? blocker + " was already there" : by + " took " + blocker);
+                    var by = takenBy.getOrDefault(blocker, blocker);
+                    collisions.put(path, blocker.equals(by) ? blocker + " was already there"
+                            : by + (by.contains("/") ? "" : " at the root") + " took " + blocker);
                 }
                 takenBy.put(to, path);
                 placed.put(path, to);
@@ -573,7 +629,7 @@ public final class SkillVaultConverter {
             return slash < 0 ? null : path.substring(0, slash);
         }
 
-        /** A tool: a script, a manifest its scripts install from, a file with the executable bit or a binary (D27). */
+        /** A tool: a script, a manifest its scripts install from, a file with the executable bit or a binary. */
         private boolean isTool(String path) throws IOException {
             var name = path.substring(path.lastIndexOf('/') + 1);
             if (MANIFESTS.contains(name)) return true;
@@ -613,7 +669,7 @@ public final class SkillVaultConverter {
             return out;
         }
 
-        // -------------------------------------------------------------- SKILL.md (D7, D24)
+        // -------------------------------------------------------------- SKILL.md
 
         /** SKILL.md as converted: its keys replaced, the paths it names that moved rewritten, and new values declared. */
         private @Nullable String skillMdAfter(Map<String, String> placed, List<Moved> moved) throws IOException {
@@ -645,7 +701,7 @@ public final class SkillVaultConverter {
             return declare(text, book.added());
         }
 
-        // -------------------------------------------------------------- checks (D8 and its extension)
+        // -------------------------------------------------------------- checks
 
         private void scriptChecks(Map<String, String> placed) throws IOException {
             for (var path : listedScripts(placed)) {
@@ -729,6 +785,21 @@ public final class SkillVaultConverter {
             } catch (CharacterCodingException _) {
                 return null;
             }
+        }
+
+        /** A file larger than JClaw reads for keys whose start reads as text, so it may hold one unseen. */
+        private boolean tooLargeToRead(String path) throws IOException {
+            var file = dir.resolve(path);
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) <= MAX_SCANNED_BYTES) return false;
+            var start = head(file, SNIFFED_BYTES);
+            for (var b : start) {
+                if (b == 0) return false;
+            }
+            var decoder = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            // Not the end of input: a character the cut splits is left undecoded, not read as malformed.
+            return !decoder.decode(ByteBuffer.wrap(start), CharBuffer.allocate(start.length), false).isError();
         }
 
         private static byte[] head(Path file, int n) throws IOException {

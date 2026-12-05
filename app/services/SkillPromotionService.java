@@ -46,8 +46,14 @@ public class SkillPromotionService {
     private static final String SKILLS_DIR = "skills";
 
     private static final String EVENT_CATEGORY_SKILLS = "skills";
-    /** LICENSE, NOTICE or COPYING, any case, with or without a suffix such as {@code .txt} or {@code -MIT}. */
-    private static final Pattern LICENSE_FILE = Pattern.compile("(?i)(?:licen[cs]e|notice|copying)(?:[-_.][^/]*+)?+");
+    /**
+     * LICENSE, NOTICE or COPYING, any case, alone, after a license's id ({@code -MIT}, {@code .Apache-2.0},
+     * {@code -BSD-3-Clause}, {@code .LESSER}) or with a document's extension. Only these names skip the reviewer, so a
+     * script or a note whose name starts like one ({@code license_check.py}, {@code notice-board.md}) is reviewed.
+     */
+    private static final Pattern LICENSE_FILE = Pattern.compile("(?i)(?:licen[cs]e|notice|copying)"
+            + "(?:[-_.](?:mit|apache|bsd|isc|mpl|epl|gpl|lgpl|agpl|lesser|cc0|cc-by(?:-sa|-nd|-nc)*+|unlicense|zlib|artistic)"
+            + "(?:-?\\d++(?:\\.\\d++)*+)?+(?:-(?:clause|only|or-later|\\d-clause))*+)?+(?:\\.(?:txt|md|markdown|rst))?+");
 
     // Notification keys used when publishing promotion failures.
     private static final String NOTIFICATION_PROMOTE_FAILED = "skill.promote_failed";
@@ -387,7 +393,7 @@ public class SkillPromotionService {
         if (!Files.isDirectory(globalDirCheck) || !Files.exists(globalDirCheck.resolve(SKILL_FILE_NAME))) {
             return false;
         }
-        // Promoting an unchanged copy is one way to convert an old-format library skill (M3's D13).
+        // Promoting an unchanged copy is one way to convert an old-format library skill, so that one is not skipped.
         return (!SkillVaultConverter.isOldFormat(globalDirCheck) && isIdenticalToGlobal(skillDir, globalDirCheck, skillName))
                 || isDowngrade(skillDir, globalDirCheck, skillName);
     }
@@ -583,7 +589,7 @@ public class SkillPromotionService {
 
     /**
      * Whether any agent holds a copy of a skill named {@code skillName}: such an agent shows Needs values once it
-     * updates to a converted version (M3's D8), so a result names updating too.
+     * updates to a converted version, so a result names updating too.
      */
     public static boolean heldByAnyAgent(String skillName) {
         List<Agent> agents = Tx.run(() -> Agent.findAll());

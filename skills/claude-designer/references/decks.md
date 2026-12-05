@@ -12,7 +12,7 @@ Slide decks must implement their own JS scaling so the content fits any viewport
 - **Full-viewport stage** wraps the canvas and letterboxes it on black using `transform: scale()`.
 - **Prev/next controls sit OUTSIDE the scaled element** so they stay usable on small screens.
 
-**Do not hand-roll this.** Copy `assets/starters/deck_stage.js` into your project and use the `<deck-stage>` web component. Each slide is a direct child `<section>` of `<deck-stage>`. The starter handles:
+**Do not hand-roll this.** Copy `tools/assets/starters/deck_stage.js` into your project and use the `<deck-stage>` web component. Each slide is a direct child `<section>` of `<deck-stage>`. The starter handles:
 
 - Scaling to any viewport
 - Keyboard navigation (arrow keys, space)

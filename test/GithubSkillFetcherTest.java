@@ -238,6 +238,50 @@ class GithubSkillFetcherTest extends UnitTest {
         assertEquals(6, server.getRequestCount(), "the second fetch stops at the tree");
     }
 
+    /**
+     * The tree's sizes are GitHub's word: files that arrive larger than it said count too, whether the response gives
+     * its length or streams it, and the import stops at the limit without writing the file that crossed it.
+     */
+    @Test
+    void filesThatArriveLargerThanTheTreeSaidAreCountedToTheLimit() throws Exception {
+        long limit = 50L * 1024 * 1024;
+        server.enqueue(json(200, "{}"));
+        server.enqueue(json(200, sizedTree("SKILL.md", 1, "references/data.bin", 1)));
+        server.enqueue(raw(200, "doc"));
+        server.enqueue(new MockResponse.Builder().code(200).chunkedBody(bytes(limit - 3), 1024 * 1024).build());
+        var atLimit = GithubSkillFetcher.fetch("o", "r", "whatever", stagedDir);
+        assertTrue(atLimit.ok(), atLimit.message());
+        assertEquals(limit - 3, Files.size(stagedDir.resolve("references/data.bin")));
+
+        for (var streamed : new boolean[]{false, true}) {
+            var dir = Files.createTempDirectory("github-skill-fetcher-over-");
+            try {
+                server.enqueue(json(200, "{}"));
+                server.enqueue(json(200, sizedTree("SKILL.md", 1, "references/data.bin", 1)));
+                server.enqueue(raw(200, "doc"));
+                var body = bytes(limit - 2);
+                server.enqueue(streamed
+                        ? new MockResponse.Builder().code(200).chunkedBody(body, 1024 * 1024).build()
+                        : new MockResponse.Builder().code(200).body(body).build());
+
+                var result = GithubSkillFetcher.fetch("o", "r", "whatever", dir);
+
+                assertFalse(result.ok(), "streamed " + streamed);
+                assertEquals("skill 'whatever' in o/r is larger than the 50 MB an import takes", result.message());
+                assertFalse(Files.exists(dir.resolve("references/data.bin")), "streamed " + streamed);
+            } finally {
+                deleteRecursive(dir);
+            }
+        }
+    }
+
+    private static okio.Buffer bytes(long n) {
+        var buffer = new okio.Buffer();
+        var chunk = new byte[64 * 1024];
+        for (long left = n; left > 0; left -= chunk.length) buffer.write(chunk, 0, (int) Math.min(chunk.length, left));
+        return buffer;
+    }
+
     private static String sizedTree(String path1, long size1, String path2, long size2) {
         return "{\"tree\":[{\"path\":\"%s\",\"type\":\"blob\",\"size\":%d},{\"path\":\"%s\",\"type\":\"blob\",\"size\":%d}],\"truncated\":false}"
                 .formatted(path1, size1, path2, size2);

@@ -53,9 +53,9 @@ public final class RegistrySkillImporter {
      * @param replacedVersion the version of the library copy it replaced, or null when it was new to the library; for
      *                       {@link Outcome#EXISTS}, the library's version
      * @param heldByAgents   an agent holds a copy of a skill of this name, so updating to this version also needs
-     *                       values set (M3's D8)
+     *                       values set
      * @param replacesOldFormat for {@link Outcome#EXISTS}: the library copy it would replace is in the old format, so
-     *                       the confirmation says the upload is converted (M3's D14)
+     *                       the confirmation says the upload is converted
      */
     public record ImportResult(Outcome outcome, @Nullable String skillName, @Nullable String message,
                                List<String> warnings, SkillVaultConverter.@Nullable Conversion conversion,

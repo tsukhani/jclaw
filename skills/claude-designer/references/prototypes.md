@@ -16,10 +16,10 @@ See `react-setup.md` for the pinned CDN setup and scope-sharing gotchas.
 
 Most prototypes need a device frame. Copy the matching starter into your project:
 
-- `assets/starters/ios_frame.jsx` — iOS status bar + Dynamic Island + home indicator
-- `assets/starters/android_frame.jsx` — Android status bar + nav bar + keyboard
-- `assets/starters/macos_window.jsx` — macOS window chrome with traffic lights
-- `assets/starters/browser_window.jsx` — Browser chrome with tab bar and URL
+- `tools/assets/starters/ios_frame.jsx` — iOS status bar + Dynamic Island + home indicator
+- `tools/assets/starters/android_frame.jsx` — Android status bar + nav bar + keyboard
+- `tools/assets/starters/macos_window.jsx` — macOS window chrome with traffic lights
+- `tools/assets/starters/browser_window.jsx` — Browser chrome with tab bar and URL
 
 Load via `<script type="text/babel" src="ios_frame.jsx"></script>`, then compose inside your main component.
 

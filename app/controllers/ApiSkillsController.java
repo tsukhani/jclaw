@@ -93,7 +93,7 @@ public class ApiSkillsController extends Controller {
     private static final String KEY_PROVIDER = "provider";
     private static final String KEY_OWNER = "owner";
 
-    /** {@code oldFormat}: the library skill is not yet in the vault format (JF-410, M3's D21). */
+    /** {@code oldFormat}: the library skill is not yet in the vault format (JF-410). */
     public record SkillView(String name, String description, boolean isGlobal, String location,
                             List<String> tools, List<String> commands, String author, String icon,
                             String version, String folderName, boolean oldFormat) {}
@@ -238,9 +238,9 @@ public class ApiSkillsController extends Controller {
     }
 
     /**
-     * GET /api/skills/{name}/conversion — what converting the library skill to the vault format would do (JF-410, M3's
-     * D21): the viewer's Old format card names each value it would declare and each file it would move. Names and
-     * paths only, never a value.
+     * GET /api/skills/{name}/conversion — what converting the library skill to the vault format would do (JF-410):
+     * the viewer's Old format card names each value it would declare and each file it would move. Names and paths
+     * only, never a value.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SkillVaultConverter.Conversion.class)))
     @Operation(summary = "What converting a library skill to the vault format would change")
@@ -1232,7 +1232,7 @@ public class ApiSkillsController extends Controller {
         return ApiResponses.unreachable();
     }
 
-    /** A library skill's row, with {@code oldFormat} when converting it would change more than clutter (D21). */
+    /** A library skill's row, with {@code oldFormat} when converting it would change more than clutter. */
     private static HashMap<String, Object> librarySkillToMap(SkillLoader.SkillInfo s, Path dir) {
         var map = skillToMap(s, true);
         map.put("oldFormat", SkillVaultConverter.isOldFormat(dir));

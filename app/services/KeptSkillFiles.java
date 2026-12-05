@@ -475,8 +475,9 @@ public final class KeptSkillFiles {
     }
 
     /**
-     * What a kept file gives {@code name} when the skill declares the name as coming from that file (M3's D15): the
-     * value of the key its description names, a nested one as its JSON, or the whole file. Null when the declaration
+     * What a kept file gives {@code name} when the skill declares the name as coming from that file, as a converted
+     * skill's declarations do (JF-410): the value of the key its description names, a nested one as its JSON, or the
+     * whole file. Null when the declaration
      * names no such file or the file no longer holds the key, so the file is read as {@link #reading} reads it.
      */
     private static @Nullable Reading keyedReading(Path skillDir, String text, String name, String path) {

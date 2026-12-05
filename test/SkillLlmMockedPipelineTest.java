@@ -391,7 +391,8 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
             var info = SkillLoader.parseSkillContent(skillMd, null);
             assertEquals("Fills PDF forms. Use when the user has a PDF form.", info.description());
             assertEquals(List.of("exec"), info.tools(), "the model mapped the tools the skill needs");
-            assertEquals("Complete terms in LICENSE.txt", SkillFrontmatter.of(skillMd).get("license"));
+            assertEquals("Complete terms in references/LICENSE.txt", SkillFrontmatter.of(skillMd).get("license"),
+                    "the license line follows the file it names");
         } finally {
             if (Files.exists(global)) SkillPromotionService.deleteRecursive(global);
             SkillRegistryTool.deleteBySkill("claude-built-probe");
@@ -478,6 +479,35 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         assertFalse(lastRequestBody.contains("references/LICENSE"), lastRequestBody);
         assertFalse(lastRequestBody.contains("NOTICE.txt"), lastRequestBody);
         assertFalse(lastRequestBody.contains("jane@example.com"), "neither file's text reached the reviewer");
+    }
+
+    /** Only a license's own names skip the reviewer: a script or a note whose name starts like one is reviewed. */
+    @Test
+    void aScriptOrNoteNamedLikeALicenseStillReachesTheReviewer() throws Exception {
+        promotedGlobal = Files.createTempDirectory("skill-llm-mock-global-");
+        SkillsPathFixture.point(promotedGlobal);
+        SkillLoader.clearCache();
+        var license = "MIT License\n\nCopyright (c) 2026 Jane Doe <jane@example.com>\n";
+        Files.writeString(stagedDir.resolve("SKILL.md"), "---\nname: weather\ndescription: d\n---\n# Weather\n");
+        Files.createDirectories(stagedDir.resolve("tools"));
+        Files.createDirectories(stagedDir.resolve("references"));
+        Files.writeString(stagedDir.resolve("tools/license_check.py"), "OWNER = 'jane@example.com'\n");
+        Files.writeString(stagedDir.resolve("references/notice-board.md"), "Ask jane@example.com.\n");
+        Files.writeString(stagedDir.resolve("references/LICENSE-MIT"), license);
+        var answer = new JsonObject();
+        for (var path : List.of("SKILL.md", "tools/license_check.py", "references/notice-board.md", "references/LICENSE-MIT")) {
+            answer.addProperty(path, "[REDACTED]\n");
+        }
+        nextAssistantContent = answer.toString();
+        lastRequestBody = "";
+
+        assertTrue(SkillPromotionService.publishToGlobal(stagedDir, "weather"));
+
+        var global = promotedGlobal.resolve("weather");
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("tools/license_check.py")));
+        assertEquals("[REDACTED]\n", Files.readString(global.resolve("references/notice-board.md")));
+        assertEquals(license, Files.readString(global.resolve("references/LICENSE-MIT")));
+        assertFalse(lastRequestBody.contains("LICENSE-MIT"), lastRequestBody);
     }
 
     private List<SkillSecrets.Declared> promotedDeclarations() {

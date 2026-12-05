@@ -10,7 +10,7 @@ import SkillConversionDetails from '~/components/SkillConversionDetails.vue'
 import type { SkillConversion, SkillImportResult } from '~/types/api'
 
 /**
- * JF-410 (mockup M3): what the Skills page shows once import, upload and promotion convert a skill to the vault
+ * JF-410: what the Skills page shows once import, upload and promotion convert a skill to the vault
  * format. The fixtures are shaped as ApiSkillsController.SkillImportResponse and SkillVaultConverter.Conversion
  * serialize (ApiSkillsControllerTest pins those bodies).
  */

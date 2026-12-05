@@ -272,9 +272,9 @@ function importResult(res: SkillImportResult, from: 'upload' | 'catalog'): Conve
   }
 }
 
-// A catalog row's result lasts while the modal is open (M3's D18), each under the row it belongs to.
+// A catalog row's result lasts while the modal is open, each under the row it belongs to, so imports can be compared.
 const catalogImports = ref<Record<string, ConversionResult>>({})
-// The page's status region sits outside the teleported modal, where a screen reader is not reading (D25).
+// The page's status region sits outside the teleported modal, where a screen reader is not reading.
 const catalogAnnouncement = ref('')
 const importedMarks = new Map<string, HTMLElement>()
 function markImported(key: string, el: unknown) {
@@ -470,9 +470,9 @@ onUnmounted(() => {
   if (infoBannerTimer) clearTimeout(infoBannerTimer)
 })
 
-// An upload's or a promotion's result (M3-10) stays until dismissed or replaced: it can carry a fix to make (D3).
+// An upload's or a promotion's result stays until dismissed or replaced: it can carry a fix to make (WCAG 2.2.1).
 const result = ref<ConversionResult | null>(null)
-// Present from the first render, so a screen reader hears the text set into it (D5).
+// Present from the first render, so a screen reader hears the text set into it.
 const announcement = ref('')
 async function showResult(r: ConversionResult) {
   result.value = r
@@ -927,7 +927,7 @@ const renderedMarkdown = computed(() => {
 })
 
 // A code block wider than the pane scrolls sideways, so it becomes a Tab stop and a region while it overflows
-// (WCAG 2.1.1, M3-40): a converted skill's secrets block is wider than the viewer at 1024 px and below.
+// (WCAG 2.1.1): a converted skill's secrets block is wider than the viewer at 1024 px and below.
 const markdownBox = ref<HTMLElement | null>(null)
 function markCodeBlocks() {
   for (const pre of markdownBox.value?.querySelectorAll<HTMLElement>('pre') ?? []) markScrollRegion(pre, 'Code block, scrolls sideways')
@@ -944,7 +944,7 @@ watch([markdownBox, renderedMarkdown], async () => {
 }, { flush: 'post' })
 onBeforeUnmount(() => codeBlockObserver?.disconnect())
 
-/** A library skill in the old format: what converting it would do (M3-31), from the converter's dry run. */
+/** A library skill in the old format: what converting it would do, from the converter's dry run. */
 const editingConversion = ref<SkillConversion | null>(null)
 /** The open skill's SKILL.md, once read, for the Old format card. */
 const skillMdText = ref<string | null>(null)
@@ -1488,7 +1488,7 @@ function totalSkillCount(agentId: number) {
                         @dblclick.stop="startRename(skill)"
                       >{{ skill.folderName || skill.name }}</span>
                     </template>
-                    <!-- A button, not a tooltip: the row's own actions show only on hover, and a tooltip reaches neither keyboard nor touch (D10). -->
+                    <!-- A button, not a tooltip: the row's own actions show only on hover, and a tooltip reaches neither keyboard nor touch. -->
                     <button
                       v-if="skill.oldFormat"
                       type="button"

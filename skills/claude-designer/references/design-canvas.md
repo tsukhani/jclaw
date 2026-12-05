@@ -18,7 +18,7 @@ If the options have interactions or multiple states, build the full prototype an
 
 ## Structure
 
-Copy `assets/starters/design_canvas.jsx` into your project. It provides a labeled grid:
+Copy `tools/assets/starters/design_canvas.jsx` into your project. It provides a labeled grid:
 
 ```jsx
 <Canvas title="Button treatments">

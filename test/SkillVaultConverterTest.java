@@ -133,7 +133,7 @@ class SkillVaultConverterTest extends UnitTest {
                 written(converted));
     }
 
-    // ==================== D23: values files ====================
+    // ==================== values files ====================
 
     @Test
     void aNestedKeyIsDeclaredAsOneValueBesideThePlainKeys() throws Exception {
@@ -144,6 +144,23 @@ class SkillVaultConverterTest extends UnitTest {
 
         assertEquals(List.of(new Declared("STRIPE_API_KEY", SECRET, "credentials/stripe.json (api_key)"),
                 new Declared("STRIPE_OPTIONS", SECRET, "credentials/stripe.json (options)")), c.declared());
+    }
+
+    /** A JSON null is no value: it is not declared, and a file whose only other keys are nested is one whole value. */
+    @Test
+    void aNullKeyIsNotDeclaredAndDoesNotSplitAFileOfNestedKeys() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/oauth.json", "{\"installed\": {\"client_id\": \"x.apps.googleusercontent.com\"}, \"note\": null}",
+                "credentials/stripe.json", "{\"api_key\": \"" + STRIPE_KEY + "\", \"note\": null}",
+                "credentials/unset.json", "{\"api_key\": null}");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        assertEquals(List.of(new Declared("OAUTH", SECRET, "credentials/oauth.json (the whole file)"),
+                new Declared("STRIPE_API_KEY", SECRET, "credentials/stripe.json (api_key)")), c.declared());
+        assertEquals(List.of(new ValueFile("credentials/oauth.json", "removed", List.of("OAUTH"), null),
+                new ValueFile("credentials/stripe.json", "removed", List.of("STRIPE_API_KEY"), null),
+                new ValueFile("credentials/unset.json", "removed-undeclared", List.of(), "it holds no value")), c.valueFiles());
     }
 
     @Test
@@ -168,7 +185,7 @@ class SkillVaultConverterTest extends UnitTest {
                 c.valueFiles());
     }
 
-    /** D23 names a key after its file unless the stem is config, credentials or secrets, so settings.yaml prefixes. */
+    /** A key is named after its file unless the stem is config, credentials or secrets, so settings.yaml prefixes. */
     @Test
     void yamlAndEnvFilesGiveEachLineItsName() throws Exception {
         var dir = skill("SKILL.md", HEAD,
@@ -249,6 +266,32 @@ class SkillVaultConverterTest extends UnitTest {
                 "references/README.md", "Put your key in config.json.\n"), written(converted));
     }
 
+    /**
+     * Only a credentials/ document JClaw read for keys may leave the folder: a PDF it cannot read, or a document too
+     * large to read, is dropped as any unreadable values file is, and only a README by its exact name is a document.
+     */
+    @Test
+    void aCredentialsDocumentJclawCannotReadIsDroppedAndAReadmeLookalikeIsAValuesFile() throws Exception {
+        var limit = 2 * 1024 * 1024;
+        var dir = skill("SKILL.md", HEAD, "credentials/guide.md", "x".repeat(limit + 1),
+                "credentials/readme-token.txt", "ghp_0123456789abcdefghijABCDEFGHIJ0123\n");
+        Files.write(dir.resolve("credentials/keys.pdf"), new byte[]{'%', 'P', 'D', 'F', '-', '1', '.', '4', '\n', 0, (byte) 0xE2});
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("README_TOKEN", SECRET, "credentials/readme-token.txt (the whole file)")),
+                c.declared());
+        assertEquals(List.of(
+                new ValueFile("credentials/guide.md", "removed-undeclared", List.of(), "too large to read"),
+                new ValueFile("credentials/keys.pdf", "removed-undeclared", List.of(),
+                        "a binary file, which JClaw cannot read names from"),
+                new ValueFile("credentials/readme-token.txt", "removed", List.of("README_TOKEN"), null)), c.valueFiles());
+        assertEquals(List.of(Check.dropped("credentials/guide.md", "JClaw does not read a file this large"),
+                Check.dropped("credentials/keys.pdf", "JClaw cannot read names from a binary file")), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
     @Test
     void aCredentialsFileOverTheReadLimitIsDroppedAsTooLargeAndOneAtTheLimitIsRead() throws Exception {
         var limit = 2 * 1024 * 1024;
@@ -314,7 +357,7 @@ class SkillVaultConverterTest extends UnitTest {
                 + " declared: TOKEN_33. Declare them in another skill the agent has.")), thirtyThree.checks());
     }
 
-    // ==================== D26: keys outside credentials/ ====================
+    // ==================== keys outside credentials/ ====================
 
     @Test
     void aFileHoldingOnlyAKeyIsAValuesFileAndIsRemoved() throws Exception {
@@ -325,6 +368,101 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "github-token.txt (the whole file)")),
                 converted.conversion().declared());
         assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    /**
+     * A file of values outside credentials/ is removed with its values declared whatever they look like: a password
+     * of letters only, one holding a space or a parenthesis is still a value the redactor masks.
+     */
+    @Test
+    void aValuesFileIsRemovedWhateverItsValuesLookLike() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "config.env", "DB_PASSWORD=correcthorsebatterystaple\n",
+                "settings.json", "{\"password\": \"correcthorsebatterystaple\"}",
+                ".env", "API_KEY=Abc(123)xyz789Qw\n",
+                "secret.env", "SECRET=open sesame 42\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, ".env (API_KEY)"),
+                new Declared("DB_PASSWORD", SECRET, "config.env (DB_PASSWORD)"),
+                new Declared("SECRET", SECRET, "secret.env (SECRET)"),
+                new Declared("SETTINGS_PASSWORD", SECRET, "settings.json (password)")), c.declared());
+        assertEquals(List.of(new ValueFile(".env", "removed", List.of("API_KEY"), null),
+                new ValueFile("config.env", "removed", List.of("DB_PASSWORD"), null),
+                new ValueFile("secret.env", "removed", List.of("SECRET"), null),
+                new ValueFile("settings.json", "removed", List.of("SETTINGS_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    /** A template of values shows the form a value takes, and a file of settings the redactor never masks is data. */
+    @Test
+    void aTemplateOfValuesAndAFileOfPlainSettingsStay() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                ".env.example", "DB_PASSWORD=password\nAPI_KEY=correcthorsebatterystaple\n",
+                "defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(Map.of("SKILL.md", HEAD,
+                "references/.env.example", "DB_PASSWORD=password\nAPI_KEY=correcthorsebatterystaple\n",
+                "references/defaults.json", "{\"timeout\": 30, \"units\": \"metric\"}"), written(converted));
+    }
+
+    /**
+     * A document keeps its text with each key replaced, even when its lines read as assignments, and a line ending in a
+     * colon outside a YAML or properties file is prose, not a value to declare.
+     */
+    @Test
+    void aDocumentOrNoteHoldingAnExportLineKeepsItsTextWithTheKeyReplaced() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nSee [setup](references/setup.md) and `notes.txt`.\n",
+                "references/setup.md", "# Setup\n\nexport SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\n",
+                "notes.txt", "Run:\nexport GITHUB_TOKEN=ghp_0123456789abcdefghijABCDEFGHIJ0123\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "references/notes.txt (line 2)"),
+                new Declared("SLACK_BOT_TOKEN", SECRET, "references/setup.md (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/notes.txt", "keys-replaced", List.of("GITHUB_TOKEN"), null),
+                new ValueFile("references/setup.md", "keys-replaced", List.of("SLACK_BOT_TOKEN"), null)), c.valueFiles());
+        var written = written(converted);
+        assertEquals("# Setup\n\nexport SLACK_BOT_TOKEN=$SLACK_BOT_TOKEN\n", written.get("references/setup.md"));
+        assertEquals("Run:\nexport GITHUB_TOKEN=$GITHUB_TOKEN\n", written.get("references/notes.txt"));
+        assertTrue(written.get("SKILL.md").startsWith(HEAD + "\nSee [setup](references/setup.md) and `references/notes.txt`.\n"),
+                written.get("SKILL.md"));
+    }
+
+    /** Only YAML and properties files take {@code NAME: value} lines, so a note of labelled lines is read as a note. */
+    @Test
+    void aPropertiesFileOfColonLinesIsAValuesFile() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "service.properties", "db.password: correcthorsebatterystaple\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "service.properties (db.password)")),
+                converted.conversion().declared());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    /** JClaw reads a text file for keys up to 2 MB; a larger one is kept, and the operator is told it went unread. */
+    @Test
+    void aTextFileTooLargeToReadForKeysIsKeptAndNamedInACheckAndOneAtTheLimitIsRead() throws Exception {
+        var limit = 2 * 1024 * 1024;
+        var dir = skill("SKILL.md", HEAD, "at-limit.csv", "x,y\n".repeat(limit / 4),
+                "over-limit.csv", "x,y\n".repeat(limit / 4) + "z");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(Check.warning("JClaw did not read references/over-limit.csv for keys, since it is larger"
+                + " than 2 MB: check that it holds none.")), converted.conversion().checks());
+        assertEquals(List.of("SKILL.md", "references/at-limit.csv", "references/over-limit.csv"),
+                List.copyOf(converted.files().keySet()));
     }
 
     @Test
@@ -395,7 +533,7 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(HEAD + SECTION + "LEAKY_API_KEY=   # pasted\n```\n", written(converted).get("SKILL.md"));
     }
 
-    // ==================== D27: layout ====================
+    // ==================== layout ====================
 
     @Test
     void rootFilesGoByWhatTheyAreAndALicenseStaysUnchanged() throws Exception {
@@ -409,6 +547,19 @@ class SkillVaultConverterTest extends UnitTest {
                 new Moved("requirements.txt", "tools/requirements.txt", 1, false, null)), converted.conversion().moved());
         assertEquals("MIT License\n", written(converted).get("references/LICENSE"));
         assertNull(converted.files().get("references/LICENSE").text(), "copied, not rewritten");
+    }
+
+    /** A front matter license line names the license file, so it follows the file as a link does. */
+    @Test
+    void theFrontMatterLicenseLineFollowsTheLicenseFile() throws Exception {
+        var dir = skill("SKILL.md", "---\nname: probe\ndescription: d\nlicense: Complete terms in LICENSE.txt\n---\n# Probe\n",
+                "LICENSE.txt", "Apache License, Version 2.0\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Moved("LICENSE.txt", "references/LICENSE.txt", 1, true, null)), converted.conversion().moved());
+        assertEquals("---\nname: probe\ndescription: d\nlicense: Complete terms in references/LICENSE.txt\n---\n# Probe\n",
+                written(converted).get("SKILL.md"));
     }
 
     @Test
@@ -444,7 +595,7 @@ class SkillVaultConverterTest extends UnitTest {
         var moved = SkillVaultConverter.convert(dir).conversion().moved();
 
         assertEquals(List.of(new Moved("run.py", "tools/run.py", 1, false, null),
-                new Moved("scripts/run.py", "tools/scripts/run.py", 1, false, "kept its folder: run.py took tools/run.py")), moved);
+                new Moved("scripts/run.py", "tools/scripts/run.py", 1, false, "kept its folder: run.py at the root took tools/run.py")), moved);
     }
 
     @Test
@@ -467,12 +618,12 @@ class SkillVaultConverterTest extends UnitTest {
 
         assertEquals(List.of(new Moved("examples", "references/examples", 1, false, null),
                 new Moved("docs/examples/a.md", "references/docs/examples/a.md", 1, false,
-                        "kept its folder: examples took references/examples")), converted.conversion().moved());
+                        "kept its folder: examples at the root took references/examples")), converted.conversion().moved());
         assertEquals(Map.of("SKILL.md", HEAD, "references/examples", "A file named examples.\n",
                 "references/docs/examples/a.md", "A.\n"), written(converted));
     }
 
-    /** D27 rule 1: the executable bit alone makes a file a tool, text or not. */
+    /** The executable bit alone makes a file a tool, text or not. */
     @Test
     void anExecutableFileIsATool() throws Exception {
         var dir = skill("SKILL.md", HEAD, "run", "echo hi\n", "notes", "echo hi\n");
@@ -498,7 +649,7 @@ class SkillVaultConverterTest extends UnitTest {
         assertFalse(converted.conversion().oldFormat(), "clutter alone does not make the old format");
     }
 
-    // ==================== D8: what a script still reads ====================
+    // ==================== what a script still reads ====================
 
     @Test
     void aScriptThatReadsARemovedFileIsNamedWithTheValuesItHeld() throws Exception {
@@ -511,6 +662,22 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(Check.script("tools/run.py", "credentials/config.json", List.of("API_KEY"))), c.checks());
     }
 
+    /** Check lines come scripts first, then dropped files, then warnings, whatever order converting met them in. */
+    @Test
+    void checksComeScriptsFirstThenDroppedFilesThenWarnings() throws Exception {
+        var dir = skill("SKILL.md", HEAD + SECTION + "LEAKY_API_KEY=0123456789abcdef0123456789abcdef   # pasted\n```\n",
+                "credentials/xero.json", "{\"client_secret\": \"" + STRIPE_KEY + "\"}",
+                "tools/chase.py", "import json\nconfig = json.load(open('credentials/xero.json'))\n");
+        Files.write(dir.resolve("credentials/entrust-client.p12"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+
+        var checks = SkillVaultConverter.convert(dir).conversion().checks();
+
+        assertEquals(List.of(Check.script("tools/chase.py", "credentials/xero.json", List.of("XERO_CLIENT_SECRET")),
+                Check.dropped("credentials/entrust-client.p12", "JClaw cannot read names from a binary file"),
+                Check.warning("SKILL.md's secrets section held a value for LEAKY_API_KEY, which JClaw removed: add it in"
+                        + " the skill's Secrets panel on the agent that uses it.")), checks);
+    }
+
     @Test
     void aScriptThatNamesAMovedPathIsNamedWithWhereItWent() throws Exception {
         var dir = skill("SKILL.md", HEAD, "scripts/search.py", "DATA = 'datasets/a.csv'\n", "datasets/a.csv", "x\n");
@@ -520,7 +687,7 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(Check.moved("tools/search.py", "datasets/", "references/datasets/")), c.checks());
     }
 
-    // ==================== which skills are in the old format (D21) ====================
+    // ==================== which skills are in the old format ====================
 
     @Test
     void aBuiltInSkillIsNeverInTheOldFormat() throws Exception {

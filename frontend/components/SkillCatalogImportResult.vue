@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// A catalog row's import result (M3-20, M3-21): the summary as a sentence that stands alone, the values note, the
+// A catalog row's import result (JF-410): the summary as a sentence that stands alone, the values note, the
 // check lines outside the details, and the details behind a toggle under the one rule the banner's uses.
 import { computed, ref, useId } from 'vue'
 import { hasDetails, rowSummary, valuesNote, type ConversionResult } from '~/utils/skill-conversion'

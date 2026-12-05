@@ -2,6 +2,7 @@ package services;
 
 import com.google.gson.JsonParser;
 import okhttp3.Request;
+import org.jspecify.annotations.Nullable;
 import play.Play;
 import utils.HttpFactories;
 import utils.WorkspacePathGuard;
@@ -110,10 +111,11 @@ public final class GithubSkillFetcher {
                     EventLogger.warn(CATEGORY, "Import: skipping path escaping staged dir: " + path);
                     continue;
                 }
-                var bytes = downloadRaw(owner, repo, branch, path);
-                // The tree's sizes are GitHub's word; what arrives is counted too.
+                // The tree's sizes are GitHub's word: what arrives is counted too, and no more than the rest of the
+                // limit is read, so a file larger than the tree said is never held whole.
+                var bytes = downloadRaw(owner, repo, branch, path, MAX_BYTES - fetchedBytes);
+                if (bytes == null) return tooLarge(skillId, owner, repo);
                 fetchedBytes += bytes.length;
-                if (fetchedBytes > MAX_BYTES) return tooLarge(skillId, owner, repo);
                 Files.createDirectories(dest.getParent());
                 Files.write(dest, bytes);
                 n++;
@@ -202,7 +204,9 @@ public final class GithubSkillFetcher {
         return prefix.isEmpty() ? path : path.substring(prefix.length() + 1);
     }
 
-    private static byte[] downloadRaw(String owner, String repo, String branch, String path) throws IOException {
+    /** The file's bytes, or null when it is larger than {@code budget}, which is then all of it that was read. */
+    private static byte @Nullable [] downloadRaw(String owner, String repo, String branch, String path, long budget)
+            throws IOException {
         var call = HttpFactories.general().newCall(authorized(
                 new Request.Builder().url(rawBase() + "/" + owner + "/" + repo + "/" + branch + "/" + path).get()).build());
         call.timeout().timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -211,7 +215,11 @@ public final class GithubSkillFetcher {
             if (!resp.isSuccessful()) {
                 throw new IOException("HTTP " + resp.code() + " for " + path);
             }
-            return rb.bytes();
+            if (rb.contentLength() > budget) return null;
+            try (var in = rb.byteStream()) {
+                var bytes = in.readNBytes((int) Math.min(budget + 1, Integer.MAX_VALUE));
+                return bytes.length > budget ? null : bytes;
+            }
         }
     }
 

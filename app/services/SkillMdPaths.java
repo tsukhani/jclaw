@@ -1,5 +1,7 @@
 package services;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -8,10 +10,11 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Rewrites the paths SKILL.md gives for files the vault converter moved (JF-410, M3's D24): wherever a moved file's
- * old relative path stands as a whole token in a link target, an inline code span or a fenced code block, which is
- * where SKILL.md files give the paths an agent runs or reads. Prose is left alone. A path may stand after the skill's
- * own folder or a template such as {@code {baseDir}/}, so {@code skills/x/scripts/run.py} follows the file too.
+ * Rewrites the paths SKILL.md gives for files the vault converter moved (JF-410): wherever a moved file's old relative
+ * path stands as a whole token in a link target, an inline code span, a fenced code block or the front matter's
+ * {@code license} line, which is where SKILL.md files give the paths an agent runs or reads and the file a license's
+ * terms are in. Prose is left alone. A path may stand after the skill's own folder or a template such as
+ * {@code {baseDir}/}, so {@code skills/x/scripts/run.py} follows the file too.
  */
 final class SkillMdPaths {
 
@@ -20,6 +23,9 @@ final class SkillMdPaths {
     private static final Pattern FENCE = Pattern.compile(" {0,3}(`{3,}|~{3,}).*");
     private static final Pattern INLINE_CODE = Pattern.compile("(`++)(.+?)\\1");
     private static final Pattern LINK_TARGET = Pattern.compile("]\\(([^)\\s]++)");
+    /** Anthropic's skills give {@code license: Complete terms in LICENSE.txt}. */
+    private static final Pattern LICENSE_LINE = Pattern.compile("(?m)^license:[ \t]*+(\\S.*?)[ \t]*+$");
+    private static final Pattern FRONT_MATTER = Pattern.compile("\\A---\\r?\\n(.*?)\\r?\\n---(?:\\r?\\n|\\z)", Pattern.DOTALL);
     private static final String STARTS = " \t\n`'\"([=:,<";
     private static final String ENDS = " \t\n`'\")],;:#?!>";
 
@@ -76,7 +82,20 @@ final class SkillMdPaths {
             at = block.end();
         }
         inlineRegions(md, at, md.length(), out);
+        var license = licenseValue(md);
+        if (license != null && out.stream().noneMatch(r -> license.start() < r.end() && license.end() > r.start())) {
+            out.add(license);
+            out.sort(Comparator.comparingInt(Region::start));
+        }
         return out;
+    }
+
+    /** The value of the front matter's top-level {@code license} line, or null when it has none. */
+    private static @Nullable Region licenseValue(String md) {
+        var front = FRONT_MATTER.matcher(md);
+        if (!front.find()) return null;
+        var line = LICENSE_LINE.matcher(md).region(front.start(1), front.end(1));
+        return line.find() ? new Region(line.start(1), line.end(1)) : null;
     }
 
     /** A fence closes on a run of its own character, at least as long, with nothing after it. */

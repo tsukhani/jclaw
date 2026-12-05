@@ -1,15 +1,15 @@
 import type { SkillConversion, SkillConversionCheck, SkillImportResult } from '~/types/api'
 
 /**
- * JF-410 (mockup M3): what an import, upload or promotion changed, and the text every place that shows it reads. The
+ * JF-410: what an import, upload or promotion changed, and the text every place that shows it reads. The
  * summary, the values note and whether Show details appears all come from the converter's record, so no result can
- * say "nothing changed" over a change its details list (M3's D2).
+ * say "nothing changed" over a change its details list.
  */
 export interface ConversionResult {
   headline: string
   skill: string
   conversion: SkillConversion
-  /** An agent holds a copy of a skill of this name, so the values note names updating too (D8). */
+  /** An agent holds a copy of a skill of this name, so the values note names updating too. */
   heldByAgents: boolean
   /** A promotion: the agent that keeps its copy and its values. */
   promotedFrom?: string
@@ -63,7 +63,7 @@ export function summaryClauses(c: SkillConversion): string[] {
   return out
 }
 
-/** The one rule for both toggles: the details hold a line exactly when the summary lists a change (M3-14, M3-20). */
+/** The one rule for both toggles: the details hold a line exactly when the summary lists a change. */
 export const hasDetails = (c: SkillConversion) => summaryClauses(c).length > 0
 
 /** After the headline's colon in the banner. */
@@ -81,7 +81,7 @@ export function rowSummary(c: SkillConversion): string {
   return /^(?:a|keys) /.test(s) ? s[0]!.toUpperCase() + s.slice(1) : s
 }
 
-/** Shown whenever a file that held a value was removed or had its keys replaced (M3-12). */
+/** Shown whenever a file that held a value was removed or had its keys replaced. */
 export function valuesNote(r: ConversionResult): string | undefined {
   const c = r.conversion
   if (!c.valueFiles.length) return undefined
@@ -96,7 +96,7 @@ export function valuesNote(r: ConversionResult): string | undefined {
 
 export interface Segment { t: string, mono?: boolean }
 
-/** One check line in parts, the paths and names set in mono (M3-13). `heldByAgents` picks D8's second text. */
+/** One check line in parts, the paths and names set in mono. `heldByAgents` picks the text for a skill agents hold. */
 export function checkSegments(c: SkillConversionCheck, heldByAgents: boolean): Segment[] {
   switch (c.kind) {
     case 'script': {
@@ -129,7 +129,7 @@ export function checkSegments(c: SkillConversionCheck, heldByAgents: boolean): S
 export const checkText = (c: SkillConversionCheck, heldByAgents: boolean) =>
   `Check: ${checkSegments(c, heldByAgents).map(s => s.t).join('')}`
 
-/** What a status region reads: headline, summary, values note and each check line, never the details (D5). */
+/** What a status region reads: headline, summary, values note and each check line, never the details. */
 export function announce(r: ConversionResult): string {
   return [`${r.headline}: ${summary(r.conversion)}`, valuesNote(r), ...r.conversion.checks.map(c => checkText(c, r.heldByAgents))]
     .filter(Boolean).join(' ')

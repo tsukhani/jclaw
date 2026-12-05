@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// What a conversion declared, did to each file that held a value, moved and left out (M3-16 to M3-18, M3-26). The
+// What a conversion declared, did to each file that held a value, moved and left out (JF-410). The
 // caller sets the text color. Each section is named by its visible heading: h2 under the page's h1 "Skills", h3 under
 // the details dialog's h2 title.
 import { useId } from 'vue'

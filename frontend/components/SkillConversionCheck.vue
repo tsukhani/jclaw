@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One check line (M3-13): something the operator should act on, shown outside the details wherever a result shows.
+// One check line (JF-410): something the operator should act on, shown outside the details wherever a result shows.
 import { ExclamationTriangleIcon } from '@heroicons/vue/20/solid'
 import type { SkillConversionCheck } from '~/types/api'
 import { checkSegments } from '~/utils/skill-conversion'
