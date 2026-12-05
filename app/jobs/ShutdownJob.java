@@ -11,6 +11,7 @@ import services.ConversationTurnStream;
 import services.EventLogger;
 import services.FetchSidecarManager;
 import services.StealthSidecarManager;
+import services.SystemEvents;
 import services.TailscaleFunnel;
 import services.imagegen.LocalImageSidecarManager;
 import services.search.LuceneIndexer;
@@ -118,6 +119,7 @@ public class ShutdownJob extends Job<Void> {
                 new Component("mcp-connections", McpConnectionManager::shutdown),
                 new Component("lucene-index", LuceneIndexer::close),
                 new Component("tailscale-funnel", TailscaleFunnel::disableIfEnabled),
+                new Component("system-events", SystemEvents::markStopping),
                 new Component("telemetry", OtelRuntime::shutdown)
         );
 

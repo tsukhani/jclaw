@@ -620,7 +620,7 @@ public final class DatabaseService {
     }
 
     public static @Nullable LastOperation lastOperation() {
-        var file = Play.applicationPath.toPath().resolve(STATUS_FILE);
+        var file = RestartService.restartFile(Path.of(STATUS_FILE).getFileName().toString());
         if (!Files.isRegularFile(file)) {
             return null;
         }

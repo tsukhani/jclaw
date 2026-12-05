@@ -8,9 +8,11 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import play.db.jpa.NoTransaction;
 import play.jobs.Job;
 import play.jobs.OnApplicationStart;
+import services.ConversationQueue;
 import services.EventLogger;
 import services.InboundRecoverySweep;
-import services.RestartService;
+import services.SystemEventDelivery;
+import services.SystemEvents;
 import services.Tx;
 import utils.AotTraining;
 
@@ -46,10 +48,10 @@ import java.util.stream.Collectors;
  * started. The cutoff is the JVM's start, so nothing this process wrote is
  * touched.
  *
- * <p>JF-354: it also reads and deletes {@link RestartService}'s record of the
- * conversation that asked for the restart, which gets
- * {@link InboundRecoverySweep#RESTART_BACK_NOTE} on its placeholder and its
- * channel in place of the note.
+ * <p>JF-354, JF-351: it also claims the {@link SystemEvents} a hand-off that
+ * stopped the previous run recorded. The conversation that asked for it is
+ * held, its placeholder left unedited, until {@link SystemEventDelivery} has
+ * told it and the operator's direct messages that JClaw is back.
  *
  * <p>Runs after {@link DefaultConfigJob} and the priority-0 jobs that
  * register tools and MCP servers, because a re-queued message runs a turn.
@@ -72,26 +74,40 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
         // jclaw.sh stops a training JVM right after its first answered request: a re-queued turn would die mid-call.
         if (AotTraining.isTrainingRun(runtime.getInputArguments())) return;
         var start = Instant.ofEpochMilli(runtime.getStartTime());
-        // After the training check: a restart's training JVM boots first and must leave the record to the real boot.
-        sweep(start, RestartService.takeRequestBefore(start));
+        // After the training check: a restart's training JVM boots first and must leave the event to the real boot.
+        sweep(start, SystemEventDelivery.newest(SystemEvents.claim(start, start.toEpochMilli())));
     }
 
-    /** {@link #sweep(Instant, RestartService.RestartRequest)} after a restart nobody asked for in a conversation. */
+    /** {@link #sweep(Instant, SystemEvents.SystemEvent)} after a stop no hand-off recorded. */
     public static InboundRecoverySweep.Outcome sweep(Instant bootCutoff) {
         return sweep(bootCutoff, null);
     }
 
     /**
-     * The boot sweep, which tests run with a cutoff and a restart record of their own: only the boot reads the
-     * record's file, so no test consumes another's.
+     * The boot sweep, which tests run with a cutoff and an event of their own: only the boot claims events from the
+     * file, so no test takes another's.
      *
      * @param bootCutoff placeholders and rows from before it belong to a process that no longer runs
-     * @param restart    who asked for the restart that ended the previous run; null for nobody
+     * @param event      the hand-off that stopped the previous run; null for none
      */
-    public static InboundRecoverySweep.Outcome sweep(Instant bootCutoff, RestartService.@Nullable RestartRequest restart) {
+    public static InboundRecoverySweep.Outcome sweep(Instant bootCutoff, SystemEvents.@Nullable SystemEvent event) {
         var stoppedAt = InboundRecoverySweep.previousRunStopped(bootCutoff);
-        var asker = InboundRecoverySweep.restartAsker(restart, bootCutoff, stoppedAt);
-        return InboundRecoverySweep.run(bootCutoff, stoppedAt, recoverPlaceholders(bootCutoff, asker), asker);
+        var askerId = InboundRecoverySweep.restartAsker(event, bootCutoff, stoppedAt);
+        var held = askerId == null || stoppedAt == null ? null
+                : InboundRecoverySweep.holdAsker(askerId, bootCutoff, stoppedAt);
+        try {
+            var recovered = recoverPlaceholders(bootCutoff, held == null ? null : held.conversationId());
+            if (held != null) held = held.withPlaceholder(recovered.askerPlaceholder());
+            return InboundRecoverySweep.run(bootCutoff, stoppedAt, recovered.edited(),
+                    held == null ? null : held.conversationId());
+        } finally {
+            // Last, so the asker's restored messages are in its queue, behind the notice, before the hold ends.
+            if (event != null) {
+                SystemEventDelivery.deliver(event, held);
+            } else if (held != null) {
+                ConversationQueue.handOn(held.conversationId(), held.generation());
+            }
+        }
     }
 
     /**
@@ -103,14 +119,20 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
     }
 
     /**
-     * Edit every orphaned placeholder from before {@code cutoff} (any, when null); returns the conversations edited.
-     * The restart's asker gets {@link InboundRecoverySweep#RESTART_BACK_NOTE}, every other the interrupt note.
+     * @param edited           the conversations whose placeholder now carries the interrupt note
+     * @param askerPlaceholder the held asker's placeholder, left for its notice; null when it had none
      */
-    private static Set<Long> recoverPlaceholders(@Nullable Instant cutoff, @Nullable Long restartAsker) {
+    private record Recovered(Set<Long> edited, InboundRecoverySweep.@Nullable Placeholder askerPlaceholder) {}
+
+    /**
+     * Edit every orphaned placeholder from before {@code cutoff} (any, when null) to the interrupt note, but the held
+     * asker's, which {@link SystemEventDelivery} edits to its notice once the hand-off's result is known.
+     */
+    private static Recovered recoverPlaceholders(@Nullable Instant cutoff, @Nullable Long heldAsker) {
         List<Conversation> orphans = Tx.run(() -> cutoff == null
                 ? Conversation.find("activeStreamMessageId IS NOT NULL").fetch()
                 : Conversation.find("activeStreamMessageId IS NOT NULL AND updatedAt < ?1", cutoff).fetch());
-        if (orphans.isEmpty()) return Set.of();
+        if (orphans.isEmpty()) return new Recovered(Set.of(), null);
 
         EventLogger.info(EVENT_CATEGORY_CHANNEL, null, CHANNEL_TELEGRAM,
                 "Recovery: %d orphaned streaming placeholder(s) found".formatted(orphans.size()));
@@ -122,10 +144,14 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
         Map<Long, String> tokensByAgentId = Tx.run(() -> tokensByAgentId(TelegramBinding.findAllEnabled()));
 
         var edited = new HashSet<Long>();
+        InboundRecoverySweep.Placeholder askerPlaceholder = null;
         for (var orphan : orphans) {
             try {
-                var note = orphan.id.equals(restartAsker) ? InboundRecoverySweep.RESTART_BACK_NOTE : INTERRUPT_NOTE;
-                if (recoverOne(orphan, tokensByAgentId, note)) edited.add(orphan.id);
+                if (orphan.id.equals(heldAsker)) {
+                    askerPlaceholder = takePlaceholder(orphan, tokensByAgentId);
+                } else if (recoverOne(orphan, tokensByAgentId, INTERRUPT_NOTE)) {
+                    edited.add(orphan.id);
+                }
             } catch (Exception e) {
                 // Per-row failures must not stop the batch. Most commonly the
                 // user deleted the chat / message and Telegram 400s us.
@@ -135,7 +161,7 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
                                 .formatted(orphan.id, orphan.activeStreamMessageId, e.getMessage()));
             }
         }
-        return edited;
+        return new Recovered(edited, askerPlaceholder);
     }
 
     /**
@@ -151,8 +177,22 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
     /** Returns whether the placeholder now carries the note. */
     private static boolean recoverOne(Conversation orphan, Map<Long, String> tokensByAgentId, String note)
             throws TelegramApiException {
+        var placeholder = takePlaceholder(orphan, tokensByAgentId);
+        if (placeholder == null) return false;
+
+        TelegramChannel.editMessageText(placeholder.botToken(), placeholder.chatId(), placeholder.messageId(), note);
+
+        EventLogger.info(EVENT_CATEGORY_CHANNEL, orphan.agent.name, CHANNEL_TELEGRAM,
+                "Recovery: note written to orphan messageId=%d for conversation %d"
+                        .formatted(placeholder.messageId(), orphan.id));
+        return true;
+    }
+
+    /** Clear the orphan's checkpoint and return what an edit of its placeholder needs; null when it cannot be edited. */
+    private static InboundRecoverySweep.@Nullable Placeholder takePlaceholder(Conversation orphan,
+                                                                             Map<Long, String> tokensByAgentId) {
         // Clear the checkpoint first in a separate transaction. If the
-        // editMessageText below fails, we still want the column cleared so
+        // editMessageText that follows fails, we still want the column cleared so
         // the next boot doesn't re-try indefinitely on a placeholder
         // Telegram will never accept again.
         final Long convId = orphan.id;
@@ -169,7 +209,7 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
             }
         });
 
-        if (messageId == null || chatId == null || agent == null) return false;
+        if (messageId == null || chatId == null || agent == null) return null;
 
         // Resolve the bot token from the pre-fetched enabled-binding map.
         // A missing entry means the agent has no enabled binding — the
@@ -181,14 +221,8 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
             EventLogger.info(EVENT_CATEGORY_CHANNEL, agent.name, CHANNEL_TELEGRAM,
                     "Recovery: skipping orphan for conversation %d — no enabled binding with a readable bot token"
                             .formatted(convId));
-            return false;
+            return null;
         }
-
-        TelegramChannel.editMessageText(botToken, chatId, messageId, note);
-
-        EventLogger.info(EVENT_CATEGORY_CHANNEL, agent.name, CHANNEL_TELEGRAM,
-                "Recovery: note written to orphan messageId=%d for conversation %d"
-                        .formatted(messageId, convId));
-        return true;
+        return new InboundRecoverySweep.Placeholder(botToken, chatId, messageId);
     }
 }

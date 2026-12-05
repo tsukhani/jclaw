@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import play.Play;
 import play.test.UnitTest;
 import services.RestartService;
+import services.SystemEvents;
 import services.TailscaleFunnel;
 import utils.TestJvm;
 
@@ -37,7 +38,9 @@ class TestJvmPathsTest extends UnitTest {
     @Test
     void theTestPathsBuiltInCodeEndInThisJvmsNumber() {
         var n = TestJvm.number();
-        assertEquals(Path.of("logs", "restart-test", n, "restart-request.json"), relative(RestartService.requestFile()));
+        assertEquals(Path.of("logs", "restart-test", n, "system-events.json"), relative(SystemEvents.file()));
+        assertEquals(Path.of("logs", "restart-test", n, "upgrade-status.json"),
+                relative(RestartService.restartFile("upgrade-status.json")));
         assertEquals(Path.of("data", "aot-test", n), relative(RestartService.aotDir()));
         assertEquals(Path.of("tmp", "test-funnel", n, "tailscale-funnel.kept"), relative(TailscaleFunnel.keptFile()));
         assertEquals(Path.of("data", "memory-graph-test", n), relative(GraphStore.get().root()));

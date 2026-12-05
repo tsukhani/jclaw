@@ -9,12 +9,14 @@ import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.RestartService;
+import services.SystemEvents;
 import services.Tx;
 import services.database.CredentialCopies;
 import services.database.DatabaseService;
 import services.database.DatabaseSize;
 import services.database.H2Maintenance;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,9 +55,10 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void clearSeams() {
+    void clearSeams() throws IOException {
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
+        Files.deleteIfExists(SystemEvents.file());
         DatabaseService.dataDirForTest = null;
         DatabaseService.backupsDirForTest = null;
         DatabaseService.probeForTest = null;

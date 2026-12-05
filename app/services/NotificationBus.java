@@ -61,6 +61,11 @@ public class NotificationBus {
     /** A frame of a compaction no stream of the conversation carries, a web {@code /compact}'s (JF-429). Payload
      *  carries {@code conversationId} and {@code compaction}, the frame's body as {@link CompactionProgress} writes it. */
     public static final String BUS_CONVERSATION_COMPACTION = "conversation.compaction";
+    /** JClaw is back after a hand-off that stopped it, and its notice went out (JF-351). Payload carries {@code kind}
+     *  (restart, upgrade, restore, repair or compact), {@code requestedBy}, {@code conversationId} when a turn asked,
+     *  {@code occurredAt}, {@code downAt}, {@code backAt} (ISO instants), {@code outcome} (succeeded, failed,
+     *  unrecorded or pending), {@code result} and {@code notice}, the text the operator's direct messages carry. */
+    public static final String BUS_SYSTEM_BACK = "system.back";
 
     private static final Gson gson = GSON;
     private static final CopyOnWriteArrayList<Consumer<String>> listeners = new CopyOnWriteArrayList<>();

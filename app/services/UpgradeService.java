@@ -12,6 +12,7 @@ import utils.HttpFactories;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -357,16 +358,21 @@ public final class UpgradeService {
 
         var plan = plan(target);
 
-        if (spawnerForTest != null) {
-            spawnerForTest.accept(plan);
+        // Before the helper is spawned: the JVM it stops runs nothing after.
+        var event = SystemEvents.record(SystemEvents.Kind.UPGRADE, null, null, plan.targetVersion());
+        try {
+            if (spawnerForTest != null) {
+                spawnerForTest.accept(plan);
+                return plan;
+            }
+            EventLogger.warn(CATEGORY, "Upgrading on operator request — handing off to jclaw.sh",
+                    String.join(" ", plan.command()));
+            spawn(plan);
             return plan;
+        } catch (RuntimeException | IOException e) {
+            if (event != null) SystemEvents.forget(event.id());
+            throw e;
         }
-
-        RestartService.clearRequest();
-        EventLogger.warn(CATEGORY, "Upgrading on operator request — handing off to jclaw.sh",
-                String.join(" ", plan.command()));
-        spawn(plan);
-        return plan;
     }
 
     /**
@@ -395,7 +401,7 @@ public final class UpgradeService {
      * upgrade that replaced it.
      */
     public static @Nullable Status status() {
-        var file = new File(Play.applicationPath, STATUS_FILE);
+        var file = RestartService.restartFile(Path.of(STATUS_FILE).getFileName().toString()).toFile();
         if (!file.isFile()) return null;
         try {
             var json = JsonParser.parseString(Files.readString(file.toPath())).getAsJsonObject();

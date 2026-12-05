@@ -28,8 +28,10 @@ import services.ConversationService;
 import services.EventLogger;
 import services.InboundRecoverySweep;
 import services.RestartService;
+import services.SystemEvents;
 import services.Tx;
 import tools.ConversationSendTool;
+import utils.AppClock;
 import utils.CircuitBreakers;
 
 import java.io.IOException;
@@ -38,8 +40,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -87,6 +92,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     void setup() throws Exception {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
+        ConfigService.set("app.timezone", "UTC");
+        Files.deleteIfExists(SystemEvents.file());
+        Files.deleteIfExists(RestartService.statusFile());
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
             llmCalls.incrementAndGet();
@@ -123,6 +131,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
         llmServer.stop(0);
         for (var name : agentNames) deleteRecursive(AgentService.workspacePath(name));
+        ConfigService.delete("app.timezone");
+        Files.deleteIfExists(SystemEvents.file());
+        Files.deleteIfExists(RestartService.statusFile());
     }
 
     @Test
@@ -245,12 +256,15 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
                 new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(convo));
     }
 
-    // --- JF-354: the conversation that asked for the restart is told JClaw is back ---
+    // --- JF-354, JF-351: the conversation that asked for the restart is told JClaw is back ---
 
     private static final String BACK = "JClaw is back after the restart you asked for.";
+    private static final String SUCCEEDED = "The restart succeeded.";
+    /** When the boot sweep runs in these tests: after the previous process, before anything this one writes. */
+    private static final Instant BACK_AT = PREVIOUS_PROCESS.plusMillis(2);
 
     @Test
-    void theConversationThatAskedForTheRestartIsToldJClawIsBackAndNotToResend() throws Exception {
+    void theConversationThatAskedForTheRestartIsToldJClawIsBackOnceAndNotToResend() throws Exception {
         var agent = persistAgent();
         var peer = "354" + (System.nanoTime() % 1_000_000);
         var convo = persistConversation(agent, "telegram", peer);
@@ -259,25 +273,30 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         appendUserRow(convo, "restart JClaw");
         commit();
         backdate(convo);
+        var restart = askedFrom(agent, convo.id);
+        restartFinished();
 
         List<Sent> sent;
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            TelegramStreamingRecoveryJob.sweep(cutoff(), new RestartService.RestartRequest(convo.id, PREVIOUS_PROCESS));
+            sweepAfter(restart);
+            sweepAfter(restart);
             TelegramStreamingRecoveryJob.sweep(cutoff());
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
         }
 
-        assertEquals(List.of(new Sent(peer, BACK)), sent);
-        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", BACK)), rows(convo));
+        assertEquals(List.of(new Sent(peer, notice(SUCCEEDED))), sent,
+                "the asker is the owner's own chat, so its notice is the owner's too");
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(convo));
         assertEquals(0, llmCalls.get(), "the restart turn is not run again");
     }
 
     @Test
-    void aWebConversationThatAskedIsToldJClawIsBackWhileAnotherCutOffTurnStillGetsTheInterruptNote() throws Exception {
+    void aWebConversationThatAskedIsToldWhileTheOwnersChatIsToldWhoAskedAndACutOffTurnGetsTheInterruptNote()
+            throws Exception {
         var agent = persistAgent();
         var web = persistConversation(agent, "web", "admin");
         appendUserRow(web, "restart JClaw");
@@ -289,21 +308,45 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         commit();
         backdate(web);
         backdate(other);
+        var restart = askedFrom(agent, web.id);
+        restartFinished();
 
         List<Sent> sent;
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            TelegramStreamingRecoveryJob.sweep(cutoff(), new RestartService.RestartRequest(web.id, PREVIOUS_PROCESS));
+            sweepAfter(restart);
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
         }
 
-        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", BACK)), rows(web));
-        assertEquals(List.of(new Sent(peer, TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), sent);
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(web));
+        assertEquals(List.of(new Sent(peer, TelegramStreamingRecoveryJob.INTERRUPT_NOTE),
+                new Sent(peer, ownerNotice(agent, SUCCEEDED))), sent);
         assertEquals(List.of(new Row("user", "summarize my inbox"),
                 new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(other));
+    }
+
+    @Test
+    void theAskersWaitingWebPromptsRunAfterTheNoticeInTheOrderTheyWereSent() throws Exception {
+        var agent = persistAgent();
+        var web = persistConversation(agent, "web", "admin");
+        appendUserRow(web, "restart JClaw");
+        commit();
+        storeBeforeRestart(agent, web, List.of("first", "second"));
+        assertEquals(List.of("first", "second"), pendingTexts(web), "web chat's waiting prompts are stored");
+        var restart = askedFrom(agent, web.id);
+        restartFinished();
+
+        // As the boot job does, outside the class's transaction: the resumed turns write the notice's conversation.
+        SeparateTx.run(() -> sweepAfter(restart));
+        awaitIdle(web);
+
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED)),
+                new Row("user", "first"), new Row("assistant", "noted"),
+                new Row("user", "second"), new Row("assistant", "noted")), rows(web));
+        assertEquals(List.of(), pendingTexts(web));
     }
 
     @Test
@@ -326,8 +369,10 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             streaming.save();
             commit();
             backdate(convo);
+            var restart = askedFrom(agent, convo.id);
+            restartFinished();
 
-            TelegramStreamingRecoveryJob.sweep(cutoff(), new RestartService.RestartRequest(convo.id, PREVIOUS_PROCESS));
+            sweepAfter(restart);
             edited = telegram.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("editMessageText"))
                     .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
@@ -337,9 +382,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             TelegramChannel.clearForTest(token);
         }
 
-        assertEquals(List.of(BACK), edited);
+        assertEquals(List.of(notice(SUCCEEDED)), edited);
         assertEquals(List.of(), sent, "the edited placeholder already told the user");
-        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", BACK)), rows(convo));
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(convo));
     }
 
     @Test
@@ -348,20 +393,22 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         var boot = stoppedAt.plus(Duration.ofHours(3));
         var lookback = InboundRecoverySweep.NOTE_LOOKBACK;
 
-        assertEquals(42L, InboundRecoverySweep.restartAsker(request(stoppedAt.minus(lookback)), boot, stoppedAt));
-        assertNull(InboundRecoverySweep.restartAsker(request(stoppedAt.minus(lookback).minusMillis(1)), boot, stoppedAt));
-        assertEquals(42L, InboundRecoverySweep.restartAsker(request(stoppedAt.plus(lookback)), boot, stoppedAt));
-        assertNull(InboundRecoverySweep.restartAsker(request(stoppedAt.plus(lookback).plusMillis(1)), boot, stoppedAt),
+        assertEquals(42L, InboundRecoverySweep.restartAsker(event(stoppedAt.minus(lookback)), boot, stoppedAt));
+        assertNull(InboundRecoverySweep.restartAsker(event(stoppedAt.minus(lookback).minusMillis(1)), boot, stoppedAt));
+        assertEquals(42L, InboundRecoverySweep.restartAsker(event(stoppedAt.plus(lookback)), boot, stoppedAt));
+        assertNull(InboundRecoverySweep.restartAsker(event(stoppedAt.plus(lookback).plusMillis(1)), boot, stoppedAt),
                 "a record far newer than the database's last write belongs to a database restored since");
-        assertEquals(42L, InboundRecoverySweep.restartAsker(request(stoppedAt), stoppedAt.plusMillis(1), stoppedAt));
-        assertNull(InboundRecoverySweep.restartAsker(request(stoppedAt), stoppedAt, stoppedAt),
+        assertEquals(42L, InboundRecoverySweep.restartAsker(event(stoppedAt), stoppedAt.plusMillis(1), stoppedAt));
+        assertNull(InboundRecoverySweep.restartAsker(event(stoppedAt), stoppedAt, stoppedAt),
                 "a record from this run's own start is not the previous run's");
-        assertNull(InboundRecoverySweep.restartAsker(request(stoppedAt), boot, null), "no previous run wrote anything");
+        assertNull(InboundRecoverySweep.restartAsker(event(stoppedAt), boot, null), "no previous run wrote anything");
         assertNull(InboundRecoverySweep.restartAsker(null, boot, stoppedAt));
+        assertNull(InboundRecoverySweep.restartAsker(new SystemEvents.SystemEvent("x", SystemEvents.Kind.RESTART,
+                stoppedAt, null, null, null, null, null, null), boot, stoppedAt), "the operator's button names no conversation");
     }
 
     @Test
-    void anAskerThatSentAMessageSinceTheBootGetsNoNotice() {
+    void anAskerThatSentAMessageSinceTheBootGetsNoNotice() throws Exception {
         var agent = persistAgent();
         var convo = persistConversation(agent, "web", "admin");
         appendUserRow(convo, "restart JClaw");
@@ -369,14 +416,17 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(convo);
         appendUserRow(convo, "are you back?");
         commit();
+        var restart = askedFrom(agent, convo.id);
+        restartFinished();
 
-        TelegramStreamingRecoveryJob.sweep(cutoff(), new RestartService.RestartRequest(convo.id, PREVIOUS_PROCESS));
+        sweepAfter(restart);
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("user", "are you back?")), rows(convo));
+        assertFalse(ConversationQueue.isBusy(convo.id), "a conversation the notice skips is not held");
     }
 
     @Test
-    void aRestartNoticeTheChannelCannotDeliverIsLoggedWithItsConversation() {
+    void aRestartNoticeTheChannelCannotDeliverIsLoggedWithItsConversation() throws Exception {
         var agent = persistAgent();
         var peer = "354" + (System.nanoTime() % 1_000_000);
         var convo = persistConversation(agent, "telegram", peer);
@@ -385,13 +435,14 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         appendUserRow(convo, "restart JClaw");
         commit();
         backdate(convo);
+        var restart = askedFrom(agent, convo.id);
+        restartFinished();
 
         List<EventLogger.Captured> events;
         try {
             // Nothing listens on port 1, so the send is refused at once.
             TelegramChannel.installForTest(token, TelegramUrl.builder().schema("http").host("127.0.0.1").port(1).build());
-            events = EventLogger.captureForTest(() -> TelegramStreamingRecoveryJob.sweep(cutoff(),
-                    new RestartService.RestartRequest(convo.id, PREVIOUS_PROCESS)));
+            events = EventLogger.captureForTest(() -> sweepAfter(restart));
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -399,11 +450,11 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertEquals(List.of("WARN Boot recovery: the restart notice for conversation " + convo.id + " was not delivered"),
                 events.stream().filter(e -> e.category().equals("queue") && e.level().equals("WARN"))
                         .map(e -> e.level() + " " + e.message()).toList());
-        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", BACK)), rows(convo));
+        assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED))), rows(convo));
     }
 
     @Test
-    void aRecordNamingAConversationThatIsGoneTellsNobodyAndOthersStillGetTheInterruptNote() throws Exception {
+    void aRecordNamingAConversationThatIsGoneTellsTheOwnerAndOthersStillGetTheInterruptNote() throws Exception {
         var agent = persistAgent();
         var peer = "354" + (System.nanoTime() % 1_000_000);
         var other = persistConversation(agent, "telegram", peer);
@@ -412,24 +463,103 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         appendUserRow(other, "summarize my inbox");
         commit();
         backdate(other);
+        var restart = askedFrom(agent, other.id + 1000);
+        restartFinished();
 
         List<Sent> sent;
         try (var telegram = new MockTelegramServer()) {
             telegram.start();
             TelegramChannel.installForTest(token, telegram.telegramUrl());
-            TelegramStreamingRecoveryJob.sweep(cutoff(), new RestartService.RestartRequest(other.id + 1000, PREVIOUS_PROCESS));
+            sweepAfter(restart);
+            sent = sentMessages(telegram);
+        } finally {
+            TelegramChannel.clearForTest(token);
+        }
+
+        assertEquals(List.of(new Sent(peer, TelegramStreamingRecoveryJob.INTERRUPT_NOTE),
+                new Sent(peer, ownerNotice(agent, SUCCEEDED))), sent);
+        assertEquals(List.of(new Row("user", "summarize my inbox"),
+                new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(other));
+    }
+
+    @Test
+    void anAskerWhoseNoticeCannotBeMarkedSentGetsTheInterruptNoteInstead() throws Exception {
+        var agent = persistAgent();
+        var peer = "351" + (System.nanoTime() % 1_000_000);
+        var convo = persistConversation(agent, "telegram", peer);
+        var token = "jf351-" + System.nanoTime();
+        bindTelegram(agent, token, peer);
+        appendUserRow(convo, "restart JClaw");
+        commit();
+        backdate(convo);
+        var restart = askedFrom(agent, convo.id);
+        restartFinished();
+        // Marked by a boot that then died: the notice is told at most once, so this boot does not tell it.
+        assertTrue(SystemEvents.markDelivered(restart.id(), PREVIOUS_PROCESS));
+
+        List<Sent> sent;
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            sweepAfter(restart);
             sent = sentMessages(telegram);
         } finally {
             TelegramChannel.clearForTest(token);
         }
 
         assertEquals(List.of(new Sent(peer, TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), sent);
-        assertEquals(List.of(new Row("user", "summarize my inbox"),
-                new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(other));
+        assertEquals(List.of(new Row("user", "restart JClaw"),
+                new Row("assistant", TelegramStreamingRecoveryJob.INTERRUPT_NOTE)), rows(convo));
+        assertFalse(ConversationQueue.isBusy(convo.id), "the hold ends with the note");
     }
 
-    private static RestartService.RestartRequest request(Instant requestedAt) {
-        return new RestartService.RestartRequest(42L, requestedAt);
+    private static SystemEvents.SystemEvent event(Instant occurredAt) {
+        return new SystemEvents.SystemEvent("x", SystemEvents.Kind.RESTART, occurredAt, "main", 42L, null, null, null,
+                null);
+    }
+
+    /** The restart {@code agent}'s turn in {@code convo} asked for, as the previous process recorded it. */
+    private static SystemEvents.SystemEvent askedFrom(Agent agent, Long conversationId) throws Exception {
+        var event = AppClock.callWith(Clock.fixed(PREVIOUS_PROCESS, ZoneOffset.UTC),
+                () -> SystemEvents.record(SystemEvents.Kind.RESTART, agent.name, conversationId, null));
+        assertNotNull(event);
+        return event;
+    }
+
+    /** What jclaw.sh records once the restarted JClaw answers. */
+    private static void restartFinished() throws IOException {
+        Files.createDirectories(RestartService.statusFile().getParent());
+        Files.writeString(RestartService.statusFile(), """
+                {"startedAt":%d,"state":"done","finishedAt":%d,"phases":[]}""".formatted(
+                PREVIOUS_PROCESS.getEpochSecond(), BACK_AT.getEpochSecond()));
+    }
+
+    /** The boot sweep after {@code restart}, at {@link #BACK_AT}. */
+    private static void sweepAfter(SystemEvents.SystemEvent restart) {
+        try {
+            AppClock.callWith(Clock.fixed(BACK_AT, ZoneOffset.UTC),
+                    () -> TelegramStreamingRecoveryJob.sweep(cutoff(), restart));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The notice the conversation that asked gets, the operator's clock set to UTC. */
+    private static String notice(String result) {
+        return BACK + " " + downAndBack() + " " + result;
+    }
+
+    /** The notice the owner's own chat gets about {@code agent}'s restart. */
+    private static String ownerNotice(Agent agent, String result) {
+        return "JClaw is back after the restart agent " + agent.name + " asked for. " + downAndBack() + " " + result;
+    }
+
+    private static String downAndBack() {
+        var down = PREVIOUS_PROCESS.atZone(ZoneOffset.UTC);
+        var up = BACK_AT.atZone(ZoneOffset.UTC);
+        var format = DateTimeFormatter.ofPattern(
+                down.toLocalDate().equals(up.toLocalDate()) ? "HH:mm:ss" : "yyyy-MM-dd HH:mm:ss");
+        return "It went down at " + format.format(down) + " and was back at " + format.format(up) + " (UTC).";
     }
 
     @Test
@@ -842,7 +972,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aWebMessageQueuedBehindATurnIsNotStored() {
+    void aWebMessageQueuedBehindATurnIsStoredSoARestartKeepsIt() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "web", "admin");
         commit();
@@ -850,7 +980,22 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
 
         assertFalse(ConversationQueue.tryAcquire(convo.id, channelMessage(agent, convo, "web follow-up")));
 
-        assertEquals(List.of(), pendingTexts(convo));
+        assertEquals(List.of("web follow-up"), pendingTexts(convo));
+    }
+
+    @Test
+    void aVoiceOrAppMessageQueuedBehindATurnIsNotStored() {
+        var agent = persistAgent();
+        var voice = persistConversation(agent, "voice", "admin");
+        var app = persistConversation(agent, "app", "caller");
+        commit();
+        for (var convo : List.of(voice, app)) {
+            hold(agent, convo);
+            assertFalse(ConversationQueue.tryAcquire(convo.id, channelMessage(agent, convo, "follow-up")));
+        }
+
+        assertEquals(List.of(), pendingTexts(voice), "a voice reply is never spoken once the call is gone");
+        assertEquals(List.of(), pendingTexts(app), "an app's caller waits on its own request");
     }
 
     @Test

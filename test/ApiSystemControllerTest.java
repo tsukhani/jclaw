@@ -17,6 +17,7 @@ import services.InternalApiTokenService;
 import services.JavaRuntimePatchCheck;
 import services.JavaRuntimeService;
 import services.RestartService;
+import services.SystemEvents;
 import services.Tx;
 import services.UpgradeService;
 import utils.AppClock;
@@ -80,7 +81,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     @AfterEach
     void clearRestartStatus() throws IOException {
         Files.deleteIfExists(RestartService.statusFile());
-        Files.deleteIfExists(RestartService.requestFile());
+        Files.deleteIfExists(SystemEvents.file());
     }
 
     @AfterEach
@@ -136,9 +137,6 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     @Test
     void restartAcksWith202AndHandsOffExactlyOnce() throws IOException {
-        // An earlier asker's record, which the operator's restart must clear.
-        Files.createDirectories(RestartService.requestFile().getParent());
-        Files.writeString(RestartService.requestFile(), "{\"conversationId\":7,\"requestedAt\":0}");
         login();
         var response = POST("/api/system/restart", "application/json", "{}");
 
@@ -154,7 +152,8 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertTrue(spawned.getFirst().command().contains("restart"));
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
                 spawned.getFirst().command().subList(1, 3));
-        assertFalse(Files.exists(RestartService.requestFile()), "the operator's restart has no asking conversation");
+        assertEquals(List.of("restart by the operator in no conversation"), described(SystemEvents.all()),
+                "the next boot tells the operator's direct messages alone");
     }
 
     // --- AOT cache switch ---
@@ -337,9 +336,8 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertEquals(1, spawned.size(), "main's request hands the plan to the restart helper once");
         var body = json(resp);
         assertEquals(expectedNote(body.get("mode").getAsString()), body.get("note").getAsString());
-        var asked = RestartService.takeRequestBefore(Instant.MAX);
-        assertEquals(main.conversationId(), asked == null ? null : asked.conversationId(),
-                "the next boot tells the conversation that asked");
+        assertEquals(List.of("restart by agent main in conversation " + main.conversationId()),
+                described(SystemEvents.all()), "the next boot tells the conversation that asked");
     }
 
     @Test
@@ -1056,13 +1054,18 @@ class ApiSystemControllerTest extends FunctionalTest {
 
     /** The 202's note for the plan's mode: this test JVM's own mode decides which one a run reaches. */
     private static String expectedNote(String mode) {
+        var back = "JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
+                + "JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back after the "
+                + "restart you asked for.\" and says when JClaw went down and came back";
         return "DEV".equals(mode)
-                ? "JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                        + "JClaw is back, the conversation that asked gets \"JClaw is back after the restart you asked "
-                        + "for.\" A dev-mode restart records no progress."
-                : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                        + "JClaw is back, the conversation that asked gets \"JClaw is back after the restart you asked "
-                        + "for.\", and GET /api/system/restart/progress reports how the restart went.";
+                ? back + ". A dev-mode restart records no progress."
+                : back + " and how the restart went, which GET /api/system/restart/progress also reports.";
+    }
+
+    /** What the next boot reads about each recorded hand-off. */
+    private static List<String> described(List<SystemEvents.SystemEvent> events) {
+        return events.stream().map(e -> "%s by %s in %s".formatted(e.kind().subcommand(), e.requester(),
+                e.conversationId() == null ? "no conversation" : "conversation " + e.conversationId())).toList();
     }
 
     private record MainAndConversation(Long agentId, Long conversationId) {}

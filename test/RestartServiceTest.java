@@ -5,6 +5,7 @@ import play.Play;
 import play.test.UnitTest;
 import services.EventLogger;
 import services.RestartService;
+import services.SystemEvents;
 import utils.AppClock;
 
 import java.io.IOException;
@@ -17,7 +18,6 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Covers what a restart WOULD run. The spawn itself is never exercised — this
@@ -33,124 +33,108 @@ class RestartServiceTest extends UnitTest {
     void clearSeam() throws IOException {
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
-        deleteRecursively(RestartService.requestFile());
+        deleteRecursively(SystemEvents.file());
     }
 
     @Test
-    void aFailedLaunchLeavesNoRecord() {
+    void aFailedLaunchLeavesNoEvent() {
         RestartService.spawnerForTest = plan -> {
             throw new IllegalStateException("the helper did not start");
         };
 
-        assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("agent main", 42L));
+        assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("main", 42L));
 
-        assertNull(taken(), "JClaw stays up, so no later boot tells the conversation about a restart that never ran");
+        assertEquals(List.of(), SystemEvents.all(),
+                "JClaw stays up, so no later boot tells anyone about a restart that never ran");
     }
 
     @Test
-    void aRestartRefusedInsideAnotherAskersHoldKeepsThatAskersRecord() throws Exception {
+    void aRestartRefusedInsideAnotherAskersHoldKeepsThatAskersEvent() throws Exception {
         RestartService.spawnerForTest = plan -> { };
-        RestartService.requestRestart("agent main", 7L);
+        at(HANDED_OFF, () -> RestartService.requestRestart("main", 7L));
 
-        assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("agent main", 42L));
+        assertThrows(IllegalStateException.class,
+                () -> at(HANDED_OFF.plusSeconds(1), () -> RestartService.requestRestart("main", 42L)));
 
-        var kept = taken();
-        assertEquals(7L, kept == null ? null : kept.conversationId());
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 7L, null)), described(SystemEvents.all()));
     }
 
     @Test
-    void aRecordThatCannotBeWrittenDoesNotStopTheRestart() throws Exception {
-        // A directory where the record goes, with a file in it, so neither writing nor clearing it can succeed.
-        Files.createDirectories(RestartService.requestFile());
-        Files.writeString(RestartService.requestFile().resolve("blocker"), "x");
+    void anEventThatCannotBeWrittenDoesNotStopTheRestart() throws Exception {
+        // A directory where the file goes, with a file in it, so it can be neither read nor replaced.
+        Files.createDirectories(SystemEvents.file());
+        Files.writeString(SystemEvents.file().resolve("blocker"), "x");
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
         var events = EventLogger.captureForTest(() -> {
             try {
-                RestartService.requestRestart("agent main", 42L);
+                RestartService.requestRestart("main", 42L);
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
         });
 
         assertEquals(1, captured.size(), "the restart goes ahead");
-        assertEquals(List.of("WARN The record of who asked for the restart could not be written, so nobody will be "
-                        + "told JClaw is back", "WARN Restarting at the request of agent main — handing off to jclaw.sh"),
+        assertEquals(List.of("WARN The restart could not be recorded, so nobody will be told JClaw is back",
+                        "WARN Restarting at the request of agent main — handing off to jclaw.sh"),
                 events.stream().filter(e -> "restart".equals(e.category()) && "WARN".equals(e.level()))
                         .map(e -> e.level() + " " + e.message()).toList());
     }
 
     @Test
-    void aRecordMissingAFieldIsDroppedAndLogged() throws Exception {
-        Files.createDirectories(RestartService.requestFile().getParent());
-        Files.writeString(RestartService.requestFile(), "{\"conversationId\":42}");
-        var taken = new AtomicReference<RestartService.RestartRequest>();
+    void aRestartAskedForFromAConversationRecordsWhoAskedWhereAndWhen() throws Exception {
+        RestartService.spawnerForTest = plan -> { };
 
-        var events = EventLogger.captureForTest(() -> taken.set(taken()));
+        at(HANDED_OFF, () -> RestartService.requestRestart("main", 42L));
 
-        assertNull(taken.get());
-        assertFalse(Files.exists(RestartService.requestFile()));
-        assertEquals(List.of("WARN The record of who asked for the restart could not be read, so nobody is told "
-                        + "JClaw is back"),
-                events.stream().filter(e -> "restart".equals(e.category())).map(e -> e.level() + " " + e.message()).toList());
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, "main", 42L, null)), described(SystemEvents.all()));
     }
 
     @Test
-    void aRecordFromThisRunsOwnStartIsLeftForTheBootItBelongsTo() throws Exception {
+    void theOperatorsRestartRecordsNoAgentAndNoConversation() throws Exception {
         RestartService.spawnerForTest = plan -> { };
-        at(HANDED_OFF, () -> RestartService.requestRestart("agent main", 42L));
 
-        assertNull(RestartService.takeRequestBefore(HANDED_OFF), "a dev-mode reload of this run must not consume it");
-        assertTrue(Files.exists(RestartService.requestFile()));
-        assertEquals(new RestartService.RestartRequest(42L, HANDED_OFF),
-                RestartService.takeRequestBefore(HANDED_OFF.plusMillis(1)));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
+
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.all()));
     }
 
     @Test
-    void aRestartAskedForFromAConversationIsRecordedOnceForTheNextBoot() throws Exception {
+    void eachMaintenanceHandOffRecordsItsKindAndARestoreItsBackup() throws Exception {
         RestartService.spawnerForTest = plan -> { };
 
-        at(HANDED_OFF, () -> RestartService.requestRestart("agent main", 42L));
-
-        assertEquals(new RestartService.RestartRequest(42L, HANDED_OFF), taken());
-        assertNull(taken(), "the record is deleted as it is read, so a second boot tells nobody");
-    }
-
-    @Test
-    void aHandOffNoConversationAskedForClearsAnEarlierRecord() throws Exception {
-        RestartService.spawnerForTest = plan -> { };
-        RestartService.requestRestart("agent main", 42L);
+        at(HANDED_OFF, () -> RestartService.requestMaintenance("restore", List.of("jclaw-20261112T115900Z.zip", "--yes")));
         RestartService.resetHandOffForTest();
+        at(HANDED_OFF, () -> RestartService.requestMaintenance("repair", List.of("--yes")));
+        RestartService.resetHandOffForTest();
+        at(HANDED_OFF, () -> RestartService.requestMaintenance("compact", List.of("--yes")));
 
-        RestartService.requestMaintenance("repair", List.of("--yes"));
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTORE, null, null, "jclaw-20261112T115900Z.zip"),
+                        recorded(SystemEvents.Kind.REPAIR, null, null, null),
+                        recorded(SystemEvents.Kind.COMPACT, null, null, null)),
+                described(SystemEvents.all()));
+    }
 
-        assertNull(taken());
+    @Test
+    void aSubcommandWithNoEventRecordsNone() throws Exception {
+        RestartService.spawnerForTest = plan -> { };
+
+        RestartService.requestMaintenance("jf351-no-such-subcommand", List.of());
+
+        assertEquals(List.of(), SystemEvents.all());
     }
 
     @Test
     void aRefusedHandOffRecordsNothing() throws Exception {
         RestartService.spawnerForTest = plan -> { };
-        RestartService.requestRestart("the operator", null);
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
 
-        assertThrows(IllegalStateException.class, () -> RestartService.requestRestart("agent main", 42L));
+        assertThrows(IllegalStateException.class,
+                () -> at(HANDED_OFF.plusSeconds(1), () -> RestartService.requestRestart("main", 42L)));
 
-        assertNull(taken(), "the restart under way was the operator's");
-    }
-
-    @Test
-    void anUnreadableRecordIsDroppedAndLogged() throws Exception {
-        Files.createDirectories(RestartService.requestFile().getParent());
-        Files.writeString(RestartService.requestFile(), "not json");
-        var taken = new AtomicReference<RestartService.RestartRequest>();
-
-        var events = EventLogger.captureForTest(() -> taken.set(taken()));
-
-        assertNull(taken.get());
-        assertFalse(Files.exists(RestartService.requestFile()));
-        assertEquals(List.of("WARN The record of who asked for the restart could not be read, so nobody is told "
-                        + "JClaw is back"),
-                events.stream().filter(e -> "restart".equals(e.category())).map(e -> e.level() + " " + e.message()).toList());
+        assertEquals(List.of(recorded(SystemEvents.Kind.RESTART, null, null, null)), described(SystemEvents.all()),
+                "the restart under way was the operator's");
     }
 
     @Test
@@ -167,9 +151,9 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        at(HANDED_OFF, () -> RestartService.requestRestart("the operator", null));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
         var refused = assertThrows(IllegalStateException.class,
-                () -> at(HANDED_OFF.plus(HOLD).minusSeconds(1), () -> RestartService.requestRestart("agent main", null)));
+                () -> at(HANDED_OFF.plus(HOLD).minusSeconds(1), () -> RestartService.requestRestart("main", null)));
 
         assertEquals("A restart is already under way: JClaw is about to stop.", refused.getMessage());
         assertEquals(1, captured.size());
@@ -180,8 +164,8 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        at(HANDED_OFF, () -> RestartService.requestRestart("the operator", null));
-        at(HANDED_OFF.plus(HOLD), () -> RestartService.requestRestart("the operator", null));
+        at(HANDED_OFF, () -> RestartService.requestRestart(null, null));
+        at(HANDED_OFF.plus(HOLD), () -> RestartService.requestRestart(null, null));
 
         assertEquals(2, captured.size(), "a helper that died before stopping JClaw no longer blocks the next restart");
     }
@@ -193,7 +177,7 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        RestartService.requestRestart("the operator", null);
+        RestartService.requestRestart(null, null);
 
         assertEquals(1, captured.size());
     }
@@ -204,7 +188,7 @@ class RestartServiceTest extends UnitTest {
 
         var events = EventLogger.captureForTest(() -> {
             try {
-                RestartService.requestRestart("agent main", null);
+                RestartService.requestRestart("main", null);
             } catch (IOException e) {
                 throw new IllegalStateException(e);
             }
@@ -217,24 +201,33 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void aProdRestartTellsTheCallerToReadTheProgressOnceJClawIsBack() {
+    void aProdRestartTellsTheCallerWhatTheNoticeSaysOnceJClawIsBack() {
         assertEquals("JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                        + "JClaw is back, the conversation that asked gets \"JClaw is back after the restart you asked "
-                        + "for.\", and GET /api/system/restart/progress reports how the restart went.",
+                        + "JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back after "
+                        + "the restart you asked for.\" and says when JClaw went down and came back and how the "
+                        + "restart went, which GET /api/system/restart/progress also reports.",
                 RestartService.planFor("/opt/jclaw/jclaw.sh", false, false, 9000).restartNote());
     }
 
     @Test
     void aDevRestartSaysItRecordsNoProgress() {
         assertEquals("JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                        + "JClaw is back, the conversation that asked gets \"JClaw is back after the restart you asked "
-                        + "for.\" A dev-mode restart records no progress.",
+                        + "JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back after "
+                        + "the restart you asked for.\" and says when JClaw went down and came back. A dev-mode "
+                        + "restart records no progress.",
                 RestartService.planFor("/opt/jclaw/jclaw.sh", true, true, 9000).restartNote());
     }
 
-    /** The record as any later boot would take it. */
-    private static RestartService.@Nullable RestartRequest taken() {
-        return RestartService.takeRequestBefore(Instant.MAX);
+    /** An event as {@link #HANDED_OFF}'s hand-off records it, its random id aside. */
+    private static String recorded(SystemEvents.Kind kind, @Nullable String agent, @Nullable Long conversationId,
+                                   @Nullable String detail) {
+        return described(List.of(new SystemEvents.SystemEvent("", kind, HANDED_OFF, agent, conversationId, detail,
+                null, null, null))).getFirst();
+    }
+
+    private static List<String> described(List<SystemEvents.SystemEvent> events) {
+        return events.stream().map(e -> new SystemEvents.SystemEvent("", e.kind(), e.occurredAt(), e.agent(),
+                e.conversationId(), e.detail(), e.stoppedAt(), e.claimedBy(), e.deliveredAt()).toString()).toList();
     }
 
     private static void deleteRecursively(Path path) throws IOException {
@@ -325,7 +318,7 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        var returned = RestartService.requestRestart("the operator", null);
+        var returned = RestartService.requestRestart(null, null);
 
         assertEquals(1, captured.size());
         assertEquals(returned.command(), captured.getFirst().command());
@@ -338,7 +331,7 @@ class RestartServiceTest extends UnitTest {
         var captured = new ArrayList<RestartService.Plan>();
         RestartService.spawnerForTest = captured::add;
 
-        RestartService.requestRestart("the operator", null);
+        RestartService.requestRestart(null, null);
 
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
                 captured.getFirst().command().subList(1, 3));

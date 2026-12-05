@@ -17,9 +17,10 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * A channel message waiting behind a busy turn, kept so a restart re-queues it (JCLAW-1521): the
- * platform acknowledged it before JClaw stored anything, and never sends it again. The drain deletes
- * the row in the transaction that appends the message's USER row.
+ * A channel or web chat message waiting behind a busy turn, kept so a restart re-queues it (JCLAW-1521,
+ * JF-351): the platform acknowledged it before JClaw stored anything, and never sends it again, and the
+ * chat page shows it waiting. The drain deletes the row in the transaction that appends the message's USER
+ * row.
  */
 @Entity
 @Table(name = "pending_inbound")

@@ -1,7 +1,5 @@
 package services;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import mcp.McpConnectionManager;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
@@ -101,10 +99,11 @@ public final class RestartService {
          */
         public String restartNote() {
             var back = "JClaw stops within a few seconds, and the turn that asked for the restart ends with it. Once "
-                    + "JClaw is back, the conversation that asked gets \"" + InboundRecoverySweep.RESTART_BACK_NOTE + "\"";
+                    + "JClaw is back, the conversation that asked gets a notice that begins \""
+                    + InboundRecoverySweep.RESTART_BACK_NOTE + "\" and says when JClaw went down and came back";
             return "DEV".equals(mode)
-                    ? back + " A dev-mode restart records no progress."
-                    : back + ", and GET /api/system/restart/progress reports how the restart went.";
+                    ? back + ". A dev-mode restart records no progress."
+                    : back + " and how the restart went, which GET /api/system/restart/progress also reports.";
         }
     }
 
@@ -205,7 +204,8 @@ public final class RestartService {
      * keeps serving until the helper's {@code play stop} arrives a couple of
      * seconds later.
      *
-     * @param requestedBy who asked, named in the WARN line the old JVM writes last
+     * @param agent the agent whose turn asked, by name, or null for the operator; the WARN line the old JVM writes
+     *              last names who asked
      * @param askingConversationId the conversation whose turn asked, told once JClaw is back; null for the operator
      * @return the plan that was launched
      * @throws IllegalStateException if {@code jclaw.sh} is missing or not
@@ -214,22 +214,24 @@ public final class RestartService {
      *         hand-off is under way; or in test mode without {@link #spawnerForTest}
      * @throws IOException if the helper process cannot be started
      */
-    public static Plan requestRestart(String requestedBy, @Nullable Long askingConversationId) throws IOException {
+    public static Plan requestRestart(@Nullable String agent, @Nullable Long askingConversationId) throws IOException {
         var unavailable = unavailableReason();
         if (unavailable != null) {
             throw new IllegalStateException("Cannot restart: " + unavailable);
         }
 
+        var requestedBy = agent == null ? "the operator" : "agent " + agent;
         // WARN, not INFO: this is the last line the old JVM writes before it is
         // taken down, and it is the anchor an operator looks for when working
         // out why the instance went away.
         return handOff(plan(), "Restarting at the request of " + requestedBy + " — handing off to jclaw.sh",
-                askingConversationId);
+                SystemEvents.Kind.RESTART, agent, askingConversationId, null);
     }
 
     /**
      * Hand off a database subcommand that must run with this JVM down — the same guards,
-     * the same helper, the same log as a restart. The caller has already logged why.
+     * the same helper, the same log as a restart. The caller has already logged why. Only
+     * the operator asks for one: the database routes are theirs alone.
      */
     public static Plan requestMaintenance(String subcommand, List<String> extraArgs) throws IOException {
         var unavailable = unavailableReason();
@@ -238,18 +240,26 @@ public final class RestartService {
         }
         var plan = planFor(script().getAbsolutePath(), Play.mode == Play.Mode.DEV, isDeveloperClone(), backendPort(),
                 subcommand, extraArgs);
-        return handOff(plan, "Handing off to jclaw.sh " + subcommand, null);
+        var kind = SystemEvents.Kind.forSubcommand(subcommand);
+        var detail = kind == SystemEvents.Kind.RESTORE && !extraArgs.isEmpty() ? extraArgs.getFirst() : null;
+        return handOff(plan, "Handing off to jclaw.sh " + subcommand, kind, null, null, detail);
     }
 
-    private static Plan handOff(Plan plan, String warning, @Nullable Long askingConversationId) throws IOException {
+    /**
+     * @param kind the event the next boot reports, or null for a subcommand that has none
+     */
+    private static Plan handOff(Plan plan, String warning, SystemEvents.@Nullable Kind kind, @Nullable String agent,
+                                @Nullable Long askingConversationId, @Nullable String detail) throws IOException {
         claimHandOff();
+        SystemEvents.@Nullable SystemEvent event = null;
         try {
             var spawner = spawnerForTest;
             if (spawner == null && Play.runningInTestMode()) {
                 // A test that forgot the stub would launch the real helper against this checkout.
                 throw new IllegalStateException(TEST_MODE_REFUSAL);
             }
-            recordRequest(askingConversationId);
+            // Before the helper is spawned, since nothing of this JVM runs after.
+            if (kind != null) event = SystemEvents.record(kind, agent, askingConversationId, detail);
             EventLogger.warn(CATEGORY, warning, String.join(" ", plan.command()));
             if (spawner != null) {
                 spawner.accept(plan);
@@ -259,40 +269,8 @@ public final class RestartService {
             return plan;
         } catch (RuntimeException | IOException e) {
             releaseHandOff();
-            if (askingConversationId != null) clearRequest();
+            if (event != null) SystemEvents.forget(event.id());
             throw e;
-        }
-    }
-
-    /**
-     * Written before the helper is spawned, since nothing of this JVM runs after. A hand-off no conversation asked
-     * for clears it, as {@code UpgradeService}'s does; past that, only the sweep's window guards against a stale one.
-     * Best effort: a restart is never refused for the notice's sake.
-     */
-    private static void recordRequest(@Nullable Long askingConversationId) {
-        if (askingConversationId == null) {
-            clearRequest();
-            return;
-        }
-        var json = new JsonObject();
-        json.addProperty("conversationId", askingConversationId);
-        json.addProperty("requestedAt", AppClock.now().toEpochMilli());
-        var file = requestFile();
-        try {
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, json.toString());
-        } catch (IOException e) {
-            EventLogger.warn(CATEGORY, "The record of who asked for the restart could not be written, so nobody will "
-                    + "be told JClaw is back", e.toString());
-        }
-    }
-
-    /** Removes an earlier asker's record, so the next boot does not tell it about a restart it did not ask for. */
-    public static void clearRequest() {
-        try {
-            Files.deleteIfExists(requestFile());
-        } catch (IOException e) {
-            EventLogger.warn(CATEGORY, "An earlier record of who asked for a restart could not be cleared", e.toString());
         }
     }
 
@@ -308,53 +286,15 @@ public final class RestartService {
         handedOffAt = null;
     }
 
-    /** The conversation whose turn asked for the restart, and when: what the next boot tells "JClaw is back". */
-    public record RestartRequest(long conversationId, Instant requestedAt) {}
-
-    static final String REQUEST_FILE = "logs/restart-request.json";
-
-    /** {@link #REQUEST_FILE}; each test JVM, which shares the checkout, keeps its own. */
-    public static Path requestFile() {
-        return restartFile("restart-request.json");
-    }
-
-    /** Under {@code logs/}, or {@code logs/restart-test/<test JVM>/} for a test JVM, which shares the checkout. */
-    private static Path restartFile(String name) {
+    /**
+     * Under {@code logs/}, or {@code logs/restart-test/<test JVM>/} for a test JVM, which shares the checkout: the
+     * files jclaw.sh writes about a hand-off, and the {@link SystemEvents} that outlive it.
+     */
+    public static Path restartFile(String name) {
         var root = Play.applicationPath.toPath();
         return Play.runningInTestMode()
                 ? root.resolve("logs/restart-test").resolve(TestJvm.number()).resolve(name)
                 : root.resolve("logs").resolve(name);
-    }
-
-    /**
-     * The recorded asker of a restart from before {@code bootCutoff}, deleted as it is read so a second boot tells
-     * nobody; null when there is none. A record from this JVM's own run, as a dev-mode reload re-running the boot
-     * jobs finds, is left for the boot it belongs to.
-     */
-    public static @Nullable RestartRequest takeRequestBefore(Instant bootCutoff) {
-        var file = requestFile();
-        RestartRequest request;
-        try {
-            if (!Files.exists(file)) return null;
-            var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
-            request = new RestartRequest(json.get("conversationId").getAsLong(),
-                    Instant.ofEpochMilli(json.get("requestedAt").getAsLong()));
-        } catch (IOException | RuntimeException e) {
-            EventLogger.warn(CATEGORY, "The record of who asked for the restart could not be read, so nobody is told "
-                    + "JClaw is back", e.toString());
-            clearRequest();
-            return null;
-        }
-        if (!request.requestedAt().isBefore(bootCutoff)) return null;
-        try {
-            Files.delete(file);
-        } catch (IOException e) {
-            // Told once at most: a record that stays would tell the asker again at every boot.
-            EventLogger.warn(CATEGORY, "The record of who asked for the restart could not be removed, so nobody is "
-                    + "told JClaw is back", e.toString());
-            return null;
-        }
-        return request;
     }
 
     /** Ends the hold a stubbed hand-off left, so the next test's restart is not refused as under way. */

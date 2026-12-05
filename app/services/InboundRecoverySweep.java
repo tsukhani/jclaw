@@ -3,18 +3,21 @@ package services;
 import agents.QueueDrainOrchestrator;
 import channels.Channel;
 import channels.ChannelRegistry;
+import channels.TelegramChannel;
 import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
 import models.PendingInbound;
 import org.jspecify.annotations.Nullable;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import play.db.jpa.JPA;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -23,8 +26,10 @@ import java.util.stream.Collectors;
  * Telegram and WhatsApp acknowledge a message before JClaw stores it and never send it again, so a
  * turn the restart cut off gets {@link #INTERRUPT_NOTE} on its channel, not a re-run that could
  * repeat what it already did, and each stored message that never started is queued again. The
- * conversation that asked for the restart gets {@link #RESTART_BACK_NOTE} in its place, on any channel
- * (JF-354): its turn was cut off by the restart it asked for, and resending would restart JClaw again.
+ * conversation that asked for the restart gets a notice beginning {@link #RESTART_BACK_NOTE} in its
+ * place, on any channel (JF-354): its turn was cut off by the restart it asked for, and resending would
+ * restart JClaw again. The boot holds that conversation ({@link #holdAsker}) until
+ * {@link SystemEventDelivery} sends the notice, so what waited in its queue runs after it (JF-351).
  */
 public final class InboundRecoverySweep {
 
@@ -48,40 +53,90 @@ public final class InboundRecoverySweep {
 
     private record Stored(Long conversationId, ConversationQueue.QueuedMessage message) {}
 
+    /** A Telegram streaming placeholder the restart cut off, left for the asker's notice to be edited into. */
+    public record Placeholder(String botToken, String chatId, int messageId) {}
+
+    /**
+     * The conversation that asked for the restart, held by the boot until its notice is sent (JF-351).
+     *
+     * @param generation  the hold's, which {@link ConversationQueue#handOn} ends
+     * @param since       the start of the window the interrupt note covers, for an asker the notice does not reach
+     * @param cutoff      the boot's
+     * @param placeholder its streaming placeholder, or null when it had none
+     */
+    public record HeldAsker(long conversationId, long generation, Instant since, Instant cutoff,
+                            @Nullable Placeholder placeholder) {
+
+        public HeldAsker withPlaceholder(@Nullable Placeholder found) {
+            return new HeldAsker(conversationId, generation, since, cutoff, found);
+        }
+    }
+
     private InboundRecoverySweep() {}
 
     /**
-     * The conversation a restart's record names, when the record is from before {@code bootCutoff} and within
-     * {@link #NOTE_LOOKBACK} of the previous run's last write, either side; null otherwise. A record further off
+     * The conversation a restart's event names, when the event is from before {@code bootCutoff} and within
+     * {@link #NOTE_LOOKBACK} of the previous run's last write, either side; null otherwise. An event further off
      * belongs to a restart whose helper died early, or to a database restored since.
      *
      * @param stoppedAt the previous run's last write, from {@link #previousRunStopped}; null when there is none
      */
-    public static @Nullable Long restartAsker(RestartService.@Nullable RestartRequest request, Instant bootCutoff,
+    public static @Nullable Long restartAsker(SystemEvents.@Nullable SystemEvent event, Instant bootCutoff,
                                               @Nullable Instant stoppedAt) {
-        if (request == null) return null;
-        var at = request.requestedAt();
+        if (event == null || event.conversationId() == null) return null;
+        var at = event.occurredAt();
         if (stoppedAt == null || !at.isBefore(bootCutoff)
                 || at.isBefore(stoppedAt.minus(NOTE_LOOKBACK)) || at.isAfter(stoppedAt.plus(NOTE_LOOKBACK))) {
             EventLogger.info(CATEGORY, "Boot recovery: the restart record for conversation %d falls outside the previous run, so nobody is told JClaw is back"
-                    .formatted(request.conversationId()));
+                    .formatted(event.conversationId()));
             return null;
         }
-        return request.conversationId();
+        return event.conversationId();
+    }
+
+    /**
+     * Hold the conversation that asked for the restart until its notice is sent, so the messages a restart restores
+     * to its queue, and any that arrive meanwhile, run after the notice; null when it gets no notice.
+     *
+     * @param stoppedAt the previous run's last write, which {@link #restartAsker} found
+     */
+    public static @Nullable HeldAsker holdAsker(Long conversationId, Instant cutoff, Instant stoppedAt) {
+        var unheld = "Boot recovery: conversation %d, which asked for the restart, %s, so it gets no restart notice";
+        boolean present;
+        try {
+            present = Boolean.TRUE.equals(Tx.run(() -> {
+                Conversation conversation = Conversation.findById(conversationId);
+                return conversation != null && !hasRequestSince(conversation, cutoff);
+            }));
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "Boot recovery: no restart notice for conversation %d: %s"
+                    .formatted(conversationId, e.getMessage()));
+            return null;
+        }
+        if (!present) {
+            EventLogger.info(CATEGORY, unheld.formatted(conversationId, "is gone or has a newer message"));
+            return null;
+        }
+        long generation = ConversationQueue.holdForNotice(conversationId);
+        // A turn of this process owns it, and its own reply comes after the restart.
+        if (generation == ConversationQueue.NOT_ACQUIRED) {
+            EventLogger.info(CATEGORY, unheld.formatted(conversationId, "is busy"));
+            return null;
+        }
+        return new HeldAsker(conversationId, generation, stoppedAt.minus(NOTE_LOOKBACK), cutoff, null);
     }
 
     /**
      * @param bootCutoff        rows from before it belong to a process that no longer runs
      * @param stoppedAt         the previous run's last write, from {@link #previousRunStopped}; null when there is none
      * @param placeholderEdited conversations whose user already saw the note on an edited Telegram placeholder
-     * @param restartAsker      the conversation that asked for the restart, from {@link #restartAsker}; null for none
+     * @param heldAsker         the conversation {@link #holdAsker} holds for its notice, which gets no interrupt note
+     *                          here; null for none
      */
     public static Outcome run(Instant bootCutoff, @Nullable Instant stoppedAt, Set<Long> placeholderEdited,
-                              @Nullable Long restartAsker) {
+                              @Nullable Long heldAsker) {
         // Notes first: a re-queued message's USER row would bury the request it answers.
-        boolean toldAsker = restartAsker != null && tellRestartAsker(restartAsker, bootCutoff, placeholderEdited);
-        // An asker the notice did not reach still gets the interrupt note, if its turn was cut off.
-        int notified = noteInterruptedTurns(bootCutoff, stoppedAt, placeholderEdited, toldAsker ? restartAsker : null);
+        int notified = noteInterruptedTurns(bootCutoff, stoppedAt, placeholderEdited, heldAsker);
         int requeued = requeueStored(bootCutoff);
         if (requeued > 0 || notified > 0) {
             EventLogger.info(CATEGORY, "Boot recovery: re-queued %d stored message(s), notified %d interrupted turn(s)"
@@ -90,47 +145,99 @@ public final class InboundRecoverySweep {
         return new Outcome(requeued, notified);
     }
 
+    /** Where a held asker was told: what the owner DMs compare against, so its owner is not told twice. */
+    public record Told(String channelType, @Nullable String peerId, @Nullable Long agentId) {}
+
+    private record Appended(Delivery delivery, Told told) {}
+
     /**
-     * Append the notice to the conversation that asked, and send it unless its edited placeholder already says it.
-     * Returns whether the notice was added.
+     * Append {@code notice} to the held asker and send it on its channel, into its placeholder when it has one. The
+     * caller ends the hold.
+     *
+     * @return where it was told, or null when the notice was not added
      */
-    private static boolean tellRestartAsker(Long conversationId, Instant cutoff, Set<Long> placeholderEdited) {
-        // A turn of this process owns it, and its own reply comes after the restart.
-        if (ConversationQueue.isBusy(conversationId)) {
-            EventLogger.info(CATEGORY, "Boot recovery: conversation %d, which asked for the restart, is busy, so it gets no restart notice"
-                    .formatted(conversationId));
-            return false;
-        }
+    public static @Nullable Told tellAsker(HeldAsker asker, String notice) {
+        var conversationId = asker.conversationId();
         try {
-            var delivery = Tx.run(() -> {
+            var appended = Tx.run(() -> {
                 Conversation conversation = Conversation.findById(conversationId);
-                // Re-read in the transaction: under a message sent since the boot, the notice would answer nothing.
-                if (conversation == null || hasRequestSince(conversation, cutoff)) return null;
-                ConversationService.appendAssistantMessage(conversation, RESTART_BACK_NOTE, null);
-                var peerId = conversation.peerId;
-                return new Delivery(peerId == null ? null : ChannelRegistry.forConversation(conversation),
-                        peerId == null ? "" : peerId, conversation.agent);
+                // Re-read in the transaction: under a message added since the boot, the notice would answer nothing.
+                if (conversation == null || hasRequestSince(conversation, asker.cutoff())) return null;
+                ConversationService.appendAssistantMessage(conversation, notice, null);
+                NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_CONVERSATION_UPDATED,
+                        Map.of("conversationId", conversationId));
+                return new Appended(deliveryOf(conversation), new Told(conversation.channelType, conversation.peerId,
+                        conversation.agent == null ? null : conversation.agent.id));
             });
-            if (delivery == null) {
+            if (appended == null) {
                 EventLogger.info(CATEGORY, "Boot recovery: conversation %d, which asked for the restart, is gone or has a newer message, so it gets no restart notice"
                         .formatted(conversationId));
-                return false;
+                return null;
             }
-            Runnable undelivered = () -> EventLogger.warn(CATEGORY,
-                    "Boot recovery: the restart notice for conversation %d was not delivered".formatted(conversationId));
-            var channel = delivery.channel();
-            if (channel == null) {
-                undelivered.run();
-            } else if (!placeholderEdited.contains(conversationId)) {
-                channel.sendTextWhenConnected(delivery.peerId(), RESTART_BACK_NOTE, delivery.agent(), undelivered);
-            }
+            send(asker, appended.delivery(), notice, () -> EventLogger.warn(CATEGORY,
+                    "Boot recovery: the restart notice for conversation %d was not delivered".formatted(conversationId)));
             EventLogger.info(CATEGORY, "Boot recovery: added the restart notice to conversation %d, which asked for the restart"
                     .formatted(conversationId));
-            return true;
+            return appended.told();
         } catch (RuntimeException e) {
             EventLogger.warn(CATEGORY, "Boot recovery: no restart notice for conversation %d: %s"
                     .formatted(conversationId, e.getMessage()));
-            return false;
+            return null;
+        }
+    }
+
+    /**
+     * What a held asker the notice did not reach gets instead, as any other conversation the restart cut off does:
+     * the interrupt note on a channel turn left unanswered, and on its placeholder whatever the turn's state.
+     */
+    public static void noteInstead(HeldAsker asker) {
+        var conversationId = asker.conversationId();
+        @Nullable Delivery delivery = null;
+        try {
+            delivery = Tx.run(() -> {
+                Conversation conversation = Conversation.findById(conversationId);
+                if (conversation == null || conversation.peerId == null || conversation.parentConversation != null
+                        || !ConversationQueue.EXTERNAL_CHANNELS.contains(conversation.channelType)) return null;
+                return closeInterrupted(conversationId, asker.since(), asker.cutoff());
+            });
+        } catch (RuntimeException e) {
+            EventLogger.warn(CATEGORY, "Boot recovery: no interrupt note for conversation %d: %s"
+                    .formatted(conversationId, e.getMessage()));
+        }
+        if (delivery != null || asker.placeholder() != null) {
+            send(asker, delivery, INTERRUPT_NOTE, () -> EventLogger.warn(CATEGORY,
+                    "Boot recovery: the interrupt note for conversation %d was not delivered".formatted(conversationId)));
+        }
+    }
+
+    private static Delivery deliveryOf(Conversation conversation) {
+        var peerId = conversation.peerId;
+        return new Delivery(peerId == null ? null : ChannelRegistry.forConversation(conversation),
+                peerId == null ? "" : peerId, conversation.agent);
+    }
+
+    /**
+     * Into the placeholder the restart cut off, else as a message: the user sees one either way.
+     *
+     * @param delivery the conversation's channel, or null when only its placeholder is told
+     */
+    private static void send(HeldAsker asker, @Nullable Delivery delivery, String text, Runnable undelivered) {
+        var placeholder = asker.placeholder();
+        if (placeholder != null) {
+            try {
+                TelegramChannel.editMessageText(placeholder.botToken(), placeholder.chatId(), placeholder.messageId(), text);
+                return;
+            } catch (TelegramApiException | RuntimeException e) {
+                EventLogger.warn(CATEGORY, "Boot recovery: the placeholder of conversation %d could not be edited: %s"
+                        .formatted(asker.conversationId(), e.getMessage()));
+            }
+        }
+        if (delivery == null) return;
+        var channel = delivery.channel();
+        if (channel == null) {
+            undelivered.run();
+        } else {
+            channel.sendTextWhenConnected(delivery.peerId(), text, delivery.agent(), undelivered);
         }
     }
 
@@ -140,7 +247,7 @@ public final class InboundRecoverySweep {
     }
 
     private static int noteInterruptedTurns(Instant cutoff, @Nullable Instant stoppedAt, Set<Long> placeholderEdited,
-                                            @Nullable Long restartAsker) {
+                                            @Nullable Long heldAsker) {
         if (stoppedAt == null) return 0;
         var since = stoppedAt.minus(NOTE_LOOKBACK);
         // A subagent child carries its parent's channel and peer, or no peer: the user hears once, from the parent.
@@ -158,8 +265,8 @@ public final class InboundRecoverySweep {
                 .getResultList());
         int notified = 0;
         for (var conversationId : candidates) {
-            // A turn of this process owns it, and its own reply closes the request; the asker has its notice.
-            if (ConversationQueue.isBusy(conversationId) || conversationId.equals(restartAsker)) continue;
+            // A turn of this process owns it, and its own reply closes the request; the asker waits for its notice.
+            if (conversationId.equals(heldAsker) || ConversationQueue.isBusy(conversationId)) continue;
             try {
                 var delivery = Tx.run(() -> closeInterrupted(conversationId, since, cutoff));
                 if (delivery == null) continue;
@@ -184,7 +291,7 @@ public final class InboundRecoverySweep {
         if (conversation == null || !sentInWindow(conversation, since, cutoff)
                 || !ConversationService.isUnanswered(conversation)) return null;
         ConversationService.appendAssistantMessage(conversation, INTERRUPT_NOTE, null);
-        return new Delivery(ChannelRegistry.forConversation(conversation), conversation.peerId, conversation.agent);
+        return deliveryOf(conversation);
     }
 
     /** The newest message saved before the boot: the nearest record of when the previous run stopped. */

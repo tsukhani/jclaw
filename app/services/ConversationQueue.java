@@ -42,8 +42,8 @@ import java.util.function.Supplier;
  * channel: on Telegram, Slack and WhatsApp the front sender's unbroken run of waiting messages goes as one turn,
  * and everywhere else each runs as its own.
  *
- * A message queued from an external channel is also kept in a {@link PendingInbound} row until its
- * USER row is appended, so a restart re-queues it (JCLAW-1521).
+ * A message queued from an external channel or web chat is also kept in a {@link PendingInbound} row until its
+ * USER row is appended, so a restart re-queues it (JCLAW-1521, JF-351).
  */
 public class ConversationQueue {
 
@@ -113,6 +113,14 @@ public class ConversationQueue {
     /** Channels that acknowledge a message to the platform before JClaw stores it, so a queued one is kept in a row. */
     public static final Set<String> EXTERNAL_CHANNELS =
             Set.of(ChannelType.TELEGRAM.value, ChannelType.SLACK.value, ChannelType.WHATSAPP.value);
+
+    /**
+     * Where a queued message is kept in a row, so a restart runs it: the external channels, and web chat, whose page
+     * shows a message waiting and never sends it again (JF-351). A voice utterance's reply would never be spoken, and
+     * an app's caller waits on its own request, so theirs are not kept.
+     */
+    static final Set<String> STORED_CHANNELS = Set.of(ChannelType.TELEGRAM.value, ChannelType.SLACK.value,
+            ChannelType.WHATSAPP.value, ChannelType.WEB.value);
 
     private static final Type ATTACHMENT_LIST = new TypeToken<List<AttachmentService.Input>>() {}.getType();
 
@@ -629,6 +637,39 @@ public class ConversationQueue {
     }
 
     /**
+     * Hold an idle conversation for a notice that no turn sends, the one a restart's asker gets once JClaw is back
+     * (JF-351): as a stop's notice owns it (decision 6), a message that arrives meanwhile queues behind it, and a Stop
+     * finds nothing to stop. The holder sends the notice, then calls {@link #handOn} with the generation returned.
+     *
+     * @return the generation the hold owns, or {@link #NOT_ACQUIRED} when a turn holds the conversation already
+     */
+    public static long holdForNotice(Long conversationId) {
+        var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
+        long held;
+        synchronized (state) {
+            if (state.processing) return NOT_ACQUIRED;
+            state.lastActivityMs = System.currentTimeMillis();
+            state.processing = true;
+            state.holds = 1;
+            state.ownerCancel = null;
+            state.ownerTurn = 0;
+            state.ownerNotice = null;
+            state.ownerSender = null;
+            state.ownerRequestPending = false;
+            state.ownerRequestWriting = false;
+            state.generation = GENERATIONS.incrementAndGet();
+            held = state.generation;
+        }
+        announceBusy(conversationId, true);
+        return held;
+    }
+
+    /** End a hold at {@code generation}: what queued behind it runs, or the conversation is released. */
+    public static void handOn(Long conversationId, long generation) {
+        releaseHold(conversationId, generation);
+    }
+
+    /**
      * One of what the stop that left {@code conversationId} owned by no turn at {@code generation} owed is done. The
      * last hands the conversation to what is queued, or releases it.
      */
@@ -1015,7 +1056,7 @@ public class ConversationQueue {
 
     private static boolean isStored(QueuedMessage message) {
         return message.pendingId() == null && !message.skipUserAppend() && message.agent().id != null
-                && EXTERNAL_CHANNELS.contains(message.channelType());
+                && STORED_CHANNELS.contains(message.channelType());
     }
 
     private static Long insertPending(Long conversationId, QueuedMessage message) {

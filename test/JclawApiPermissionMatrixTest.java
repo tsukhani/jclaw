@@ -10,6 +10,7 @@ import play.mvc.Http;
 import play.mvc.Router;
 import play.test.FunctionalTest;
 import services.RestartService;
+import services.SystemEvents;
 import services.Tx;
 
 import java.io.IOException;
@@ -128,10 +129,11 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
     }
 
     @AfterEach
-    void cleanUp() {
+    void cleanUp() throws IOException {
         clearCookies();
         RestartService.spawnerForTest = null;
         RestartService.resetHandOffForTest();
+        Files.deleteIfExists(SystemEvents.file());
     }
 
     @Test

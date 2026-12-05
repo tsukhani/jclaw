@@ -317,6 +317,16 @@ public final class RestartNarrator {
         }
     }
 
+    /** When the restart the status file records began, in epoch seconds; 0 when it is missing or not whole. */
+    public static long startedAt(Path statusFile) {
+        try {
+            return Json.parse(Files.readString(statusFile, StandardCharsets.UTF_8)) instanceof Map<?, ?> root
+                    ? number(root, "startedAt") : 0;
+        } catch (IOException | IllegalArgumentException _) {
+            return 0;
+        }
+    }
+
     private static Step step(Map<?, ?> phase, String state, long finishedAt, long nowSeconds) {
         long start = number(phase, "start");
         long end = number(phase, "end");
