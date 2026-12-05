@@ -69,8 +69,13 @@ watchEffect(() => {
 // Under the host's minimum an open overlay runs on over the docked cards to the composer's top, never past it.
 const sheetStyle = computed(() => (shell.sheet.value ? { bottom: `-${shell.cardsHeight.value}px` } : undefined))
 
+// reka's state on an open tooltip's trigger and content; no other reka part uses these two values.
+const OPEN_TOOLTIP = '[data-state="delayed-open"], [data-state="instant-open"]'
 function onOverlayKey(e: KeyboardEvent, slot: ChatShellSlot) {
   if (e.key !== 'Escape') return
+  // WCAG 1.4.13: an open tooltip, from any panel or the frame, takes the first Escape. reka dismisses it from a listener
+  // on window, so the key goes on up to it and the overlay stays.
+  if (document.querySelector(OPEN_TOOLTIP)) return
   e.stopPropagation()
   shell.close(slot)
 }

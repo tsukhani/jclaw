@@ -5,6 +5,7 @@ import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatShellToggle from '~/components/chat/shell/ChatShellToggle.vue'
 import ChatRail from '~/components/chat/shell/ChatRail.vue'
+import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { ARRIVAL_SETTLE_MS, createChatShell, placeSlots, provideChatShell, type ChatShellFrame, type ChatShellSlot } from '~/composables/useChatShell'
 import type { ChecklistProgress } from '~/composables/useChatChecklist'
 
@@ -60,7 +61,7 @@ afterEach(() => {
  * Mounts the frame as chat.vue does: the page provides the shell, the toggles sit in the header. Its load window
  * closes after 0 ms, so reports of one tick are one load and {@link settled} ends it.
  */
-async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null> } = {}) {
+async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFrame) => void, empty?: boolean, checklist?: Ref<ChecklistProgress | null>, railTip?: boolean } = {}) {
   let shell!: ChatShellFrame
   const empty = ref(options.empty ?? false)
   const checklist = options.checklist ?? ref(null)
@@ -85,6 +86,10 @@ async function mountFrame(options: { size?: Size, report?: (shell: ChatShellFram
           queue: () => [
             h('p', { 'data-testid': 'rail-content' }, `rail ${mode}`),
             h('button', { 'data-testid': 'rail-action', 'type': 'button' }, 'Cancel'),
+            // A panel's icon button named in a tooltip, as the Queue's are (JF-228).
+            options.railTip
+              ? h(ChatShellTip, { text: 'Run now' }, () => h('button', { 'data-testid': 'rail-tip-action', 'type': 'button', 'aria-label': 'Run now' }))
+              : null,
           ],
         }),
       })
@@ -1255,5 +1260,99 @@ describe('ChatShell with the agent\'s checklist (M1C)', () => {
 
     expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
     expect(railToggle(wrapper).attributes('aria-label')).toBe('Hide activity')
+  })
+})
+
+// WCAG 1.4.13: a tooltip shown on hover or focus is dismissed by Escape without moving focus, so it takes the first
+// Escape, and only the next one closes the overlay it sits over.
+describe('ChatShell: Escape with a tooltip open (JF-714)', () => {
+  const tip = () => document.querySelector('[role="tooltip"]')?.textContent ?? null
+  /** A key pressed where focus is, as a browser dispatches it. */
+  async function pressEscape() {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+  }
+  async function openDrawer(wrapper: Awaited<ReturnType<typeof mountFrame>>['wrapper'], slot: ChatShellSlot) {
+    await wrapper.find(`#chat-${slot}-toggle`).trigger('click')
+    await flushPromises()
+    expect(wrapper.find(`#chat-${slot}-panel-overlay`).exists()).toBe(true)
+  }
+
+  it.each([
+    ['rail', 'Hide activity'],
+    ['outline', 'Hide outline'],
+  ] as const)('in the 390 px %s drawer, the first Escape on its close button closes only the tooltip, the second the drawer', async (slot, name) => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, report: reportBoth('rail') })
+    await openDrawer(wrapper, slot)
+    const close = wrapper.get(`#chat-${slot}-panel-overlay [data-testid="chat-${slot}-close"]`).element as HTMLElement
+    close.focus()
+    await flushPromises()
+    expect(tip()).toBe(name)
+
+    await pressEscape()
+
+    expect(wrapper.find(`#chat-${slot}-panel-overlay`).exists()).toBe(true)
+    expect(tip()).toBeNull()
+    expect(document.activeElement).toBe(close)
+
+    await pressEscape()
+
+    expect(wrapper.find(`#chat-${slot}-panel-overlay`).exists()).toBe(false)
+    expect(active()).toBe(`chat-${slot}-toggle`)
+  })
+
+  it('in the 390 px rail drawer, the first Escape on a panel\'s button closes only its tooltip, the second the drawer', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, report: reportBoth('rail'), railTip: true })
+    await openDrawer(wrapper, 'rail')
+    const action = wrapper.get('#chat-rail-panel-overlay [data-testid="rail-tip-action"]').element as HTMLElement
+    action.focus()
+    await flushPromises()
+    expect(tip()).toBe('Run now')
+
+    await pressEscape()
+
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(true)
+    expect(tip()).toBeNull()
+    expect(document.activeElement).toBe(action)
+
+    await pressEscape()
+
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-rail-toggle')
+  })
+
+  it('lets the first Escape close a tooltip the pointer opened outside the drawer, leaving the drawer and focus where they are', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, report: reportBoth('rail') })
+    await openDrawer(wrapper, 'rail')
+    expect(active()).toBe('chat-rail-title-overlay')
+    const hover = new MouseEvent('pointermove', { bubbles: true })
+    Object.defineProperty(hover, 'pointerType', { value: 'mouse' })
+    wrapper.get('#chat-outline-toggle').element.dispatchEvent(hover)
+    await vi.waitFor(() => expect(tip()).toBe('Show outline'))
+
+    await pressEscape()
+
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(true)
+    expect(tip()).toBeNull()
+    expect(active()).toBe('chat-rail-title-overlay')
+
+    await pressEscape()
+
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-rail-toggle')
+  })
+
+  it('closes the tooltip of a docked slot\'s close button on Escape and leaves the slot docked', async () => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+    const close = wrapper.get('#chat-rail-panel [data-testid="chat-rail-close"]').element as HTMLElement
+    close.focus()
+    await flushPromises()
+    expect(tip()).toBe('Hide activity')
+
+    await pressEscape()
+
+    expect(tip()).toBeNull()
+    expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
+    expect(document.activeElement).toBe(close)
   })
 })

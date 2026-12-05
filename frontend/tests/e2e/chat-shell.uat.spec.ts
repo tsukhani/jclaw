@@ -630,6 +630,28 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect(toggle(page, 'rail')).toBeFocused()
   })
 
+  test('at 390 the first Escape on a drawer button closes only the tooltip its focus opened, and the second the drawer (WCAG 1.4.13)', async ({ page }) => {
+    await openChat(page, { width: 390, height: 844 }, 'rail')
+    await toggle(page, 'rail').click()
+    await expectOpen(overlay(page, 'rail'))
+    const close = overlay(page, 'rail').locator('[data-testid="chat-rail-close"]')
+    await page.keyboard.press('Tab')
+    await expect(close).toBeFocused()
+    await expect(page.getByRole('tooltip')).toHaveText('Hide activity')
+
+    await page.keyboard.press('Escape')
+
+    // First: a drawer on its way out is still visible for a frame, while focus on its button means it stayed.
+    await expect(close).toBeFocused()
+    await expect(overlay(page, 'rail')).toBeVisible()
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+
+    await page.keyboard.press('Escape')
+
+    await expect(overlay(page, 'rail')).toHaveCount(0)
+    await expect(toggle(page, 'rail')).toBeFocused()
+  })
+
   test('the drawer is 85% of the host until that passes 320 px', async ({ page }) => {
     const drawerWidth = () => overlay(page, 'rail').evaluate(el => el.getBoundingClientRect().width)
     await openChat(page, { width: 360, height: 800 }, 'rail')
