@@ -11,6 +11,8 @@ import play.Play;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.OwnAttachListener;
+import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
 import tools.ShellExecTool.Confinement;
@@ -24,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -729,11 +732,6 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         return out;
     }
 
-    /**
-     * The whole tree first, the program files read-only, the workspaces writable, the secret folders hidden, a readable
-     * folder bound back after the tmpfs over its parent, and JClaw's attach socket covered last (JF-345), in a user
-     * namespace of its own.
-     */
     @Test
     void theMainAgentsLinuxArgvMountsInTheOrderTheFenceNeeds() {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
@@ -772,6 +770,48 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     void theMainAgentsLinuxArgvCoversNoSocketWhereJclawHasNone() {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS, List.of("true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false));
+    }
+
+    /** A setuid bwrap passes the readiness probe with user namespaces turned off; the fence asks for one first. */
+    @Test
+    void theMainAgentsFenceProbeIsTheReadinessProbeInAUserNamespace() {
+        assertEquals(List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                "--tmpfs", "/tmp", "true"), HarnessSandbox.mainFenceProbe(false));
+        assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev",
+                "--proc", "/proc", "--tmpfs", "/tmp", "true"), HarnessSandbox.mainFenceProbe(true));
+    }
+
+    /**
+     * JF-345: where nothing can say whether a listener holds JClaw's own attach socket, here one JClaw may not write
+     * to, neither a command nor a stdio MCP server starts behind the fence, and nothing at the path is removed.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFenceStartsNothingWhenJclawsOwnSocketCannotBeProbed() throws IOException {
+        assumeWorkingSandbox();
+        assumeFalse(new com.sun.security.auth.module.UnixSystem().getUid() == 0, "root connects whatever the mode");
+        var socket = OwnAttachListener.own();
+        assertEquals(OwnAttachListener.socket(ProcessHandle.current().pid()), socket);
+        var inode = Files.getAttribute(socket, "unix:ino");
+        var mode = Files.getPosixFilePermissions(socket);
+        var marker = "jf345-" + UUID.randomUUID().toString().substring(0, 8);
+        var reason = "the fence cannot cover JClaw's own attach socket: %s cannot be probed: Permission denied"
+                .formatted(socket);
+        var args = new JsonObject();
+        args.addProperty("command", "echo x > " + marker);
+
+        Files.setPosixFilePermissions(socket, Set.of());
+        try {
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable("echo x > " + marker,
+                    reason)), tool.execute(args.toString(), main()));
+            var mcp = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                    () -> HarnessSandbox.wrapMcpServer(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of()));
+            assertEquals(reason, mcp.getMessage());
+        } finally {
+            Files.setPosixFilePermissions(socket, mode);
+        }
+        assertFalse(Files.exists(AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(marker)), "nothing ran");
+        assertEquals(inode, Files.getAttribute(socket, "unix:ino"), "the socket is where it was");
     }
 
     /**

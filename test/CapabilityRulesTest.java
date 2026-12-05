@@ -162,17 +162,25 @@ class CapabilityRulesTest extends UnitTest {
     private static final String PORT_PROBE_CLASS = "services.LocalSidecarDaemon";
     private static final String BROWSER_PROXY_CLASS = "tools.BrowserScreenProxy";
     private static final String SECRETS_PROXY_CLASS = "services.secrets.SecretProxy";
+    private static final String ATTACH_PROBE_CLASS = "services.OwnAttachListener";
 
-    /** Matches {@code new java.net.Socket(...)}, {@code new java.net.ServerSocket(...)} and
-     *  {@code URL.openConnection()} — constructors, methods and references to either, hence {@code JavaAccess}. */
+    private static final Set<String> SOCKET_CHANNELS = Set.of("java.nio.channels.SocketChannel",
+            "java.nio.channels.ServerSocketChannel", "java.nio.channels.AsynchronousSocketChannel",
+            "java.nio.channels.AsynchronousServerSocketChannel");
+
+    /** Matches {@code new java.net.Socket(...)}, {@code new java.net.ServerSocket(...)}, {@code URL.openConnection()}
+     *  and the NIO socket channels' {@code open(...)} — constructors, methods and references to either, hence
+     *  {@code JavaAccess}. */
     private static final DescribedPredicate<JavaAccess<?>> RAW_SOCKET_ACCESS = DescribedPredicate.describe(
-            "a call or reference to new java.net.Socket(...), new java.net.ServerSocket(...) or URL.openConnection()",
+            "a call or reference to new java.net.Socket(...), new java.net.ServerSocket(...), URL.openConnection()"
+                    + " or a socket channel's open(...)",
             access -> {
                 String owner = access.getTargetOwner().getName();
                 String name = access.getTarget().getName();
                 boolean socketCtor = ("java.net.Socket".equals(owner) || "java.net.ServerSocket".equals(owner))
                         && "<init>".equals(name);
-                return socketCtor || ("java.net.URL".equals(owner) && "openConnection".equals(name));
+                return socketCtor || ("java.net.URL".equals(owner) && "openConnection".equals(name))
+                        || (SOCKET_CHANNELS.contains(owner) && "open".equals(name));
             });
 
     /**
@@ -216,6 +224,8 @@ class CapabilityRulesTest extends UnitTest {
      * clients: its socket refuses a blocked address before it connects (JCLAW-1448).
      * {@code SecretProxy} listens on loopback for the commands holding a skill secret's placeholder and
      * opens each of their requests to put the value in; it reaches the service itself through OkHttp (JF-324).
+     * {@code OwnAttachListener} connects to a JVM's local attach socket and sends nothing, to learn whether a
+     * listener holds it before the Main Agent's fence covers it (JF-345).
      */
     @Test
     void rawSocketsAreConfinedToThePrintingStack() {
@@ -224,14 +234,18 @@ class CapabilityRulesTest extends UnitTest {
                 .and().doNotHaveFullyQualifiedName(PORT_PROBE_CLASS)
                 .and().doNotHaveFullyQualifiedName(BROWSER_PROXY_CLASS)
                 .and().doNotHaveFullyQualifiedName(SECRETS_PROXY_CLASS)
+                .and().doNotHaveFullyQualifiedName(ATTACH_PROBE_CLASS)
                 .and().doNotBelongToAnyOf(SsrfGuard.class)
                 .should().accessTargetWhere(RAW_SOCKET_ACCESS)
                 .because("outbound network access goes through HttpFactories' OkHttp clients "
                         + "(JCLAW-1151); services.printing speaks LPD/9100, LocalSidecarDaemon "
                         + "binds a loopback port probe, BrowserScreenProxy speaks SOCKS5, SecretProxy "
-                        + "listens for commands holding skill secrets, and SsrfGuard's provider sockets "
-                        + "screen what OkHttp dials");
+                        + "listens for commands holding skill secrets, SsrfGuard's provider sockets "
+                        + "screen what OkHttp dials, and OwnAttachListener probes a JVM's attach socket");
         rule.check(APP_CLASSES);
+        assertTrue(APP_CLASSES.get(ATTACH_PROBE_CLASS).getAccessesFromSelf().stream().anyMatch(RAW_SOCKET_ACCESS),
+                ATTACH_PROBE_CLASS + " matches no socket call, so its exemption guards nothing. Add what it now "
+                        + "opens to RAW_SOCKET_ACCESS, or drop its exemption");
 
         assertTrue(APP_CLASSES.stream()
                         .filter(c -> c.getPackageName().startsWith("services.printing"))
@@ -244,7 +258,7 @@ class CapabilityRulesTest extends UnitTest {
         assertTrue(APP_CLASSES.get(BROWSER_PROXY_CLASS).getAccessesFromSelf().stream()
                         .anyMatch(RAW_SOCKET_ACCESS),
                 BROWSER_PROXY_CLASS + " matches no socket call, so its exemption guards nothing — if it "
-                        + "moved to SocketChannel the rule would keep passing while the exemption stood. "
+                        + "moved to a socket API the predicate does not name, the rule would keep passing while the exemption stood. "
                         + "Add what it now opens to RAW_SOCKET_ACCESS, or drop its exemption");
         assertTrue(APP_CLASSES.stream()
                         .filter(JavaClass.Predicates.belongToAnyOf(SsrfGuard.class))

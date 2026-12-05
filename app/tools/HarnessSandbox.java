@@ -217,6 +217,9 @@ public final class HarnessSandbox {
     /** Only a success is kept: a host whose namespaces are fixed later is re-probed rather than refused for the JVM's life. */
     private static volatile boolean bwrapLaunched;
 
+    /** Whether {@link #mainFenceProbe} launched here; as with {@link #bwrapLaunched}, a failure is probed again. */
+    private static volatile boolean mainFenceUserNamespaceLaunched;
+
     /** Which PID namespace a custom agent's run gets here, once a launch has shown it; a failure is probed again. */
     private static volatile @Nullable LinuxPids customAgentPids;
 
@@ -529,6 +532,11 @@ public final class HarnessSandbox {
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var fence = MainFence.current(workspaceRoot).withReadable(extraReadable);
         if (ready.mechanism().equals(BWRAP)) {
+            var userNamespace = mainFenceUserNamespaceFailure();
+            if (userNamespace != null) {
+                throw new SandboxUnavailableException(
+                        "'%s' cannot start the Main Agent's user namespace: %s".formatted(BWRAP, userNamespace));
+            }
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
                     linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
@@ -685,7 +693,7 @@ public final class HarnessSandbox {
      * {@code /proc/<pid>/cwd} of every process outside, the other way to the host's {@code /tmp}; a root bwrap's
      * commands have no capabilities in it, so no real root either.
      *
-     * @param attachSocket JClaw's attach socket, with its listener up ({@link OwnAttachListener#own()}), or
+     * @param attachSocket JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                     null when this JVM has none: over a missing path bwrap would leave an empty file in the
      *                     shared {@code /tmp}
      */
@@ -714,8 +722,7 @@ public final class HarnessSandbox {
         try {
             return OwnAttachListener.own();
         } catch (IOException e) {
-            throw new SandboxUnavailableException("JClaw's own attach listener, which the fence hides, did not start: "
-                    + e.getMessage());
+            throw new SandboxUnavailableException("the fence cannot cover JClaw's own attach socket: " + e.getMessage());
         }
     }
 
@@ -898,6 +905,24 @@ public final class HarnessSandbox {
         }
         throw new SandboxUnavailableException(
                 "'%s' cannot start a custom agent's namespaces: %s".formatted(BWRAP, failure));
+    }
+
+    /**
+     * Why bwrap cannot start the Main Agent's fence here although {@link #availability} passed, or null when it can.
+     * A setuid bwrap needs no user namespace for {@link #BWRAP_PROBE}, and a host with them turned off, the usual
+     * reason to make bwrap setuid, passes it; the fence always asks for one ({@link #mainFenceLinuxArgv}).
+     */
+    private static @Nullable String mainFenceUserNamespaceFailure() {
+        if (mainFenceUserNamespaceLaunched) return null;
+        var probe = ExecutableProbeSupport.probeCapturing(mainFenceProbe(RUNS_AS_ROOT), "");
+        if (!probe.available()) return failureLine(probe);
+        mainFenceUserNamespaceLaunched = true;
+        return null;
+    }
+
+    /** {@link #BWRAP_PROBE} as the Main Agent's fence starts it, in a user namespace of its own. Public so a test can pin it. */
+    public static List<String> mainFenceProbe(boolean asRoot) {
+        return inOwnUserNamespace(asRoot ? BWRAP_PROBE_AS_ROOT : BWRAP_PROBE);
     }
 
     /**

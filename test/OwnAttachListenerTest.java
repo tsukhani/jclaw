@@ -3,20 +3,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import play.Play;
 import play.test.UnitTest;
 import services.OwnAttachListener;
+import services.OwnAttachListener.Probe;
 
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * JF-345: HotSpot's attach listener on Linux, started the way jcmd starts it, so the Main Agent's fence can cover
@@ -41,7 +47,6 @@ class OwnAttachListenerTest extends UnitTest {
             }
             """;
 
-    /** A throwaway JVM, and the file its output goes to. */
     private record Jvm(Process process, Path log) {
         long pid() {
             return process.pid();
@@ -102,19 +107,39 @@ class OwnAttachListenerTest extends UnitTest {
         }
     }
 
+    private static boolean runsAsRoot() {
+        return new com.sun.security.auth.module.UnixSystem().getUid() == 0;
+    }
+
     @Test
-    void answersOnlyWhereAListenerTakesTheConnection() throws IOException {
+    void theProbeTellsAListenerFromAFileFromNothing() throws IOException {
         var path = scratch.resolve("s.sock");
-        assertFalse(OwnAttachListener.answers(path), "nothing there");
+        assertEquals(Probe.ABSENT, OwnAttachListener.probe(path));
         try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
             server.bind(UnixDomainSocketAddress.of(path));
-            assertTrue(OwnAttachListener.answers(path), "a listening socket");
+            assertEquals(Probe.ANSWERS, OwnAttachListener.probe(path));
         }
         assertTrue(Files.exists(path));
-        assertFalse(OwnAttachListener.answers(path), "the same socket once nothing listens on it");
+        assertEquals(Probe.REFUSED, OwnAttachListener.probe(path), "the same socket once nothing listens on it");
         Files.delete(path);
         Files.writeString(path, "");
-        assertFalse(OwnAttachListener.answers(path), "a plain file");
+        assertEquals(Probe.REFUSED, OwnAttachListener.probe(path), "a plain file");
+    }
+
+    /** Nothing can say whether a listener holds a socket this process may not write to, nor what a broken link names. */
+    @Test
+    void aPathThatNeitherTakesNorRefusesTheConnectionCannotBeProbed() throws IOException {
+        assumeFalse(runsAsRoot(), "root connects to a socket whatever its mode");
+        var path = scratch.resolve("s.sock");
+        try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(path));
+            Files.setPosixFilePermissions(path, Set.of());
+            var thrown = assertThrows(IOException.class, () -> OwnAttachListener.probe(path));
+            assertEquals(path + " cannot be probed: Permission denied", thrown.getMessage());
+        }
+        var link = Files.createSymbolicLink(scratch.resolve("link.sock"), scratch.resolve("gone.sock"));
+        var thrown = assertThrows(IOException.class, () -> OwnAttachListener.probe(link));
+        assertEquals(link + " cannot be probed: No such file or directory", thrown.getMessage());
     }
 
     @Test
@@ -127,7 +152,7 @@ class OwnAttachListenerTest extends UnitTest {
 
         assertEquals(socket, OwnAttachListener.startListening(jvm.pid(), WAIT));
 
-        assertTrue(OwnAttachListener.answers(socket));
+        assertEquals(Probe.ANSWERS, OwnAttachListener.probe(socket));
         assertFalse(Files.exists(trigger(jvm.pid())));
         assertTrue(jvm.process().isAlive());
     }
@@ -138,11 +163,11 @@ class OwnAttachListenerTest extends UnitTest {
         var jvm = startJvm();
         var socket = OwnAttachListener.socket(jvm.pid());
         leaveStaleSocket(socket);
-        assertFalse(OwnAttachListener.answers(socket));
+        assertEquals(Probe.REFUSED, OwnAttachListener.probe(socket));
 
         assertEquals(socket, OwnAttachListener.startListening(jvm.pid(), WAIT));
 
-        assertTrue(OwnAttachListener.answers(socket));
+        assertEquals(Probe.ANSWERS, OwnAttachListener.probe(socket));
     }
 
     /**
@@ -156,11 +181,11 @@ class OwnAttachListenerTest extends UnitTest {
         var socket = OwnAttachListener.startListening(jvm.pid(), WAIT);
         Files.delete(socket);
         Files.writeString(socket, "");
-        assertFalse(OwnAttachListener.answers(socket));
+        assertEquals(Probe.REFUSED, OwnAttachListener.probe(socket));
 
         assertEquals(socket, OwnAttachListener.startListening(jvm.pid(), WAIT));
 
-        assertTrue(OwnAttachListener.answers(socket));
+        assertEquals(Probe.ANSWERS, OwnAttachListener.probe(socket));
     }
 
     /** No second signal: a JVM already listening prints a thread dump for each SIGQUIT it gets. */
@@ -175,6 +200,35 @@ class OwnAttachListenerTest extends UnitTest {
 
         assertEquals(inode, Files.getAttribute(socket, "unix:ino"));
         assertEquals("ready " + jvm.pid(), Files.readString(jvm.log()).strip());
+    }
+
+    /**
+     * A listener serving one client holds 6 more connections in its queue and turns the next away. Each start of the
+     * fence probes, so without telling that from a refusal, the 7th start would remove a live socket, and every
+     * running fence's bind with it, then signal the JVM.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aListenerWithAFullQueueKeepsItsSocketAndGetsNoSignal() throws Exception {
+        var jvm = startJvm();
+        var socket = OwnAttachListener.startListening(jvm.pid(), WAIT);
+        var inode = Files.getAttribute(socket, "unix:ino");
+
+        try (var silent = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
+            for (int i = 0; i < 10; i++) {
+                assertEquals(socket, OwnAttachListener.startListening(jvm.pid(), WAIT), "start " + i);
+            }
+            assertEquals(Probe.BUSY, OwnAttachListener.probe(socket), "the queue is full, or this test proves nothing");
+            assertEquals(inode, Files.getAttribute(socket, "unix:ino"));
+        }
+
+        assertEquals("ready " + jvm.pid(), Files.readString(jvm.log()).strip(), "no SIGQUIT, so no thread dump");
+        var drained = OwnAttachListener.probe(socket);
+        for (int i = 0; i < 200 && drained != Probe.ANSWERS; i++) {
+            Thread.sleep(50);
+            drained = OwnAttachListener.probe(socket);
+        }
+        assertEquals(Probe.ANSWERS, drained, "the listener serves again once its client leaves");
     }
 
     @Test
@@ -208,6 +262,59 @@ class OwnAttachListenerTest extends UnitTest {
         var own = OwnAttachListener.own();
 
         assertEquals(OwnAttachListener.socket(ProcessHandle.current().pid()), own);
-        assertTrue(OwnAttachListener.answers(own));
+        assertEquals(Probe.ANSWERS, OwnAttachListener.probe(own));
+    }
+
+    private static final String OWN = """
+            public class Jf345Own {
+                public static void main(String[] args) throws Exception {
+                    System.out.println("own " + services.OwnAttachListener.own());
+                }
+            }
+            """;
+
+    /**
+     * {@link OwnAttachListener#own()} in a throwaway JVM started with {@code flag}, from the class files this JVM
+     * compiled: what it printed, its pid shown as {@code <pid>}, and its exit code.
+     */
+    private List<String> ownIn(String flag) throws Exception {
+        var classes = scratch.resolve("classes");
+        var name = OwnAttachListener.class.getName();
+        for (var compiled : Play.classes.all()) {
+            if (!compiled.name.equals(name) && !compiled.name.startsWith(name + "$")) continue;
+            var file = classes.resolve(compiled.name.replace('.', '/') + ".class");
+            Files.createDirectories(file.getParent());
+            Files.write(file, compiled.javaByteCode != null ? compiled.javaByteCode : compiled.enhancedByteCode);
+        }
+        var jspecify = Path.of(org.jspecify.annotations.Nullable.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        var source = Files.writeString(scratch.resolve("Jf345Own.java"), OWN);
+        var out = scratch.resolve("own.out");
+        var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx64m", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", flag,
+                "-cp", classes + java.io.File.pathSeparator + jspecify, source.toString())
+                .directory(scratch.toFile()).redirectOutput(out.toFile())
+                .redirectError(scratch.resolve("own.err").toFile()).start();
+        started.add(process);
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the throwaway JVM did not end");
+        var lines = new ArrayList<String>();
+        for (var line : Files.readAllLines(out)) lines.add(line.replace(String.valueOf(process.pid()), "<pid>"));
+        lines.add("exit " + process.exitValue());
+        return lines;
+    }
+
+    /** No listener can start under the flag, so the fence binds nothing rather than wait for one and refuse. */
+    @Test
+    void underDisableAttachMechanismJclawHasNoSocketToCover() throws Exception {
+        assertEquals(List.of("own null", "exit 0"), ownIn("-XX:+DisableAttachMechanism"));
+    }
+
+    /**
+     * Under {@code -Xrs} the JVM leaves SIGQUIT to its default action, so a signal to itself would end it, and HotSpot
+     * starts the listener at boot instead.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void underReducedSignalUsageJclawSignalsNothingAndCoversTheListenerStartedAtBoot() throws Exception {
+        assertEquals(List.of("own /tmp/.java_pid<pid>", "exit 0"), ownIn("-Xrs"));
     }
 }

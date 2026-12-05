@@ -283,7 +283,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
 
     /**
      * JF-325, and JF-345 on Linux: the Main Agent's fenced shell attaches to any JVM but JClaw's own, whose memory
-     * holds what the fence hides on disk. Refused before the listener is up and after; another JVM still answers.
+     * holds what the fence hides on disk. On macOS it is refused before the listener is up and after; on Linux the
+     * fence starts the listener before each run, so both fenced attempts meet it up. Another JVM still answers.
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})

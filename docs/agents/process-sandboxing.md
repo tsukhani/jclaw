@@ -130,14 +130,30 @@ one; a setuid bwrap made none, and with the bind alone `jcmd` attached through `
 when `/proc/<pid>/root` is refused, so another JVM still attaches. The bind needs the socket in place: over a missing
 path bwrap leaves an empty file in the host's `/tmp`, which the operator's `jcmd` refuses, and which the JVM's rename
 replaces when it starts listening, in front of a fenced command still running. So `services.OwnAttachListener.own()`
-starts JClaw's listener first, as `jcmd` does (a trigger file in `/tmp`, then SIGQUIT), after clearing whatever no
-listener answers on at the socket's path, and the fence fails closed when none answers within 10 s. Under
-`-XX:+DisableAttachMechanism` or `-Xrs` no listener can start, so nothing is bound. The trust folder stays a read-only
-bind, since `/tmp` is not replaced. Measured in the dev image (bubblewrap 0.11.1), as uid 1000 with bwrap as installed
-and setuid and as root, with those tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the run tests skip on the build host.
-Left open on both platforms: a command started before JClaw restarts can reach the new JVM's socket, whose name its
-sandbox never covered, and on Linux one still running when something outside removes the socket, such as a temp
-cleaner, reaches the listener JClaw starts next (inferences, not measured).
+starts JClaw's listener first, as `jcmd` does (a trigger file in `/tmp`, then SIGQUIT), and the fence fails closed
+when none answers within 10 s. Its probe, a non-blocking connect that sends nothing, removes what is at the socket's
+path only when the connection is refused, so a socket left behind or a file gives way. HotSpot serves one client at a
+time with a backlog of 5, and while the operator's `jcmd GC.heap_dump` or a profiler holds the listener the kernel
+turns a probe away with EAGAIN once 6 wait: removing the socket then would detach every running fence's bind from it
+and put the listener JClaw starts next in their reach
+(`OwnAttachListenerTest.aListenerWithAFullQueueKeepsItsSocketAndGetsNoSignal`). A socket that neither takes nor
+refuses the connection counts as listening; a path it cannot probe otherwise, such as a socket JClaw may not write to,
+refuses the run (`ShellExecSandboxTest.onLinuxTheFenceStartsNothingWhenJclawsOwnSocketCannotBeProbed`). Under
+`-XX:+DisableAttachMechanism` no listener can start, so nothing is bound; under `-Xrs`, where SIGQUIT would end the
+JVM, none is sent, and HotSpot has started its listener at boot, so the fence covers that one. Since the fence always
+asks for a user namespace, `HarnessSandbox.mainFenceProbe` launches one before its first run: a setuid bwrap on a host
+with user namespaces turned off passes the readiness probe, and every fenced command would otherwise fail inside bwrap
+rather than be refused naming the cause (measured in the dev image under a setuid bwrap, with a seccomp profile that
+refuses new user namespaces standing in for such a host: the readiness probe passed, the fence probe failed, and
+`ShellExecSandboxTest`'s fenced runs were refused with "'bwrap' cannot start the Main Agent's user namespace"). The
+trust folder stays a read-only bind, since `/tmp` is not replaced. Measured in the dev image (bubblewrap 0.11.1), as
+uid 1000 with bwrap as installed and setuid and as root, with those tests, `OwnAttachListenerTest` and
+`McpServerFenceTest`; the run tests skip on the build host. Left open on both platforms: a command started before
+JClaw restarts can reach the new JVM's socket, whose name its sandbox never covered. On Linux, one still running when
+something outside removes the socket, such as a temp cleaner, reaches the listener JClaw starts next, and the fence
+keeps the host's `/run` and `/tmp`, so a fenced command can probably have a same-user service, `systemd-run --user` or
+a tmux server, start a process outside the fence that attaches to JClaw and reads its hidden folders, which defeats
+JF-325's file fence too (JF-684). All inferences, not measured.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
