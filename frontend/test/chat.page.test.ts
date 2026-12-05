@@ -2327,7 +2327,12 @@ describe('Chat page — side-panel frame (JF-676)', () => {
 
     await load(component, 6762)
     await flushPromises()
+    expect(component.find('#chat-rail-panel').exists()).toBe(false)
+    expect(component.find('#chat-rail-toggle').exists()).toBe(false)
 
+    // The queue panel reports again for the conversation that opened.
+    shell.setReachable('rail', true, 'queue')
+    await flushPromises()
     expect(component.find('#chat-rail-panel').exists()).toBe(false)
     expect(component.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity')
   })

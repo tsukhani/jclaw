@@ -16,7 +16,7 @@ const controls = computed(() => {
 })
 const label = computed(() => {
   const base = `${v.value.shown ? 'Hide' : 'Show'} ${noun.value}`
-  // The visible count leads the name (WCAG 2.5.3), the breakdown follows.
+  // The name holds the visible count (WCAG 2.5.3) after the action, as M1-04 words it, and the breakdown follows.
   if (v.value.badge) {
     const items = `${v.value.badge} ${v.value.badge === 1 ? 'item' : 'items'}`
     return v.value.badgeLabel ? `${base}, ${items}: ${v.value.badgeLabel}` : `${base}, ${items}`

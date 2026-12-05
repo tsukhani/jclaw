@@ -159,17 +159,100 @@ describe('createChatShell: the load order', () => {
     expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
   })
 
-  it('counts a rail reported just inside the load window as part of the load, so it goes first', async () => {
+  it('holds an outline reported first at 784 until the rail reports, so the rail docks first and pushes nothing out', async () => {
     const shell = shellAt(784)
     shell.setAvailable('outline', true)
     await nextTick()
-    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+    expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
 
     vi.advanceTimersByTime(ARRIVAL_SETTLE_MS - 1)
     shell.setAvailable('rail', true)
     await nextTick()
 
     expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
+  })
+
+  it('docks the held outline as soon as the rail reports it has nothing', async () => {
+    const shell = shellAt(784)
+    shell.setAvailable('outline', true)
+    await nextTick()
+
+    shell.setAvailable('rail', false)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+  })
+
+  it('docks the held outline when the load window closes with no word from the rail, and not a moment before', async () => {
+    const shell = shellAt(784)
+    shell.setAvailable('outline', true)
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS - 1)
+    await nextTick()
+    expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+
+    vi.advanceTimersByTime(1)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+  })
+
+  it('holds the outline at 968 too, where the rail would leave it the slim column', async () => {
+    const shell = shellAt(968)
+    shell.setAvailable('outline', true)
+    await nextTick()
+    expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+
+    shell.setAvailable('rail', true)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'slim', rail: 'docked' })
+  })
+
+  it('docks an outline reported first at once where a rail would leave it its place', async () => {
+    const shell = shellAt(1024)
+    shell.setAvailable('outline', true)
+    await nextTick()
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+
+    shell.setAvailable('rail', true)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'docked' })
+  })
+
+  it('docks an outline reported first at once while the operator keeps the rail closed', async () => {
+    localStorage.setItem('jclaw-chat-rail', 'closed')
+    const shell = shellAt(784)
+    shell.setAvailable('outline', true)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+  })
+
+  it('never pushes out an outline placed inside the load window for a rail source that reports after it', async () => {
+    const shell = shellAt(784)
+    shell.setAvailable('rail', false, 'queue')
+    shell.setAvailable('outline', true)
+    await nextTick()
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS / 2)
+    shell.setAvailable('rail', true, 'background')
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
+  })
+
+  it('never pushes out an outline docked inside the load window when the page then narrows', async () => {
+    const shell = shellAt(1200)
+    shell.setAvailable('outline', true)
+    await nextTick()
+    shell.width.value = 784
+    shell.setAvailable('rail', true)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'docked', rail: 'none' })
   })
 
   it('puts a rail reported once the load window closed behind the outline, which keeps its dock', async () => {
@@ -219,6 +302,45 @@ describe('createChatShell: the load order', () => {
     vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
 
     shell.reset()
+    shell.setAvailable('outline', true)
+    shell.setAvailable('rail', true)
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'none', rail: 'docked' })
+  })
+
+  it('forgets the last conversation\'s reports on reset: no slot, no toggle and no badge until the panels report again', async () => {
+    const shell = shellAt(1200)
+    shell.setAvailable('outline', true)
+    shell.setAvailable('rail', true, 'queue')
+    shell.setReachable('rail', true, 'queue')
+    shell.setBadge('queue', 2, '2 waiting')
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
+
+    shell.reset()
+    await nextTick()
+
+    expect(shell.placement.value).toEqual({ outline: 'none', rail: 'none' })
+    expect(shell.outline.value).toMatchObject({ reachable: false, mode: 'hidden' })
+    expect(shell.rail.value).toMatchObject({ reachable: false, mode: 'hidden', badge: 0, badgeLabel: '' })
+
+    shell.setReachable('rail', true, 'queue')
+    await nextTick()
+    expect(shell.rail.value).toMatchObject({ reachable: true, badge: 0, badgeLabel: '' })
+  })
+
+  it('opens the next conversation\'s load window at its first report, not at the reset', async () => {
+    const shell = shellAt(784)
+    shell.setAvailable('outline', true)
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS)
+
+    shell.reset()
+    vi.advanceTimersByTime(5 * ARRIVAL_SETTLE_MS)
+    shell.setAvailable('outline', true)
+    await nextTick()
+    vi.advanceTimersByTime(ARRIVAL_SETTLE_MS / 2)
     shell.setAvailable('rail', true)
     await nextTick()
 
@@ -319,6 +441,16 @@ describe('ChatShell', () => {
     await flushPromises()
 
     expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity, 1 item: 1 waiting')
+  })
+
+  it('lists the badge\'s parts in the rail\'s section order, whichever section reported first', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 } })
+    shell.setReachable('rail', true, 'queue')
+    shell.setBadge('background', 3, '3 running')
+    shell.setBadge('queue', 2, '2 waiting')
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity, 5 items: 2 waiting, 3 running')
   })
 
   it('opens a slot that cannot dock as an overlay at its heading, and Escape returns focus to the toggle', async () => {
@@ -557,6 +689,24 @@ describe('ChatShell', () => {
     expect(active()).toBe('chat-outline-expand')
   })
 
+  it('returns focus to the outline toggle when the Expand that opened the overlay has gone', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 968 }, report: reportBoth('rail') })
+    await wrapper.find('#chat-outline-expand').trigger('click')
+    await flushPromises()
+    expect(active()).toBe('chat-outline-title-overlay')
+
+    // 32 px are left beside the 288 px rail, too few for the slim column.
+    await resize({ width: 800 })
+    expect(wrapper.find('#chat-outline-expand').exists()).toBe(false)
+    expect(wrapper.find('nav#chat-outline-panel-overlay').exists()).toBe(true)
+
+    await wrapper.find('#chat-outline-title-overlay').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+
+    expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-outline-toggle')
+  })
+
   it('refuses an overlay the window is too short for, and its toggle says why', async () => {
     const reason = 'the window is too short to open it here. Make it taller, or close the keyboard.'
     const { wrapper } = await mountFrame({ size: { width: 390, host: 150, cards: 49 }, report: s => s.setAvailable('outline', true) })
@@ -746,7 +896,9 @@ describe('ChatShell', () => {
     await flushPromises()
     expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
 
+    // The queue panel reports again for the conversation that opened, as on the page's first load.
     shell.reset()
+    shell.setReachable('rail', true, 'queue')
     await flushPromises()
     expect(wrapper.find('#chat-rail-panel').exists()).toBe(false)
     expect(wrapper.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity')
@@ -756,9 +908,24 @@ describe('ChatShell', () => {
     await flushPromises()
     expect(active()).toBe('chat-rail-title-overlay')
     shell.reset()
+    shell.setReachable('rail', true, 'queue')
     await flushPromises()
     expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
     expect(active()).toBe('chat-rail-toggle')
+  })
+
+  it('on reset moves focus from an open overlay to the message box when no panel reports for the next conversation', async () => {
+    const { wrapper, shell } = await mountFrame({ size: { width: 390 }, report: s => s.setAvailable('outline', true) })
+    await wrapper.find('#chat-outline-toggle').trigger('click')
+    await flushPromises()
+    expect(active()).toBe('chat-outline-title-overlay')
+
+    shell.reset()
+    await flushPromises()
+
+    expect(wrapper.find('#chat-outline-panel-overlay').exists()).toBe(false)
+    expect(wrapper.find('#chat-outline-toggle').exists()).toBe(false)
+    expect(active()).toBe('composer')
   })
 
   it('keeps the rail while any source has content, and drops it when the last one empties', async () => {

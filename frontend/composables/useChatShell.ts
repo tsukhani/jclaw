@@ -1,6 +1,7 @@
 // The Chat page's side-panel frame (JF-676): each panel reports what it has, and the frame decides where its slot
 // shows. Panels never place themselves and never move focus, so no panel's update pulls the operator away.
 import { computed, getCurrentScope, inject, nextTick, onScopeDispose, provide, reactive, ref, watch, type ComputedRef, type InjectionKey, type Ref } from 'vue'
+import { RAIL_SECTIONS } from '~/components/chat/shell/rail-sections'
 
 export type ChatShellSlot = 'outline' | 'rail'
 /** `slim` is the outline's 48 px column, shown only beside a rail that docked first. */
@@ -30,7 +31,10 @@ export const CONVERSATION_MIN = 480
 export const OVERLAY_ONLY_BELOW = 736
 /** An overlay's 49 px header and about six outline rows. */
 export const OVERLAY_HOST_MIN = 200
-/** Reports this soon after the first count as one load: the panels fetch apart, and the faster one must not go first. */
+/**
+ * Reports this soon after the first count as one load: the panels fetch apart, and the faster one must not go first.
+ * A slot the rail could still displace waits this long at most for the rail's first report.
+ */
 export const ARRIVAL_SETTLE_MS = 1000
 
 export const NO_ROOM_REASON = 'the window is too short to open it here. Make it taller, or close the keyboard.'
@@ -65,6 +69,11 @@ export function placeSlots(width: number, order: readonly ChatShellSlot[], wants
   return out
 }
 
+/**
+ * What a panel inside the chat page uses. A panel reports when it mounts and again whenever another conversation
+ * opens, since the frame then forgets every report (`reset`), as on the page's first load: watch the conversation id
+ * along with the content, so an unchanged value is reported again.
+ */
 export interface ChatShellApi {
   /** The chat page's own width W, from the frame's ResizeObserver. */
   width: Readonly<Ref<number>>
@@ -107,7 +116,10 @@ export interface ChatShellFrame extends ChatShellApi {
   tooShort: ComputedRef<boolean>
   /** Closes the open overlay where focus already went elsewhere, so focus is left where it is. */
   dismissOverlay: () => void
-  /** Another conversation opened: its panels arrive as on a first load, and what the operator opened here closes. */
+  /**
+   * Another conversation opened: every report is forgotten and the panels report again as on a first load, and what
+   * the operator opened here closes.
+   */
   reset: () => void
 }
 
@@ -161,6 +173,9 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const reachableBy = reactive(new Map<string, boolean>())
   const badges = reactive(new Map<string, { count: number, label: string }>())
 
+  /** Slots any source reported for since the load began, content or none. */
+  const reported = reactive(new Set<ChatShellSlot>())
+
   const userClosed = reactive<Record<ChatShellSlot, boolean>>({ outline: readClosed('outline'), rail: readClosed('rail') })
   // The operator opened the empty rail from its toggle: it keeps a place until they close it, while a rail opened for
   // its content keeps one only while it has some, so an emptied queue never docks it later.
@@ -180,28 +195,50 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const wants = (slot: ChatShellSlot) => !userClosed[slot]
     && (available(slot) || (slot === 'rail' && railOpenedEmpty.value && reachable(slot)))
 
-  // While the load settles the order is SLOTS', whichever report came first; afterwards a newcomer goes last, so it
-  // never evicts a slot the operator may be reading.
-  let settling = true
+  // While the load settles, slots not yet in view follow SLOTS whichever report came first, behind any already in
+  // view; afterwards a newcomer goes last. Either way no report evicts a slot the operator may be reading.
+  const settling = ref(true)
   let settleTimer: ReturnType<typeof setTimeout> | undefined
+  /**
+   * Out of view until a slot ahead of it in SLOTS first reports or the load settles, since that slot's arrival would
+   * change its place: at 784 an outline that answered first would otherwise dock, then give way to the rail.
+   */
+  const held = reactive(new Set<ChatShellSlot>())
   function endSettle() {
-    settling = false
+    settling.value = false
+    held.clear()
     clearTimeout(settleTimer)
     settleTimer = undefined
   }
+
+  const placement = computed(() => placeSlots(width.value, arrival.value.filter(s => !held.has(s)), wants))
+
   function arrange() {
     const before = arrival.value
-    const next = settling ? SLOTS.filter(wants) : before.filter(wants)
-    if (!settling) for (const slot of SLOTS) if (wants(slot) && !next.includes(slot)) next.push(slot)
-    for (const slot of next) if (!before.includes(slot)) fresh[slot] = !settling
+    let next: ChatShellSlot[]
+    if (settling.value) {
+      const kept = before.filter(s => wants(s) && placement.value[s] !== 'none')
+      next = [...kept, ...SLOTS.filter(s => wants(s) && !kept.includes(s))]
+      held.clear()
+      const now = placeSlots(width.value, next, wants)
+      for (const slot of next) {
+        if (kept.includes(slot) || now[slot] === 'none') continue
+        const pending = SLOTS.slice(0, SLOTS.indexOf(slot)).filter(s => !reported.has(s) && !userClosed[s] && !next.includes(s))
+        if (pending.length && placeSlots(width.value, [...pending, ...next], s => pending.includes(s) || wants(s))[slot] !== now[slot]) held.add(slot)
+      }
+    }
+    else {
+      next = before.filter(wants)
+      for (const slot of SLOTS) if (wants(slot) && !next.includes(slot)) next.push(slot)
+    }
+    for (const slot of next) if (!before.includes(slot)) fresh[slot] = !settling.value
     arrival.value = next
-    if (settling && next.length && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
+    if (settling.value && next.length && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
   }
-  // Flushed before render, so the reports of one tick land together and follow SLOTS too.
-  watch(() => SLOTS.map(wants), arrange, { immediate: true })
+  // Flushed before render, so the reports of one tick land together and follow SLOTS too. A report of no content
+  // counts as well: it releases a slot held for it.
+  watch(() => SLOTS.map(s => [wants(s), reported.has(s)]), arrange, { immediate: true })
   if (getCurrentScope()) onScopeDispose(() => clearTimeout(settleTimer))
-
-  const placement = computed(() => placeSlots(width.value, arrival.value, wants))
   const tooShort = computed(() => hostHeight.value + cardsHeight.value < OVERLAY_HOST_MIN)
   const sheet = computed(() => hostHeight.value < OVERLAY_HOST_MIN && !tooShort.value)
 
@@ -209,15 +246,14 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   const noRoom = (slot: ChatShellSlot) => tooShort.value
     && placeSlots(width.value, [...arrival.value.filter(s => s !== slot), slot], s => s === slot || wants(s))[slot] === 'none'
 
+  // The breakdown reads in the rail's section order, not in the order the sections' fetches answered.
+  const sectionRank = (source: string) => {
+    const i = (RAIL_SECTIONS as readonly string[]).indexOf(source)
+    return i < 0 ? RAIL_SECTIONS.length : i
+  }
   const railBadge = computed(() => {
-    let count = 0
-    const parts: string[] = []
-    for (const b of badges.values()) {
-      if (b.count <= 0) continue
-      count += b.count
-      parts.push(b.label)
-    }
-    return { count, label: parts.join(', ') }
+    const shown = [...badges].filter(([, b]) => b.count > 0).sort(([a], [b]) => sectionRank(a) - sectionRank(b))
+    return { count: shown.reduce((n, [, b]) => n + b.count, 0), label: shown.map(([, b]) => b.label).join(', ') }
   })
 
   function view(slot: ChatShellSlot): ChatShellSlotView {
@@ -251,19 +287,22 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     opener = null
   }
 
+  // Where focus goes from a closed overlay: its opener, which a resize can unmount (the slim column's Expand), else its
+  // toggle, which a slot that lost its content takes with it, else the message box.
+  const composer = () => host.value?.parentElement?.querySelector<HTMLElement>('[data-testid="chat-dock"] ~ textarea, [data-testid="chat-dock"] ~ * textarea')
+  const backFrom = (slot: ChatShellSlot, back: string | null) => [back, toggleId(slot), composer]
+
   // Closing an overlay the operator did not close unmounts it with focus still inside, which would drop to <body>.
   // Runs before render, while the overlay is still in the DOM to ask.
   function closeOverlayKeepingFocus() {
     const open = overlayOpen.value
     if (!open) return
-    const held = document.getElementById(overlayPanelId(open))?.contains(document.activeElement) ?? false
+    const focusInside = document.getElementById(overlayPanelId(open))?.contains(document.activeElement) ?? false
     const docked = placement.value[open] === 'docked'
     const back = opener
     shutOverlay(docked)
-    if (!held) return
-    // The message box is last: a slot that lost its content takes its toggle with it.
-    const composer = () => host.value?.parentElement?.querySelector<HTMLElement>('[data-testid="chat-dock"] ~ textarea, [data-testid="chat-dock"] ~ * textarea')
-    nextTick(() => focusFirst(docked ? [dockedTitleId(open)] : [back, toggleId(open), composer]))
+    if (!focusInside) return
+    nextTick(() => focusFirst(docked ? [dockedTitleId(open)] : backFrom(open, back)))
   }
 
   // An open overlay closes when its slot docks after all, loses its place, or the window leaves it no room.
@@ -289,9 +328,9 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
 
   function close(slot: ChatShellSlot) {
     if (overlayOpen.value === slot) {
-      const back = opener ?? toggleId(slot)
+      const back = opener
       shutOverlay()
-      nextTick(() => focusFirst([back]))
+      nextTick(() => focusFirst(backFrom(slot, back)))
       return
     }
     setClosed(slot, true)
@@ -324,15 +363,22 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   }
 
   function reset() {
+    // Before the reports go, so the overlay still knows its opener and toggle.
     closeOverlayKeepingFocus()
+    // Kept, a stale report would dock a slot for the new conversation, open its load window too early and keep the
+    // old count on the rail's badge.
+    availableBy.clear()
+    reachableBy.clear()
+    badges.clear()
+    reported.clear()
+    held.clear()
     railOpenedEmpty.value = false
     fresh.outline = false
     fresh.rail = false
     clearTimeout(settleTimer)
     settleTimer = undefined
-    settling = true
+    settling.value = true
     arrival.value = []
-    arrange()
   }
 
   const boundary = computed(() => (overlayOpen.value ? overlayEl.value : null))
@@ -355,8 +401,14 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     sheet,
     boundary,
     boundaryFor,
-    setAvailable: (slot, on, source) => availableBy.set(keyed(slot, source), on),
-    setReachable: (slot, on, source) => reachableBy.set(keyed(slot, source), on),
+    setAvailable: (slot, on, source) => {
+      reported.add(slot)
+      availableBy.set(keyed(slot, source), on)
+    },
+    setReachable: (slot, on, source) => {
+      reported.add(slot)
+      reachableBy.set(keyed(slot, source), on)
+    },
     setBadge: (source, count, label) => badges.set(source, { count, label }),
     toggle,
     close,

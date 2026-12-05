@@ -999,7 +999,7 @@ function exportConversation() {
                 @update:model-key="onModelPicked"
               />
             </div>
-            <span class="ml-auto flex items-center gap-2">
+            <span class="ml-auto flex items-center gap-1.5">
               <ChatContextMeter
                 v-if="!isEmptyChat"
                 :prompt-tokens="contextUsage.prompt"
