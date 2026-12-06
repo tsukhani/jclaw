@@ -496,7 +496,7 @@ public class AgentRunner {
         var queueMsg = new ConversationQueue.QueuedMessage(
                 "", conversation.channelType, conversation.peerId, agent, true);
         var turnCancel = new AtomicBoolean(false);
-        // A stop's notice goes out on the conversation's channel, as the resumed reply does (resumeAndDeliver).
+        // Where a stop's notice goes: the Telegram, Slack or WhatsApp chat, and nowhere on any other channel.
         long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, turnCancel,
                 ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId));
         if (generation == ConversationQueue.NOT_ACQUIRED) {

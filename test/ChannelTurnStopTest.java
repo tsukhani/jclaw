@@ -24,6 +24,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import services.AgentService;
@@ -1527,6 +1529,107 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
     }
 
+    @Test
+    void theOverlaysCancelWhileItSpeaksASubagentsCompletionCutsItShortWithNoFrame() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var synthStarted = new CountDownLatch(1);
+        var synthRelease = new CountDownLatch(1);
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current, _ -> {
+            synthStarted.countDown();
+            await(synthRelease);
+            return SPOKEN;
+        });
+        var completion = resumeInBackground(convo);
+        try {
+            assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the overlay speaks the completion");
+            assertTrue(abandonTurn(convo, current, overlay), "the overlay's cancel found the completion speaking");
+        } finally {
+            synthRelease.countDown();
+        }
+        completion.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(2, 500), "the overlay got " + overlay.frames());
+        assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED)), overlay.frames(),
+                "the sentence synthesizing at the cancel never plays");
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id),
+                "the cut reply stays saved, with no stop marker");
+        assertNull(current.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "🌞", "```java\\nint x = 1;\\n```"})
+    void aSubagentsCompletionWithNothingToSayAloudSendsTheOverlayNoFrameAndTheNextOneIsSpokenAsItsTurn(
+            String unspeakable) throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(unspeakable));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current);
+
+        resumeInBackground(convo).awaitEnd();
+        awaitIdle(convo.id);
+        assertFalse(overlay.heardMoreThan(0, 500), "the overlay got " + overlay.frames());
+        seedAnnounce(convo);
+        resumeInBackground(convo).awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wire(THINKING, replied(VOICE_TURN), spoke(VOICE_TURN), turnComplete(VOICE_TURN)),
+                overlay.frames(), "only the second completion is spoken, under the turn id the first left unused");
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + unspeakable.replace("\\n", "\n"), "user " + ANNOUNCE,
+                "assistant " + REPLY), rows(convo.id));
+    }
+
+    @Test
+    void aBargeInOnceASubagentsCompletionHasBeenSpokenFlushesItsPlaybackThoughNoUtteranceIsInFlight()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current);
+        resumeInBackground(convo).awaitEnd();
+        awaitIdle(convo.id);
+        assertEquals(wireOf(completionSpoken(VOICE_TURN)), overlay.frames(),
+                "test precondition: the overlay got the whole completion");
+
+        bargeIn(convo, current, overlay);
+        bargeIn(convo, current, overlay);
+
+        assertEquals(wireOf(completionSpoken(VOICE_TURN), List.of(FLUSH)), overlay.frames(),
+                "the overlay plays a reply after its last frame, so the barge-in flushes it, and only the first");
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertNull(current.get());
+    }
+
+    @Test
+    void aStopFromChatAsTheOverlayIsAboutToSpeakASubagentsCompletionSendsItNoFrame() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current);
+        VoiceTurn completion;
+        synchronized (overlay.writeLock) {
+            completion = resumeInBackground(convo);
+            awaitBlockedOnTheSocket(completion);
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+        }
+        completion.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(0, 500), "the overlay got " + overlay.frames()
+                + ": a turn_complete for a turn whose reply frame never came leaves it thinking until its watchdog");
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+    }
+
     // --- a web turn's Stop keeps the queue (JF-227) ---
 
     @Test
@@ -2835,6 +2938,18 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         return run.id;
+    }
+
+    /** Wait until {@code turn}'s thread waits, inside the controller, for the overlay's socket lock the test holds. */
+    private static void awaitBlockedOnTheSocket(VoiceTurn turn) throws InterruptedException {
+        for (int i = 0; i < 600 && !blockedInTheController(turn.thread()); i++) Thread.sleep(50);
+        assertTrue(blockedInTheController(turn.thread()), "test precondition: the completion reached the overlay");
+    }
+
+    private static boolean blockedInTheController(Thread thread) {
+        var stack = thread.getStackTrace();
+        return thread.getState() == Thread.State.BLOCKED && stack.length > 0
+                && stack[0].getClassName().startsWith("controllers.VoiceController");
     }
 
     private static void await(CountDownLatch latch) {

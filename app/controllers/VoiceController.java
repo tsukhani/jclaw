@@ -29,6 +29,7 @@ import services.tts.TtsEngine;
 import services.tts.TtsException;
 import services.tts.TtsRouter;
 import services.tts.TtsSidecarManager;
+import services.tts.TtsText;
 import services.voice.SpeakingFloor;
 import services.voice.SpeechEngines;
 import services.voice.TextTurnConfirmer;
@@ -407,9 +408,9 @@ public class VoiceController extends WebSocketController {
 
     /**
      * {@link #abandonTurn(AtomicReference, Long) Abandon} the overlay's in-flight turn, and cut short a reply none of
-     * its utterances asked for that it speaks. That reply's turn is only sending it, so a cancel ends the speech and
-     * the turn then releases its conversation by itself; stopped through the queue, it would drop what waits there,
-     * another subagent's completion included.
+     * its utterances asked for that it speaks or may still be playing. That reply's turn is only sending it, so a
+     * cancel ends the speech and the turn then releases its conversation by itself; stopped through the queue, it
+     * would drop what waits there, another subagent's completion included.
      *
      * @return whether the overlay had a turn in flight or such a reply playing
      */
@@ -528,10 +529,11 @@ public class VoiceController extends WebSocketController {
             // here once it runs: no channel carries a voice reply (JF-702).
             var waiter = new ConversationQueue.Waiter(cancel, reply -> {
                 answered.set(true);
+                floor.claim();
                 offerReply(reply, sentences, maxRunOn);
             }, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
             AgentRunner.runStreamingWithWaiter(agent, plan.conversationId(), VOICE_CHANNEL, username,
-                    input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter),
+                    input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter, floor::claim),
                     System.nanoTime(), input.get().attachments(), waiter);
 
             // Consumer: speak each sentence as it arrives. The loop and its
@@ -615,13 +617,16 @@ public class VoiceController extends WebSocketController {
      * its whole timeout on any path that is not a clean finish. The completion of an
      * utterance that queued is the exception: its reply comes through {@code waiter}, so
      * it queues {@link VoiceTurnSpeaker#QUEUED} and the speaker waits for that reply.
+     *
+     * @param onText run at each token, on the stream's thread
      */
     private static AgentRunner.StreamingCallbacks sentenceChunking(Queue<String> sentences, int maxRunOn,
-                                                                   ConversationQueue.Waiter waiter) {
+                                                                   ConversationQueue.Waiter waiter, Runnable onText) {
         var pending = new StringBuilder();
         return new AgentRunner.StreamingCallbacks(
                 _ -> { },
                 token -> {
+                    onText.run();
                     synchronized (pending) {
                         pending.append(token);
                         drainSentences(pending, sentences, maxRunOn);
@@ -666,6 +671,33 @@ public class VoiceController extends WebSocketController {
 
             @Override public void send(Map<String, Object> frame) {
                 VoiceController.send(out, lock, frame);
+            }
+        };
+    }
+
+    /**
+     * {@link #sinkFor}, for a reply no utterance asked for: its first frame goes out behind {@code thinking}, under
+     * the socket's lock and only while {@code turnCancel} is unset. A stop of the reply's turn sends its frames here
+     * too, so the overlay gets them only once it has the reply frame it takes the turn's id from; before that, it would
+     * drop the stop's {@code turn_complete} and stay thinking until its watchdog cancels.
+     */
+    private static VoiceTurnSpeaker.Sink openingSink(Http.Outbound out, Object lock, AtomicBoolean turnCancel) {
+        return new VoiceTurnSpeaker.Sink() {
+            private boolean opened; // guarded by lock
+
+            @Override public boolean isOpen() {
+                return out.isOpen();
+            }
+
+            @Override public void send(Map<String, Object> frame) {
+                synchronized (lock) {
+                    if (!opened) {
+                        if (turnCancel.get()) return;
+                        opened = true;
+                        VoiceController.send(out, lock, THINKING);
+                    }
+                    VoiceController.send(out, lock, frame);
+                }
             }
         };
     }
@@ -783,7 +815,10 @@ public class VoiceController extends WebSocketController {
         final AtomicReference<AtomicBoolean> current;
         final AtomicInteger turnSeq;
         final SpeakingFloor floor = new SpeakingFloor();
-        /** The flag of the turn whose unasked reply the overlay speaks, while it does. */
+        /**
+         * The flag of the turn whose unasked reply the overlay speaks, kept once it is spoken until a barge-in, cancel
+         * or close takes it: the overlay plays a reply on past its last frame, and a barge-in then must still flush it.
+         */
         final AtomicReference<AtomicBoolean> unasked = new AtomicReference<>();
         private final VoiceTurnSpeaker.Synthesizer tts;
 
@@ -799,26 +834,30 @@ public class VoiceController extends WebSocketController {
 
         /**
          * Once no turn of the overlay is speaking, speak {@code reply} as the next turn: {@code thinking}, so the
-         * overlay plays it as it plays an answer, then the reply's frames and {@code turn_complete}. A barge-in, the
-         * overlay's {@code cancel} or its close cuts it short as they do a turn, with no frame of its own; a stop of
-         * the turn that wrote it, from Chat, flushes and ends it.
+         * overlay plays it as it plays an answer, then the reply's frames and {@code turn_complete}. A reply with
+         * nothing to say aloud is no turn and sends nothing. A barge-in, the overlay's {@code cancel} or its close
+         * cuts it short as they do a turn, with no frame of its own; a stop of the turn that wrote it, from Chat,
+         * flushes and ends it.
          */
         @Override
         public void speak(String reply, AtomicBoolean turnCancel) {
+            var sentences = new LinkedBlockingQueue<String>();
+            offerReply(reply, sentences,
+                    ConfigService.getInt(VoiceSettings.MAX_RUN_ON_CHARS, VoiceSettings.DEFAULT_MAX_RUN_ON_CHARS));
+            // As a turn, it would end with no reply frame, where the overlay takes a turn's id, and leave it thinking.
+            if (sentences.stream().allMatch(sentence -> TtsText.toSpeakable(sentence).isBlank())) return;
+            sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
             floor.alone(() -> {
                 if (turnCancel.get() || !out.isOpen()) return;
                 int turnId = turnSeq.incrementAndGet();
-                var sink = sinkFor(out, lock);
+                var sink = openingSink(out, lock, turnCancel);
                 unasked.set(turnCancel);
+                boolean spoken = false;
                 try (var _ = VoiceTurnSpeaker.endOnStop(unasked, turnCancel, turnId, sink)) {
-                    var sentences = new LinkedBlockingQueue<String>();
-                    offerReply(reply, sentences,
-                            ConfigService.getInt(VoiceSettings.MAX_RUN_ON_CHARS, VoiceSettings.DEFAULT_MAX_RUN_ON_CHARS));
-                    sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
-                    sink.send(THINKING);
                     var speaker = new VoiceTurnSpeaker(sink, turnId, turnCancel, tts);
                     if (!speaker.speakAll(sentences, _ -> { }) || turnCancel.get()) return;
                     sink.send(Map.of("type", "turn_complete", "turn", turnId));
+                    spoken = true;
                     Logger.info("voice: turn %d — spoke a reply no utterance asked for, %d chunk(s)",
                             turnId, speaker.chunksSent());
                     // The overlay listens again at turn_complete, though an utterance of its own still waits on the
@@ -831,7 +870,7 @@ public class VoiceController extends WebSocketController {
                     Logger.warn("voice: turn %d — could not speak a reply no utterance asked for: %s",
                             turnId, e.getMessage());
                 } finally {
-                    unasked.compareAndSet(turnCancel, null);
+                    if (!spoken) unasked.compareAndSet(turnCancel, null);
                 }
             });
         }
