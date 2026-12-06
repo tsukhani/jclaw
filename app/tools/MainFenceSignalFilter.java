@@ -30,9 +30,9 @@ import java.util.regex.Pattern;
  * pointer the program cannot read.
  *
  * <p>Another thread of JClaw's is not covered, and JClaw's threads come and go after the program is loaded:
- * {@code kill} takes any thread's id and signals the whole process (measured on Linux 7.0), and {@code tkill} signals
- * that thread alone, which for HotSpot's VM Thread, the one that leaves SIGQUIT unblocked, starts the listener too
- * (inferred from HotSpot's per-thread signal masks, not measured).
+ * {@code kill} and {@code rt_sigqueueinfo} take any thread's id and signal the whole process, and {@code tkill}
+ * signals that thread alone, which for HotSpot's VM Thread, the one that leaves SIGQUIT unblocked, starts the listener
+ * too (each measured on Linux 7.0 through this program, JF-706).
  */
 public final class MainFenceSignalFilter {
 
