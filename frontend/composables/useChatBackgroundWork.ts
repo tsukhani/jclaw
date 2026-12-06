@@ -85,15 +85,45 @@ export interface ChatBackgroundWork {
 }
 
 // Module-level, like the transcript cache: an ended row the operator has seen stays gone when the conversation opens
-// again, while the server still lists it for ten minutes.
+// again, while the server still lists it for ten minutes. The rows already gone are also kept in the tab's
+// sessionStorage, so a reload does not list them again and dock the rail for them.
 const shownMs = new Map<string, number>()
-const dropped = new Set<string>()
+let droppedKeys: Set<string> | null = null
 const scoped = (conversationId: number, key: string) => `${conversationId}:${key}`
+const SEEN_STORAGE_KEY = 'jclaw-chat-background-seen'
 
-/** For tests: what the operator has already seen is forgotten. */
-export function resetBackgroundWorkMemory(): void {
+function dropped(): Set<string> {
+  droppedKeys ??= readDropped()
+  return droppedKeys
+}
+
+function readDropped(): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(SEEN_STORAGE_KEY) ?? '[]')
+    return new Set(Array.isArray(stored) ? stored.filter((k): k is string => typeof k === 'string') : [])
+  }
+  catch {
+    return new Set()
+  }
+}
+
+function keepDropped(): void {
+  try {
+    sessionStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify([...dropped()]))
+  }
+  catch {
+    // Storage full or refused: those rows show again after a reload.
+  }
+}
+
+/**
+ * For tests: what the operator has already seen is forgotten, by this page alone as a reload forgets it, or by the
+ * tab's storage too.
+ */
+export function resetBackgroundWorkMemory(reach: 'page' | 'tab' = 'tab'): void {
   shownMs.clear()
-  dropped.clear()
+  droppedKeys = null
+  if (reach === 'tab') sessionStorage.removeItem(SEEN_STORAGE_KEY)
 }
 
 function stopFailure(details: ApiErrorDetails | null): string {
@@ -134,7 +164,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
   const now = ref(Date.now())
   const arrivals = ref(0)
   const announcement = ref('')
-  // Bumped when an ended row leaves, since `dropped` is not reactive.
+  // Bumped when an ended row leaves, since `dropped()` is not reactive.
   const droppedRevision = ref(0)
   const asked = reactive(new Set<string>())
   const errors = reactive(new Map<string, string>())
@@ -143,7 +173,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
   const ended = computed(() => {
     void droppedRevision.value
     const convo = loadedFor.value
-    return convo == null ? [] : endedRows.value.filter(r => !dropped.has(scoped(convo, r.key)))
+    return convo == null ? [] : endedRows.value.filter(r => !dropped().has(scoped(convo, r.key)))
   })
   const running = computed(() => runningRows.value)
 
@@ -209,17 +239,20 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
       const started = nextRunning.some(r => !before.has(r.key))
       const justEnded = nextEnded.filter(r => !known.has(r.key) || before.has(r.key))
       if (started || justEnded.length) arrivals.value++
-      const shown = justEnded.filter(r => !dropped.has(scoped(convo, r.key)))
+      const shown = justEnded.filter(r => !dropped().has(scoped(convo, r.key)))
       if (shown.length) announce(shown.map(endedLine).join('. '))
     }
     // The server's ended window passes, so the memory of those rows goes with it.
     const listed = new Set(nextEnded.map(r => scoped(convo, r.key)))
-    for (const key of [...dropped]) {
+    let forgot = false
+    for (const key of [...dropped()]) {
       if (key.startsWith(`${convo}:`) && !listed.has(key)) {
-        dropped.delete(key)
+        dropped().delete(key)
         shownMs.delete(key)
+        forgot = true
       }
     }
+    if (forgot) keepDropped()
     const stillRunning = new Set(nextRunning.map(r => r.key))
     for (const key of [...asked]) if (!stillRunning.has(key)) asked.delete(key)
     for (const key of [...errors.keys()]) if (!stillRunning.has(key)) errors.delete(key)
@@ -309,8 +342,9 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     const key = scoped(convo, row.key)
     const total = (shownMs.get(key) ?? 0) + ms
     shownMs.set(key, total)
-    if (total >= ENDED_ROW_SHOWN_MS && !dropped.has(key)) {
-      dropped.add(key)
+    if (total >= ENDED_ROW_SHOWN_MS && !dropped().has(key)) {
+      dropped().add(key)
+      keepDropped()
       droppedRevision.value++
     }
   }

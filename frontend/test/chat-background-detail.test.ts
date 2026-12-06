@@ -105,6 +105,16 @@ describe('ChatBackgroundDetail — a subagent run\'s transcript', () => {
     // The Retry that held focus is gone, so focus moves on to the box's next control rather than the page.
     expect(document.activeElement).toBe(w.find('[data-testid="chat-background-open-run"]').element)
   })
+
+  it('shows only the latest 50 lines of a longer transcript', async () => {
+    serveConversation(9105, Array.from({ length: 51 }, (_, i) => (
+      { id: i + 1, role: 'assistant', content: `Reply ${i + 1}`, createdAt: '2026-12-05T07:39:30Z' })))
+    const w = await mountDetail({ ...research, childConversationId: 9105 })
+
+    await vi.waitFor(() => expect(lines(w)).toHaveLength(50))
+    expect(lines(w)[0]).toEqual(['Reply', 'Reply 2'])
+    expect(lines(w)[49]).toEqual(['Reply', 'Reply 51'])
+  })
 })
 
 describe('ChatBackgroundDetail — a coding run\'s steps', () => {
@@ -156,6 +166,22 @@ describe('ChatBackgroundDetail — a coding run\'s steps', () => {
       ['Tool', 'Investigating the hook'],
       ['Step', 'Opened folder /Users/admin/coding/jclaw-ops (completed)'],
     ]))
+  })
+
+  it('shows every step up to 50, and from the 51st only the latest 50', async () => {
+    registerEndpoint('/api/subagent-runs/418/steps', () => Array.from({ length: 50 }, (_, i) => (
+      { seq: i + 1, kind: 'token', text: `Step ${i + 1}` })))
+    const w = await mountDetail(hook)
+    await vi.waitFor(() => expect(lines(w)).toHaveLength(50))
+    expect(lines(w)[0]).toEqual(['Message', 'Step 1'])
+
+    for (const { type, handler } of bus.handlers) {
+      if (type === 'codingrun.*') handler({ runId: 418, seq: 51, kind: 'token', text: 'Step 51' }, 'codingrun.step')
+    }
+    await vi.waitFor(() => expect(lines(w)[49]).toEqual(['Message', 'Step 51']))
+
+    expect(lines(w)).toHaveLength(50)
+    expect(lines(w)[0]).toEqual(['Message', 'Step 2'])
   })
 
   it('says so while the run has no steps yet', async () => {

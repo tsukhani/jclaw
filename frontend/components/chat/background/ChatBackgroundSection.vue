@@ -368,7 +368,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
           <p
             v-if="row.outcome"
             data-testid="chat-background-outcome"
-            class="pl-6 text-xs text-fg-muted line-clamp-3 break-words"
+            class="pl-6 text-xs text-fg-muted break-words"
           >
             {{ row.outcome }}
           </p>

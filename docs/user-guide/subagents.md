@@ -193,7 +193,7 @@ A coding run keeps a **log**: one line for each step, in order. You can open it 
 - **On the [Tasks](/tasks) page.** For a run that a task started, open the task run's trace panel. The log is at the top under **Coding runs**.
 - **On the [Dashboard](/).** In the **Recent Activity** panel, switch to the **Coding runs** view and click a run's name. The **Coding run log** panel opens.
 
-In [Chat](/chat), a coding run that a conversation started has a row in that conversation's **Background** section. Expand the row to see its latest steps, one line each, and click **Open full run** to open the run's own conversation, which holds every step. In the row, a tool step is labeled with the first word of its line, such as **Read** or **Edit**, instead of **Tool**, and `(completed)` is left off.
+In [Chat](/chat), a coding run that a conversation started has a row in that conversation's **Background** section. Expand the row to see its latest 50 steps, one line each, and click **Open full run** to open the run's own conversation, which holds every step. In the row, a tool step is labeled with the first word of its line, such as **Read** or **Edit**, instead of **Tool**, and `(completed)` is left off.
 
 The header shows `Coding run #ID` and the status: **Running**, **Completed**, **Failed**, **Timed out**, or **Killed**. Each line below it has a label:
 

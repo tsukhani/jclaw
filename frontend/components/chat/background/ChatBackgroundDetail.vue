@@ -16,6 +16,9 @@ const props = defineProps<{ row: BackgroundRow, id: string }>()
 
 interface Line { label: string, text: string }
 
+// A long coding run has thousands of steps; the box is 112 px tall, and Open full run has every one.
+const LATEST_LINES = 50
+
 const firstLine = (text: string | null | undefined) => (text ?? '').trim().split('\n', 1)[0] ?? ''
 
 // An HTTP-shaped call reads as its request line, "GET /api/logs?…", as M1-57 shows jclaw_api's.
@@ -51,7 +54,7 @@ function stepLine(step: CodingStep): Line {
 function codingFeed(runId: number) {
   const { steps, loaded, loadError } = useCodingRunSteps(runId)
   return {
-    lines: computed<Line[]>(() => steps.value.map(stepLine)),
+    lines: computed<Line[]>(() => steps.value.slice(-LATEST_LINES).map(stepLine)),
     note: computed(() => {
       if (!loaded.value) return 'Loading steps…'
       if (loadError.value && !steps.value.length) return 'Couldn\'t load the steps.'
@@ -69,7 +72,8 @@ function transcriptFeed(childConversationId: number) {
     .flatMap((m) => {
       const calls = (m.toolCalls ?? []).map(tc => ({ label: tc.name, text: callText(tc) }))
       return m.content ? [...calls, { label: 'Reply', text: firstLine(m.content) }] : calls
-    }))
+    })
+    .slice(-LATEST_LINES))
   return {
     lines,
     note: computed(() => {
@@ -106,8 +110,9 @@ async function onRetry(event: Event) {
 
 const box = ref<HTMLElement | null>(null)
 useScrollRegion(box, label, 'xy')
-// The newest line stays in view, unless the operator scrolled up to read an earlier one.
-watch(() => feed.lines.value.length, () => {
+// The newest line stays in view, unless the operator scrolled up to read an earlier one. The lines, not their count,
+// since a full box gains a line and loses one.
+watch(feed.lines, () => {
   const el = box.value
   if (!el) return
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 8

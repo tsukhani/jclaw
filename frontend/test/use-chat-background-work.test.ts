@@ -323,6 +323,20 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
     expect(api.arrivals.value).toBe(0)
     expect(api.announcement.value).toBe('')
   })
+
+  // A task run's fire can finish after the operator's cancel closed it, and overwrite STOPPED (TaskRunSink).
+  it('says nothing when an ended row it already listed is read again with another outcome, and shows the new one', async () => {
+    serve(601, [], [bgEnded(digest, 'STOPPED', 'CANCELLED', 'Canceled by operator')])
+    const { api } = await mountWork(ref(601))
+
+    serve(601, [], [bgEnded(digest, 'COMPLETED', 'COMPLETED', 'Digest sent to 3 channels')])
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.arrivals.value).toBe(0)
+    expect(api.announcement.value).toBe('')
+    expect(api.ended.value.map(r => `${r.key} ${r.status} ${r.outcome}`)).toEqual(['TASK#12 COMPLETED Digest sent to 3 channels'])
+  })
 })
 
 describe('useChatBackgroundWork — Stop', () => {
@@ -617,6 +631,46 @@ describe('useChatBackgroundWork — how an ended row leaves', () => {
     await api.refresh()
     serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
     await api.refresh()
+
+    expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+  })
+
+  it('keeps a row it dropped gone after the page reloads in the same tab, and the rows it did not drop listed', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom'), bgEnded(crawl, 'COMPLETED', 'COMPLETED', null)])
+    const first = await mountWork(ref(601))
+    first.api.seen(first.api.ended.value[0]!, ENDED_ROW_SHOWN_MS)
+    first.wrapper.unmount()
+    resetBackgroundWorkMemory('page')
+
+    const { api } = await mountWork(ref(601))
+
+    expect(keys(api.ended.value)).toEqual(['SCRAPE#7'])
+  })
+
+  it('forgets after a reload a dropped row the server stopped listing before it', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    const first = await mountWork(ref(601))
+    first.api.seen(first.api.ended.value[0]!, ENDED_ROW_SHOWN_MS)
+    serve(601, [])
+    await first.api.refresh()
+    first.wrapper.unmount()
+    resetBackgroundWorkMemory('page')
+
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    const { api } = await mountWork(ref(601))
+
+    expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+  })
+
+  it('lists every ended row after a reload when what the tab kept is unreadable', async () => {
+    serve(601, [], [bgEnded(research, 'FAILED', 'FAILED', 'boom')])
+    const first = await mountWork(ref(601))
+    first.api.seen(first.api.ended.value[0]!, ENDED_ROW_SHOWN_MS)
+    first.wrapper.unmount()
+    resetBackgroundWorkMemory('page')
+    for (let i = 0; i < sessionStorage.length; i++) sessionStorage.setItem(sessionStorage.key(i)!, '{"not": "a list"')
+
+    const { api } = await mountWork(ref(601))
 
     expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
   })

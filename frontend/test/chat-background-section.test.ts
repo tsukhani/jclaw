@@ -181,14 +181,15 @@ describe('ChatBackgroundSection — the list', () => {
 
   it('shows work that waits or is paused as such, and a scrape winding down as stopping, with no Stop', async () => {
     serve([
-      bgItem({ kind: 'SUBAGENT', id: 45, name: 'queued', status: 'WAITING', recordedStatus: 'RUNNING' }),
+      // Only a scrape job not yet started waits (BackgroundWork.statusOf).
+      bgItem({ kind: 'SCRAPE', id: 9, name: 'https://queued.test/', status: 'WAITING', recordedStatus: 'PENDING', elapsedMs: 0 }),
       bgItem({ kind: 'SCRAPE', id: 8, name: 'https://paused.test/', status: 'PAUSED', recordedStatus: 'PAUSED', outcome: 'Paused by the operator', elapsedMs: 61_000 }),
       { ...crawl, stopping: true },
     ])
     const w = await mountSection()
 
-    expect(metaLine(w, 'SUBAGENT#45')).toBe('Subagent · Waiting Stop')
-    expect(row(w, 'SUBAGENT#45').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
+    expect(metaLine(w, 'SCRAPE#9')).toBe('Scrape · Waiting Stop')
+    expect(row(w, 'SCRAPE#9').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
     expect(metaLine(w, 'SCRAPE#8')).toBe('Scrape · Paused 1:01 Stop')
     expect(row(w, 'SCRAPE#8').text()).toContain('Paused by the operator')
     expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Stopping… 0:02')
@@ -382,6 +383,40 @@ describe('ChatBackgroundSection — how an ended row leaves', () => {
 
     await section.trigger('pointerleave')
     await tick(4)
+    expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+    await tick(1)
+    expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+  })
+
+  it('counts no time while the tab is hidden, and runs on once it shows again', async () => {
+    const { w, li } = await mountWithEnded()
+    await setInView(li, true)
+    let hidden = true
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    try {
+      await tick(12)
+      expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+
+      hidden = false
+      await tick(9)
+      expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
+      await tick(1)
+      expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
+    }
+    finally {
+      Reflect.deleteProperty(document, 'hidden')
+    }
+  })
+
+  it('counts a tick the browser held back, as it does while the machine sleeps, as a second and a half', async () => {
+    const { w, li } = await mountWithEnded()
+    await setInView(li, true)
+
+    for (let held = 0; held < 2; held++) {
+      vi.setSystemTime(Date.now() + 5000)
+      await tick(1)
+    }
+    await tick(6)
     expect(rowKeys(w, 'ended')).toEqual(['SCRAPE#7'])
     await tick(1)
     expect(w.find('[data-testid="chat-background-ended"]').exists()).toBe(false)
