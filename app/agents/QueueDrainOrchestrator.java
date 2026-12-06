@@ -84,8 +84,8 @@ public final class QueueDrainOrchestrator {
      * stop sends {@link AgentRunner#STOP_NOTICE} in its place (JF-197b).
      * For web, the response is persisted to the DB, and an open chat page
      * fetches it once it commits. On voice, an utterance's reply goes to the
-     * overlay that waits on it (JF-702), and any other reply, such as a
-     * yield-resume's, to the overlay open on the conversation (JF-704).
+     * overlay that waits on it (JF-702), a yield-resume's to the overlay open
+     * on the conversation (JF-704), and any other is only saved.
      *
      * <p>Called from the {@code finally} block of both
      * {@link AgentRunner#run} and {@link AgentRunner#runStreaming} (via

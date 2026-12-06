@@ -46,6 +46,7 @@ class SpeakingFloorTest extends UnitTest {
     @Test
     void aClaimMadeOnceItsTurnHasClosedHoldsNoPlace() throws Exception {
         try (var turn = floor.turn()) {
+            turn.claim();
             turn.close();
             turn.claim();
             join(Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("reply"))));
@@ -55,31 +56,41 @@ class SpeakingFloorTest extends UnitTest {
     }
 
     @Test
-    void aTurnTakingItsPlaceWhileAReplyIsSpokenAloneSpeaksOnceTheReplyHasEnded() throws Exception {
-        var speaking = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var reply = Thread.ofVirtual().start(() -> floor.alone(() -> {
-            speaking.countDown();
-            await(release);
-            spoken.add("reply");
-        }));
-        assertTrue(speaking.await(10, TimeUnit.SECONDS), "test precondition: the reply holds the floor");
-        assertTrue(floor.heldAlone());
-        var turn = Thread.ofVirtual().start(() -> {
-            try (var place = floor.turn()) {
-                place.take();
-                spoken.add("turn");
-            }
-        });
-        turn.join(SETTLE);
-        assertTrue(turn.isAlive(), "the turn spoke over the reply: " + spoken);
+    void aPlaceGivenBackLetsAWaitingReplyThroughAndClaimedAgainHoldsTheNextReplyOff() throws Exception {
+        try (var turn = floor.turn()) {
+            turn.claim();
+            var first = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("first reply")));
+            first.join(SETTLE);
+            assertTrue(first.isAlive(), "the reply went ahead of the turn: " + spoken);
 
-        release.countDown();
-        join(reply);
-        join(turn);
+            join(Thread.ofVirtual().start(turn::release));
+            join(first);
+            join(Thread.ofVirtual().start(turn::claim));
+            var second = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("second reply")));
+            second.join(SETTLE);
+            assertTrue(second.isAlive(), "the reply went ahead of the turn that claimed its place again: " + spoken);
+            spoken.add("turn");
+            turn.close();
+            join(second);
+        }
 
-        assertEquals(List.of("reply", "turn"), spoken);
-        assertFalse(floor.heldAlone());
+        assertEquals(List.of("first reply", "turn", "second reply"), spoken);
+    }
+
+    @Test
+    void givingBackAPlaceNeverClaimedLeavesAnotherTurnsPlaceHeld() throws Exception {
+        try (var holding = floor.turn(); var queued = floor.turn()) {
+            holding.claim();
+            queued.release();
+            var reply = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("reply")));
+            reply.join(SETTLE);
+            assertTrue(reply.isAlive(), "the reply went ahead of the turn holding its place: " + spoken);
+            spoken.add("turn");
+            holding.close();
+            join(reply);
+        }
+
+        assertEquals(List.of("turn", "reply"), spoken);
     }
 
     @Test
@@ -92,6 +103,7 @@ class SpeakingFloorTest extends UnitTest {
             spoken.add("first reply");
         }));
         assertTrue(speaking.await(10, TimeUnit.SECONDS), "test precondition: the first reply holds the floor");
+        assertTrue(floor.heldAlone());
         try (var turn = floor.turn()) {
             turn.claim();
             var second = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("second reply")));
@@ -99,7 +111,7 @@ class SpeakingFloorTest extends UnitTest {
             join(first);
             second.join(SETTLE);
             assertTrue(second.isAlive(), "the second reply went ahead of the turn: " + spoken);
-            turn.take();
+            assertFalse(floor.heldAlone());
             spoken.add("turn");
             turn.close();
             join(second);

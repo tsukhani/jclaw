@@ -77,9 +77,10 @@ import static controllers.AgentAccess.Level.OPEN;
  * The stop frees the conversation at once, so the new utterance runs as its own
  * turn instead of queueing behind the one it interrupted, and the barged turn's
  * later writes are refused. An utterance that queues behind a turn the overlay did
- * not start is spoken once it runs, as its own turn's reply. A reply none of the
- * overlay's utterances asked for, such as the agent's once a subagent it yielded on
- * ends, is spoken as a turn of its own, after any turn the overlay is speaking.
+ * not start is spoken once it runs, as its own turn's reply. The agent's reply
+ * once a subagent it yielded on ends, which none of the overlay's utterances asked
+ * for, is spoken as a turn of its own: after any utterance the overlay is
+ * transcribing, answering or speaking, and ahead of one waiting behind it.
  * Every frame carries a monotonic {@code turn} id so the client discards straggler
  * audio from a superseded turn.
  *
@@ -490,6 +491,7 @@ public class VoiceController extends WebSocketController {
                 new SpeechEngines(utterance -> transcribe(asr, utterance), TtsRouter::synthesizeForVoice));
         try (var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink);
              var floor = overlay.floor.turn()) {
+            floor.claim();
             long t0 = System.nanoTime(); // ≈ endpoint: the utterance is now in hand
             // Per-stage voice latency (JCLAW-800): STT, first-chunk TTS synth, and the
             // two voice-to-voice numbers, recorded under channel "voice" alongside the
@@ -514,6 +516,7 @@ public class VoiceController extends WebSocketController {
 
             var input = resolveInput(agent, engines.stt(), wav, plan.nativeAudio(), cancel, turnId, sink);
             if (input.isEmpty()) return; // canceled, or nothing was said
+            overlay.heard.set(new Heard(cancel, input.get().heard()));
 
             long inputMs = (System.nanoTime() - t0) / 1_000_000L; // STT / attachment staging
             metrics.sttDone();
@@ -531,15 +534,15 @@ public class VoiceController extends WebSocketController {
                 answered.set(true);
                 floor.claim();
                 offerReply(reply, sentences, maxRunOn);
-            }, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
+            }, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN), floor::release);
             AgentRunner.runStreamingWithWaiter(agent, plan.conversationId(), VOICE_CHANNEL, username,
-                    input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter, floor::claim),
+                    input.get().userMessage(), sentenceChunking(sentences, maxRunOn, waiter),
                     System.nanoTime(), input.get().attachments(), waiter);
 
             // Consumer: speak each sentence as it arrives. The loop and its
             // degradation rules live in VoiceTurnSpeaker (JCLAW-869), where they are
             // reachable by a test — they encode four separate bug fixes.
-            var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts(), floor::take);
+            var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts());
             boolean ended;
             // A queued utterance has no stream whose cancel would wake the speaker, and sends the overlay no frame
             // until its reply, so it beats to keep the overlay's stall watchdog from canceling it. Not while a reply
@@ -572,8 +575,9 @@ public class VoiceController extends WebSocketController {
         }
     }
 
-    /** What the agent is asked with, once the input leg has run. */
-    private record TurnInput(String userMessage, List<AttachmentService.Input> attachments) {}
+    /** What the agent is asked with, once the input leg has run, and the transcript frame that announced it. */
+    private record TurnInput(String userMessage, List<AttachmentService.Input> attachments,
+                             Map<String, Object> heard) {}
 
     /**
      * Run the input leg and emit the transcript frame.
@@ -595,17 +599,19 @@ public class VoiceController extends WebSocketController {
             // Staged before the frame goes out: a staging failure should abort the
             // turn rather than announce an utterance that never reached the model.
             var staged = List.of(stageVoiceAudio(agent, wav));
-            sink.send(Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", VOICE_ATTACHMENT_LABEL));
-            return Optional.of(new TurnInput("", staged));
+            Map<String, Object> heard = Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", VOICE_ATTACHMENT_LABEL);
+            sink.send(heard);
+            return Optional.of(new TurnInput("", staged, heard));
         }
         var transcript = stt.transcribe(wav);
         if (cancel.get()) return Optional.empty();
-        sink.send(Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", transcript));
+        Map<String, Object> heard = Map.of("type", TYPE_TRANSCRIPT, "turn", turnId, "text", transcript);
+        sink.send(heard);
         if (transcript.isBlank()) {
             sink.send(Map.of("type", "turn_complete", "turn", turnId));
             return Optional.empty();
         }
-        return Optional.of(new TurnInput(transcript, List.of()));
+        return Optional.of(new TurnInput(transcript, List.of(), heard));
     }
 
     /**
@@ -617,16 +623,13 @@ public class VoiceController extends WebSocketController {
      * its whole timeout on any path that is not a clean finish. The completion of an
      * utterance that queued is the exception: its reply comes through {@code waiter}, so
      * it queues {@link VoiceTurnSpeaker#QUEUED} and the speaker waits for that reply.
-     *
-     * @param onText run at each token, on the stream's thread
      */
     private static AgentRunner.StreamingCallbacks sentenceChunking(Queue<String> sentences, int maxRunOn,
-                                                                   ConversationQueue.Waiter waiter, Runnable onText) {
+                                                                   ConversationQueue.Waiter waiter) {
         var pending = new StringBuilder();
         return new AgentRunner.StreamingCallbacks(
                 _ -> { },
                 token -> {
-                    onText.run();
                     synchronized (pending) {
                         pending.append(token);
                         drainSentences(pending, sentences, maxRunOn);
@@ -803,8 +806,8 @@ public class VoiceController extends WebSocketController {
     private record VoiceBinding(Agent agent, String username, Long conversationId) {}
 
     /**
-     * One open overlay: the socket, its session's conversation and its turns. It speaks a reply none of its utterances
-     * asked for, such as the agent's once a subagent it yielded on ends, as a turn of its own (JF-704): no channel
+     * One open overlay: the socket, its session's conversation and its turns. It speaks the agent's reply once a
+     * subagent it yielded on ends, which none of its utterances asked for, as a turn of its own (JF-704): no channel
      * carries a voice reply.
      */
     private static final class Overlay implements VoiceOverlays.Speaker {
@@ -815,6 +818,8 @@ public class VoiceController extends WebSocketController {
         final AtomicReference<AtomicBoolean> current;
         final AtomicInteger turnSeq;
         final SpeakingFloor floor = new SpeakingFloor();
+        /** The transcript frame of the utterance heard last, which gives the overlay that utterance's turn id. */
+        final AtomicReference<Heard> heard = new AtomicReference<>();
         /**
          * The flag of the turn whose unasked reply the overlay speaks, kept once it is spoken until a barge-in, cancel
          * or close takes it: the overlay plays a reply on past its last frame, and a barge-in then must still flush it.
@@ -861,9 +866,12 @@ public class VoiceController extends WebSocketController {
                     Logger.info("voice: turn %d — spoke a reply no utterance asked for, %d chunk(s)",
                             turnId, speaker.chunksSent());
                     // The overlay listens again at turn_complete, though an utterance of its own still waits on the
-                    // conversation this reply held.
-                    var waiting = current.get();
-                    if (waiting != null && ConversationQueue.isWaiting(binding.conversationId(), waiting)) {
+                    // conversation this reply held. It took this reply's id from its reply frame and drops a
+                    // turn_complete carrying any other, so the utterance's transcript frame gives its id back first.
+                    var waiting = heard.get();
+                    if (waiting != null && waiting.turn() == current.get()
+                            && ConversationQueue.isWaiting(binding.conversationId(), waiting.turn())) {
+                        sink.send(waiting.frame());
                         sink.send(THINKING);
                     }
                 } catch (RuntimeException e) {
@@ -875,6 +883,9 @@ public class VoiceController extends WebSocketController {
             });
         }
     }
+
+    /** The transcript {@code frame} of the utterance whose turn runs on {@code turn}. */
+    private record Heard(AtomicBoolean turn, Map<String, Object> frame) {}
 
     /** Per-turn plan: the session conversation id + whether the active model
      *  accepts audio natively (drives native-audio vs Whisper input). */

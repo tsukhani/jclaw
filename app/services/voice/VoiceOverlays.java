@@ -4,8 +4,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * The voice overlays open, each on the conversation its session made (JCLAW-862), so that a reply none of an overlay's
- * utterances asked for, such as the agent's once a subagent it yielded on ends, is spoken there (JF-704): no channel
+ * The voice overlays open, each on the conversation its session made (JCLAW-862), so that the agent's reply once a
+ * subagent it yielded on ends, which none of an overlay's utterances asked for, is spoken there (JF-704): no channel
  * carries a voice reply.
  */
 public final class VoiceOverlays {

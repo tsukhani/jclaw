@@ -18,9 +18,12 @@ public final class SpeakingFloor {
     private volatile boolean alone; // written under lock
 
     /**
-     * A turn's place on the floor, claimed with its first reply text and given back by {@link #close} on the turn's own
-     * thread. The claim waits for nothing, so the turn's run, which may hold the conversation, makes it; the wait for a
-     * reply spoken alone falls to {@link #take}, on the thread that speaks.
+     * A turn's place on the floor: claimed at its start, given back while its utterance waits in the conversation's
+     * queue, claimed again as its queued reply arrives, and given back by {@link #close}. Held from the start, so a
+     * reply is not spoken while the utterance is transcribed, whose transcript frame would land among the reply's;
+     * given back while queued, as the reply's turn holds the conversation the utterance waits on. A reply is spoken
+     * before its turn gives the conversation up, and a turn speaks only once it has held the conversation, so a turn
+     * never waits for the floor.
      */
     public final class Turn implements AutoCloseable {
         private boolean claimed; // guarded by lock
@@ -29,11 +32,8 @@ public final class SpeakingFloor {
         private Turn() {}
 
         /**
-         * Hold a place, from any thread; a no-op once held or closed. Made when the turn's reply text first comes,
-         * before its run gives up the conversation: a reply that waits on the conversation must not reach the floor
-         * ahead of the turn that held it. Not at the turn's start: an utterance queued behind the turn whose reply is
-         * being spoken would hold the floor that reply waits on, while the reply's turn holds the conversation it waits
-         * on.
+         * Hold a place, from any thread; a no-op while held or once closed. Never waits: the queue's drain claims it
+         * while it holds the conversation.
          */
         public void claim() {
             lock.lock();
@@ -46,12 +46,16 @@ public final class SpeakingFloor {
             }
         }
 
-        /** {@link #claim}, then wait while a reply nobody asked for is spoken: before the turn's first frame. */
-        public void take() {
+        /**
+         * Give the place back until the next {@link #claim}, from any thread; a no-op unless held. Never waits: the queue
+         * gives it back under its lock.
+         */
+        public void release() {
             lock.lock();
             try {
-                claim();
-                while (alone) changed.awaitUninterruptibly();
+                if (!claimed) return;
+                claimed = false;
+                if (--places == 0) changed.signalAll();
             } finally {
                 lock.unlock();
             }
@@ -62,9 +66,7 @@ public final class SpeakingFloor {
             lock.lock();
             try {
                 closed = true;
-                if (!claimed) return;
-                claimed = false;
-                if (--places == 0) changed.signalAll();
+                release();
             } finally {
                 lock.unlock();
             }

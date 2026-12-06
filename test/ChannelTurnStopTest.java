@@ -793,9 +793,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         turn.get().awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(THINKING),
-                answered(VOICE_TURN)), overlay.frames(),
-                "the completion is spoken first, then the overlay thinks again until its utterance's reply");
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
+                answered(VOICE_TURN)), overlay.frames(), "the completion is spoken first, then the overlay takes up"
+                + " its utterance's turn again and thinks until its reply");
+        assertTheOverlayListensAgain(overlay.frames());
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
                 rows(convo.id));
         assertEquals(2, calls.get());
@@ -832,7 +833,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK), FLUSH, heard(NEXT_TURN, NEXT)), completionSpoken(NEXT_TURN + 1),
-                List.of(THINKING), answered(NEXT_TURN)), overlay.frames());
+                List.of(heard(NEXT_TURN, NEXT), THINKING), answered(NEXT_TURN)), overlay.frames());
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + NEXT, "assistant " + REPLY),
                 rows(convo.id), "the dropped utterance never ran");
         assertEquals(2, calls.get());
@@ -903,8 +904,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         turn.get().awaitEnd();
         awaitIdle(convo.id);
 
-        assertFalse(overlay.heardMoreThan(7, 500), "the overlay got " + overlay.frames());
-        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(THINKING, FLUSH)),
+        assertFalse(overlay.heardMoreThan(8, 500), "the overlay got " + overlay.frames());
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING, FLUSH)),
                 overlay.frames());
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK,
                 "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
@@ -1001,9 +1002,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         int completion = indexOf(frames, replied(NEXT_TURN, RESUMED));
         int answer = indexOf(frames, replied(VOICE_TURN));
         assertTrue(completion >= 4, "two beats came before the completion was let go: " + frames);
-        assertTrue(answer >= completion + 4, "the overlay thinks again once the completion is spoken: " + frames);
+        assertTrue(answer >= completion + 5, "the overlay thinks again once the completion is spoken: " + frames);
         assertEquals(wireOf(List.of(heard(ASK)), beats(completion - 2), completionSpoken(NEXT_TURN),
-                beats(answer - completion - 3), answered(VOICE_TURN)), frames,
+                List.of(heard(ASK)), beats(answer - completion - 4), answered(VOICE_TURN)), frames,
                 "no beat while the completion is spoken, and none once the reply arrives");
         assertFalse(overlay.heardMoreThan(frames.size(), 3 * BEAT.toMillis()), "a beat came after the turn ended: "
                 + overlay.frames());
@@ -1092,7 +1093,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             assertTrue(asked.await(30, TimeUnit.SECONDS), "test precondition: the utterance runs and asked the model");
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
             turn.get().awaitEnd();
-            overlay.awaitFrames(8);
+            overlay.awaitFrames(9);
         } finally {
             release.countDown();
             answer.countDown();
@@ -1100,10 +1101,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         resume.awaitEnd();
         awaitIdle(convo.id);
 
-        assertFalse(overlay.heardMoreThan(8, 500), "the overlay got " + overlay.frames());
+        assertFalse(overlay.heardMoreThan(9, 500), "the overlay got " + overlay.frames());
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN),
-                List.of(THINKING, FLUSH, turnComplete(VOICE_TURN))), overlay.frames(),
-                "the stop flushes the playback and ends the overlay's turn");
+                List.of(heard(ASK), THINKING, FLUSH, turnComplete(VOICE_TURN))), overlay.frames(),
+                "the stop flushes the playback and ends the turn the overlay took up again");
+        assertTheOverlayListensAgain(overlay.frames());
         assertNull(current.get(), "the stopped turn is no longer the overlay's");
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK,
                 "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
@@ -1135,10 +1137,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         turn.get().awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(THINKING,
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING,
                 turnComplete(VOICE_TURN))), overlay.frames(), "the completion's reply is spoken though the deletion"
                 + " kept it from being saved, and the overlay then listens again rather than wait on a reply that"
                 + " never comes");
+        assertTheOverlayListensAgain(overlay.frames());
         assertEquals(cancel, current.get(), "nothing stopped the turn: it ended");
         assertEquals(List.of(), rows(convo.id));
         assertEquals(1, calls.get(), "the utterance never asked the model");
@@ -1201,7 +1204,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var turn = new AtomicReference<VoiceTurn>();
         try {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
-            turn.set(startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, ASK, _ -> SPOKEN, null, BACKSTOP));
+            turn.set(startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, _ -> ASK, _ -> SPOKEN, null,
+                    BACKSTOP));
             awaitQueueSize(convo.id, 1);
             assertFalse(overlay.heardMoreThan(1, 3 * BACKSTOP.toMillis()),
                     "the speaker's backstop ended the overlay's turn while its utterance waited: " + overlay.frames());
@@ -1212,7 +1216,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         turn.get().awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(THINKING),
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
                 answered(VOICE_TURN)), overlay.frames());
         assertEquals(cancel, current.get(), "nothing stopped the turn: it ended");
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
@@ -1258,9 +1262,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var frames = overlay.frames();
         int completion = indexOf(frames, replied(NEXT_TURN, RESUMED));
         int reply = indexOf(frames, replied(VOICE_TURN));
-        assertTrue(completion >= 2 && reply >= completion + 6, "the completion, then the beats: " + frames);
+        assertTrue(completion >= 2 && reply >= completion + 7, "the completion, then the beats: " + frames);
         assertEquals(wireOf(List.of(heard(ASK)), beats(completion - 2), completionSpoken(NEXT_TURN),
-                beats(reply - completion - 3), answered(VOICE_TURN)), frames,
+                List.of(heard(ASK)), beats(reply - completion - 4), answered(VOICE_TURN)), frames,
                 "the beats stop once the reply arrives");
         assertFalse(overlay.heardMoreThan(frames.size(), 3 * BEAT.toMillis()), "a beat came after the turn ended: "
                 + overlay.frames());
@@ -1295,7 +1299,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         turn.get().awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(THINKING,
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING,
                 replied(VOICE_TURN, "It is noon."),
                 spoke(VOICE_TURN, 0, "It is noon."),
                 replied(VOICE_TURN, "It is noon. The sun is high."),
@@ -1306,6 +1310,69 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + LONG_REPLY),
                 rows(convo.id));
         assertEquals(2, calls.get());
+    }
+
+    @Test
+    void anUtteranceWhoseRunYieldsOnASubagentOnceTheCompletionAheadOfItIsSpokenEndsTheOverlaysTurn() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var runId = seedRunningRun(convo);
+        ToolRegistry.publish(List.of(new SubagentYieldTool()));
+
+        var frames = waitingUtteranceAnswered(convo, exchange -> LlmReplyFixture.send(exchange, yieldOnly(runId)));
+
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING,
+                turnComplete(VOICE_TURN))), frames, "the yielded run says nothing, and its turn ends");
+        assertTheOverlayListensAgain(frames);
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant null",
+                "tool {\"action\":\"yielded\",\"runId\":\"" + runId + "\"}"), rows(convo.id),
+                "the round that yielded, and no reply");
+    }
+
+    @Test
+    void anUtteranceWhoseReplyHasNothingToSayAloudOnceTheCompletionAheadOfItIsSpokenEndsTheOverlaysTurn()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+
+        var frames = waitingUtteranceAnswered(convo, exchange -> LlmReplyFixture.send(exchange, completion("🌞")));
+
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING,
+                turnComplete(VOICE_TURN))), frames);
+        assertTheOverlayListensAgain(frames);
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant 🌞"),
+                rows(convo.id));
+    }
+
+    /**
+     * The frames the overlay gets as its utterance waits behind a subagent's completion and, once the completion is
+     * spoken, runs with the model answering {@code answer}.
+     */
+    private List<JsonElement> waitingUtteranceAnswered(Conversation convo, Responder answer) throws Exception {
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var resume = resumeInBackground(convo);
+        VoiceTurn turn;
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            turn = startVoiceTurn(convo, cancel, current, overlay);
+            awaitQueueSize(convo.id, 1);
+            // The completion's call is in flight, so the utterance's own call is the next one the server takes.
+            first = answer;
+            firstTaken.set(false);
+        } finally {
+            release.countDown();
+        }
+        resume.awaitEnd();
+        turn.awaitEnd();
+        awaitIdle(convo.id);
+        assertEquals(cancel, current.get(), "nothing stopped the turn: it ended");
+        assertEquals(2, calls.get());
+        return overlay.frames();
     }
 
     // --- a subagent's completion spoken on the overlay open on its conversation (JF-704) ---
@@ -1408,7 +1475,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var cancel = new AtomicBoolean();
         var current = new AtomicReference<>(cancel);
         var overlay = new RecordingOverlay();
-        var turn = startVoiceTurn(convo, cancel, current, overlay);
+        var turn = startVoiceTurn(convo, cancel, current, overlay, _ -> {
+            letACompletionTryToSpeak(convo.id, 4);
+            return SPOKEN;
+        });
         try {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn asked the model");
             seedAnnounce(convo);
@@ -1426,6 +1496,110 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("user " + ASK, "user " + ANNOUNCE, "assistant Hello", "assistant " + REPLY),
                 rows(convo.id));
         assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aSubagentsCompletionReadyWhileTheOverlayTranscribesItsUtteranceIsSpokenOnceTheUtteranceQueues()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var transcribing = new CountDownLatch(1);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var turn = startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, _ -> {
+            transcribing.countDown();
+            letACompletionTryToSpeak(convo.id, 2);
+            return ASK;
+        }, _ -> SPOKEN, null, null);
+        assertTrue(transcribing.await(30, TimeUnit.SECONDS), "test precondition: the overlay transcribes");
+
+        resumeInBackground(convo).awaitEnd();
+        turn.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
+                answered(VOICE_TURN)), overlay.frames(), "the utterance's transcript lands before the completion's"
+                + " frames, not among them, and the completion runs ahead of the utterance that queued behind it");
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
+                rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aSubagentsCompletionQueuedBehindAWaitingUtteranceIsSpokenOnceThatUtterancesReplyHasBeen() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var completion = resumeInBackground(convo);
+        VoiceTurn turn;
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first completion asked the model");
+            turn = startVoiceTurn(convo, cancel, current, overlay, _ -> {
+                letACompletionTryToSpeak(convo.id, 6);
+                return SPOKEN;
+            });
+            awaitQueueSize(convo.id, 1);
+            resumeInBackground(convo).awaitEnd();
+            assertEquals(2, ConversationQueue.getQueueSize(convo.id), "test precondition: the second completion waits");
+        } finally {
+            release.countDown();
+        }
+        completion.awaitEnd();
+        turn.awaitEnd();
+        overlay.awaitFrames(14);
+        awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
+                answered(VOICE_TURN), List.of(THINKING), answered(NEXT_TURN + 1)), overlay.frames());
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK,
+                "assistant " + REPLY, "assistant " + REPLY), rows(convo.id));
+        assertEquals(3, calls.get());
+    }
+
+    @Test
+    void aMessageSentThroughTheApiIntoAVoiceConversationIsNotSpokenOnItsOverlayWhetherItRanAtOnceOrQueued()
+            throws Exception {
+        var convo = seedConversation("voice");
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current);
+        var atOnce = new AtomicReference<AgentRunner.RunResult>();
+        onFreshThread(() -> atOnce.set(AgentRunner.run(convo.agent, convo, ASK)));
+        assertEquals(REPLY, atOnce.get().response());
+
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        firstTaken.set(false);
+        var completion = resumeInBackground(convo);
+        var queued = new AtomicReference<AgentRunner.RunResult>();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            onFreshThread(() -> queued.set(AgentRunner.run(convo.agent, convo, NEXT)));
+        } finally {
+            release.countDown();
+        }
+        completion.awaitEnd();
+        awaitRows(convo.id, 6);
+        awaitIdle(convo.id);
+
+        assertEquals(QUEUED, queued.get().response());
+        assertFalse(overlay.heardMoreThan(4, 500), "the overlay got " + overlay.frames());
+        assertEquals(wireOf(completionSpoken(VOICE_TURN)), overlay.frames(), "only the subagent's completion is spoken");
+        assertEquals(List.of("user " + ASK, "assistant " + REPLY, "user " + ANNOUNCE, "assistant " + RESUMED,
+                "user " + NEXT, "assistant " + REPLY), rows(convo.id));
+        assertEquals(3, calls.get());
     }
 
     @Test
@@ -2467,6 +2641,47 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         return List.of(THINKING, replied(turn, RESUMED), spoke(turn), turnComplete(turn));
     }
 
+    /**
+     * Fails unless the overlay, reading {@code frames} as {@code useVoiceMode.ts} does, ends listening. It thinks from
+     * the first frame, as {@code onUtterance}'s thinking frame or a reply's first frame leaves it, and again at each
+     * thinking frame; takes a turn's id from its transcript and reply frames; and listens again only at a
+     * {@code turn_complete} carrying the id it took last, dropping any other, which leaves it thinking until its 60 s
+     * watchdog cancels the turn.
+     */
+    private static void assertTheOverlayListensAgain(List<JsonElement> frames) {
+        boolean thinking = true;
+        int turn = -1;
+        for (var element : frames) {
+            var frame = element.getAsJsonObject();
+            switch (frame.get("type").getAsString()) {
+                case "state" -> thinking |= "thinking".equals(frame.get("value").getAsString());
+                case "transcript", "reply" -> {
+                    if (frame.has("turn")) turn = frame.get("turn").getAsInt();
+                }
+                case "turn_complete" -> {
+                    if (frame.get("turn").getAsInt() == turn) thinking = false;
+                }
+                default -> { }
+            }
+        }
+        assertFalse(thinking, "the overlay is left thinking until its watchdog: " + frames);
+    }
+
+    /**
+     * In a voice turn's ASR or TTS stub: wait until the conversation holds {@code rows} rows, the last a subagent's
+     * completion that queued behind the turn, then give the completion half a second to speak, which it must not while
+     * the turn holds its place on the overlay's floor.
+     */
+    private static void letACompletionTryToSpeak(Long conversationId, int rows) {
+        try {
+            awaitRows(conversationId, rows);
+            Thread.sleep(500);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
     /** The frames turn {@code turn} sends as it speaks {@link #REPLY}. */
     private static List<Map<String, Object>> answered(int turn) {
         return List.of(replied(turn), spoke(turn), turnComplete(turn));
@@ -2530,7 +2745,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                                             AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
                                             VoiceTurnSpeaker.Synthesizer tts)
             throws ReflectiveOperationException {
-        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, ASK, tts, null, null);
+        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, _ -> ASK, tts, null, null);
     }
 
     /** {@link #startVoiceTurn(Conversation, AtomicBoolean, AtomicReference, RecordingOverlay)}, beating every {@code beat}. */
@@ -2538,26 +2753,27 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                                             AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
                                             Duration beat)
             throws ReflectiveOperationException {
-        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, ASK, _ -> SPOKEN, beat, null);
+        return startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, _ -> ASK, _ -> SPOKEN, beat, null);
     }
 
     /**
-     * The voice turn numbered {@code turnId}, for an utterance the local ASR hears as {@code text}, whose waiting beat
-     * runs every {@code beat}, or every 30 s when null, and whose speaker ends a silent stream after {@code backstop},
-     * or after 10 minutes when null.
+     * The voice turn numbered {@code turnId}, for an utterance the local ASR transcribes with {@code stt}, whose waiting
+     * beat runs every {@code beat}, or every 30 s when null, and whose speaker ends a silent stream after
+     * {@code backstop}, or after 10 minutes when null.
      */
     @SuppressWarnings("java:S107") // runTurn's inputs, plus the two waits a test shortens
     private static VoiceTurn startVoiceTurn(Conversation convo, AtomicBoolean cancel,
                                             AtomicReference<AtomicBoolean> current, RecordingOverlay overlay,
-                                            int turnId, String text, VoiceTurnSpeaker.Synthesizer tts,
-                                            @Nullable Duration beat, @Nullable Duration backstop)
+                                            int turnId, SpeechEngines.Transcriber stt,
+                                            VoiceTurnSpeaker.Synthesizer tts, @Nullable Duration beat,
+                                            @Nullable Duration backstop)
             throws ReflectiveOperationException {
         var session = overlay.openOn(convo, current);
         overlay.turnSeq.accumulateAndGet(turnId, Math::max);
         var runTurn = VoiceController.class.getDeclaredMethod("runTurn", RecordingOverlay.OVERLAY_TYPE,
                 AsrSidecarClient.class, byte[].class, AtomicBoolean.class, int.class);
         runTurn.setAccessible(true);
-        var engines = new SpeechEngines(_ -> text, tts);
+        var engines = new SpeechEngines(stt, tts);
         var failure = new AtomicReference<Throwable>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
@@ -2584,7 +2800,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             throws ReflectiveOperationException {
         var cancel = new AtomicBoolean();
         current.set(cancel);
-        return startVoiceTurn(convo, cancel, current, overlay, NEXT_TURN, text, _ -> SPOKEN, null, null);
+        return startVoiceTurn(convo, cancel, current, overlay, NEXT_TURN, _ -> text, _ -> SPOKEN, null, null);
     }
 
     /**

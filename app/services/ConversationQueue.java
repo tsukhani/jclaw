@@ -137,19 +137,28 @@ public class ConversationQueue {
         private final AtomicBoolean cancel;
         private final Consumer<String> onReply;
         private final Runnable onEnd;
+        private final Runnable onQueued;
         private final AtomicBoolean queued = new AtomicBoolean();
         private final AtomicBoolean ended = new AtomicBoolean();
 
-        /**
-         * @param cancel  the sender's cancel flag, which its message's turn runs on
-         * @param onReply sent the queued message's reply once its turn has saved it
-         * @param onEnd   run once the queued message's turn has ended, after any reply, or once the message is dropped
-         *                unrun, when {@code cancel} is set first
-         */
+        /** {@link #Waiter(AtomicBoolean, Consumer, Runnable, Runnable)} with nothing to do as the message queues. */
         public Waiter(AtomicBoolean cancel, Consumer<String> onReply, Runnable onEnd) {
+            this(cancel, onReply, onEnd, () -> { });
+        }
+
+        /**
+         * @param cancel   the sender's cancel flag, which its message's turn runs on
+         * @param onReply  sent the queued message's reply once its turn has saved it
+         * @param onEnd    run once the queued message's turn has ended, after any reply, or once the message is dropped
+         *                 unrun, when {@code cancel} is set first
+         * @param onQueued run once the message waits behind another turn, under the queue's lock and before any drain
+         *                 can send {@code onReply} its reply, so it must not wait
+         */
+        public Waiter(AtomicBoolean cancel, Consumer<String> onReply, Runnable onEnd, Runnable onQueued) {
             this.cancel = cancel;
             this.onReply = onReply;
             this.onEnd = onEnd;
+            this.onQueued = onQueued;
         }
 
         public AtomicBoolean cancel() {
@@ -781,12 +790,15 @@ public class ConversationQueue {
 
     /**
      * Where the reply of {@code message}'s turn, running on {@code turnCancel} in {@code conversationId}, goes:
-     * {@link #replyTarget(QueuedMessage)}, but on a voice conversation one no utterance waits on, such as the agent's
-     * once a subagent it yielded on ends, goes to the overlay open there, which speaks it on that flag (JF-704).
+     * {@link #replyTarget(QueuedMessage)}, but on a voice conversation a yield-resume's, the agent's once a subagent it
+     * yielded on ends, goes to the overlay open there, which speaks it on that flag (JF-704). Any other voice message no
+     * utterance waits on, such as one sent through the API with the conversation's id, is answered only to its sender,
+     * whether it ran at once or queued.
      */
     public static @Nullable Consumer<String> replyTarget(Long conversationId, QueuedMessage message,
                                                          AtomicBoolean turnCancel) {
-        if (message.waiter() == null && ChannelType.VOICE.value.equals(message.channelType())) {
+        if (message.waiter() == null && message.skipUserAppend()
+                && ChannelType.VOICE.value.equals(message.channelType())) {
             return text -> VoiceOverlays.speak(conversationId, text, turnCancel);
         }
         return replyTarget(message);
@@ -1327,7 +1339,9 @@ public class ConversationQueue {
     /** Under the state lock, before a drain can run {@code message} and send its {@link Waiter} the reply. */
     private static void markQueued(QueuedMessage message) {
         var waiter = message.waiter();
-        if (waiter != null) waiter.queued.set(true);
+        if (waiter == null) return;
+        waiter.queued.set(true);
+        waiter.onQueued.run();
     }
 
     /** Under the state lock: every waiting message leaves the queue unrun, with the rows that would run it again. */
