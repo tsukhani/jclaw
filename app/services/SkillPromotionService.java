@@ -310,6 +310,13 @@ public class SkillPromotionService {
                     KEY_SKILL_NAME, String.valueOf(skillName),
                     KEY_ERROR, "Could not read the skill's files: " + e.getMessage()));
             return null;
+        } catch (RuntimeException e) {
+            // A parser's message can quote the value it failed on, so only the failure's type is logged.
+            EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to convert skill files: " + e.getClass().getSimpleName());
+            NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
+                    KEY_SKILL_NAME, String.valueOf(skillName),
+                    KEY_ERROR, "Could not convert the skill's files to the vault format."));
+            return null;
         }
         var textFiles = new LinkedHashMap<String, String>();
         var copiedFiles = new LinkedHashMap<String, SkillVaultConverter.Output>();

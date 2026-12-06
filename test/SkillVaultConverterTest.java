@@ -959,8 +959,9 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * A file of named values or a key file is never published unread, however large: one over the 2 MB JClaw reads is
-     * dropped with its check line wherever it sits, tools/ included, a PEM file among them, since one may end in a
-     * private key after its certificates, and one at the limit is read. A data file as large, or an INI file not named
+     * dropped with its check line wherever it sits, tools/ included, a PEM file and a key store among them, since a
+     * PEM may end in a private key after its certificates and a .p12 nearly always holds one, and one at the limit is
+     * read. A data file as large, or an INI file not named
      * for values, is still kept, with a check that it went unread.
      */
     @Test
@@ -972,6 +973,7 @@ class SkillVaultConverterTest extends UnitTest {
                 "tools/.env", "API_TOKEN=" + "b".repeat(limit),
                 "tools/at-limit.env", "API_KEY=" + "c".repeat(limit - 9) + "\n",
                 "tools/ca-bundle.pem", "-----BEGIN CERTIFICATE-----\n" + "M".repeat(limit) + "\n",
+                "tools/client.p12", "M".repeat(limit + 1),
                 "tools/data.json", "{\"a\": \"" + "b".repeat(limit) + "\"}",
                 "tools/deploy.key", "k".repeat(limit + 1),
                 "tools/lookup.ini", "[a]\nb = " + "c".repeat(limit) + "\n");
@@ -986,11 +988,12 @@ class SkillVaultConverterTest extends UnitTest {
                 new ValueFile("tools/.env", "removed-undeclared", List.of(), tooLarge),
                 new ValueFile("tools/at-limit.env", "removed", List.of("API_KEY"), null),
                 new ValueFile("tools/ca-bundle.pem", "removed-undeclared", List.of(), tooLarge),
+                new ValueFile("tools/client.p12", "removed-undeclared", List.of(), tooLarge),
                 new ValueFile("tools/deploy.key", "removed-undeclared", List.of(), tooLarge)), c.valueFiles());
         var dropped = "JClaw does not read a file this large";
         assertEquals(List.of(Check.dropped("config.json", dropped), Check.dropped("password.txt", dropped),
                 Check.dropped("tools/.env", dropped), Check.dropped("tools/ca-bundle.pem", dropped),
-                Check.dropped("tools/deploy.key", dropped),
+                Check.dropped("tools/client.p12", dropped), Check.dropped("tools/deploy.key", dropped),
                 Check.warning("JClaw did not read tools/data.json for keys, since it is larger than 2 MB: check that it"
                         + " holds none."),
                 Check.warning("JClaw did not read tools/lookup.ini for keys, since it is larger than 2 MB: check that it"
@@ -1000,48 +1003,67 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * A text file named for a credential is a values file wherever it sits, whatever its value looks like, and so are
-     * the files a tool keeps its sign-in in (.netrc, .pgpass, .git-credentials, an AWS credentials file): a password
-     * of letters and digits the redactor leaves alone never reaches the library, and a script reading one is named.
+     * the files a tool keeps its sign-in in (.netrc, .pgpass, .git-credentials, .pypirc, an AWS credentials file): a
+     * password of letters and digits the redactor leaves alone never reaches the library, and a script reading one is
+     * named. The names comment 17482 lists are each here: password.txt, credentials.txt, secrets.txt, tools/secrets,
+     * tools/token, a passwd file and api_key.
      */
     @Test
     void aFileNamedForACredentialGoesToTheVaultWhereverItSitsWhateverItHolds() throws Exception {
         var password = "Tr0ub4dor3xyz";
         var dir = skill("SKILL.md", HEAD,
+                ".git-credentials", "https://bot:" + password + "@github.com\n",
                 ".netrc", "machine api.example.com\n  login bot\n  password " + password + "\n",
                 "aws/credentials", "[default]\naws_access_key_id = AKIAQ3EGRT5HXZ7KLM2P\nregion = eu-west-1\n",
                 "credentials.txt", "user: bot\npass: " + password + "\n",
                 "password.txt", password + "\n",
+                "secrets.txt", "DB_PASSWORD=" + password + "\nDB_USER=bot\n",
                 "tools/.pgpass", "db.example.com:5432:app:bot:" + password + "\n",
                 "tools/.pypirc", "[distutils]\nindex-servers =\n    pypi\n[pypi]\nusername = bot\npassword = " + password + "\n",
                 "tools/api_key", password + "\n",
-                "tools/run.py", "open(HERE / 'password.txt').read()\n");
+                "tools/passwd", password + "\n",
+                "tools/run.py", "open(HERE / 'password.txt').read()\n",
+                "tools/secrets", password + "\n",
+                "tools/token", password + "\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("NETRC", SECRET, ".netrc (the whole file)"),
+        assertEquals(List.of(new Declared("GIT_CREDENTIALS", SECRET, ".git-credentials (the whole file)"),
+                new Declared("NETRC", SECRET, ".netrc (the whole file)"),
                 new Declared("AWS_ACCESS_KEY_ID", SECRET, "aws/credentials (default.aws_access_key_id)"),
                 new Declared("REGION", SETTING, "aws/credentials (default.region)"),
                 new Declared("SKILL_USER", SETTING, "credentials.txt (user)"),
                 new Declared("PASS", SECRET, "credentials.txt (pass)"),
                 new Declared("PASSWORD", SECRET, "password.txt (the whole file)"),
+                new Declared("DB_PASSWORD", SECRET, "secrets.txt (DB_PASSWORD)"),
+                new Declared("DB_USER", SETTING, "secrets.txt (DB_USER)"),
                 new Declared("PGPASS", SECRET, "tools/.pgpass (the whole file)"),
                 new Declared("PYPIRC", SECRET, "tools/.pypirc (the whole file)"),
-                new Declared("API_KEY", SECRET, "tools/api_key (the whole file)")), c.declared());
-        assertEquals(List.of(new ValueFile(".netrc", "removed", List.of("NETRC"), null),
+                new Declared("API_KEY", SECRET, "tools/api_key (the whole file)"),
+                new Declared("PASSWD", SECRET, "tools/passwd (the whole file)"),
+                new Declared("SECRETS", SECRET, "tools/secrets (the whole file)"),
+                new Declared("TOKEN", SECRET, "tools/token (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile(".git-credentials", "removed", List.of("GIT_CREDENTIALS"), null),
+                new ValueFile(".netrc", "removed", List.of("NETRC"), null),
                 new ValueFile("aws/credentials", "removed", List.of("AWS_ACCESS_KEY_ID", "REGION"), null),
                 new ValueFile("credentials.txt", "removed", List.of("SKILL_USER", "PASS"), null),
                 new ValueFile("password.txt", "removed", List.of("PASSWORD"), null),
+                new ValueFile("secrets.txt", "removed", List.of("DB_PASSWORD", "DB_USER"), null),
                 new ValueFile("tools/.pgpass", "removed", List.of("PGPASS"), null),
                 new ValueFile("tools/.pypirc", "removed", List.of("PYPIRC"), null),
-                new ValueFile("tools/api_key", "removed", List.of("API_KEY"), null)), c.valueFiles());
+                new ValueFile("tools/api_key", "removed", List.of("API_KEY"), null),
+                new ValueFile("tools/passwd", "removed", List.of("PASSWD"), null),
+                new ValueFile("tools/secrets", "removed", List.of("SECRETS"), null),
+                new ValueFile("tools/token", "removed", List.of("TOKEN"), null)), c.valueFiles());
         assertEquals(List.of(Check.script("tools/run.py", "password.txt", List.of("PASSWORD"))), c.checks());
         assertEquals(List.of(), c.moved());
         assertEquals(List.of("SKILL.md", "tools/run.py"), List.copyOf(converted.files().keySet()));
         assertFalse(allText(converted).contains(password), allText(converted));
-        assertEquals(List.of("NETRC", "AWS_ACCESS_KEY_ID", "PASS", "PASSWORD", "PGPASS", "PYPIRC", "API_KEY"),
+        assertEquals(List.of("GIT_CREDENTIALS", "NETRC", "AWS_ACCESS_KEY_ID", "PASS", "PASSWORD", "DB_PASSWORD", "PGPASS",
+                "PYPIRC", "API_KEY", "PASSWD", "SECRETS", "TOKEN"),
                 SkillSecrets.declaredIn(written(converted).get("SKILL.md")).stream().map(SkillSecrets.Declared::name).toList());
-        assertEquals(List.of("REGION", "SKILL_USER"),
+        assertEquals(List.of("REGION", "SKILL_USER", "DB_USER"),
                 SkillSecrets.settingsIn(written(converted).get("SKILL.md")).stream().map(d -> d.name()).toList());
     }
 
@@ -1189,14 +1211,16 @@ class SkillVaultConverterTest extends UnitTest {
     /**
      * An address beside a webhook's name is the credential only when it carries a token, as a webhook's path does with
      * a run of 8 or more letters and digits mixing both: a docs link after "webhook:", an API endpoint a script builds
-     * a webhook call from, and a data file's help link stay, and a run of 7 is no token.
+     * a webhook call from, and a data file's help link stay, and so do a run of 7 and a run of 8 letters or 8 digits.
      */
     @Test
     void anAddressBesideAWebhooksNameIsAValueOnlyWhenItCarriesAToken() throws Exception {
         var setup = "Create an incoming webhook: https://api.slack.com/messaging/webhooks\n"
                 + "See the Discord webhook https://discord.com/developers/docs/resources/webhook for details.\n";
-        var hooks = "TEAMS_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d4/IncomingWebhook\n"
-                + "SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook\n";
+        var kept = "SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook\n"
+                + "LETTERS_WEBHOOK=https://contoso.webhook.office.com/hooks/abcdefgh/IncomingWebhook\n"
+                + "DIGITS_WEBHOOK=https://contoso.webhook.office.com/hooks/12345678/IncomingWebhook\n";
+        var hooks = "TEAMS_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d4/IncomingWebhook\n" + kept;
         var bot = "TOKEN = os.environ[\"TELEGRAM_BOT_TOKEN\"]\n"
                 + "SET_WEBHOOK = \"https://api.telegram.org/bot\" + TOKEN + \"/setWebhook\"\n";
         var slack = "{\"webhook_help\": \"https://api.slack.com/messaging/webhooks\", \"channels\": {\"ops\": \"alerts\"}}";
@@ -1212,8 +1236,7 @@ class SkillVaultConverterTest extends UnitTest {
                 c.valueFiles());
         assertEquals(List.of(), c.checks());
         assertEquals(Map.of("SKILL.md", written(converted).get("SKILL.md"),
-                "references/hooks.md", "TEAMS_WEBHOOK=$TEAMS_WEBHOOK\n"
-                        + "SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook\n",
+                "references/hooks.md", "TEAMS_WEBHOOK=$TEAMS_WEBHOOK\n" + kept,
                 "references/setup.md", setup, "tools/bot.py", bot, "tools/post.py", post, "tools/slack.json", slack),
                 written(converted));
     }
@@ -1221,8 +1244,9 @@ class SkillVaultConverterTest extends UnitTest {
     /**
      * A file is named for a credential only by its whole name or its last word: one whose name starts with or holds
      * such a word, as token-limits.txt, api_key_setup.txt, token_prices.csv and password_reset_email.txt do, stays,
-     * and so do a word that is a credential's only as the whole name (second_pass.txt), a data format left to what it
-     * holds (keys.csv), and a config file with no extension outside an AWS or kubectl folder (ssh/config).
+     * and so do a word that is a credential's only as the whole name (second_pass.txt), a bare key after a word that
+     * is no key's kind (hot_key.txt), a table named only keys (keys.csv), and a config file with no extension outside
+     * an AWS or kubectl folder (ssh/config).
      */
     @Test
     void aFileWhoseNameOnlyStartsWithOrHoldsACredentialsWordStays() throws Exception {
@@ -1235,9 +1259,11 @@ class SkillVaultConverterTest extends UnitTest {
         var keys = "action,key\nsave,ctrl+s\n";
         var second = "Review the draft again.\n";
         var ssh = "Host build\n  HostName build.example.com\n  User deploy\n";
+        var hot = "Tr0ub4dor3xyz\n";
         var dir = skill("SKILL.md", skillMd, "references/api_key_setup.txt", setup, "references/token-limits.txt", limits,
-                "tools/data/token_prices.csv", prices, "tools/keys.csv", keys, "tools/price.py", price,
-                "tools/prompts/password_reset_email.txt", email, "tools/second_pass.txt", second, "tools/ssh/config", ssh);
+                "tools/data/token_prices.csv", prices, "tools/hot_key.txt", hot, "tools/keys.csv", keys,
+                "tools/price.py", price, "tools/prompts/password_reset_email.txt", email, "tools/second_pass.txt", second,
+                "tools/ssh/config", ssh);
 
         var converted = SkillVaultConverter.convert(dir);
 
@@ -1249,30 +1275,92 @@ class SkillVaultConverterTest extends UnitTest {
                 new Moved("references/token-limits.txt", "references/token-limits.md", 1, true, null)), c.moved());
         assertEquals(Map.of("SKILL.md", HEAD + "\nSee [the limits](references/token-limits.md).\n",
                 "references/api_key_setup.md", setup, "references/token-limits.md", limits,
-                "tools/data/token_prices.csv", prices, "tools/keys.csv", keys, "tools/price.py", price,
-                "tools/prompts/password_reset_email.txt", email, "tools/second_pass.txt", second, "tools/ssh/config", ssh),
-                written(converted));
+                "tools/data/token_prices.csv", prices, "tools/hot_key.txt", hot, "tools/keys.csv", keys,
+                "tools/price.py", price, "tools/prompts/password_reset_email.txt", email, "tools/second_pass.txt", second,
+                "tools/ssh/config", ssh), written(converted));
     }
 
     /**
      * A name ending in a credential's word still makes its file a values file, as db_password.txt and github-token do,
-     * and so does a config file with no extension in an AWS folder.
+     * and so do a bare key after its kind (deploy_key), PASS and AUTH as the whole name (pass.txt, auth.json), and a
+     * config file with no extension in an AWS or kubectl folder.
      */
     @Test
     void aFileWhoseNameEndsInACredentialsWordGoesToTheVault() throws Exception {
         var dir = skill("SKILL.md", HEAD, ".aws/config", "[default]\nregion = eu-west-1\n",
-                "tools/db_password.txt", "Tr0ub4dor3xyz\n", "tools/github-token", "Tr0ub4dor3abc\n");
+                ".kube/config", "apiVersion: v1\nusers:\n- name: bot\n  user:\n    token: Tr0ub4dor3kube\n",
+                "auth.json", "{\"token\": \"Tr0ub4dor3auth\"}", "pass.txt", "Tr0ub4dor3pass\n",
+                "tools/db_password.txt", "Tr0ub4dor3xyz\n", "tools/deploy_key", "Tr0ub4dor3dep\n",
+                "tools/github-token", "Tr0ub4dor3abc\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
         assertEquals(List.of(new Declared("REGION", SETTING, ".aws/config (default.region)"),
+                new Declared("CONFIG", SECRET, ".kube/config (the whole file)"),
+                new Declared("AUTH_TOKEN", SECRET, "auth.json (token)"),
+                new Declared("PASS", SECRET, "pass.txt (the whole file)"),
                 new Declared("DB_PASSWORD", SECRET, "tools/db_password.txt (the whole file)"),
+                new Declared("DEPLOY_KEY", SECRET, "tools/deploy_key (the whole file)"),
                 new Declared("GITHUB_TOKEN", SECRET, "tools/github-token (the whole file)")), c.declared());
         assertEquals(List.of(new ValueFile(".aws/config", "removed", List.of("REGION"), null),
+                new ValueFile(".kube/config", "removed", List.of("CONFIG"), null),
+                new ValueFile("auth.json", "removed", List.of("AUTH_TOKEN"), null),
+                new ValueFile("pass.txt", "removed", List.of("PASS"), null),
                 new ValueFile("tools/db_password.txt", "removed", List.of("DB_PASSWORD"), null),
+                new ValueFile("tools/deploy_key", "removed", List.of("DEPLOY_KEY"), null),
                 new ValueFile("tools/github-token", "removed", List.of("GITHUB_TOKEN"), null)), c.valueFiles());
-        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "CONFIG=   # From .kube/config (the whole file)\n"
+                + "AUTH_TOKEN=   # From auth.json (token)\n"
+                + "PASS=   # From pass.txt (the whole file)\n"
+                + "DB_PASSWORD=   # From tools/db_password.txt (the whole file)\n"
+                + "DEPLOY_KEY=   # From tools/deploy_key (the whole file)\n"
+                + "GITHUB_TOKEN=   # From tools/github-token (the whole file)\n"
+                + "setting REGION=   # From .aws/config (default.region)\n```\n"), written(converted));
+    }
+
+    /**
+     * A table named for a credential is a values file as a text file is (comment 17482: any text extension), so a
+     * password in password.csv, secrets.dat, token.tsv, credentials.xml or api_keys.csv never reaches the library; a
+     * table named only keys, as a list of keyboard shortcuts is, and one whose name only starts with a credential's
+     * word stay.
+     */
+    @Test
+    void aTableNamedForACredentialGoesToTheVaultAndOneNamedOnlyKeysStays() throws Exception {
+        var keys = "action,key\nsave,ctrl+s\n";
+        var prices = "model,price\nsonnet,3\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/api_keys.csv", "service,key\nstripe,Tr0ub4dor3api\n",
+                "tools/credentials.xml", "<password>Tr0ub4dor3xml</password>\n",
+                "tools/data/token_prices.csv", prices,
+                "tools/keys.csv", keys,
+                "tools/password.csv", "Tr0ub4dor3xyz\n",
+                "tools/secrets.dat", "Tr0ub4dor3dat\n",
+                "tools/token.tsv", "Tr0ub4dor3tsv\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEYS", SECRET, "tools/api_keys.csv (the whole file)"),
+                new Declared("CREDENTIALS", SECRET, "tools/credentials.xml (the whole file)"),
+                new Declared("PASSWORD", SECRET, "tools/password.csv (the whole file)"),
+                new Declared("SECRETS", SECRET, "tools/secrets.dat (the whole file)"),
+                new Declared("TOKEN", SECRET, "tools/token.tsv (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/api_keys.csv", "removed", List.of("API_KEYS"), null),
+                new ValueFile("tools/credentials.xml", "removed", List.of("CREDENTIALS"), null),
+                new ValueFile("tools/password.csv", "removed", List.of("PASSWORD"), null),
+                new ValueFile("tools/secrets.dat", "removed", List.of("SECRETS"), null),
+                new ValueFile("tools/token.tsv", "removed", List.of("TOKEN"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEYS=   # From tools/api_keys.csv (the whole file)\n"
+                + "CREDENTIALS=   # From tools/credentials.xml (the whole file)\n"
+                + "PASSWORD=   # From tools/password.csv (the whole file)\n"
+                + "SECRETS=   # From tools/secrets.dat (the whole file)\n"
+                + "TOKEN=   # From tools/token.tsv (the whole file)\n```\n",
+                "tools/data/token_prices.csv", prices, "tools/keys.csv", keys), written(converted));
     }
 
     /** A token used as the name of another key names nothing: each value is named by its shape, never the token. */
@@ -1293,39 +1381,106 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
-     * A flat file of a page's labels in a translations folder stays whatever its password label says, as "Mot de
-     * passe" does; one holding a key's shape there still goes to the vault.
+     * A flat file of a page's labels stays whatever its password label says, as "Mot de passe" does, when it sits in a
+     * translations folder under a locale's name (i18n/fr.json) or in a locale's folder (locales/es/common.json, as
+     * i18next lays them out), and a check names it, since a label in another language looks like any value. One
+     * holding a key's shape there still goes to the vault, and a file in such a folder under another name
+     * (messages/account.json) is read as any other file is.
      */
     @Test
-    void aTranslationFileStaysWhateverItsPasswordLabelSays() throws Exception {
+    void aTranslationFileStaysWithACheckWhateverItsPasswordLabelSays() throws Exception {
         var fr = "{\"title\": \"Connexion\", \"password\": \"Mot de passe\", \"submit\": \"Envoyer\"}";
-        var dir = skill("SKILL.md", HEAD, "tools/app.js", "const t = require('./i18n/fr.json')\n",
-                "tools/i18n/fr.json", fr, "tools/locales/de.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}");
+        var es = "{\"title\": \"Entrar\", \"password\": \"Clave de acceso\"}";
+        var en = "{\"title\": \"Sign in\", \"password\": \"Password\"}";
+        var app = "const t = require('./i18n/fr.json')\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.js", app, "tools/i18n/en-US.json", en, "tools/i18n/fr.json", fr,
+                "tools/locales/de.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}", "tools/locales/es/common.json", es,
+                "tools/messages/account.json", "{\"user\": \"bob\", \"password\": \"correct horse battery\"}");
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("DE_API_KEY", SECRET, "tools/locales/de.json (api_key)")), c.declared());
-        assertEquals(List.of(new ValueFile("tools/locales/de.json", "removed", List.of("DE_API_KEY"), null)),
+        assertEquals(List.of(new Declared("DE_API_KEY", SECRET, "tools/locales/de.json (api_key)"),
+                new Declared("ACCOUNT_USER", SETTING, "tools/messages/account.json (user)"),
+                new Declared("ACCOUNT_PASSWORD", SECRET, "tools/messages/account.json (password)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/locales/de.json", "removed", List.of("DE_API_KEY"), null),
+                new ValueFile("tools/messages/account.json", "removed", List.of("ACCOUNT_USER", "ACCOUNT_PASSWORD"), null)),
                 c.valueFiles());
-        assertEquals(List.of("SKILL.md", "tools/app.js", "tools/i18n/fr.json"), List.copyOf(converted.files().keySet()));
-        assertEquals(fr, written(converted).get("tools/i18n/fr.json"));
+        assertEquals(List.of(
+                Check.warning("tools/i18n/fr.json looks like it holds a value JClaw did not replace: check it."),
+                Check.warning("tools/locales/es/common.json looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "DE_API_KEY=   # From tools/locales/de.json (api_key)\n"
+                + "ACCOUNT_PASSWORD=   # From tools/messages/account.json (password)\n"
+                + "setting ACCOUNT_USER=   # From tools/messages/account.json (user)\n```\n",
+                "tools/app.js", app, "tools/i18n/en-US.json", en, "tools/i18n/fr.json", fr,
+                "tools/locales/es/common.json", es), written(converted));
     }
 
-    /** A credentials folder spelled with a capital is the credentials folder: a file in it is read as values. */
+    /**
+     * Only a locale's code is a translation's name: a language subtag the JDK knows (fr, pt), with a region or a
+     * script after it (en-US, pt_BR, zh-Hant-TW); a word that only looks like one (api, account) is not.
+     */
+    @Test
+    void onlyALocalesCodeNamesATranslation() throws Exception {
+        for (var name : List.of("fr", "en-US", "pt_BR", "zh-Hant-TW", "es-419")) {
+            assertTrue(SkillVaultConverter.isLocaleCode(name), name);
+        }
+        for (var name : List.of("api", "account", "db", "en-", "english", "fr_FR_extra_long", "")) {
+            assertFalse(SkillVaultConverter.isLocaleCode(name), name);
+        }
+    }
+
+    /**
+     * A folder of the format spelled with a capital is that folder, as a disk that ignores case lets a skill made on
+     * macOS spell it: a file in Credentials/ is read as values, and Tools/ and References/ land as tools/ and
+     * references/, SKILL.md's link following, never one inside the other.
+     */
     @Test
     void aCredentialsFolderSpelledWithACapitalIsReadAsValues() throws Exception {
-        var dir = skill("SKILL.md", HEAD, "Credentials/notes.txt", "password: correct horse battery staple\n",
-                "Docs/guide.md", "Guide.\n");
+        var dir = skill("SKILL.md", HEAD + "\nRun [the sync](Tools/run.py), as [usage](References/usage.md) says.\n",
+                "Credentials/notes.txt", "password: correct horse battery staple\n",
+                "Docs/guide.md", "Guide.\n", "References/examples/one.md", "One.\n", "References/usage.md", "Usage.\n",
+                "Tools/lib/util.py", "pass\n", "Tools/run.py", "print('sync')\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
         assertEquals(List.of(new Declared("PASSWORD", SECRET, "Credentials/notes.txt (password)")), c.declared());
         assertEquals(List.of(new ValueFile("Credentials/notes.txt", "removed", List.of("PASSWORD"), null)), c.valueFiles());
-        assertEquals(List.of(new Moved("Docs/guide.md", "references/guide.md", 1, false, null)), c.moved());
-        assertEquals(java.util.Set.of("SKILL.md", "references/guide.md"), converted.files().keySet());
-        assertFalse(allText(converted).contains("horse"), allText(converted));
+        assertEquals(List.of(new Moved("Tools/lib/util.py", "tools/lib/util.py", 1, false, null),
+                new Moved("Tools/run.py", "tools/run.py", 1, true, null),
+                new Moved("References/usage.md", "references/usage.md", 1, true, null),
+                new Moved("References/examples/one.md", "references/examples/one.md", 1, false, null),
+                new Moved("Docs/guide.md", "references/guide.md", 1, false, null)), c.moved());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + "\nRun [the sync](tools/run.py), as [usage](references/usage.md) says.\n"
+                        + "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the agent that uses it."
+                        + " An agent cannot.\n\n```secrets\nPASSWORD=   # From Credentials/notes.txt (password)\n```\n",
+                "references/examples/one.md", "One.\n", "references/guide.md", "Guide.\n", "references/usage.md", "Usage.\n",
+                "tools/lib/util.py", "pass\n", "tools/run.py", "print('sync')\n"), written(converted));
+    }
+
+    /**
+     * A YAML values file whose explicit tag does not fit its value, as {@code !!int hunter2} or a NaN JSON cannot hold
+     * does, is read as its lines: the parser's error, which quotes the value, never escapes the converter, and the
+     * library still lists the skill's format.
+     */
+    @Test
+    void aYamlValuesFileWhoseTagDoesNotFitItsValueIsReadAsItsLines() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "credentials/limits.yaml", "ratio: !!float .nan\nregion: eu\n",
+                "credentials/settings.yaml", "password: !!int hunter2\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("RATIO", SECRET, "credentials/limits.yaml (ratio)"),
+                new Declared("REGION", SETTING, "credentials/limits.yaml (region)"),
+                new Declared("PASSWORD", SECRET, "credentials/settings.yaml (password)")), c.declared());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        assertFalse((c + allText(converted)).contains("hunter2"), c + allText(converted));
+        assertTrue(SkillVaultConverter.isOldFormat(dir));
     }
 
     /**

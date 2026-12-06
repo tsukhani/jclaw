@@ -6,7 +6,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
-import org.yaml.snakeyaml.error.YAMLException;
 import utils.GsonHolder;
 import utils.SecretRedactor;
 
@@ -76,12 +75,15 @@ final class SkillValueFiles {
     private static final Pattern KEY_KIND = Pattern.compile(KEY_KINDS);
     /** Words that name a credential only as the whole name: {@code auth.json}, but not {@code second_pass.txt}. */
     private static final Set<String> CREDENTIAL_WHOLE_NAMES = Set.of("PASS", "AUTH");
-    /**
-     * Text formats such a file comes in; a document or a script named so is prose or code, not a value, and a table
-     * ({@code .csv}, {@code .tsv}, {@code .xml}, {@code .dat}) is data, judged by what it holds.
-     */
+    /** Text formats such a file comes in; a document or a script named so is prose or code, not a value. */
     private static final Set<String> CREDENTIAL_EXTENSIONS = Set.of("", ".txt", ".text", ".json", ".yaml", ".yml",
             ".properties", ".ini", ".toml", ".cfg", ".conf", ".pem");
+    /**
+     * Tables, named for a credential as a text file is (comment 17482: any text extension), but for one named only
+     * {@code keys}, which in a table is a list of keyboard shortcuts or a key column's data more often than a key.
+     */
+    private static final Set<String> TABLE_EXTENSIONS = Set.of(".csv", ".tsv", ".xml", ".dat");
+    private static final Set<String> BARE_KEYS = Set.of("KEY", "KEYS");
     /** Files a tool keeps its sign-in in, by name. */
     private static final Set<String> CREDENTIAL_FILES = Set.of(".netrc", "_netrc", ".pgpass", ".git-credentials",
             ".pypirc");
@@ -168,9 +170,10 @@ final class SkillValueFiles {
     /**
      * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}); a
      * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema; a text
-     * file whose name is, or ends in, a credential's word ({@code password.txt}, {@code github-token.json},
-     * {@code api_key}); or a file a tool keeps its sign-in in ({@code .netrc}, {@code .pgpass},
-     * {@code .git-credentials}, {@code .pypirc}, and a {@code config} with no extension in an AWS or kubectl folder).
+     * file or a table whose name is, or ends in, a credential's word ({@code password.txt}, {@code github-token.json},
+     * {@code api_key}, {@code password.csv}), a bare key counting only after its kind, and in a table not alone; or a
+     * file a tool keeps its sign-in in ({@code .netrc}, {@code .pgpass}, {@code .git-credentials}, {@code .pypirc},
+     * and a {@code config} with no extension in an AWS or kubectl folder).
      * The caller sets a template such as {@code .env.example} aside.
      */
     static boolean isNamedValuesFile(String path) {
@@ -186,6 +189,7 @@ final class SkillValueFiles {
         // config.schema.json describes a config's keys and holds none of its values.
         if (stem.contains("schema")) return false;
         if (VALUES_EXTENSIONS.contains(extension) && VALUES_STEM.matcher(stem).matches()) return true;
+        if (TABLE_EXTENSIONS.contains(extension)) return !BARE_KEYS.contains(name(stem)) && namesACredential(stem);
         return CREDENTIAL_EXTENSIONS.contains(extension) && namesACredential(stem);
     }
 
@@ -294,15 +298,15 @@ final class SkillValueFiles {
      * would read {@code no} as false and {@code 1.10} as 1.1.
      */
     private static @Nullable JsonObject yamlMapping(String text) {
-        Object root;
         try {
-            root = SkillFrontmatter.valuesLoader().load(text);
-        } catch (YAMLException _) {
+            if (!(SkillFrontmatter.valuesLoader().load(text) instanceof Map<?, ?> mapping)) return null;
+            var tree = GsonHolder.GSON.toJsonTree(mapping);
+            return tree.isJsonObject() ? tree.getAsJsonObject() : null;
+        } catch (RuntimeException _) {
+            // An explicit tag still builds its type: "!!int hunter2" throws a NumberFormatException quoting the value,
+            // and "!!float .nan" gives a NaN Gson refuses.
             return null;
         }
-        if (!(root instanceof Map<?, ?> mapping)) return null;
-        var tree = GsonHolder.GSON.toJsonTree(mapping);
-        return tree.isJsonObject() ? tree.getAsJsonObject() : null;
     }
 
     /**

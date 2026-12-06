@@ -2155,6 +2155,35 @@ class ApiSkillsControllerTest extends FunctionalTest {
     }
 
     /**
+     * A YAML credentials file whose explicit tag does not fit its value ({@code !!int hunter2}) is read as its lines:
+     * the upload declares PASSWORD and imports, and the parser's error, which quotes the value, reaches neither the
+     * answer, the stored skill nor an event.
+     */
+    @Test
+    void anUploadsYamlValueWhoseTagDoesNotFitItIsDeclaredAndNeverQuoted() throws Exception {
+        login();
+        var upload = zipFile(
+                "tagged/SKILL.md", "---\nname: tagged\ndescription: Signs in.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Tagged\n",
+                "tagged/credentials/settings.yaml", "password: !!int hunter2\n");
+        var answer = new String[1];
+
+        var logged = services.EventLogger.captureMatchingForTest(
+                e -> e.message().contains("'tagged'") || (e.message() + e.details()).contains("hunter2"),
+                _ -> answer[0] = getContent(POST("/api/skills/import", java.util.Map.of(), java.util.Map.of("file", upload))));
+
+        var body = com.google.gson.JsonParser.parseString(answer[0]).getAsJsonObject();
+        assertEquals("imported", body.get("status").getAsString(), answer[0]);
+        assertEquals("[{\"name\":\"PASSWORD\",\"kind\":\"secret\",\"origin\":\"credentials/settings.yaml (password)\"}]",
+                conversion(body, "declared"));
+        assertFalse(answer[0].contains("hunter2"), answer[0]);
+        assertEquals(java.util.List.of("SKILL.md"), libraryFiles("tagged"));
+        assertEquals(java.util.List.of("PASSWORD [] # From credentials/settings.yaml (password)"), declaredLines("tagged"));
+        assertTrue(logged.stream().anyMatch(e -> e.message().startsWith("Imported skill 'tagged' from an uploaded zip")),
+                "the upload's own events were read: " + logged);
+        assertEquals(java.util.List.of(), logged.stream().filter(e -> (e.message() + e.details()).contains("hunter2")).toList());
+    }
+
+    /**
      * A values or key file in tools/ over the 2 MB JClaw reads is dropped with its check line, never published unread,
      * while a data file as large is kept with a check that it went unread.
      */
