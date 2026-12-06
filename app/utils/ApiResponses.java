@@ -87,6 +87,10 @@ public final class ApiResponses {
     public static final String BAD_AGENT = "bad_agent";
     public static final String NO_SUCH_APP = "no_such_app";
 
+    // Providers.
+    /** 409 — a provider's model an agent, a live task or a setting still names; the body lists them. */
+    public static final String MODEL_IN_USE = "model_in_use";
+
     // Channel bindings.
     public static final String BOT_TOKEN_CONFLICT = "bot_token_conflict";
     public static final String PHONE_NUMBER_CONFLICT = "phone_number_conflict";

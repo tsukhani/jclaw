@@ -1162,13 +1162,17 @@ class ApiProvidersControllerTest extends FunctionalTest {
         return List.of(String.valueOf(resp.status), body.get("code").getAsString(), body.get("message").getAsString());
     }
 
-    /** The refusal's own fields; the shared error envelope's {@code type} and {@code template} are ApiResponses'. */
+    /** The refusal's fields, and the help the Settings page shows under its message; the envelope's {@code type} is ApiResponses'. */
     private static void assertRefusedNaming(play.mvc.Http.Response resp, String references) {
         var body = JsonParser.parseString(getContent(resp)).getAsJsonObject();
         var owned = new com.google.gson.JsonObject();
-        for (var key : List.of("code", "message", "references")) owned.add(key, body.get(key));
-        assertEquals(json("{\"code\":\"conflict\",\"message\":\"Model 'm' of provider 'test-provider' is still in use: "
-                        + "point each reference at another model, then delete it\",\"references\":" + references + "}"),
+        for (var key : List.of("code", "message", "template", "references")) owned.add(key, body.get(key));
+        assertEquals(json("{\"code\":\"model_in_use\",\"message\":\"Model 'm' of provider 'test-provider' is still in use: "
+                        + "point each reference at another model, then delete it\",\"template\":{"
+                        + "\"whatBroke\":\"The model is still in use, so it was not deleted.\","
+                        + "\"whatToCheck\":\"The list with this error names each agent, task or setting that still uses the model.\","
+                        + "\"howToRetry\":\"Switch each one to another model, then delete the model again.\"},"
+                        + "\"references\":" + references + "}"),
                 owned);
         assertEquals(409, resp.status.intValue());
     }

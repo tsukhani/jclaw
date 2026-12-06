@@ -400,7 +400,7 @@ public class ApiProvidersController extends Controller {
             var index = requireListed(name, models, modelId);
             var references = ProviderModelReferences.find(name, modelId);
             if (!references.isEmpty()) {
-                ApiResponses.error(409, ApiResponses.CONFLICT, ("Model '%s' of provider '%s' is still in use: point "
+                ApiResponses.error(409, ApiResponses.MODEL_IN_USE, ("Model '%s' of provider '%s' is still in use: point "
                         + "each reference at another model, then delete it").formatted(modelId, name),
                         "references", references);
             }

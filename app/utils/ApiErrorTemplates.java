@@ -216,6 +216,11 @@ public final class ApiErrorTemplates {
                     "Check the slug against the installed apps list.",
                     "Install the app, or correct the slug."),
 
+            // --- providers ---
+            e(ApiResponses.MODEL_IN_USE, "The model is still in use, so it was not deleted.",
+                    "The list with this error names each agent, task or setting that still uses the model.",
+                    "Switch each one to another model, then delete the model again."),
+
             // --- channel bindings ---
             e(ApiResponses.BOT_TOKEN_CONFLICT, "That bot token is already bound to another agent.",
                     "A token drives exactly one binding; check which agent already holds it.",

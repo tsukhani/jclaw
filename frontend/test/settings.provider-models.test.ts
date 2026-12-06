@@ -317,9 +317,13 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     const component = await openModels()
     server.refuseNext = { status: 409, body: {
       type: 'error',
-      code: 'conflict',
+      code: 'model_in_use',
       message: 'Model \'kimi-k2.5\' of provider \'ollama-cloud\' is still in use: point each reference at another model, then delete it',
-      template: null,
+      template: {
+        whatBroke: 'The model is still in use, so it was not deleted.',
+        whatToCheck: 'The list with this error names each agent, task or setting that still uses the model.',
+        howToRetry: 'Switch each one to another model, then delete the model again.',
+      },
       references: [
         { kind: 'agent', id: '12', name: 'Testing', field: 'modelId' },
         { kind: 'agent', id: '12', name: 'Testing', field: 'fallbackModelId' },
@@ -334,6 +338,8 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     expect(server.writes).toEqual([{ method: 'DELETE', url: '/api/providers/ollama-cloud/models/kimi-k2.5' }])
     expect(component.find('[data-testid="api-error"]').text()).toContain(
       'Model \'kimi-k2.5\' of provider \'ollama-cloud\' is still in use: point each reference at another model, then delete it')
+    expect(component.find('[data-testid="api-error"]').text()).toContain(
+      'Switch each one to another model, then delete the model again.')
     expect(component.findAll('[data-testid="model-references"] li').map(li => li.text())).toEqual([
       'Agent "Testing": Model',
       'Agent "Testing": Fallback Model',
@@ -347,7 +353,7 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
   it('cancellingTheEditAfterARefusedDeleteClearsTheReferenceList', async () => {
     const server = serve([KIMI], [KIMI.id])
     const component = await openModels()
-    server.refuseNext = { status: 409, body: { type: 'error', code: 'conflict', message: 'in use', template: null,
+    server.refuseNext = { status: 409, body: { type: 'error', code: 'model_in_use', message: 'in use', template: null,
       references: [{ kind: 'setting', id: 'caption.model', name: null, field: null }] } }
 
     await editModel(component, 'kimi-k2.5')
