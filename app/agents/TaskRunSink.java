@@ -129,8 +129,10 @@ public class TaskRunSink implements AgentExecutionSink {
      * write usually succeeds even mid-shutdown, and skipping it would discard a terminal
      * status that would have persisted fine.
      *
-     * <p>{@code write} answers whether it changed the row: a close that finds the run gone or already closed, as
-     * after the operator's cancel, announces nothing, since the writer that closed it announced it.
+     * <p>{@code write} answers whether it changed the row, and only a change is announced. A close that finds the run
+     * gone changes nothing; so does a cancellation that finds it already closed, since the writer that closed it
+     * announced it. A completion or failure overwrites even the operator's cancel and is announced again: the chat
+     * page re-reads, and says nothing of an item it already lists as ended.
      */
     private void persistTerminalStatus(String what, BooleanSupplier write) {
         try {

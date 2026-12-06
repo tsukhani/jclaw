@@ -582,6 +582,28 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
+    void aTaskRunDeliveringToAChannelIsAnnouncedToThatPeersChatOfItsOwnAgentAlone() {
+        var agent = agent("bw-task-bus-tg");
+        var other = agent("bw-task-bus-tg-other");
+        var telegram = chat(agent, "telegram", "777");
+        // The same peer id under another agent's binding is another chat.
+        var othersTelegram = chat(other, "telegram", "777");
+        var otherPeer = chat(agent, "telegram", "778");
+        var heard = listen(Set.of(telegram, othersTelegram, otherPeer));
+        try {
+            var run = taskRun(task(agent, "to-telegram", "telegram:777", null), r -> {});
+
+            BackgroundWork.announceTaskRun(run);
+            new TaskRunSink(Tx.run(() -> (TaskRun) TaskRun.findById(run))).onFailure("boom");
+
+            assertEquals(List.of(telegram + " TASK " + run + " RUNNING", telegram + " TASK " + run + " FAILED"),
+                    heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
     void aTaskFireIsAnnouncedRunningToTheChatItDeliversToAsItStartsThenAsItEnds() {
         // A provider no test configures: the fire closes on the missing-provider reply, with no model call.
         var agent = agent("bw-fire-start", "bw-no-provider");
