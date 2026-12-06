@@ -468,7 +468,8 @@ public class ApiConversationsController extends Controller {
                             .fetch(effectiveLimit);
             messages = newestFirst.reversed();
         } else {
-            messages = Message.find("conversation = ?1 ORDER BY createdAt ASC", conversation)
+            // By id, as the cursors read: a background notice a later turn read keeps the place it arrived in (JF-206).
+            messages = Message.find("conversation = ?1 ORDER BY id ASC", conversation)
                     .from(effectiveOffset).fetch(effectiveLimit);
         }
 

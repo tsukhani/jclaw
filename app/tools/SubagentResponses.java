@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * JCLAW-677: response shaping into the parent transcript, extracted from
@@ -107,17 +108,20 @@ final class SubagentResponses {
      * subagent_yield, or any parent while {@link BackgroundCompletion#WAKE_KEY}
      * is on (JF-206), is woken to read the announce as its next user message;
      * any other async caller gets a SYSTEM-role card (JCLAW-270), which the
-     * model reads as its own earlier reply (JCLAW-1602).
+     * model reads as its own earlier reply (JCLAW-1602). So does a parent whose
+     * subagent_yield has already read the run's result ({@code readInline}):
+     * waking it would have it answer the same result twice.
      *
      * <p>NB: the local {@code displayTruncatedBody} is the 4000-char display
      * cap on the announce body, NOT the JCLAW-291 model-output truncation
      * flag. The two flow through {@link #postAnnounceMessage} as separate
      * parameters.
      *
-     * <p>An announce that wakes nobody is also sent, after the commit, as plain text to the parent
-     * conversation's channel: nothing else carries it to Telegram, Slack or WhatsApp. Web chat
-     * has no peer and stays card-only.
-     * One that wakes the parent sends nothing here; the woken turn's reply is the message.
+     * <p>An announce that nothing would wake the parent for is also sent, after the commit, as plain text to
+     * the parent conversation's channel: nothing else carries it to Telegram, Slack or WhatsApp. Web chat
+     * has no peer and stays card-only. One that wakes the parent sends it only if no turn reads it
+     * ({@link BackgroundCompletion#whenUnread}); otherwise the woken turn's reply is the message, as the
+     * yielding turn's is for a result its yield read.
      *
      * <p>A failure's text is an exception message, so it is sent only when the owner started the
      * run in a chat that is not a group; any other chat gets {@link #FAILURE_NOTICE} (JCLAW-1603).
@@ -127,11 +131,11 @@ final class SubagentResponses {
      * <p>A kill posts only to a parent yielded on the run, which waits for it (JF-220): to anyone else the
      * kill's own reply is the confirmation (JCLAW-291).
      *
-     * @return whether the parent is to be woken to read the announce
+     * @return the notice that wakes the parent to read the announce, or null when nothing wakes it
      */
     @SuppressWarnings("java:S1181")
-    static Boolean postAnnounce(Long runId, @Nullable Long childConvId, Long parentConvId, @Nullable String label,
-                                SyncRunOutcome outcome) {
+    static @Nullable Long postAnnounce(Long runId, @Nullable Long childConvId, Long parentConvId,
+                                       @Nullable String label, SyncRunOutcome outcome, BooleanSupplier readInline) {
         var status = outcome.terminalStatus();
         var failureBody = Objects.requireNonNullElse(outcome.failure(), "");
         // JCLAW-424 (AC5): on a timeout, append the child's partial output (carried
@@ -147,39 +151,52 @@ final class SubagentResponses {
         boolean displayCut = announceBody != null
                 && announceBody.length() > SubagentSpawnTool.ANNOUNCE_REPLY_MAX_CHARS;
         final var modelOutputTruncated = outcome.replyTruncated();
+        var delivery = new AtomicReference<@Nullable PostedAnnounce>();
         try {
-            var delivery = new AtomicReference<@Nullable PostedAnnounce>();
-            boolean wakes = Tx.run(() -> {
+            Tx.run(() -> {
                 var run = (SubagentRun) SubagentRun.findById(runId);
                 boolean isYielded = run != null && run.yielded;
-                if (outcome.killedByOperator() && !isYielded) return false;
-                boolean wakesParent = isYielded || BackgroundCompletion.wakesOnEveryCompletion();
-                delivery.set(postAnnounceMessage(parentConvId, runId, label, status,
-                        displayTruncatedBody, displayCut, childConvId, isYielded, wakesParent, modelOutputTruncated));
-                return wakesParent && delivery.get() != null;
+                if (outcome.killedByOperator() && !isYielded) return;
+                boolean answered = isYielded || BackgroundCompletion.wakesOnEveryCompletion();
+                delivery.set(postAnnounceMessage(parentConvId, runId, label, status, displayTruncatedBody, displayCut,
+                        childConvId, isYielded, answered && !readInline.getAsBoolean(), modelOutputTruncated,
+                        !answered));
             });
             var posted = delivery.get();
-            if (!wakes && posted != null) {
-                var text = status == SubagentRun.Status.COMPLETED
-                        || DangerousActionGate.ownerReadsAlone(parentConvId, posted.channelType(), posted.peerId())
-                        ? posted.text()
-                        : FAILURE_NOTICE;
-                AgentRunner.dispatchToChannel(posted.agent(), posted.channelType(), posted.peerId(), text);
+            if (posted == null) return null;
+            var text = status == SubagentRun.Status.COMPLETED
+                    || DangerousActionGate.ownerReadsAlone(parentConvId, posted.channelType(), posted.peerId())
+                    ? posted.text()
+                    : FAILURE_NOTICE;
+            Runnable send = () -> AgentRunner.dispatchToChannel(posted.agent(), posted.channelType(), posted.peerId(),
+                    text);
+            var notice = posted.notice();
+            if (notice != null) {
+                BackgroundCompletion.whenUnread(notice, send);
+            } else if (posted.sendsText()) {
+                send.run();
             }
-            return wakes;
+            return notice;
         } catch (Throwable t) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
                     "Failed to post announce Message for run " + runId
                             + ": " + t.getMessage());
-            return Boolean.FALSE;
+            var posted = delivery.get();
+            var notice = posted != null ? posted.notice() : null;
+            if (notice != null) BackgroundCompletion.release(parentConvId, notice);
+            return null;
         }
     }
 
-    /** Where a saved announce row can be sent, read inside the transaction that saved it. */
-    private record PostedAnnounce(Agent agent, String channelType, @Nullable String peerId, String text) {}
+    /**
+     * Where a saved announce row can be sent, read inside the transaction that saved it: {@code notice} when it
+     * wakes the parent, and {@code sendsText} when it is sent as plain text at once instead.
+     */
+    private record PostedAnnounce(Agent agent, String channelType, @Nullable String peerId, String text,
+                                  @Nullable Long notice, boolean sendsText) {}
 
     /**
-     * JCLAW-273: wake the parent to read the announce {@link #postAnnounce} saved for it, through
+     * JCLAW-273: wake the parent to read {@code notice}, the announce {@link #postAnnounce} saved for it, through
      * {@link BackgroundCompletion#wake}, as the woken turn of any other background completion is.
      *
      * <p>Runs in the announce VT (so the call is naturally outside any
@@ -187,25 +204,35 @@ final class SubagentResponses {
      * caller — losing the wake must not lose the audit row or the
      * announce. The VT inherits the spawning turn's owner flag, which the woken turn runs as.
      */
-    static void wakeParent(Long parentConvId, Long runId) {
+    static void wakeParent(Long parentConvId, Long runId, Long notice) {
         var conv = Tx.run(() -> (Conversation) Conversation.findById(parentConvId));
-        if (conv == null) {
-            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
-                    "Wake skipped: parent conversation " + parentConvId
-                            + " not found for run " + runId);
-            return;
-        }
-        var parentAgent = Tx.run(() -> {
+        var parentAgent = conv == null ? null : Tx.run(() -> {
             var c = (Conversation) Conversation.findById(parentConvId);
             return c != null ? c.agent : null;
         });
-        if (parentAgent == null) {
-            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
-                    "Wake skipped: no agent on parent conversation " + parentConvId
-                            + " for run " + runId);
+        if (conv == null || parentAgent == null) {
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, "Wake skipped: "
+                    + (conv == null ? "parent conversation " + parentConvId + " not found"
+                            : "no agent on parent conversation " + parentConvId)
+                    + " for run " + runId);
+            BackgroundCompletion.release(parentConvId, notice);
             return;
         }
-        BackgroundCompletion.wake(parentAgent, conv, DangerousActionGate.ownerInitiated());
+        BackgroundCompletion.wake(parentAgent, conv, notice, DangerousActionGate.ownerInitiated());
+    }
+
+    /**
+     * Withdraw {@code notice}, the announce that would wake the parent to read a result its subagent_yield has read
+     * inline: the row stays where it was saved, as the SYSTEM-role card the parent reads as its own earlier reply.
+     */
+    static void withdrawAnnounce(Long parentConvId, Long notice) {
+        if (!BackgroundCompletion.withdraw(parentConvId, notice)) return;
+        Tx.run(() -> {
+            Message row = Message.findById(notice);
+            if (row == null) return;
+            row.role = MessageRole.SYSTEM.value;
+            row.save();
+        });
     }
 
     /**
@@ -242,11 +269,11 @@ final class SubagentResponses {
      *
      * @return the parent's channel and the plain text, or null when the parent conversation is gone
      */
-    @SuppressWarnings("java:S107") // the announce's run, its reply as shown, and whether it wakes the parent
+    @SuppressWarnings("java:S107") // the announce's run, its reply as shown, whether it wakes the parent or is sent
     private static @Nullable PostedAnnounce postAnnounceMessage(Long parentConvId, Long runId, @Nullable String label,
                                             SubagentRun.Status status, String truncatedReply,
                                             boolean replyCut, @Nullable Long childConvId, boolean yielded,
-                                            boolean wakes, boolean modelOutputTruncated) {
+                                            boolean wakes, boolean modelOutputTruncated, boolean sendsText) {
         var parentConv = (Conversation) Conversation.findById(parentConvId);
         if (parentConv == null) return null;
 
@@ -282,21 +309,23 @@ final class SubagentResponses {
                 notice.truncated = true;
                 notice.save();
             }
-        } else {
-            var msg = new Message();
-            msg.conversation = parentConv;
-            msg.role = MessageRole.SYSTEM.value;
-            msg.content = fallback;
-            msg.messageKind = SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
-            msg.metadata = metadata;
-            // JCLAW-291: also stamp the column on the announce row itself so
-            // queries that count truncated messages see it without parsing JSON.
-            msg.truncated = modelOutputTruncated;
-            msg.save();
-
-            parentConv.messageCount++;
-            parentConv.save();
+            return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback,
+                    notice.id, false);
         }
-        return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback);
+        var msg = new Message();
+        msg.conversation = parentConv;
+        msg.role = MessageRole.SYSTEM.value;
+        msg.content = fallback;
+        msg.messageKind = SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
+        msg.metadata = metadata;
+        // JCLAW-291: also stamp the column on the announce row itself so
+        // queries that count truncated messages see it without parsing JSON.
+        msg.truncated = modelOutputTruncated;
+        msg.save();
+
+        parentConv.messageCount++;
+        parentConv.save();
+        return new PostedAnnounce(parentConv.agent, parentConv.channelType, parentConv.peerId, fallback, null,
+                sendsText);
     }
 }

@@ -64,6 +64,58 @@ final class SubagentAsyncRunner {
     /** Runs a subagent_yield is block-awaiting; a chat child among them posts no announce, the yield returning its whole reply. */
     private static final Set<Long> AWAITED = ConcurrentHashMap.newKeySet();
 
+    /** Each run's {@link InlineRead}, made by its end or a yield's read, whichever is first; bounded as ASYNC_OUTCOMES. */
+    private static final Cache<Long, InlineRead> INLINE_READS =
+            Caffeine.newBuilder()
+                    .expireAfterWrite(Duration.ofHours(2))
+                    .maximumSize(4_096)
+                    .build();
+
+    /**
+     * Whether a subagent_yield has read a run's result inline, and the notice posted to wake the parent for it (JF-206).
+     * The run's end posts its announce while a yield may be reading it, so whichever comes second withdraws the notice:
+     * the parent then answers the result once, in the turn that yielded.
+     */
+    private static final class InlineRead {
+        private @Nullable Long conversationId;
+        private @Nullable Long notice;
+        private boolean read;
+
+        synchronized boolean isRead() {
+            return read;
+        }
+
+        /** The announce side: false when a yield read the run meanwhile, and the caller withdraws {@code posted}. */
+        synchronized boolean keep(Long parentConvId, Long posted) {
+            if (read) return false;
+            conversationId = parentConvId;
+            notice = posted;
+            return true;
+        }
+
+        /** The yield side: withdraws the notice already posted, if any. */
+        void read() {
+            Long withdrawn;
+            Long in;
+            synchronized (this) {
+                read = true;
+                withdrawn = notice;
+                in = conversationId;
+                notice = null;
+            }
+            if (withdrawn != null && in != null) SubagentResponses.withdrawAnnounce(in, withdrawn);
+        }
+    }
+
+    private static InlineRead inlineRead(Long runId) {
+        return INLINE_READS.get(runId, _ -> new InlineRead());
+    }
+
+    /** A subagent_yield handed run {@code runId}'s result to its turn: nothing wakes the parent to read it again. */
+    static void readInline(Long runId) {
+        inlineRead(runId).read();
+    }
+
     /** What a batch yield returns once its turn is stopped; the turn persists none of it. */
     private static final String STOPPED = "{\"results\":[],\"count\":0,\"stopped\":true,"
             + "\"note\":\"The turn was stopped while waiting; every run stays collectable by the next subagent_yield.\"}";
@@ -250,6 +302,7 @@ final class SubagentAsyncRunner {
      */
     static String awaitAsyncOutcomes(List<Long> runIds) {
         var results = new ArrayList<Object>();
+        var read = new ArrayList<Long>();
         var claimed = new LinkedHashMap<Long, Pending>();
         for (var runId : runIds) {
             // Marked before the claim, so a child that ends in between still finds this yield waiting.
@@ -264,7 +317,9 @@ final class SubagentAsyncRunner {
             for (var runId : runIds) {
                 var pending = claimed.get(runId);
                 if (pending == null) {
-                    results.add(savedOrMissing(runId));
+                    var saved = SubagentRunStore.savedOutcome(runId);
+                    if (saved != null) read.add(runId);
+                    results.add(saved != null ? saved : missing(runId));
                     continue;
                 }
                 try {
@@ -273,6 +328,7 @@ final class SubagentAsyncRunner {
                         stopped = true;
                         break;
                     }
+                    read.add(runId);
                     results.add(outcomeMap(runId, outcome));
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
@@ -297,16 +353,16 @@ final class SubagentAsyncRunner {
             AWAITED.removeAll(runIds);
             relay.cancel(false);
         }
+        // Only once the results are the turn's: a stopped yield returns none of them.
+        read.forEach(SubagentAsyncRunner::readInline);
         var payload = new LinkedHashMap<String, Object>();
         payload.put("results", results);
         payload.put("count", results.size());
         return GsonHolder.GSON.toJson(payload, Map.class);
     }
 
-    /** A run this yield holds no outcome for: its saved result when it finished in this scope, else a miss. */
-    private static Map<String, Object> savedOrMissing(Long runId) {
-        var saved = SubagentRunStore.savedOutcome(runId);
-        if (saved != null) return saved;
+    /** A run this yield holds no outcome for, and that did not finish in this scope. */
+    private static Map<String, Object> missing(Long runId) {
         var miss = new LinkedHashMap<String, Object>();
         miss.put(SubagentSpawnTool.FIELD_RUN_ID, String.valueOf(runId));
         miss.put(SubagentSpawnTool.FIELD_STATUS, "UNKNOWN");
@@ -374,18 +430,19 @@ final class SubagentAsyncRunner {
             SubagentRegistry.unregister(runId);
         }
 
+        var inlineRead = inlineRead(runId);
+        Long notice = null;
         try {
             // JCLAW-291: the kill owns the row and its lifecycle event, and its own reply confirms it to the operator.
             // A parent yielded on the run still waits for its end (JF-220), unless the kill is that parent's turn
             // being stopped, whose stopped conversation the end must not reply into (JF-219).
             if (outcome.killedByOperator()) {
-                var wake = !SubagentSpawnTool.PARENT_STOPPED_REASON.equals(outcome.terminalOutcome())
-                        && !AWAITED.contains(runId)
-                        && Boolean.TRUE.equals(SubagentResponses.postAnnounce(runId, childConvId,
-                                parentConvId, label, outcome));
+                if (!SubagentSpawnTool.PARENT_STOPPED_REASON.equals(outcome.terminalOutcome())
+                        && !AWAITED.contains(runId)) {
+                    notice = keptNotice(inlineRead, parentConvId, SubagentResponses.postAnnounce(runId, childConvId,
+                            parentConvId, label, outcome, inlineRead::isRead));
+                }
                 EventLogger.flush();
-                if (collected != null) collected.complete(outcome);
-                if (wake) wakeParent(parentConvId, runId);
                 return;
             }
 
@@ -396,30 +453,37 @@ final class SubagentAsyncRunner {
             SubagentRunStore.persistAsyncTerminalRun(runId, outcome);
 
             // Checked before collected completes: the yield it wakes unmarks the run.
-            var wake = AWAITED.contains(runId) ? Boolean.FALSE
-                    : SubagentResponses.postAnnounce(runId, childConvId, parentConvId, label, outcome);
+            if (!AWAITED.contains(runId)) {
+                notice = keptNotice(inlineRead, parentConvId, SubagentResponses.postAnnounce(runId, childConvId,
+                        parentConvId, label, outcome, inlineRead::isRead));
+            }
 
             SubagentResponses.emitTerminalEvent(parentAgentName, SubagentRunStore.lookupAgentName(childAgentId),
                     String.valueOf(runId), mode, context, outcome.terminalStatus(), outcome.errorReason());
             EventLogger.flush();
-            if (collected != null) collected.complete(outcome);
-
-            if (Boolean.TRUE.equals(wake)) wakeParent(parentConvId, runId);
         } finally {
-            // A throw above still ends a yield waiting on this run.
+            // A throw above still ends a yield waiting on this run, and still wakes the parent for its notice.
             if (collected != null) collected.complete(outcome);
+            if (notice != null) wakeParent(parentConvId, runId, notice);
         }
     }
 
+    /** {@code posted}, unless a yield read the run inline while it was posted, which withdraws it. */
+    private static @Nullable Long keptNotice(InlineRead inlineRead, Long parentConvId, @Nullable Long posted) {
+        if (posted == null || inlineRead.keep(parentConvId, posted)) return posted;
+        SubagentResponses.withdrawAnnounce(parentConvId, posted);
+        return null;
+    }
+
     /**
-     * JCLAW-273: wake the parent agent to read the announce just posted as its next user input, in a fresh turn
-     * that ends in a final assistant reply. Called after {@code collected} completes: the woken turn runs on this
-     * thread unless its conversation is busy, and a yield it makes on this run waits on that future.
+     * JCLAW-273: wake the parent agent to read {@code notice}, the announce just posted, as its next user input, in a
+     * fresh turn that ends in a final assistant reply. Called after {@code collected} completes: the woken turn runs on
+     * this thread unless its conversation is busy, and a yield it makes on this run waits on that future.
      */
     @SuppressWarnings("java:S1181")
-    private static void wakeParent(Long parentConvId, Long runId) {
+    private static void wakeParent(Long parentConvId, Long runId, Long notice) {
         try {
-            SubagentResponses.wakeParent(parentConvId, runId);
+            SubagentResponses.wakeParent(parentConvId, runId, notice);
         } catch (Throwable t) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
                     "Failed to wake the parent of run " + runId + ": " + t.getMessage());

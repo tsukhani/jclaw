@@ -146,6 +146,9 @@ public final class QueueDrainOrchestrator {
         var combined = skipUserAppend ? "" : ConversationQueue.formatCollectedMessages(appendable);
         var attachments = appendable.stream().flatMap(m -> m.attachments().stream()).toList();
         var pendingIds = ConversationQueue.pendingIdsOf(appendable);
+        // A wake never batches with another message (ConversationQueue.batchesBySender), so a drain holds one at most.
+        var notice = drained.stream().map(ConversationQueue.QueuedMessage::notice).filter(Objects::nonNull)
+                .findFirst().orElse(null);
         var msg = drained.getFirst(); // channel info is the same for all queued messages
         boolean runStarted = false;
         var waiter = msg.waiter();
@@ -159,8 +162,8 @@ public final class QueueDrainOrchestrator {
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
             var result = AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
-                    attachments, skipUserAppend, generation, pendingIds, ConversationQueue.replyTarget(conversationId,
-                            msg, ConversationQueue.ownerCancel(conversationId, generation)));
+                    attachments, skipUserAppend, notice, generation, pendingIds, ConversationQueue.replyTarget(
+                            conversationId, msg, ConversationQueue.ownerCancel(conversationId, generation)));
             // Stopped before its USER row consumed them, the rows would run the message again after a restart.
             if (result.stopped()) ConversationQueue.discardPending(pendingIds);
         } catch (Exception e) {

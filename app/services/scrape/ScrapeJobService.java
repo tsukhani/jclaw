@@ -67,7 +67,7 @@ public final class ScrapeJobService {
     /** What happens after the completion message is posted: a turn that reads it and answers. */
     @FunctionalInterface
     public interface CompletionTurn {
-        void run(Agent agent, Conversation conversation, boolean ownerInitiated);
+        void run(Agent agent, Conversation conversation, Long notice, boolean ownerInitiated);
     }
 
     private record Collaborators(Crawler crawler, CompletionTurn turn) {}
@@ -519,15 +519,15 @@ public final class ScrapeJobService {
 
     /** Post the completion message into the job's conversation and hand the conversation a turn. */
     private static void complete(Finished finished, CompletionTurn turn) {
-        record Posted(Agent agent, Conversation conversation) {}
+        record Posted(Agent agent, Conversation conversation, Long notice) {}
         Posted posted;
         try {
             posted = Tx.run(() -> {
                 Conversation conversation = Conversation.findById(finished.conversationId());
                 if (conversation == null) return null;
-                BackgroundCompletion.post(conversation, finished.message(), MESSAGE_KIND_COMPLETE,
+                var notice = BackgroundCompletion.post(conversation, finished.message(), MESSAGE_KIND_COMPLETE,
                         GsonHolder.GSON.toJson(finished.metadata()));
-                return new Posted(conversation.agent, conversation);
+                return new Posted(conversation.agent, conversation, notice.id);
             });
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "Scrape job %d: could not post its completion message: %s"
@@ -536,7 +536,7 @@ public final class ScrapeJobService {
         }
         if (posted == null) return;
         try {
-            turn.run(posted.agent(), posted.conversation(), finished.ownerInitiated());
+            turn.run(posted.agent(), posted.conversation(), posted.notice(), finished.ownerInitiated());
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "Scrape job %d: the completion turn failed: %s"
                     .formatted(finished.jobId(), reason(e)));

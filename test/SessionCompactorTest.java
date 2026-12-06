@@ -1,3 +1,4 @@
+import agents.BackgroundCompletion;
 import agents.MessageHydrator;
 import agents.ToolResultPruner;
 import agents.UsageMetricsBuilder;
@@ -1148,6 +1149,30 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertTrue(seen.getFirst().contains("[USER] do the long task"), "the prompt that opened the turn is summarized");
         assertTrue(seen.getFirst().contains("[TOOL_RESULT_ID] call-25"), "the last summarized row is call 25's result");
         assertFalse(seen.getFirst().contains("call-26"), "call 26 opens the kept tail and is not summarized");
+    }
+
+    @Test
+    void aBackgroundNoticeNoTurnHasReadYetIsLeftOutOfTheSummary() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        seedMessages(conv, 4, "Early");
+        var notice = BackgroundCompletion.post(conv, "Task 'digest' (run 4) completed.", "task_result", "{}");
+        seedMessages(conv, 25, "Later");
+        commitAndReopen();
+
+        try {
+            var seen = new ArrayList<String>();
+            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+                seen.add(msgs.getLast().content() instanceof String t ? t : "");
+                return asSummary("summary without the notice");
+            });
+
+            assertTrue(result.compacted(), "expected compaction success, got reason=" + result.skipReason());
+            assertTrue(seen.getFirst().contains("Early 0 content"), "the rows around the notice are summarized");
+            assertTrue(seen.getFirst().contains("Later 0 content"), "the rows around the notice are summarized");
+            assertFalse(seen.getFirst().contains("Task 'digest'"), "its own turn reads the notice, not the summary");
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
     }
 
     @Test

@@ -272,7 +272,10 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         var subagentTurn = SubagentRegistry.inSubagentTurn();
         var target = Tx.run(() -> installYield(parsed, parentAgentId, callingConvId, subagentTurn));
         var answer = target.answer();
-        if (answer != null) return answer;
+        if (answer != null) {
+            if (target.terminal()) SubagentAsyncRunner.readInline(target.runId());
+            return answer;
+        }
         var runId = target.runId();
         // Outside the transaction: the wait lasts as long as the child runs.
         if (target.blockAwait()) return SubagentSpawnTool.awaitAsyncOutcome(runId);
@@ -378,9 +381,12 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         return ParsedArgs.ok(runId, convId, timeout);
     }
 
-    /** What a single-run yield does: return {@code answer} as it is, or block-await or suspend on {@code runId}. */
-    private record Target(@Nullable String answer, long runId, boolean blockAwait) {
-        static Target answering(String answer) { return new Target(answer, 0, false); }
+    /**
+     * What a single-run yield does: return {@code answer} as it is, or block-await or suspend on {@code runId};
+     * {@code terminal} when the answer is {@code runId}'s result.
+     */
+    private record Target(@Nullable String answer, long runId, boolean blockAwait, boolean terminal) {
+        static Target answering(String answer) { return new Target(answer, 0, false, false); }
     }
 
     /**
@@ -424,10 +430,10 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         }
         // Ahead of the status check, so a finished detached run is collected once, as runIds would collect it.
         if (SubagentAsyncRunner.awaitsInline(resolvedRunId)) {
-            return new Target(null, resolvedRunId, true);
+            return new Target(null, resolvedRunId, true, false);
         }
         if (run.status != SubagentRun.Status.RUNNING) {
-            return Target.answering(alreadyTerminalEnvelope(run, resolvedRunId));
+            return new Target(alreadyTerminalEnvelope(run, resolvedRunId), resolvedRunId, false, true);
         }
         if (subagentTurn) {
             return Target.answering("Error: a subagent cannot wait on run " + resolvedRunId + " from its own turn, "
@@ -437,20 +443,20 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         run.yielded = true;
         run.yieldTimeoutSeconds = parsed.timeoutSeconds();
         run.save();
-        return new Target(null, resolvedRunId, false);
+        return new Target(null, resolvedRunId, false, false);
     }
 
     /**
      * Race-fix follow-up: if the child finished between spawn returning
      * {status:RUNNING} and yield's findById acquiring the row, there's no
      * yield semantics to install — the async-finalize VT has either already
-     * posted the announce (as SYSTEM since yielded was still false) or is
-     * about to. Either way, the parent's suspend would wait for an event
-     * that's already happened. Return the recorded outcome directly as a
-     * structured "already_terminal" envelope so the LLM gets the answer
-     * immediately rather than being told its yield failed. The
-     * announce-as-SYSTEM stays visible in the chat UI; we just hand the
-     * LLM a usable result for its current turn.
+     * posted the announce or is about to. Either way, the parent's suspend
+     * would wait for an event that's already happened. Return the recorded
+     * outcome directly as a structured "already_terminal" envelope so the
+     * LLM gets the answer immediately rather than being told its yield
+     * failed. The announce stays a SYSTEM-role card, and wakes nobody
+     * ({@link SubagentAsyncRunner#readInline}); we just hand the LLM a
+     * usable result for its current turn.
      */
     private static String alreadyTerminalEnvelope(SubagentRun run, long runId) {
         var alreadyDone = new LinkedHashMap<String, Object>();

@@ -61,7 +61,7 @@ class ScrapeJobServiceTest extends UnitTest {
 
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final String MODEL = "scrape-reply-model";
-    private static final ScrapeJobService.CompletionTurn NO_TURN = (agent, conversation, owner) -> {};
+    private static final ScrapeJobService.CompletionTurn NO_TURN = (agent, conversation, notice, owner) -> {};
 
     private final List<Agent> agents = new ArrayList<>();
     private final List<CountDownLatch> releases = new ArrayList<>();
@@ -255,7 +255,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var turned = new AtomicBoolean();
         var conversationId = conversation(agent, "web", "u-sj-pause");
         var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, conversationId, request("https://jobs.test/"),
-                false, resumable(runs), (a, c, owner) -> turned.set(true)).id);
+                false, resumable(runs), (a, c, notice, owner) -> turned.set(true)).id);
         await(() -> runs.size() == 1 && pagesOf(id) == 1, "the first run reads its first page");
 
         assertEquals(ScrapeJobService.PauseResult.PAUSING, Tx.run(() -> ScrapeJobService.pause(id)));
@@ -472,7 +472,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var turns = new CopyOnWriteArrayList<List<Object>>();
         var id = Tx.run(() -> ScrapeJobService.submitForTest(agent, conversationId, request("https://jobs.test/"),
                 true, crawler(null, fetched("https://jobs.test/a", "# Alpha")),
-                (a, c, owner) -> turns.add(List.of(a.id, c.id, owner))).id);
+                (a, c, notice, owner) -> turns.add(List.of(a.id, c.id, owner))).id);
 
         awaitEnd(id);
         await(() -> !turns.isEmpty(), "the completion turn runs");
@@ -495,7 +495,7 @@ class ScrapeJobServiceTest extends UnitTest {
         var agent = agent("sj-silent");
         var turned = new AtomicBoolean();
         var id = submit(agent, null, crawler(null, fetched("https://jobs.test/a", "# Alpha")),
-                (a, c, owner) -> turned.set(true));
+                (a, c, notice, owner) -> turned.set(true));
 
         awaitEnd(id);
         Thread.sleep(300);

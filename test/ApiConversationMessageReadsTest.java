@@ -10,6 +10,7 @@ import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.Tx;
@@ -291,6 +292,26 @@ class ApiConversationMessageReadsTest extends FunctionalTest {
         assertEquals(jsonOfLength(BOUND * 3), whole.get("toolResultStructured").toString());
         assertEquals(usageJson(), whole.get("usage").toString());
         for (var row : rows) assertFalse(row.getAsJsonObject().has("cut"), row.toString());
+    }
+
+    @Test
+    void theOperatorsOffsetPageListsANoticeATurnReadLaterWhereItArrivedAsTheChatsCursorDoes() {
+        var s = seed(3, m -> m.content = "m");
+        var notice = s.messageIds().getFirst();
+        // What the turn that reads a background notice does to its row (JF-206): only the model's order moves.
+        assertEquals(1, (int) Tx.run(() -> JPA.em()
+                .createQuery("UPDATE Message m SET m.createdAt = :later WHERE m.id = :id")
+                .setParameter("later", BASE.plusSeconds(60))
+                .setParameter("id", notice)
+                .executeUpdate()));
+        login();
+
+        var offsetPage = GET("/api/conversations/" + s.conversationId() + "/messages?offset=0");
+        var cursorPage = GET("/api/conversations/" + s.conversationId() + "/messages?after=0");
+
+        assertStatus(200, offsetPage);
+        assertEquals(s.messageIds(), ids(rows(offsetPage)));
+        assertEquals(s.messageIds(), ids(rows(cursorPage)));
     }
 
     // --- one message whole -----------------------------------------------------------------------

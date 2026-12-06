@@ -1,5 +1,6 @@
 package services;
 
+import agents.BackgroundCompletion;
 import agents.ToolResultPruner;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -1727,8 +1728,9 @@ public final class SessionCompactor {
         int limit = ConversationService.effectiveHistoryLimit(conv);
         long total = ConversationService.countSinceFloor(conv);
         var recent = ConversationService.loadRecentMessages(conv);
+        var held = BackgroundCompletion.untaken(conversationId);
         if (firstCall && total <= limit) {
-            return planAt(recent, keptTailStart(recent, keep, summaryMinimum(force)), true, true, 0);
+            return planAt(recent, keptTailStart(recent, keep, summaryMinimum(force)), true, true, 0, held);
         }
         // No minimum: past the limit, and through the rest of a catch-up begun there, rows not summarized are dropped unread.
         int inWindow = tailStart(recent, keep, 0, total > recent.size() ? 0 : 1);
@@ -1736,29 +1738,38 @@ public final class SessionCompactor {
         var oldest = ConversationService.loadOldestMessages(conv, (int) Math.min(total, limit + 1L));
         int reach = (int) Math.min(limit, tail);
         int fit = rowsWithin(oldest, callTokens);
-        if (inWindow >= 0 && tail > 0 && tail <= Math.min(reach, fit)) return planAt(oldest, reach, false, true, 0);
+        if (inWindow >= 0 && tail > 0 && tail <= Math.min(reach, fit)) {
+            return planAt(oldest, reach, false, true, 0, held);
+        }
         int boundary = latestCut(oldest.stream().map(m -> m.role).toList(), 1, Math.min(reach, fit));
-        if (boundary > 0) return planAt(oldest, boundary, false, false, 0);
+        if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
         // One chunk over the budget beats none: the call may still fit, and one that fails only stops the catch-up.
         boundary = earliestCut(oldest, fit + 1, reach);
-        if (boundary > 0) return planAt(oldest, boundary, false, false, 0);
+        if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
         if (total <= limit) return Optional.empty();
         EventLogger.info("compaction", null, null, ("Compaction for conversation %d found no user message or tool "
                 + "round to end a summary on among its oldest rows; the %d rows before its newest %d are not summarized")
                 .formatted(conversationId, total - limit, limit));
-        return planAt(recent, tailStart(recent, keep, 0, 1), firstCall, true, (int) (total - limit));
+        return planAt(recent, tailStart(recent, keep, 0, 1), firstCall, true, (int) (total - limit), held);
     }
 
+    /**
+     * The plan summarizing {@code rows} before {@code boundary}, but for the {@code held} notices: no turn has read one
+     * yet, and the turn that takes it moves it past the floor this plan sets (JF-206). The turn's own list leaves them
+     * out too, so its prefix still lines up with the rows summarized.
+     */
     private static Optional<CompactionPlan> planAt(List<Message> rows, int boundary, boolean turnsOwnHistory,
-                                                   boolean last, int skipped) {
+                                                   boolean last, int skipped, Set<Long> held) {
         if (boundary <= 0) return Optional.empty();
         var snaps = new ArrayList<MessageSnapshot>(boundary);
         var userRows = new ArrayList<MessageSnapshot>();
         for (int i = 0; i < boundary; i++) {
+            if (held.contains(rows.get(i).id)) continue;
             var snap = snapshot(rows.get(i));
             snaps.add(snap);
             if (usersOwnWords(rows.get(i))) userRows.add(snap);
         }
+        if (snaps.isEmpty()) return Optional.empty();
         return Optional.of(new CompactionPlan(snaps, snapshot(rows.get(boundary)), turnsOwnHistory, last, skipped,
                 userRows));
     }
@@ -2325,8 +2336,11 @@ public final class SessionCompactor {
     public static List<MessageSnapshot> snapshotParentMessages(Conversation parentConv) {
         if (parentConv == null) return List.of();
         var recent = ConversationService.loadRecentMessages(parentConv);
+        // A notice no parent turn has read yet is not the parent's context: its own turn reads it first (JF-206).
+        var held = BackgroundCompletion.untaken(parentConv.id);
         var out = new ArrayList<MessageSnapshot>(recent.size());
         for (var m : recent) {
+            if (held.contains(m.id)) continue;
             out.add(new MessageSnapshot(m.role, m.content, m.toolCalls, m.toolResults, m.createdAt));
         }
         return out;

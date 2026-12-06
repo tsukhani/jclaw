@@ -78,13 +78,22 @@ public class ConversationQueue {
      *                       existed. In a group chat it is what makes the message one member's.
      * @param waiter         JF-702: the sender waiting on the message's reply, which its turn runs for; null when its
      *                       reply goes to its channel, or nowhere
+     * @param notice         JF-206: the {@link BackgroundCompletion} notice a wake's turn reads; null for any other
+     *                       message
      */
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
                                 @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId,
-                                @Nullable Waiter waiter) {
+                                @Nullable Waiter waiter, @Nullable Long notice) {
         public QueuedMessage {
             attachments = List.copyOf(attachments);
+        }
+
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
+                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
+                             boolean ownerInitiated, @Nullable String senderId, @Nullable Waiter waiter) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
+                    waiter, null);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
@@ -92,6 +101,12 @@ public class ConversationQueue {
                              boolean ownerInitiated, @Nullable String senderId) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
                     null);
+        }
+
+        /** The wake that starts the turn reading {@code notice}, which is already a saved row. */
+        public static QueuedMessage wake(String channelType, String peerId, Agent agent, Long notice) {
+            return new QueuedMessage("", channelType, peerId, agent, true, List.of(), null,
+                    DangerousActionGate.ownerInitiated(), DangerousActionGate.senderId(), null, notice);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent,
@@ -121,7 +136,7 @@ public class ConversationQueue {
 
         private QueuedMessage withPendingId(@Nullable Long id) {
             return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated,
-                    senderId, waiter);
+                    senderId, waiter, notice);
         }
 
         public List<String> attachmentNames() {
@@ -1354,17 +1369,27 @@ public class ConversationQueue {
     }
 
     /**
-     * Outside the state lock: each {@link Waiter} on a dropped message learns that it will never run, and the
-     * background completion a dropped wake was to read stops waiting for it.
+     * Outside the state lock: each {@link Waiter} on a dropped message learns that it will never run, and the notice a
+     * dropped wake was to read is {@link BackgroundCompletion#release released}.
      */
     private static void dropWaiters(Long conversationId, List<QueuedMessage> dropped) {
-        int wakes = 0;
         for (var message : dropped) {
             var waiter = message.waiter();
             if (waiter != null) waiter.dropped();
-            if (message.skipUserAppend()) wakes++;
+            var notice = message.notice();
+            if (notice != null) BackgroundCompletion.release(conversationId, notice);
         }
-        if (wakes > 0) BackgroundCompletion.wakesDropped(conversationId, wakes);
+    }
+
+    /** Take the wake queued to read {@code notice} out of the queue unrun: its agent read the notice another way. */
+    public static void withdrawWake(Long conversationId, Long notice) {
+        var state = queues.get(conversationId);
+        if (state == null) return;
+        boolean removed;
+        synchronized (state) {
+            removed = state.pending.removeIf(m -> notice.equals(m.notice()));
+        }
+        if (removed) announceBusy(conversationId, true);
     }
 
     // A Chat send into a channel conversation waits as "web" from the operator, never as the channel's sender.

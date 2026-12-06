@@ -52,10 +52,10 @@ public final class TaskRunReports {
 
     private TaskRunReports() {}
 
-    /** What happens after the result is posted: a turn that reads it and answers. */
+    /** What happens after the result is posted as {@code notice}: a turn that reads it and answers. */
     @FunctionalInterface
     public interface CompletionTurn {
-        void run(Agent agent, Conversation conversation, boolean ownerInitiated);
+        void run(Agent agent, Conversation conversation, Long notice, boolean ownerInitiated);
     }
 
     /** The chat waiting on a run, and whether the turn that asked was owner-initiated. */
@@ -141,7 +141,7 @@ public final class TaskRunReports {
      * claimed first, so a run reports once; false when nobody is waiting or the chat is gone.
      */
     public static boolean report(Long runId, CompletionTurn turn) {
-        record Posted(Agent agent, Conversation conversation, boolean ownerInitiated) {}
+        record Posted(Agent agent, Conversation conversation, Long notice, boolean ownerInitiated) {}
         Posted posted;
         try {
             posted = Tx.run(() -> {
@@ -162,9 +162,9 @@ public final class TaskRunReports {
                 // Error text can carry ids, URLs or a key, so only a chat the owner reads alone is shown it.
                 boolean ownerReadsAlone = DangerousActionGate.withOwnerInitiated(ownerInitiated,
                         () -> DangerousActionGate.ownerReadsAlone(conversation.id, conversation.channelType, conversation.peerId));
-                BackgroundCompletion.post(conversation, resultText(run, ownerReadsAlone), MESSAGE_KIND_RESULT,
-                        GsonHolder.GSON.toJson(resultMetadata(run, ownerReadsAlone)));
-                return new Posted(conversation.agent, conversation, ownerInitiated);
+                var notice = BackgroundCompletion.post(conversation, resultText(run, ownerReadsAlone),
+                        MESSAGE_KIND_RESULT, GsonHolder.GSON.toJson(resultMetadata(run, ownerReadsAlone)));
+                return new Posted(conversation.agent, conversation, notice.id, ownerInitiated);
             });
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "Task run %d: could not post its result to the chat that ran it: %s"
@@ -174,7 +174,7 @@ public final class TaskRunReports {
         if (posted == null) return false;
         conversationUpdated(posted.conversation().id);
         try {
-            turn.run(posted.agent(), posted.conversation(), posted.ownerInitiated());
+            turn.run(posted.agent(), posted.conversation(), posted.notice(), posted.ownerInitiated());
         } catch (RuntimeException e) {
             EventLogger.warn(EVENT_CATEGORY, "Task run %d: the turn that reports it failed: %s".formatted(runId, e.getMessage()));
         }

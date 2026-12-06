@@ -7,17 +7,16 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import utils.AppClock;
 
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
-import java.util.SortedSet;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * How a background completion reaches the chat that started it: an async subagent or coding run ending, a task
@@ -27,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Each notice is read by the turn its own wake starts, and by no turn before it: until then the model never sees
  * it, and the turn takes it by moving it after every row saved so far. A notice that landed while another turn ran
  * is then the woken turn's last input, not a line inside that turn, and two that land together are read one turn
- * each, in the order they were saved.
+ * each, in the order their wakes queued. Only the model's order moves: the chat lists a notice where it arrived.
  */
 public final class BackgroundCompletion {
 
@@ -36,9 +35,10 @@ public final class BackgroundCompletion {
 
     private static final String EVENT_CATEGORY = "agent";
 
-    // Notices saved and not yet taken, oldest first, by conversation. Kept in memory: a restart drops the wakes
-    // too, and every notice left is then an ordinary row.
-    private static final ConcurrentHashMap<Long, SortedSet<Long>> UNTAKEN = new ConcurrentHashMap<>();
+    // Notices saved and not yet taken, by conversation. Kept in memory: a restart drops the wakes too, and every notice
+    // left is then an ordinary row.
+    private static final ConcurrentHashMap<Long, Set<Long>> HELD = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Runnable> UNREAD_DELIVERIES = new ConcurrentHashMap<>();
 
     private BackgroundCompletion() {}
 
@@ -48,11 +48,10 @@ public final class BackgroundCompletion {
     }
 
     /**
-     * Save {@code content} in {@code conversation} as a USER-role notice of {@code messageKind}, held for the turn the
-     * next {@link #wake} of the conversation starts. Call inside the transaction that records the completion, and
-     * wake once it commits.
+     * Save {@code content} in {@code conversation} as a USER-role notice of {@code messageKind}, held for the turn
+     * {@link #wake} starts for it. Call inside the transaction that records the completion, and wake once it commits.
      *
-     * @return the saved row, which the caller may still change inside the same transaction
+     * @return the saved row, which the caller may still change inside the same transaction; its id is the notice
      */
     public static Message post(Conversation conversation, String content, String messageKind, String metadata) {
         var message = ConversationService.appendMessage(conversation, MessageRole.USER, content, null, null, null);
@@ -60,66 +59,102 @@ public final class BackgroundCompletion {
         message.metadata = metadata;
         message.save();
         // Before the commit, so no turn reads the row before its own does.
-        UNTAKEN.compute(conversation.id, (_, ids) -> with(ids, message.id));
+        HELD.compute(conversation.id, (_, ids) -> with(ids, message.id));
         return message;
     }
 
     /**
-     * Wake {@code agent} to read {@code conversation}'s oldest notice: at once, or, while a turn holds the
+     * What sends notice {@code noticeId} on if no turn reads it: its wake is dropped from the queue, or fails before
+     * its turn starts. Register before waking.
+     */
+    public static void whenUnread(Long noticeId, Runnable delivery) {
+        UNREAD_DELIVERIES.put(noticeId, delivery);
+    }
+
+    /**
+     * Wake {@code agent} to read notice {@code noticeId} in {@code conversation}: at once, or, while a turn holds the
      * conversation, once the messages queued ahead of it have run. Its reply goes out on the conversation's channel.
+     * Nothing when the notice was {@link #withdraw withdrawn}.
      *
      * @param ownerInitiated whether the turn that started the background work was the owner's, which the woken turn
      *                       runs as
      */
-    public static void wake(Agent agent, Conversation conversation, boolean ownerInitiated) {
-        DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
-            AgentRunner.resumeAndDeliver(agent, conversation);
-            return null;
+    public static void wake(Agent agent, Conversation conversation, Long noticeId, boolean ownerInitiated) {
+        if (!untaken(conversation.id).contains(noticeId)) return;
+        try {
+            DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
+                AgentRunner.resumeAndDeliver(agent, conversation, noticeId);
+                return null;
+            });
+        } catch (RuntimeException e) {
+            release(conversation.id, noticeId);
+            throw e;
+        }
+    }
+
+    /**
+     * The woken turn's first step, which owns the conversation: notice {@code noticeId} moves after every row saved
+     * so far. False when it was withdrawn, and the turn has nothing to read.
+     */
+    static boolean take(Long conversationId, Long noticeId) {
+        if (!unhold(conversationId, noticeId)) return false;
+        UNREAD_DELIVERIES.remove(noticeId);
+        try {
+            Tx.run(() -> moveToEnd(noticeId));
+        } catch (RuntimeException e) {
+            EventLogger.warn(EVENT_CATEGORY, "Notice %d in conversation %d is read where it was saved: %s"
+                    .formatted(noticeId, conversationId, e.getMessage()));
+        }
+        return true;
+    }
+
+    /**
+     * No turn will take notice {@code noticeId}: every turn reads it where it was saved, and what {@link #whenUnread}
+     * registered for it sends it on.
+     */
+    public static void release(Long conversationId, Long noticeId) {
+        if (!unhold(conversationId, noticeId)) return;
+        var delivery = UNREAD_DELIVERIES.remove(noticeId);
+        if (delivery == null) return;
+        // Off the thread that dropped the wake, an inbound message's or a stop's, which a channel send would hold up.
+        Thread.ofVirtual().name("notice-delivery-" + noticeId).inheritInheritableThreadLocals(false).start(() -> {
+            try {
+                delivery.run();
+            } catch (RuntimeException e) {
+                EventLogger.warn(EVENT_CATEGORY, "Notice %d in conversation %d was not sent on: %s"
+                        .formatted(noticeId, conversationId, e.getMessage()));
+            }
         });
     }
 
     /**
-     * Take {@code conversationId}'s oldest notice for the woken turn about to load its history, which owns the
-     * conversation: it moves after every row saved so far. Nothing when no notice waits.
+     * Withdraw notice {@code noticeId}, which its agent has read another way, and the wake queued for it: every turn
+     * reads it where it was saved, and nothing sends it on.
+     *
+     * @return false when a turn has already taken it, or it was released
      */
-    static void takeNext(Long conversationId) {
-        for (var id = poll(conversationId); id != null; id = poll(conversationId)) {
-            var taken = id;
-            try {
-                // None when the transaction that saved it rolled back, or the row is gone: the next one is this wake's.
-                if (Tx.run(() -> moveToEnd(taken)) == 1) return;
-            } catch (RuntimeException e) {
-                EventLogger.warn(EVENT_CATEGORY, "Notice %d in conversation %d is read where it was saved: %s"
-                        .formatted(taken, conversationId, e.getMessage()));
-                return;
-            }
-        }
-    }
-
-    /**
-     * {@code count} wakes of {@code conversationId} left its queue without running: as many notices stop waiting,
-     * oldest first, and every turn reads them where they were saved.
-     */
-    public static void wakesDropped(Long conversationId, int count) {
-        // Released where they were saved: no turn owns the conversation for them.
-        for (int i = 0; i < count; i++) {
-            if (poll(conversationId) == null) return;
-        }
+    public static boolean withdraw(Long conversationId, Long noticeId) {
+        if (!unhold(conversationId, noticeId)) return false;
+        UNREAD_DELIVERIES.remove(noticeId);
+        ConversationQueue.withdrawWake(conversationId, noticeId);
+        return true;
     }
 
     /** The ids of {@code conversationId}'s notices that no turn may read yet. */
-    static Set<Long> untaken(Long conversationId) {
-        return UNTAKEN.getOrDefault(conversationId, Collections.emptySortedSet());
+    public static Set<Long> untaken(Long conversationId) {
+        return HELD.getOrDefault(conversationId, Set.of());
     }
 
-    private static @Nullable Long poll(Long conversationId) {
-        var taken = new AtomicReference<@Nullable Long>();
-        UNTAKEN.computeIfPresent(conversationId, (_, ids) -> {
-            var rest = new TreeSet<>(ids);
-            taken.set(rest.pollFirst());
-            return rest.isEmpty() ? null : Collections.unmodifiableSortedSet(rest);
+    private static boolean unhold(Long conversationId, Long noticeId) {
+        var removed = new AtomicBoolean();
+        HELD.computeIfPresent(conversationId, (_, ids) -> {
+            if (!ids.contains(noticeId)) return ids;
+            removed.set(true);
+            var rest = new HashSet<>(ids);
+            rest.remove(noticeId);
+            return rest.isEmpty() ? null : Set.copyOf(rest);
         });
-        return taken.get();
+        return removed.get();
     }
 
     private static int moveToEnd(Long id) {
@@ -129,9 +164,9 @@ public final class BackgroundCompletion {
                 .executeUpdate();
     }
 
-    private static SortedSet<Long> with(@Nullable SortedSet<Long> ids, Long id) {
-        var next = ids == null ? new TreeSet<Long>() : new TreeSet<>(ids);
+    private static Set<Long> with(@Nullable Set<Long> ids, Long id) {
+        var next = ids == null ? new HashSet<Long>() : new HashSet<>(ids);
         next.add(id);
-        return Collections.unmodifiableSortedSet(next);
+        return Set.copyOf(next);
     }
 }
