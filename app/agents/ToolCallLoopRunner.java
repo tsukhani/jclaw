@@ -789,9 +789,10 @@ public final class ToolCallLoopRunner {
      *
      * <p>{@code collectedImages} is the JCLAW-104 turn-scope image accumulator —
      * the SAME list threads through every recursion level so images captured in an
-     * early round still reach the final {@code buildImagePrefix} call. {@code overflow}
-     * and {@code cutOffResent} (set once the turn has sent a cut-off tool call again) are
-     * turn-scoped the same way, shared with round 1.
+     * early round still reach the final {@code buildImagePrefix} call. {@code overflow},
+     * {@code cutOffResent} (set once the turn has sent a cut-off tool call again) and
+     * {@code media} (the turn's one audio and one image downgrade) are turn-scoped the
+     * same way, shared with round 1.
      */
     // Visible (public) for ToolCallLoopRunnerStreamingTest in the default package
     public record StreamingTurnContext(Agent agent, Conversation conversation,
@@ -803,10 +804,10 @@ public final class ToolCallLoopRunner {
                                        LlmProvider.TurnUsage turnUsage, List<String> collectedImages,
                                        @Nullable String channelType, AgentExecutionSink sink,
                                        ContextWindowManager.OverflowBudget overflow,
-                                       AtomicBoolean cutOffResent) {
+                                       AtomicBoolean cutOffResent, StreamedMediaRetry media) {
 
-        /** A context for a turn that has not yet sent a cut-off tool call again. */
-        @SuppressWarnings("java:S107") // the record's components less the resend flag
+        /** A context for a turn that has not yet sent a cut-off tool call again, and has no media to downgrade. */
+        @SuppressWarnings("java:S107") // the record's components less the resend flag and the media
         public StreamingTurnContext(Agent agent, Conversation conversation, @Nullable Long conversationId,
                                     @Nullable List<ToolDef> tools, LlmProvider provider,
                                     LlmProvider.@Nullable Fallback fallback,
@@ -816,7 +817,8 @@ public final class ToolCallLoopRunner {
                                     @Nullable String channelType, AgentExecutionSink sink,
                                     ContextWindowManager.OverflowBudget overflow) {
             this(agent, conversation, conversationId, tools, provider, fallback, cb, thinkingMode, isCancelled,
-                    trace, turnUsage, collectedImages, channelType, sink, overflow, new AtomicBoolean());
+                    trace, turnUsage, collectedImages, channelType, sink, overflow, new AtomicBoolean(),
+                    StreamedMediaRetry.none());
         }
 
         /** A context for a turn with no overflow budget yet. */
@@ -857,13 +859,11 @@ public final class ToolCallLoopRunner {
         ctx.trace().addToolRound((System.nanoTime() - toolRoundStartNs) / 1_000_000L);
 
         try (var _ = killOnCancel(ctx.isCancelled(), yieldedOn)) {
-            if (ctx.isCancelled().get()) return cancelled(ctx, priorContent, round);
-
-            // JCLAW-291: cooperative-cancel checkpoint between the tool round
-            // and the LLM continuation. Subagent-driven streaming runs aren't
-            // the common case but the checkpoint is cheap and keeps the two
-            // round-loops symmetric.
+            // JCLAW-291: the next round's cooperative-cancel checkpoint and heartbeat, as the sync loop's. Ahead of the
+            // turn's flag, which a kill during the tools also sets (ParallelToolExecutor.forwardKill): the turn ends
+            // killed, not as an operator's stop.
             AgentRunner.checkSubagentCancel(ctx.conversation());
+            if (ctx.isCancelled().get()) return cancelled(ctx, priorContent, round);
 
             // JCLAW-273: subagent_yield detected in this round — exit the
             // streaming loop without continuing to the next LLM round and
@@ -883,13 +883,15 @@ public final class ToolCallLoopRunner {
         EventLogger.info("llm", ctx.agent().name, null,
                 "Streaming round %d: continuing LLM call after tool results".formatted(round + 1));
 
-        LlmProvider.StreamAccumulator accumulator;
+        LlmProvider.StreamAccumulator accumulator = null;
         try {
-            accumulator = streamContinuation(ctx, currentMessages, CheckListTool.staleNote(currentMessages));
-            if (accumulator != null) accumulator = resendCutOffStream(ctx, currentMessages, accumulator, round);
+            var sent = streamContinuationSettlingMedia(ctx, currentMessages);
+            if (sent != null) {
+                currentMessages = new ArrayList<>(sent.messages());
+                accumulator = resendCutOffStream(ctx, currentMessages, sent.accumulator(), round);
+            }
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-            accumulator = null;
         }
         if (accumulator == null) return cancelled(ctx, priorContent, round);
         if (accumulator.error() != null) throw continuationFailure(accumulator.error());
@@ -934,6 +936,19 @@ public final class ToolCallLoopRunner {
         SubscriptionUsage.noteFailure(error);
         return error instanceof RuntimeException failure ? failure
                 : new LlmProvider.LlmException("Streamed continuation failed: " + error.getMessage(), error);
+    }
+
+    /**
+     * The continuation on {@code messages}, sent again with captions or transcripts when the provider refused its media
+     * ({@link StreamedMediaRetry}), and the messages it last sent; null when the turn was canceled while waiting.
+     */
+    private static StreamedMediaRetry.@Nullable Sent streamContinuationSettlingMedia(StreamingTurnContext ctx,
+                                                                                    List<ChatMessage> messages)
+            throws InterruptedException {
+        var first = streamContinuation(ctx, messages, CheckListTool.staleNote(messages));
+        if (first == null) return null;
+        return ctx.media().settle(ctx.agent(), ctx.conversation(), ctx.provider(), false, messages, first,
+                rewritten -> streamContinuation(ctx, rewritten, CheckListTool.staleNote(rewritten)));
     }
 
     private static LoopOutcome cancelled(StreamingTurnContext ctx, String priorContent, int round) {
@@ -991,6 +1006,8 @@ public final class ToolCallLoopRunner {
                                                                        LlmProvider.StreamAccumulator acc, int round)
             throws InterruptedException {
         if (!isCutOffToolCall(acc) || !ctx.cutOffResent().compareAndSet(false, true)) return acc;
+        // The sync loop resends from the top of the round, through its checkpoint.
+        AgentRunner.checkSubagentCancel(ctx.conversation());
         logCutOffResend(ctx.agent(), ctx.channelType(), acc.finishReason(), round);
         ctx.cb().onStatus().accept(CUT_OFF_STATUS);
         return streamContinuation(ctx, messages, CUT_OFF_NUDGE);

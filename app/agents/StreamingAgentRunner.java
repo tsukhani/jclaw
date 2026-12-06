@@ -49,9 +49,6 @@ final class StreamingAgentRunner {
 
     private StreamingAgentRunner() {}
 
-    /** Outcome label for the {@code AUDIO_PASSTHROUGH_OUTCOME} log when the audio passthrough fails (provider error or no usable transcript). */
-    private static final String OUTCOME_ERROR = "error";
-
     /**
      * Run the agent with streaming. Resolves the conversation inside the virtual thread
      * so it commits in its own transaction before inserting messages. Entry point for
@@ -902,6 +899,8 @@ final class StreamingAgentRunner {
         var messages = prepared.messages();
 
         if (CancellationManager.checkCancelled(isCancelled, agent, channelType, cb)) return null;
+        // Round 1's checkpoint and heartbeat, as the sync loop's first round has (JCLAW-291).
+        AgentRunner.checkSubagentCancel(conversation);
 
         trace.mark(LatencyTrace.PROLOGUE_PROMPT_ASSEMBLED);
 
@@ -970,12 +969,13 @@ final class StreamingAgentRunner {
         var routed = RoutedTurn.current(conversation);
         var roundOneFallback = routed != null ? null : fallback;
         var overflow = new ContextWindowManager.OverflowBudget();
-        // Round-1 stream, with a transient-5xx retry and (JCLAW) an audio-format-rejection →
-        // Whisper-transcript re-stream. When the audio fallback fires it rewrites the message to the
-        // transcript and returns it, so the tool-call continuation loop below reuses the rewritten
-        // (no-longer-audio) messages rather than re-sending the rejected audio.
-        var round1 = streamRound1WithAudioFallback(primary, effectiveModelIdForCall, messages, tools, cb,
-                maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, prepared, request.supportsAudio(),
+        var media = new StreamedMediaRetry(prepared.audioBearers(), prepared.imageBearers(), request.supportsAudio(),
+                modelInfo != null && modelInfo.supportsVision());
+        // Round-1 stream, with a transient-5xx retry and a media-format refusal's resend. A resend's
+        // messages carry transcripts or captions in place of the refused media, so the tool-call
+        // continuation loop below goes on from them rather than sending the refused media again.
+        var round1 = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
+                maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, media, true,
                 roundOneFallback, kept != null ? kept.call() : null);
         if (round1 == null) return; // canceled mid-stream
         var accumulator = round1.accumulator();
@@ -994,9 +994,14 @@ final class StreamingAgentRunner {
             modelInfo = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
             fallback = ModelResolver.fallbackFor(agent, conversation);
             roundOneFallback = fallback;
-            accumulator = streamFirstRoundWithRetry(primary, effectiveModelIdForCall, messages, tools, cb,
-                    maxTokens, thinkingMode, channelType, isCancelled, agent, fallback, null);
-            if (accumulator == null) return; // canceled mid-stream
+            // The promoted call starts round 1 again, from its checkpoint.
+            AgentRunner.checkSubagentCancel(conversation);
+            var promotedRound = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
+                    maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, media, false, fallback,
+                    null);
+            if (promotedRound == null) return; // canceled mid-stream
+            accumulator = promotedRound.accumulator();
+            messages = promotedRound.messages();
             if (accumulator.error() != null) SubscriptionUsage.noteFailure(accumulator.error());
         }
 
@@ -1032,7 +1037,8 @@ final class StreamingAgentRunner {
         // JCLAW-104: the image collector lives at turn scope (not per recursion level) so a screenshot
         // captured mid-chain still reaches buildImagePrefix when the final synthesis happens in round N.
         var turn = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools, primary,
-                fallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(), channelType, sink, overflow);
+                fallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(), channelType, sink, overflow,
+                new AtomicBoolean(), media);
         StreamingPostAccumulator post;
         try {
             var resent = ToolCallLoopRunner.resendCutOffStream(turn, messages, accumulator, 0);
@@ -1172,67 +1178,27 @@ final class StreamingAgentRunner {
         return accumulator;
     }
 
-    /** Round-1 streaming outcome: the accumulator plus the messages actually sent (transcript-rewritten
-     *  when the audio fallback fired, so the tool-loop continuation reuses them). */
-    private record StreamRound1(LlmProvider.StreamAccumulator accumulator, List<ChatMessage> messages) {}
-
     /**
-     * Round-1 stream with the 5xx retry ({@link #streamFirstRoundWithRetry}) AND a JCLAW-165 audio
-     * fallback, owning the {@code AUDIO_PASSTHROUGH_OUTCOME} log for the round.
-     *
-     * <p>When a {@code supportsAudio} model rejects the audio FORMAT (e.g. Xiaomi accepts only
-     * mp3/flac/m4a/wav/ogg) <b>before any tokens stream</b>, the passthrough request is recoverable:
-     * nothing has been emitted, so we await the Whisper transcript (the future was registered at send
-     * time), rewrite audio→text via {@link VisionAudioAssembler#applyTranscriptsForCapability}, and
-     * re-stream once. This is the streaming analog of the {@code ToolCallLoopRunner} sync-path retry,
-     * which interactive voice notes never reached — they just errored. The {@code deltaSent()}
-     * guard is what makes the re-stream safe (a partially-streamed reply can't be un-sent). When no
-     * usable transcript results (Whisper failed/timed out) the original 4xx is surfaced unchanged.
+     * Round 1's stream with the 5xx retry ({@link #streamFirstRoundWithRetry}), sent again with transcripts or captions
+     * when the provider refused its media ({@link StreamedMediaRetry}); null when the turn was canceled while waiting.
+     * {@code firstCall} is false for a routed turn's promoted call, whose model the turn's first call already logged
+     * each medium's passthrough for.
      */
-    @SuppressWarnings("java:S107") // mirrors streamFirstRoundWithRetry's call surface + audio context and a started call
-    private static @Nullable StreamRound1 streamRound1WithAudioFallback(
+    @SuppressWarnings("java:S107") // streamFirstRoundWithRetry's call surface, the media, which call it is and a started call
+    private static StreamedMediaRetry.@Nullable Sent streamRound1SettlingMedia(
             LlmProvider primary, String effectiveModelId, List<ChatMessage> messages,
             @Nullable List<ToolDef> tools,
             AgentRunner.StreamingCallbacks cb, @Nullable Integer maxTokens,
             @Nullable String thinkingMode, @Nullable String channelType,
-            AtomicBoolean isCancelled, Agent agent, Conversation conversation,
-            AgentPromptPreparer.PreparedPrologue prepared,
-            boolean supportsAudio, LlmProvider.@Nullable Fallback fallback,
+            AtomicBoolean isCancelled, Agent agent, Conversation conversation, StreamedMediaRetry media,
+            boolean firstCall, LlmProvider.@Nullable Fallback fallback,
             LlmProvider.@Nullable StreamAccumulator started) throws InterruptedException {
         var acc = streamFirstRoundWithRetry(primary, effectiveModelId, messages, tools, cb, maxTokens,
                 thinkingMode, channelType, isCancelled, agent, fallback, started);
         if (acc == null) return null;
-
-        if (prepared.audioBearers().isEmpty()) return new StreamRound1(acc, messages); // no audio → no log
-
-        // Audio rode native (passthrough) and the model rejected the FORMAT before any token streamed:
-        // await the transcript and re-stream as text.
-        if (acc.error() != null && supportsAudio && !acc.deltaSent()
-                && AudioRetryStrategy.isAudioFormatRejection(acc.error())) {
-            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(messages, prepared.audioBearers(), false);
-            if (!AudioRetryStrategy.anyTranscriptAvailable(prepared.audioBearers())) {
-                AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
-                        "no_transcript_after_rejection", true);
-                return new StreamRound1(acc, messages); // surface the original 4xx — nothing to retry with
-            }
-            EventLogger.warn("llm", agent.name, channelType,
-                    "Provider %s rejected the audio format; retrying with a Whisper transcript"
-                            .formatted(primary.config().name()));
-            var retry = streamFirstRoundWithRetry(primary, effectiveModelId, rewritten, tools, cb, maxTokens,
-                    thinkingMode, channelType, isCancelled, agent, fallback, null);
-            if (retry == null) return null;
-            AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary,
-                    retry.error() == null ? "downgraded" : OUTCOME_ERROR,
-                    retry.error() == null ? null : AudioRetryStrategy.shortErrorTag(retry.error()), true);
-            return new StreamRound1(retry, rewritten);
-        }
-
-        // No fallback fired — log the plain passthrough outcome (accepted / error). transcript_awaited
-        // is false for a happy native passthrough, true when the rewrite already ran (text-only model).
-        AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary,
-                acc.error() == null ? "accepted" : OUTCOME_ERROR,
-                acc.error() == null ? null : AudioRetryStrategy.shortErrorTag(acc.error()), !supportsAudio);
-        return new StreamRound1(acc, messages);
+        return media.settle(agent, conversation, primary, firstCall, messages, acc, rewritten ->
+                streamFirstRoundWithRetry(primary, effectiveModelId, rewritten, tools, cb, maxTokens,
+                        thinkingMode, channelType, isCancelled, agent, fallback, null));
     }
 
     /**

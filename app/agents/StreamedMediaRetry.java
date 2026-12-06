@@ -1,0 +1,130 @@
+package agents;
+
+import llm.LlmProvider;
+import llm.LlmTypes.ChatMessage;
+import models.Agent;
+import models.Conversation;
+import org.jspecify.annotations.Nullable;
+import services.EventLogger;
+
+import java.util.List;
+
+/**
+ * A streamed turn's media downgrades, by the sync loop's rules ({@code ToolCallLoopRunner.handleLlmCallException}): a
+ * call refused for its audio format is sent again with the transcripts, and one refused for its image format with the
+ * captions, once each per turn, in whichever round the refusal comes. Only media the model was sent natively is
+ * downgraded, as the prologue already sent a model without audio or vision support the text, and a call that streamed
+ * anything is never sent again. One instance serves a whole turn, on the turn's thread.
+ */
+public final class StreamedMediaRetry {
+
+    /** Outcome label for a passthrough log when the call failed, or a refused medium had nothing to stand in for it. */
+    private static final String OUTCOME_ERROR = "error";
+
+    /** One streamed call on {@code messages}; null when the turn was canceled while waiting, its callbacks told. */
+    @FunctionalInterface
+    interface Call {
+        LlmProvider.@Nullable StreamAccumulator send(List<ChatMessage> messages) throws InterruptedException;
+    }
+
+    /** A round's settled call, and the messages it sent, which the turn's later rounds build on. */
+    record Sent(LlmProvider.StreamAccumulator accumulator, List<ChatMessage> messages) {}
+
+    private final List<VisionAudioAssembler.AudioBearer> audioBearers;
+    private final List<VisionAudioAssembler.ImageBearer> imageBearers;
+    private final boolean audioNative;
+    private final boolean imagesNative;
+    private boolean audioDowngraded;
+    private boolean imagesDowngraded;
+    private boolean transcriptMissing;
+
+    StreamedMediaRetry(List<VisionAudioAssembler.AudioBearer> audioBearers,
+                       List<VisionAudioAssembler.ImageBearer> imageBearers, boolean audioNative, boolean imagesNative) {
+        this.audioBearers = List.copyOf(audioBearers);
+        this.imageBearers = List.copyOf(imageBearers);
+        this.audioNative = audioNative;
+        this.imagesNative = imagesNative;
+    }
+
+    /** A turn with no media to downgrade. */
+    static StreamedMediaRetry none() {
+        return new StreamedMediaRetry(List.of(), List.of(), false, false);
+    }
+
+    /**
+     * {@code first}, the call a round sent on {@code messages}, sent again through {@code resend} for each downgrade its
+     * refusal allows; null when the turn was canceled while waiting. The first round logs every medium's passthrough
+     * outcome, and a later round those it downgraded.
+     */
+    @Nullable Sent settle(Agent agent, Conversation conversation, LlmProvider provider, boolean firstRound,
+                          List<ChatMessage> messages, LlmProvider.StreamAccumulator first, Call resend)
+            throws InterruptedException {
+        boolean audioBefore = audioDowngraded;
+        boolean imagesBefore = imagesDowngraded;
+        var acc = first;
+        var sent = messages;
+        for (var refusal = acc.error(); refusal != null && !acc.deltaSent(); refusal = acc.error()) {
+            var rewritten = downgrade(agent, conversation, provider, sent, refusal);
+            if (rewritten == null) break;
+            var retry = resend.send(rewritten);
+            if (retry == null) return null;
+            acc = retry;
+            sent = rewritten;
+        }
+        var error = acc.error();
+        var errorTag = error == null ? null : AudioRetryStrategy.shortErrorTag(error);
+        boolean audioNow = audioDowngraded != audioBefore;
+        if (!audioBearers.isEmpty() && !transcriptMissing && (firstRound || audioNow)) {
+            AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, outcome(error, audioNow),
+                    errorTag, audioNow || !audioNative);
+        }
+        boolean imagesNow = imagesDowngraded != imagesBefore;
+        if (!imageBearers.isEmpty() && (firstRound || imagesNow)) {
+            ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, provider, outcome(error, imagesNow),
+                    errorTag);
+        }
+        return new Sent(acc, sent);
+    }
+
+    /**
+     * {@code sent} with the medium {@code refusal} names downgraded, at the round's subagent checkpoint as the sync loop
+     * resends it; null when the refusal allows no downgrade, so it stands.
+     */
+    private @Nullable List<ChatMessage> downgrade(Agent agent, Conversation conversation, LlmProvider provider,
+                                                  List<ChatMessage> sent, Exception refusal) {
+        if (!audioDowngraded && audioNative && !audioBearers.isEmpty()
+                && AudioRetryStrategy.isAudioFormatRejection(refusal)) {
+            audioDowngraded = true;
+            if (!AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
+                transcriptMissing = true;
+                AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, OUTCOME_ERROR,
+                        "no_transcript_after_rejection", true);
+                return null;
+            }
+            AgentRunner.checkSubagentCancel(conversation);
+            EventLogger.warn("llm", agent.name, conversation.channelType,
+                    "Provider %s rejected the audio format; retrying with a Whisper transcript"
+                            .formatted(provider.config().name()));
+            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(sent, audioBearers, false);
+            // The transcript rebuild puts each image part back, so a message whose image was refused keeps its caption.
+            return imagesDowngraded
+                    ? VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false)
+                    : rewritten;
+        }
+        if (!imagesDowngraded && imagesNative && !imageBearers.isEmpty()
+                && ImageRetryStrategy.isImageFormatRejection(refusal)) {
+            imagesDowngraded = true;
+            AgentRunner.checkSubagentCancel(conversation);
+            EventLogger.warn("llm", agent.name, conversation.channelType,
+                    "Provider %s rejected the image format; retrying with captions".formatted(provider.config().name()));
+            return VisionAudioAssembler.applyCaptionsForCapability(sent, imageBearers, false,
+                    audioNative && !audioDowngraded);
+        }
+        return null;
+    }
+
+    private static String outcome(@Nullable Exception error, boolean downgraded) {
+        if (error != null) return OUTCOME_ERROR;
+        return downgraded ? "downgraded" : "accepted";
+    }
+}
