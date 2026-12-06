@@ -192,7 +192,7 @@ final class StreamingAgentRunner {
                 : TurnBroadcast.forStreamedTurn(isCancelled, turn.tab());
         var tracedCb = wrapCallbacksWithTrace(turn.cb(), trace, conversationIdRef, generationRef, queueReleased,
                 isCancelled, agent, broadcast, !inline, channelType, sinkRef, terminal);
-        StreamedCall.run(turn.reader(), isCancelled, () -> {
+        StreamedCall.run(turn.reader(), !inline, isCancelled, () -> {
             // JCLAW-882: bind the turn to its thread so every provider
             // dispatch on it — round 1, each tool-loop continuation, the empty-
             // continuation retry, any prologue compaction call — counts against

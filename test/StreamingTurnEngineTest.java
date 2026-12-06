@@ -59,6 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * JF-203: the streaming engine's pieces the sync callers move onto. The caller-thread entry runs a turn on the calling
@@ -81,6 +82,7 @@ class StreamingTurnEngineTest extends UnitTest {
             {"error":{"message":"This model's maximum context length is 100000 tokens. However, your messages \
             resulted in 100500 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}""";
     private static final String BACKOFF_PERCENT = "llm.retry.backoff-percent";
+    private static final String STALL_ABORT_SECONDS = "llm.breaker.stall-abort-seconds";
     private static final String QUOTA_BODY = "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"out of credit\"}}";
     /** What a turn ends on when every synthesis retry after a tool round came back empty. */
     private static final String NO_SYNTHESIS = "*[The model returned no synthesis after tool calls. Tool results are in "
@@ -473,6 +475,42 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(generation, ConversationQueue.currentGeneration(convo.id));
     }
 
+    @Test
+    void anInlineTurnWhoseStreamBreaksAfterATokenIsAskedAgainAndReplies() {
+        script.addAll(List.of(brokenAfter("Child do"), json(reply("Child done."))));
+        var convo = seedConversation("web");
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+
+        var outcome = runOnCallerThread(convo, "Child task", new TurnOwnership.Inline(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Child done.", false, List.of(), null, false),
+                outcome);
+        assertEquals(2, bodies.size(),
+                "an inline child publishes no tokens, so no watcher saw the broken attempt's and it is retried");
+        assertEquals(List.of("user: Child task", "assistant: Child done."), rows(convo.id));
+    }
+
+    @Test
+    void aRoutedInlineTurnWhoseEveryAttemptBreaksAfterATokenIsHandedToTheRoutersNextModel() {
+        routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
+        script.addAll(List.of(brokenAfter("Child do"), brokenAfter("Child do"), brokenAfter("Child do"),
+                brokenAfter("Child do"), json(reply("From the next model."))));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+
+        var outcome = runOnCallerThread(convo, "Child task", new TurnOwnership.Inline(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the next model.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of("user: Child task", "assistant: From the next model."), rows(convo.id));
+    }
+
     // --- the no-reader mode ---
 
     @Test
@@ -802,15 +840,24 @@ class StreamingTurnEngineTest extends UnitTest {
                 json(reply("From the fallback."))));
         var convo = seedConversation("web");
         withFallback(convo.agent);
+        var watched = new AtomicReference<Watched>();
 
-        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, ASK, acquire(), new Tab(), false));
+        var events = EventLogger.captureForTest(() -> watched.set(
+                framesWhile(convo.id, () -> runOnCallerThread(convo, ASK, acquire(), new Tab(), false))));
 
         assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, NO_SYNTHESIS, false, List.of(), null,
-                false), watched.outcome);
+                false), watched.get().outcome);
         assertEquals(List.of(MODEL, MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
                 "the fallback would answer again from the top, after the text the watchers already have");
         assertEquals(List.of("token Partly synthes", "token " + NO_SYNTHESIS, "complete " + NO_SYNTHESIS),
-                watched.textFrames());
+                watched.get().textFrames());
+        assertEquals(List.of(
+                "Synthesis retry on %s failed: Transport failure calling %s: unexpected end of stream"
+                        .formatted(provider, provider),
+                "Not asking fallback %s / %s: the synthesis retry failed after its answer began to stream, so the "
+                        .formatted(fallbackProvider, FALLBACK_MODEL)
+                        + "fallback would answer again from the top",
+                "No synthesis retry answered — emitting diagnostic fallback"), synthesisRetryLog(events));
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: " + NO_SYNTHESIS),
                 rows(convo.id));
     }
@@ -831,6 +878,62 @@ class StreamingTurnEngineTest extends UnitTest {
                 "a retry that answered nothing ended, it did not fail, so the fallback is still asked");
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
                 rows(convo.id));
+    }
+
+    @Test
+    void anUnreadSynthesisRetryThatBreaksAfterAThinkingDeltaStillAsksTheFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfterThinking("Still weighing it"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, ASK, acquire(), new Tab(), false));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), watched.outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the watchers saw thinking only, as from a retry that finished having only thought");
+        assertEquals(List.of("reasoning Still weighing it", "token From the fallback.", "complete From the fallback."),
+                watched.textFrames());
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
+                rows(convo.id));
+    }
+
+    @Test
+    void aReadSynthesisRetryThatBreaksAfterATokenAsksNoFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, ASK, acquire(), tab, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, NO_SYNTHESIS, false, List.of(), null,
+                false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the fallback would answer again from the top, after the text the reader already has");
+        assertEquals(List.of("Partly synthes", NO_SYNTHESIS), tab.tokens);
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: " + NO_SYNTHESIS),
+                rows(convo.id));
+    }
+
+    @Test
+    void aReadSynthesisRetryThatBreaksAfterAThinkingDeltaStillAsksTheFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfterThinking("Still weighing it"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, ASK, acquire(), tab, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of("From the fallback."), tab.tokens);
     }
 
     @Test
@@ -954,6 +1057,39 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(List.of(provider + "/" + MODEL), watched.routes());
         assertEquals(List.of("reasoning Weighing the sums", "complete " + PROVIDER_ERROR_REPLY), watched.textFrames());
         assertEquals(List.of("user: Hi", "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
+    }
+
+    @Test
+    void aReadRoutedTurnWhoseFirstRoundIsAbandonedAfterATokenStaysOnItsModel() {
+        routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
+        var stalled = new StalledAfter("The answer is 4");
+        script.addAll(List.of(stalled, json(reply("From the next model."))));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+        var tab = new Tab();
+        // Read at dispatch; the sweep that abandons a quiet stream runs every five seconds.
+        ConfigService.set(STALL_ABORT_SECONDS, "1");
+        Watched watched;
+        try {
+            watched = framesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), tab, true));
+        } finally {
+            ConfigService.delete(STALL_ABORT_SECONDS);
+            stalled.release.countDown();
+        }
+
+        var failure = watched.outcome.failure();
+        assertNotNull(failure, () -> "the turn did not fail: " + watched.outcome);
+        assertEquals(LlmProvider.LlmException.class, failure.getClass(), "the abandonment, not a transport failure");
+        assertTrue(failure.getMessage().matches(
+                "No response from " + Pattern.quote(provider) + " for \\d+ s: abandoning the stream"),
+                failure.getMessage());
+        assertEquals(new TurnOutcome(TurnOutcome.Status.FAILED, convo.id, "", false, List.of(), failure, false),
+                watched.outcome);
+        assertEquals(List.of(MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the next model would answer again from the top, after the text the reader already has");
+        assertEquals(List.of("The answer is 4"), tab.tokens);
+        assertSame(failure, tab.error.get());
+        assertEquals(List.of(provider + "/" + MODEL), watched.routes());
+        assertEquals(List.of("user: Hi"), rows(convo.id));
     }
 
     // --- stops and kills ---
@@ -1704,6 +1840,15 @@ class StreamingTurnEngineTest extends UnitTest {
         return events.stream().map(EventLogger.Captured::message).filter(m -> m.startsWith(prefix)).toList();
     }
 
+    /** What the synthesis retries logged, past the line that started them. */
+    private static List<String> synthesisRetryLog(List<EventLogger.Captured> events) {
+        return events.stream().map(EventLogger.Captured::message)
+                .filter(m -> m.startsWith("Synthesis retry") || m.startsWith("Not asking fallback")
+                        || m.startsWith("Retrying the synthesis") || m.startsWith("No synthesis retry")
+                        || m.startsWith("Every synthesis retry"))
+                .toList();
+    }
+
     private static String model(String body) {
         return JsonParser.parseString(body).getAsJsonObject().get("model").getAsString();
     }
@@ -1767,8 +1912,7 @@ class StreamingTurnEngineTest extends UnitTest {
 
     private static Responder brokenAfter(String field, String delta) {
         return exchange -> {
-            var chunk = ("data: {\"choices\":[{\"index\":0,\"delta\":{\"" + field + "\":\"" + delta + "\"}}]}\n\n")
-                    .getBytes(StandardCharsets.UTF_8);
+            var chunk = deltaChunk(field, delta);
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, chunk.length + 1024L);
             var out = exchange.getResponseBody();
@@ -1776,6 +1920,32 @@ class StreamingTurnEngineTest extends UnitTest {
             out.flush();
             exchange.close();
         };
+    }
+
+    private static byte[] deltaChunk(String field, String delta) {
+        return ("data: {\"choices\":[{\"index\":0,\"delta\":{\"" + field + "\":\"" + delta + "\"}}]}\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** A streamed reply that sends {@code delta} and then goes quiet, holding its connection until released. */
+    private static final class StalledAfter implements Responder {
+        final CountDownLatch release = new CountDownLatch(1);
+        private final String delta;
+
+        StalledAfter(String delta) {
+            this.delta = delta;
+        }
+
+        @Override
+        public void respond(HttpExchange exchange) throws Exception {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            var out = exchange.getResponseBody();
+            out.write(deltaChunk("content", delta));
+            out.flush();
+            release.await(60, TimeUnit.SECONDS);
+            exchange.close();
+        }
     }
 
     private static Responder contextLengthRefusal() {

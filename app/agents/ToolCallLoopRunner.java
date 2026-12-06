@@ -1214,8 +1214,10 @@ public final class ToolCallLoopRunner {
     /**
      * The retries shared by both empty shapes and the round-cap closing call: the nudge with
      * reasoning off on the primary (an always-thinking model gets its lowest rung), then the
-     * agent's fallback model when configured, unless the primary's retry failed once its output had
-     * gone out, after which the fallback would answer again. Each attempt counts in the turn's usage.
+     * agent's fallback model when configured, unless the primary's retry failed once its visible text
+     * had gone out, after which the fallback would answer again. Thinking alone does not count, as a
+     * retry that finished having only thought still goes to the fallback. Each attempt counts in the
+     * turn's usage.
      */
     private static SynthesisRecovery retrySynthesis(StreamingTurnContext ctx, List<ChatMessage> base,
                                                     @Nullable List<ToolDef> tools, String nudge, String status,
@@ -1236,13 +1238,17 @@ public final class ToolCallLoopRunner {
         if (cancelled != null) return SynthesisRecovery.cancelledWith(cancelled);
         UsageMetricsBuilder.addRoundAndReport(ctx.turnUsage(), retry, ctx.cb());
         if (hasContent(retry)) return SynthesisRecovery.answered(retry.content(), retry.finishReason());
+        logUnanswered(ctx, ctx.provider(), retry);
 
-        var last = retry;
         var fallback = ctx.fallback();
-        if (fallback != null && !(retry.error() != null && retry.deltaSent())) {
+        if (fallback != null && retry.error() != null && retry.textSent()) {
             EventLogger.warn("llm", ctx.agent().name, null,
-                    "Synthesis retry also empty (%s) — retrying on fallback %s"
-                            .formatted(describeEmpty(retry), fallback.provider().config().name() + " / " + fallback.modelId()));
+                    ("Not asking fallback %s / %s: the synthesis retry failed after its answer began to stream, so the "
+                            + "fallback would answer again from the top")
+                            .formatted(fallback.provider().config().name(), fallback.modelId()));
+        } else if (fallback != null) {
+            EventLogger.warn("llm", ctx.agent().name, null, "Retrying the synthesis on fallback %s / %s"
+                    .formatted(fallback.provider().config().name(), fallback.modelId()));
             ctx.cb().onStatus().accept("Synthesizing response (fallback model)...");
             var second = StreamedCall.start(fallback.provider(), null, fallback.modelId(), retryMessages, tools,
                     ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, null, ctx.channelType());
@@ -1250,12 +1256,19 @@ public final class ToolCallLoopRunner {
             if (cancelled != null) return SynthesisRecovery.cancelledWith(cancelled);
             UsageMetricsBuilder.addRoundAndReport(ctx.turnUsage(), second, ctx.cb());
             if (hasContent(second)) return SynthesisRecovery.answered(second.content(), second.finishReason());
-            last = second;
+            logUnanswered(ctx, fallback.provider(), second);
         }
-        EventLogger.warn("llm", ctx.agent().name, null,
-                "Every synthesis retry returned empty content (%s) — emitting diagnostic fallback"
-                        .formatted(describeEmpty(last)));
+        EventLogger.warn("llm", ctx.agent().name, null, "No synthesis retry answered — emitting diagnostic fallback");
         return SynthesisRecovery.EMPTY;
+    }
+
+    /** Why {@code retry}, a synthesis retry on {@code provider}, did not answer: its failure, or what it returned. */
+    private static void logUnanswered(StreamingTurnContext ctx, LlmProvider provider, LlmProvider.StreamAccumulator retry) {
+        var error = retry.error();
+        EventLogger.warn("llm", ctx.agent().name, null, error != null
+                ? "Synthesis retry on %s failed: %s".formatted(provider.config().name(), error.getMessage())
+                : "Synthesis retry on %s returned empty content (%s)".formatted(provider.config().name(),
+                        describeEmpty(retry)));
     }
 
     /** Waits for {@code acc}; returns the canceled-turn reply when the operator stopped the turn, else null. */

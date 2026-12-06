@@ -46,6 +46,7 @@ interface LlmStreamCarriers {
         volatile boolean complete = false;
         volatile @Nullable Exception error;
         volatile boolean deltaSent;
+        volatile boolean textSent;
         volatile boolean reasoningDetected = false;
         volatile int reasoningTokens = 0;
         /**
@@ -218,12 +219,15 @@ interface LlmStreamCarriers {
         public String content() { return content; }
 
         /**
-         * Whether a visible or thinking delta of this call has reached its consumers, after which the call cannot be
-         * asked again from the top, nor handed to another model, without repeating it. Read it rather than
-         * {@link #content()}: content and tool calls are set only once the call completes, so a failed call's are empty
-         * however much it streamed.
+         * Whether a visible or thinking delta of this call has reached a reader or a watcher, after which the call cannot
+         * be asked again from the top, nor handed to another model, without repeating it. A call nobody reads as it
+         * streams, as an inline child's, reports false. Read it rather than {@link #content()}: content and tool calls
+         * are set only once the call completes, so a failed call's are empty however much it streamed.
          */
         public boolean deltaSent() { return deltaSent; }
+
+        /** {@link #deltaSent} for visible text alone: a call that only streamed thinking reports false. */
+        public boolean textSent() { return textSent; }
         public List<ToolCall> toolCalls() { return toolCalls; }
         public @Nullable String finishReason() { return finishReason; }
         public @Nullable Usage usage() { return usage; }

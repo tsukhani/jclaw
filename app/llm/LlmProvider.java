@@ -59,7 +59,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -930,6 +929,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         // guard in useChatStream.ts.
         if (delta.content() != null && !delta.content().isEmpty()) {
             accumulator.deltaSent = true;
+            accumulator.textSent = true;
             accumulator.noteFirstContentChunk();
             contentBuilder.append(delta.content());
             onToken.accept(delta.content());
@@ -1148,28 +1148,30 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
     /**
      * {@link #chatStreamedWithFailover}'s retries, failover and timeout rule for a streamed turn no reader is attached to
-     * (JF-203), each attempt's deltas reaching {@code onToken} and {@code onReasoning} as they arrive. The turn's
-     * watchers see those deltas, so once one has gone out a failure ends the call, as a read stream's does
-     * ({@link #chatStreamAccumulateWithFailover}): a retry or the fallback would answer again from the top, after the
-     * text already shown. {@code stop} ends the call from another thread. Blocks until the call settles, and returns the
-     * attempt that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure and whether
-     * a delta went out before it ({@link StreamAccumulator#deltaSent}), whose failure, like a read stream's, its caller
-     * notes ({@link SubscriptionUsage#noteFailure}).
+     * (JF-203), each attempt's deltas reaching {@code onToken} and {@code onReasoning} as they arrive. When
+     * {@code watched}, the turn's watchers see those deltas, so once one has gone out a failure ends the call, as a read
+     * stream's does ({@link #chatStreamAccumulateWithFailover}): a retry or the fallback would answer again from the
+     * top, after the text already shown. Unwatched, as an inline child's call is, it keeps the sync engine's rule
+     * throughout. {@code stop} ends the call from another thread. Blocks until the call settles, and returns the attempt
+     * that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure, each saying whether
+     * a delta went out to the watchers ({@link StreamAccumulator#deltaSent}). The failure, like a read stream's, is its
+     * caller's to note ({@link SubscriptionUsage#noteFailure}).
      */
-    @SuppressWarnings("java:S107") // chatStreamAccumulateWithFailover's call surface plus the stop
+    @SuppressWarnings("java:S107") // chatStreamAccumulateWithFailover's call surface plus who watches and the stop
     public static StreamAccumulator chatStreamAccumulateUnread(
             LlmProvider primary, @Nullable Fallback fallback,
             String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
             Consumer<String> onToken, Consumer<String> onReasoning,
-            @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel, CallStop stop) {
-        var attempts = Attempts.watched(onToken, onReasoning, stop);
+            @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel, boolean watched,
+            CallStop stop) {
+        var attempts = watched ? Attempts.watched(onToken, onReasoning, stop)
+                : new Attempts(onToken, onReasoning, new Seen(), stop);
         boolean canFailOver = fallback != null && fallback.coversFor(primary);
         try {
             return primary.chatStreamedAccumulate(model, messages, tools, maxTokens, thinkingMode, channel, canFailOver,
                     attempts);
         } catch (LlmException e) {
-            if (fallback == null || !fallback.coversFor(primary) || attempts.deltaSent().getAsBoolean()
-                    || stop.stopped()) {
+            if (fallback == null || !fallback.coversFor(primary) || attempts.seen().delta || stop.stopped()) {
                 return failedCall(e, attempts);
             }
             SubscriptionUsage.noteFailure(e);
@@ -1211,24 +1213,43 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
     }
 
+    /** What the watchers of one {@link #streamWithRetry} call have seen of it; left false when nobody watches. */
+    private static final class Seen {
+        volatile boolean delta;
+        volatile boolean text;
+    }
+
     /**
-     * What one {@link #streamWithRetry} call's attempts share: where their deltas go, whether one has gone out, after
-     * which a failure ends the call, and the stop that may end it.
+     * What one {@link #streamWithRetry} call's attempts share: where their deltas go, what of them its watchers have
+     * seen, after which a failure ends the call, and the stop that may end it.
      */
-    private record Attempts(Consumer<String> onToken, Consumer<String> onReasoning, BooleanSupplier deltaSent,
+    private record Attempts(Consumer<String> onToken, Consumer<String> onReasoning, Seen seen,
                             @Nullable CallStop stop) {
         /** The sync loop's: nothing reads its deltas, so a failure after one is still retried. */
-        static final Attempts UNSEEN = new Attempts(_ -> { }, _ -> { }, () -> false, null);
+        static final Attempts UNSEEN = new Attempts(_ -> { }, _ -> { }, new Seen(), null);
 
         static Attempts watched(Consumer<String> onToken, Consumer<String> onReasoning, CallStop stop) {
-            var sent = new AtomicBoolean();
+            var seen = new Seen();
             return new Attempts(delta -> {
-                if (!delta.isEmpty()) sent.set(true);
+                if (!delta.isEmpty()) {
+                    seen.text = true;
+                    seen.delta = true;
+                }
                 onToken.accept(delta);
             }, delta -> {
-                if (!delta.isEmpty()) sent.set(true);
+                if (!delta.isEmpty()) seen.delta = true;
                 onReasoning.accept(delta);
-            }, sent::get, stop);
+            }, seen, stop);
+        }
+
+        /**
+         * {@code call} as its watchers saw it: an attempt's own deltas reached its consumers, but only a watched call's
+         * consumers show them to anyone.
+         */
+        StreamAccumulator settled(StreamAccumulator call) {
+            call.deltaSent = seen.delta;
+            call.textSent = seen.text;
+            return call;
         }
 
         boolean stopped() {
@@ -1247,11 +1268,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
     }
 
-    /** The settled call {@code failure} ended, still saying whether {@code attempts} had sent a delta before it. */
+    /** The settled call {@code failure} ended, still saying what {@code attempts}' watchers had seen before it. */
     private static StreamAccumulator failedCall(LlmException failure, Attempts attempts) {
-        var failed = new StreamAccumulator();
+        var failed = attempts.settled(new StreamAccumulator());
         failed.error = failure;
-        failed.deltaSent = attempts.deltaSent().getAsBoolean();
         failed.markComplete();
         return failed;
     }
@@ -1308,16 +1328,16 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 throw new LlmException("Interrupted during request to " + config.name(), ie);
             }
             var error = stream.error();
-            if (error == null) return stream;
+            if (error == null) return attempts.settled(stream);
             if (attempts.stopped()) {
-                if (last == null) return stream;
+                if (last == null) return attempts.settled(stream);
                 throw callFailure(last, site);
             }
             last = error instanceof IOException io
                     ? new LlmException.Transport("Transport failure calling %s: %s".formatted(config.name(),
                             io.getMessage()), io, site.failure(Remedy.UNCLASSIFIED, null))
                     : error;
-            if (!retriedOnStream(last) || attempts.deltaSent().getAsBoolean()) throw callFailure(last, site);
+            if (!retriedOnStream(last) || attempts.seen().delta) throw callFailure(last, site);
             if (timeoutEndsCall && timedOut(last)) {
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), last, site);
             }

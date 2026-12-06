@@ -14,20 +14,24 @@ import java.util.function.Consumer;
  * cannot be taken back, so a read turn's call fails over only before it starts and its loop retries only where nothing
  * streamed ({@link LlmProvider#chatStreamAccumulateWithFailover}). A turn no reader is attached to keeps the sync
  * engine's retries and failover until its first delta goes out to the turn's watchers
- * ({@link LlmProvider#chatStreamAccumulateUnread}), and its failures end in the reply the sync engine saves.
+ * ({@link LlmProvider#chatStreamAccumulateUnread}), which never happens for a turn that publishes none, as an inline
+ * child's; its failures end in the reply the sync engine saves.
  */
 final class StreamedCall {
 
-    /** A turn's calls: whether no reader is attached, and the flag whose cancel stops them. */
-    private record Mode(boolean unread, AtomicBoolean cancel) {}
+    /** A turn's calls: whether no reader is attached, whether watchers see their deltas, and the flag that stops them. */
+    private record Mode(boolean unread, boolean watched, AtomicBoolean cancel) {}
 
     private static final ScopedValue<Mode> MODE = ScopedValue.newInstance();
 
     private StreamedCall() {}
 
-    /** Runs {@code turn}, stopped by {@code cancel}, with its calls unread when {@code reader} is false; a nested turn binds its own. */
-    static void run(boolean reader, AtomicBoolean cancel, Runnable turn) {
-        ScopedValue.where(MODE, new Mode(!reader, cancel)).run(turn);
+    /**
+     * Runs {@code turn}, stopped by {@code cancel}, with its calls unread when {@code reader} is false and watched when
+     * it {@code publishesDeltas} to the conversation's watchers; a nested turn binds its own.
+     */
+    static void run(boolean reader, boolean publishesDeltas, AtomicBoolean cancel, Runnable turn) {
+        ScopedValue.where(MODE, new Mode(!reader, publishesDeltas, cancel)).run(turn);
     }
 
     /** Whether the turn on this thread has no reader attached; false outside a turn. */
@@ -49,10 +53,11 @@ final class StreamedCall {
             return LlmProvider.chatStreamAccumulateWithFailover(primary, fallback, model, messages, tools, onToken,
                     onReasoning, maxTokens, thinkingMode, channel);
         }
+        var mode = MODE.get();
         var stop = new LlmProvider.CallStop();
-        try (var _ = TurnCancellation.register(MODE.get().cancel(), stop::stop)) {
+        try (var _ = TurnCancellation.register(mode.cancel(), stop::stop)) {
             return LlmProvider.chatStreamAccumulateUnread(primary, fallback, model, messages, tools, onToken,
-                    onReasoning, maxTokens, thinkingMode, channel, stop);
+                    onReasoning, maxTokens, thinkingMode, channel, mode.watched(), stop);
         }
     }
 }
