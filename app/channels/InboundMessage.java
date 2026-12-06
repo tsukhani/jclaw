@@ -61,10 +61,11 @@ import java.util.List;
  *                        text, so it is stored with the user turn
  *                        (JCLAW-1296).
  * @param replyQuotesBot  whether {@code replyContext} quotes a message this
- *                        bot sent other than a reminder: Telegram does not
- *                        say whether that was a reply in this conversation or
- *                        a task's or another agent's delivery, which can carry
- *                        whatever its sender read (JF-717).
+ *                        bot sent, a reminder included: Telegram does not say
+ *                        whether that was a reply in this conversation or a
+ *                        task's or another agent's delivery, which can carry
+ *                        whatever its sender read, and an agent writes a
+ *                        reminder's text too (JF-717).
  */
 public record InboundMessage(String chatId, @Nullable String chatType, String text,
                              @Nullable String fromId, @Nullable String fromUsername,
@@ -110,19 +111,6 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
         this(chatId, chatType, text, fromId, fromUsername, fromDisplayName,
                 botMentioned, attachments, mediaGroupId, messageId,
                 messageThreadId, null, false);
-    }
-
-    /** For callers whose reply context, if any, quotes no message of the bot's (JF-717). */
-    public InboundMessage(String chatId, @Nullable String chatType, String text,
-                          @Nullable String fromId, @Nullable String fromUsername,
-                          @Nullable String fromDisplayName, boolean botMentioned,
-                          List<PendingAttachment> attachments,
-                          @Nullable String mediaGroupId,
-                          @Nullable Integer messageId, @Nullable Integer messageThreadId,
-                          @Nullable String replyContext) {
-        this(chatId, chatType, text, fromId, fromUsername, fromDisplayName,
-                botMentioned, attachments, mediaGroupId, messageId,
-                messageThreadId, replyContext, false);
     }
 
     /**

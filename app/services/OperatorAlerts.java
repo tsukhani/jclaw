@@ -1,5 +1,6 @@
 package services;
 
+import llm.LlmResilience;
 import models.Agent;
 import models.Task;
 import org.jspecify.annotations.Nullable;
@@ -31,6 +32,11 @@ import java.util.function.Consumer;
  * through the main agent's bindings. Unset, nothing is decided and nothing is sent. The decision
  * is made on the caller's thread and the send on a virtual thread of its own, because a breaker
  * reports from inside a model call, which a slow channel must not hold up.
+ *
+ * <p>An alert to a web conversation marks it as having read outside content (JF-717) unless all it
+ * names is JClaw's own or the operator's. An agent names its tasks, main names agents and MCP servers,
+ * and an error quotes what JClaw was answered, so only the unreadable-credentials alert and a breaker
+ * alert about a provider the operator configured leave the conversation unmarked.
  */
 public final class OperatorAlerts {
 
@@ -56,6 +62,7 @@ public final class OperatorAlerts {
     private static final List<Consumer<String>> LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> PERSONA_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<String>> TASK_LISTENERS = new CopyOnWriteArrayList<>();
+    private static final List<Consumer<Sent>> SENT_LISTENERS = new CopyOnWriteArrayList<>();
 
     /** The SHA-256 of the pending text last reported per {@code agent/file}, cleared once no change waits. */
     private static final Map<String, String> PENDING_PERSONA_FILES = new ConcurrentHashMap<>();
@@ -66,7 +73,16 @@ public final class OperatorAlerts {
     public static void onBreakerTransition(String name, String subject, CircuitBreaker.Transition transition) {
         if (destination() == null) return;
         var text = breakerAlert(name, subject, transition);
-        if (text != null) send(text, false);
+        if (text != null) send(text, !namesOperatorSetProvider(name));
+    }
+
+    /**
+     * Whether breaker {@code name} is a provider's whose name only the operator sets: an LLM provider is named by
+     * its config keys, which only the operator writes, and a decision provider in code. An MCP server's is not,
+     * since main adds servers, and neither is a breaker of any kind added later until it is listed here.
+     */
+    private static boolean namesOperatorSetProvider(String name) {
+        return name.startsWith(LlmResilience.breakerName("")) || name.startsWith("decision:");
     }
 
     /**
@@ -127,9 +143,9 @@ public final class OperatorAlerts {
         return capture(LISTENERS, body);
     }
 
-    private static List<String> capture(List<Consumer<String>> listeners, Runnable body) {
-        var seen = new CopyOnWriteArrayList<String>();
-        Consumer<String> listener = seen::add;
+    private static <T> List<T> capture(List<Consumer<T>> listeners, Runnable body) {
+        var seen = new CopyOnWriteArrayList<T>();
+        Consumer<T> listener = seen::add;
         listeners.add(listener);
         try {
             body.run();
@@ -150,7 +166,7 @@ public final class OperatorAlerts {
         if (hash.equals(PENDING_PERSONA_FILES.put(agentName + "/" + filename, hash))) return false;
         var text = pendingPersonaFileAlert(agentName, filename, rule);
         for (var listener : PERSONA_LISTENERS) listener.accept(text);
-        send(text, false);
+        send(text, true);
         return true;
     }
 
@@ -186,8 +202,7 @@ public final class OperatorAlerts {
     /** Called when an occurrence of a recurring task fails for good and the task moves on to {@code next}. */
     public static void onOccurrenceFailed(Task task, @Nullable String agentName, String reason, String error,
                                           Instant next) {
-        announceTask(occurrenceAlert(task.name, agentName, reason, error, next.atZone(TimezoneResolver.resolve(task))),
-                true);
+        announceTask(occurrenceAlert(task.name, agentName, reason, error, next.atZone(TimezoneResolver.resolve(task))));
     }
 
     public static String occurrenceAlert(String taskName, @Nullable String agentName, String reason, String error,
@@ -198,7 +213,7 @@ public final class OperatorAlerts {
 
     /** Called when a restart cut off a one-shot task's run, which then never runs again (JF-355). */
     public static void onTaskCutOff(Task task, @Nullable String agentName) {
-        announceTask(cutOffAlert(task.name, agentName), false);
+        announceTask(cutOffAlert(task.name, agentName));
     }
 
     public static String cutOffAlert(String taskName, @Nullable String agentName) {
@@ -210,7 +225,7 @@ public final class OperatorAlerts {
     /** Called when a restart cut off one run of a recurring task, which waits for its next occurrence (JF-355). */
     public static void onOccurrenceCutOff(Task task, @Nullable String agentName, @Nullable Instant next) {
         announceTask(occurrenceCutOffAlert(task.name, agentName,
-                next != null ? next.atZone(TimezoneResolver.resolve(task)) : null), false);
+                next != null ? next.atZone(TimezoneResolver.resolve(task)) : null));
     }
 
     public static String occurrenceCutOffAlert(String taskName, @Nullable String agentName,
@@ -223,7 +238,7 @@ public final class OperatorAlerts {
 
     /** Sent in place of {@link #onOccurrenceFailed} when the failed occurrence paused the task. */
     public static void onTaskPaused(Task task, @Nullable String agentName, int failedRuns, String reason, String error) {
-        announceTask(pauseAlert(task.name, agentName, failedRuns, reason, error), true);
+        announceTask(pauseAlert(task.name, agentName, failedRuns, reason, error));
     }
 
     public static String pauseAlert(String taskName, @Nullable String agentName, int failedRuns, String reason,
@@ -238,9 +253,10 @@ public final class OperatorAlerts {
         return capture(TASK_LISTENERS, body);
     }
 
-    private static void announceTask(String text, boolean quotesError) {
+    /** Every task alert names the task, which the agent that made it named. */
+    private static void announceTask(String text) {
         for (var listener : TASK_LISTENERS) listener.accept(text);
-        send(text, quotesError);
+        send(text, true);
     }
 
     private static String agentLabel(@Nullable String agentName) {
@@ -267,14 +283,15 @@ public final class OperatorAlerts {
      * Deliver {@code text} to {@code spec} through {@code via}'s bindings. A failure is logged and
      * returned, never thrown: an alert must not break the breaker, the task or the turn behind it.
      *
-     * @param quotesError whether {@code text} quotes an error from outside JClaw, a task's failure or an MCP server's
-     *                    answer, which marks a web conversation it lands in as having read outside content (JF-717);
-     *                    an alert JClaw wrote from its own state alone marks nothing
+     * @param carriesOutsideOrAgentText whether {@code text} names a value an agent can set or quotes an error from
+     *                    outside JClaw, which marks a web conversation it lands in as having read outside content
+     *                    (JF-717)
      */
-    public static DeliveryDispatcher.DispatchResult deliver(Agent via, String spec, String text, boolean quotesError) {
+    public static DeliveryDispatcher.DispatchResult deliver(Agent via, String spec, String text,
+                                                            boolean carriesOutsideOrAgentText) {
         DeliveryDispatcher.DispatchResult result;
         try {
-            result = Tx.run(() -> quotesError
+            result = Tx.run(() -> carriesOutsideOrAgentText
                     ? DeliveryDispatcher.dispatchSpec(via, spec, text)
                     : DeliveryDispatcher.dispatchOwnText(via, spec, text));
         } catch (RuntimeException e) {
@@ -286,16 +303,25 @@ public final class OperatorAlerts {
         return result;
     }
 
-    private static void send(String text, boolean quotesError) {
+    /** An alert on its way to the destination, and whether a web conversation it lands in is marked (JF-717). */
+    public record Sent(String text, boolean carriesOutsideOrAgentText) {}
+
+    /** Test-only: the alerts any thread sends while {@code body} runs; with no destination set, none is sent. */
+    public static List<Sent> captureSentForTest(Runnable body) {
+        return capture(SENT_LISTENERS, body);
+    }
+
+    private static void send(String text, boolean carriesOutsideOrAgentText) {
         var spec = destination();
         if (spec == null) return;
+        for (var listener : SENT_LISTENERS) listener.accept(new Sent(text, carriesOutsideOrAgentText));
         Thread.ofVirtual().name("operator-alert").inheritInheritableThreadLocals(false).start(() -> {
             var main = Tx.run(() -> Agent.findByName(Agent.MAIN_AGENT_NAME));
             if (main == null) {
                 EventLogger.warn(CATEGORY, "Operator alert not delivered: there is no main agent to send it through.");
                 return;
             }
-            deliver(main, spec, text, quotesError);
+            deliver(main, spec, text, carriesOutsideOrAgentText);
         });
     }
 

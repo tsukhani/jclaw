@@ -32,7 +32,8 @@ start, the browser tool's and a stealth render's, JCLAW-1288), `EventLogger.capt
 matches, for a background-thread logger; listener-based, not a `ScopedValue`),
 `OperatorAlerts.captureMcpAlertsForTest`, `capturePersonaAlertsForTest` and `captureTaskAlertsForTest`
 (the MCP protocol-switch, withheld persona-file and failed-task alerts any thread decides, with or
-without a destination set; listener-based too), `ConversationTurnStream.observeTerminalFramesForTest` (each
+without a destination set; listener-based too), `OperatorAlerts.captureSentForTest` (each alert any thread sends
+to a destination, and whether it marks a web conversation it lands in, JF-717; listener-based too), `ConversationTurnStream.observeTerminalFramesForTest` (each
 turn's terminal frame, on the thread that publishes it just before it does, so a test reads what was committed before
 a watcher can get it, JF-216, or what the queue holds there, JF-209; listener-based too),
 `ConversationTurnStream.observeFramesForTest` (each frame a turn publishes before its terminal, the very array, so a

@@ -166,8 +166,9 @@ public final class DeliveryDispatcher {
     }
 
     /**
-     * {@link #dispatchSpec(Agent, String, String)} for text JClaw wrote from its own state, such as an operator alert
-     * quoting no error: a web conversation it lands in is not marked as having read outside content (JF-717).
+     * {@link #dispatchSpec(Agent, String, String)} for text JClaw wrote from its own state and the operator's settings
+     * alone, with nothing an agent named in it, such as the unreadable-credentials alert: a web conversation it lands
+     * in is not marked as having read outside content (JF-717).
      */
     public static DispatchResult dispatchOwnText(Agent agent, String deliverySpec, String text) {
         return dispatchSpec(agent, deliverySpec, text, false, false);

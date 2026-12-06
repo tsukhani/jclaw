@@ -103,13 +103,13 @@ class TelegramMediaGroupBufferTest extends UnitTest {
                 "Display Name", true,
                 List.of(new PendingAttachment(
                         "F1", null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),
-                "group-E", 100, 7, "in reply to: hi");
+                "group-E", 100, 7, "in reply to: hi", true);
         var second = new InboundMessage(
                 "chat", "supergroup", "", "user", "handle",
                 "Display Name", false,
                 List.of(new PendingAttachment(
                         "F2", null, "image/jpeg", 200L, MessageAttachment.KIND_IMAGE)),
-                "group-E", 101, 7, null);
+                "group-E", 101, 7, null, false);
 
         TelegramMediaGroupBuffer.add(first, dispatched::set);
         TelegramMediaGroupBuffer.add(second, dispatched::set);
@@ -130,6 +130,7 @@ class TelegramMediaGroupBufferTest extends UnitTest {
                 "merged album keeps the FIRST piece's messageThreadId");
         assertEquals("in reply to: hi", merged.replyContext(),
                 "merged album keeps the FIRST piece's replyContext");
+        assertTrue(merged.replyQuotesBot(), "merged album keeps whether that context quotes the bot (JF-717)");
         assertNull(merged.mediaGroupId(),
                 "merged album drops the media_group_id — it's been consumed");
         assertEquals("album caption", merged.text(), "text is the merged caption");
