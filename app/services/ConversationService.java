@@ -1,5 +1,6 @@
 package services;
 
+import agents.BackgroundCompletion;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -688,11 +689,15 @@ public class ConversationService {
      * subagent's rows (its start row, its child's reply) never count as the parent's reply.
      */
     static boolean isUnanswered(Conversation conversation) {
-        List<Message> newestRequest = Message.find(
+        // A background notice no turn has taken is no request yet (JF-206): a stop landing once the turn saved its
+        // reply would otherwise find the notice unanswered and write its marker under it.
+        var held = BackgroundCompletion.untaken(conversation.id);
+        List<Message> newest = Message.find(
                 "conversation = ?1 AND role = ?2 AND subagentRunId IS NULL ORDER BY createdAt DESC, id DESC",
-                conversation, MessageRole.USER.value).fetch(1);
+                conversation, MessageRole.USER.value).fetch(held.size() + 1);
+        var newestRequest = newest.stream().filter(m -> !held.contains(m.id)).findFirst();
         if (newestRequest.isEmpty()) return false;
-        Message request = newestRequest.getFirst();
+        Message request = newestRequest.get();
         List<Message> closers = Message.find(
                 "conversation = ?1 AND (createdAt > ?2 OR (createdAt = ?2 AND id > ?3))"
                         + " AND (messageKind = ?4 OR (role = ?5 AND subagentRunId IS NULL"

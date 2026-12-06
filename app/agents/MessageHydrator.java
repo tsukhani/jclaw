@@ -120,9 +120,10 @@ public final class MessageHydrator {
         // visited before its TOOL row.
         var toolNamesById = new HashMap<String, String>();
 
-        // JCLAW-1602: an announce reaches the model as its own reply, as the user saw it arrive.
-        // Saved from another thread, it can sort inside a tool round, so it waits for the results.
-        var heldAnnounces = new ArrayList<ChatMessage>();
+        // JCLAW-1602: an announce reaches the model as its own reply, as the user saw it arrive. Saved from another
+        // thread, it can sort inside a tool round, as can a background notice no turn took (JF-206), so each waits for
+        // the round's results: a provider refuses a tool call whose result does not follow it.
+        var afterRound = new ArrayList<ChatMessage>();
 
         var history = ConversationService.loadRecentMessages(conversation);
         // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236).
@@ -135,11 +136,16 @@ public final class MessageHydrator {
             if (untaken.contains(msg.id)) continue;
             var role = MessageRole.fromValue(msg.role);
             if (role == MessageRole.SYSTEM && SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE.equals(msg.messageKind)) {
-                heldAnnounces.add(ChatMessage.assistant(msg.content));
-                if (!insideToolRound(messages.getLast())) releaseHeld(messages, heldAnnounces);
+                afterRound.add(ChatMessage.assistant(msg.content));
+                if (!insideToolRound(messages.getLast())) releaseHeld(messages, afterRound);
                 continue;
             }
-            if (role != MessageRole.TOOL) releaseHeld(messages, heldAnnounces);
+            // A notice carries no attachment, so no bearer has to follow it to its later place.
+            if (BackgroundCompletion.isNotice(msg) && insideToolRound(messages.getLast())) {
+                afterRound.add(VisionAudioAssembler.userMessageFor(msg));
+                continue;
+            }
+            if (role != MessageRole.TOOL) releaseHeld(messages, afterRound);
             messages.add(switch (role != null ? role : MessageRole.USER) {
                 case USER -> hydrateUserMessage(msg, messages.size(), audioBearers, imageBearers, videoBearers);
                 case ASSISTANT -> hydrateAssistantMessage(msg, toolNamesById);
@@ -155,7 +161,7 @@ public final class MessageHydrator {
                 case SYSTEM -> ChatMessage.system(msg.content);
             });
         }
-        releaseHeld(messages, heldAnnounces);
+        releaseHeld(messages, afterRound);
 
         return new Hydration(messages, audioBearers, imageBearers, videoBearers);
     }

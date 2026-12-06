@@ -1,4 +1,5 @@
-import agents.AgentRunner;
+import agents.BackgroundCompletion;
+import agents.CurrentTimeInjector;
 import agents.QueueDrainOrchestrator;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
@@ -34,6 +35,7 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -62,6 +64,7 @@ class ScrapeJobServiceTest extends UnitTest {
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final String MODEL = "scrape-reply-model";
     private static final ScrapeJobService.CompletionTurn NO_TURN = (agent, conversation, notice, owner) -> {};
+    private static final String JOB_FINISHED = "Background scrape job 1 finished.";
 
     private final List<Agent> agents = new ArrayList<>();
     private final List<CountDownLatch> releases = new ArrayList<>();
@@ -506,9 +509,10 @@ class ScrapeJobServiceTest extends UnitTest {
     void theCompletionReplyGoesOutOnATelegramConversationAndWaitsWhenItIsQueued() throws Exception {
         var summary = "Here is the summary.";
         var provider = "sj-model-" + UUID.randomUUID().toString().substring(0, 8);
+        var reads = new CopyOnWriteArrayList<String>();
         var llm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llm.createContext("/chat/completions", exchange -> {
-            exchange.getRequestBody().readAllBytes();
+            reads.add(newestUserLine(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
             LlmReplyFixture.send(exchange, ("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
                     + "\"content\":\"%s\"},\"finish_reason\":\"stop\"}],"
                     + "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}").formatted(summary));
@@ -537,15 +541,15 @@ class ScrapeJobServiceTest extends UnitTest {
                 TelegramChannel.installForTest(token, mock.telegramUrl());
                 try {
                     var telegram = jobFinishedIn(telegramId);
-                    onFreshThread(() -> AgentRunner.resumeAndDeliver(agent, telegram));
+                    onFreshThread(() -> wake(agent, telegram));
                     assertEquals(List.of(summary), sentTexts(mock), "the reply goes out on the Telegram chat");
 
                     long generation = ConversationQueue.tryAcquireOwnership(telegramId,
                             new ConversationQueue.QueuedMessage("held", "telegram", peer, agent), null);
                     assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation,
                             "test precondition: the conversation was free");
-                    jobFinishedIn(telegramId);
-                    onFreshThread(() -> AgentRunner.resumeAndDeliver(agent, telegram));
+                    var queued = jobFinishedIn(telegramId);
+                    onFreshThread(() -> wake(agent, queued));
                     assertEquals(List.of(summary), sentTexts(mock),
                             "a queued turn is sent by the queue's drain when it runs, not here");
 
@@ -555,10 +559,12 @@ class ScrapeJobServiceTest extends UnitTest {
                     assertEquals(List.of(summary, summary), sentTexts(mock), "the drain sent the queued turn's reply");
 
                     var web = jobFinishedIn(webId);
-                    onFreshThread(() -> AgentRunner.resumeAndDeliver(agent, web));
+                    onFreshThread(() -> wake(agent, web));
                     assertEquals(summary, lastReply(webId), "the web turn ran");
                     assertEquals(List.of(summary, summary), sentTexts(mock),
                             "web chat reads the persisted reply instead");
+                    assertEquals(List.of(JOB_FINISHED, JOB_FINISHED, JOB_FINISHED), reads,
+                            "each turn reads the completion it was woken for as its newest message");
                 } finally {
                     TelegramChannel.clearForTest(token);
                 }
@@ -713,12 +719,33 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     /** A finished job's completion row, which the resumed turn answers; returns the conversation. */
-    private static Conversation jobFinishedIn(Long conversationId) {
+    /** A scrape job's completion notice, posted in {@code conversationId} as {@link ScrapeJobService} posts one. */
+    private record Finished(Conversation conversation, Long notice) {}
+
+    private static Finished jobFinishedIn(Long conversationId) {
         return Tx.run(() -> {
             Conversation conversation = Conversation.findById(conversationId);
-            ConversationService.appendUserMessage(conversation, "Background scrape job 1 finished.");
-            return conversation;
+            var notice = BackgroundCompletion.post(conversation, JOB_FINISHED, ScrapeJobService.MESSAGE_KIND_COMPLETE,
+                    "{}");
+            return new Finished(conversation, notice.id);
         });
+    }
+
+    /** What {@link ScrapeJobService}'s completion turn does once the notice commits. */
+    private static void wake(Agent agent, Finished finished) {
+        BackgroundCompletion.wake(agent, finished.conversation(), finished.notice(), true);
+    }
+
+    /** The newest user message a request carries, the clock line every turn adds aside. */
+    private static String newestUserLine(String body) {
+        var messages = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            var message = messages.get(i).getAsJsonObject();
+            if (!"user".equals(message.get("role").getAsString())) continue;
+            var content = message.get("content").getAsString();
+            if (!content.contains(CurrentTimeInjector.HEADING)) return content;
+        }
+        return "";
     }
 
     private static String lastReply(Long conversationId) {

@@ -1,5 +1,6 @@
 package memory;
 
+import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -375,11 +376,15 @@ public final class MemoryAutoCapture {
         return modelId -> MemoryProvenance.extractor(modelId, authorType).withSource(conversationId, messageId);
     }
 
-    /** The newest USER message in {@code conversationId}, or null when it has none. Must run inside a transaction. */
+    /**
+     * The newest USER message in {@code conversationId} in the model's order, by time, since a taken background notice
+     * keeps its id; never a notice no turn has taken yet (JF-206). Null when it has none. Must run inside a transaction.
+     */
     public static @Nullable Long latestUserMessageId(Long conversationId) {
-        Message m = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
-                conversationId, MessageRole.USER.value).first();
-        return m == null ? null : m.id;
+        var held = BackgroundCompletion.untaken(conversationId);
+        List<Message> newest = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY createdAt DESC, id DESC",
+                conversationId, MessageRole.USER.value).fetch(held.size() + 1);
+        return newest.stream().map(m -> m.id).filter(id -> !held.contains(id)).findFirst().orElse(null);
     }
 
     /**

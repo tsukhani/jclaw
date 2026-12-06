@@ -31,6 +31,7 @@ import services.EventLogger;
 import services.SessionCompactor;
 import services.SessionCompactor.MessageSnapshot;
 import services.SessionCompactor.TurnRequest;
+import services.TaskRunReports;
 import services.Tx;
 import services.compression.ContentHash;
 import tools.ConversationSearchTool;
@@ -49,6 +50,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * Unit tests for {@link SessionCompactor} (JCLAW-38).
@@ -67,6 +69,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     private static final int ROW_TOKENS = 1_500;
     private static final int ROW_CHARS = 4 * ROW_TOKENS;
+    private static final Pattern SEEDED_LABEL = Pattern.compile("\\b((?:Early|Later) \\d+) content\\b");
 
     private Agent agent;
 
@@ -1155,7 +1158,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
     void aBackgroundNoticeNoTurnHasReadYetIsLeftOutOfTheSummary() {
         var conv = ConversationService.create(agent, "web", "user1");
         seedMessages(conv, 4, "Early");
-        var notice = BackgroundCompletion.post(conv, "Task 'digest' (run 4) completed.", "task_result", "{}");
+        var notice = BackgroundCompletion.post(conv, "Task 'digest' (run 4) completed.",
+                TaskRunReports.MESSAGE_KIND_RESULT, "{}");
         seedMessages(conv, 25, "Later");
         commitAndReopen();
 
@@ -1167,12 +1171,49 @@ class SessionCompactorTest extends TransactionalUnitTest {
             });
 
             assertTrue(result.compacted(), "expected compaction success, got reason=" + result.skipReason());
-            assertTrue(seen.getFirst().contains("Early 0 content"), "the rows around the notice are summarized");
-            assertTrue(seen.getFirst().contains("Later 0 content"), "the rows around the notice are summarized");
-            assertFalse(seen.getFirst().contains("Task 'digest'"), "its own turn reads the notice, not the summary");
+            commitAndReopen();
+            var firstKept = ConversationService.loadRecentMessages(Conversation.findById(conv.id)).getFirst();
+            List<Message> before = Message.find("conversation.id = ?1 AND id < ?2 AND id <> ?3 ORDER BY id",
+                    conv.id, firstKept.id, notice.id).fetch();
+            var expected = before.stream().flatMap(m -> seededLabels(m.content).stream()).toList();
+            assertTrue(expected.contains("Later 0"), "test precondition: the summarized rows span the notice");
+            assertEquals(expected, seededLabels(seen.getFirst()), "every row before the kept tail but the notice");
+            assertEquals(1, seen.size());
         } finally {
             BackgroundCompletion.release(conv.id, notice.id);
         }
+    }
+
+    @Test
+    void aCompactionWithOnlyANoticeNoTurnHasReadBeforeItsTailSummarizesNothingUntilTheNoticeIsReleased() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = BackgroundCompletion.post(conv, sized(MessageRole.USER, "Task 'digest' (run 4) completed."),
+                TaskRunReports.MESSAGE_KIND_RESULT, "{}");
+        seedMessages(conv, 2, "Later");
+        commitAndReopen();
+        var calls = new AtomicInteger();
+
+        SessionCompactor.CompactionResult held;
+        try {
+            held = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+                calls.incrementAndGet();
+                return asSummary("summary of the notice");
+            }, true, null);
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
+        var released = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            calls.incrementAndGet();
+            return asSummary("summary of the notice");
+        }, true, null);
+
+        assertEquals(SessionCompactor.CompactionResult.skipped(SessionCompactor.NO_CUT_REASON), held);
+        assertTrue(released.compacted(), "the released notice is an ordinary row: " + released.skipReason());
+        assertEquals(1, calls.get(), "only the compaction after the release calls the model");
+        commitAndReopen();
+        var kept = ConversationService.loadRecentMessages(Conversation.findById(conv.id));
+        assertEquals(List.of("Later 0", "Later 1"), kept.stream().flatMap(m -> seededLabels(m.content).stream())
+                .toList(), "the notice alone is summarized");
     }
 
     @Test
@@ -2979,6 +3020,11 @@ class SessionCompactorTest extends TransactionalUnitTest {
             }
             return out;
         });
+    }
+
+    /** The labels {@link #seedMessages(Conversation, int, String)} gave the rows {@code text} holds, in order. */
+    private static List<String> seededLabels(String text) {
+        return SEEDED_LABEL.matcher(text).results().map(r -> r.group(1)).toList();
     }
 
     private static List<String> contents(List<MessageSnapshot> rows) {

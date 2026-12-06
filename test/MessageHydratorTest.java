@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationService;
+import services.TaskRunReports;
 import tools.SubagentSpawnTool;
 import utils.GsonHolder;
 
@@ -345,6 +346,30 @@ class MessageHydratorTest extends TransactionalUnitTest {
                 messages.stream().map(m -> m.role()).toList());
         assertEquals("call_1", messages.get(3).toolCallId(), "the result still follows its call");
         assertEquals("Subagent completed (subagent run): 42", messages.get(4).content());
+        assertEquals("all done", messages.get(5).content());
+    }
+
+    @Test
+    void buildMessagesPlacesABackgroundNoticeSavedMidRoundAfterTheToolResult() {
+        // Where a notice no turn took stays, as one saved before its turn reads it at the end (JF-206).
+        var conv = ConversationService.create(agent, "web", "user1");
+        ConversationService.appendMessage(conv, MessageRole.USER, "check the logs", null, null, null);
+        ConversationService.appendMessage(conv, MessageRole.ASSISTANT, null,
+                toolCallJson("call_1", "exec", "{}"), null, null);
+        var notice = ConversationService.appendMessage(conv, MessageRole.USER, "Task 'digest' (run 4) completed.",
+                null, null, null);
+        notice.messageKind = TaskRunReports.MESSAGE_KIND_RESULT;
+        notice.save();
+        ConversationService.appendMessage(conv, MessageRole.TOOL, "done", null, "call_1", null);
+        ConversationService.appendMessage(conv, MessageRole.ASSISTANT, "all done", null, null, null);
+        commitAndReopen();
+        var fresh = Conversation.<Conversation>findById(conv.id);
+
+        var messages = MessageHydrator.buildMessages("SP", fresh).messages();
+        assertEquals(List.of("system", "user", "assistant", "tool", "user", "assistant"),
+                messages.stream().map(m -> m.role()).toList());
+        assertEquals("call_1", messages.get(3).toolCallId(), "the result still follows its call");
+        assertEquals("Task 'digest' (run 4) completed.", messages.get(4).content());
         assertEquals("all done", messages.get(5).content());
     }
 

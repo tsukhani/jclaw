@@ -10,7 +10,10 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.TaskRunReports;
 import services.Tx;
+import services.scrape.ScrapeJobService;
+import tools.SubagentSpawnTool;
 import utils.AppClock;
 
 import java.util.HashSet;
@@ -35,6 +38,10 @@ public final class BackgroundCompletion {
 
     private static final String EVENT_CATEGORY = "agent";
 
+    // What MessageHydrator keeps out of a tool round: a notice no turn took stays where it was saved.
+    private static final Set<String> NOTICE_KINDS = Set.of(SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE,
+            TaskRunReports.MESSAGE_KIND_RESULT, ScrapeJobService.MESSAGE_KIND_COMPLETE);
+
     // Notices saved and not yet taken, by conversation. Kept in memory: a restart drops the wakes too, and every notice
     // left is then an ordinary row.
     private static final ConcurrentHashMap<Long, Set<Long>> HELD = new ConcurrentHashMap<>();
@@ -51,9 +58,14 @@ public final class BackgroundCompletion {
      * Save {@code content} in {@code conversation} as a USER-role notice of {@code messageKind}, held for the turn
      * {@link #wake} starts for it. Call inside the transaction that records the completion, and wake once it commits.
      *
+     * @param messageKind one of the kinds {@link #isNotice} knows: a subagent announce, a task run's result or a scrape
+     *                    job's completion
      * @return the saved row, which the caller may still change inside the same transaction; its id is the notice
      */
     public static Message post(Conversation conversation, String content, String messageKind, String metadata) {
+        if (!NOTICE_KINDS.contains(messageKind)) {
+            throw new IllegalArgumentException("Not a background completion's message kind: " + messageKind);
+        }
         var message = ConversationService.appendMessage(conversation, MessageRole.USER, content, null, null, null);
         message.messageKind = messageKind;
         message.metadata = metadata;
@@ -138,6 +150,13 @@ public final class BackgroundCompletion {
         UNREAD_DELIVERIES.remove(noticeId);
         ConversationQueue.withdrawWake(conversationId, noticeId);
         return true;
+    }
+
+    /** Whether {@code message} is a USER-role notice of a background completion, taken or not. */
+    public static boolean isNotice(Message message) {
+        // Set.of refuses contains(null), and most rows carry no kind.
+        return message.messageKind != null && MessageRole.USER.value.equals(message.role)
+                && NOTICE_KINDS.contains(message.messageKind);
     }
 
     /** The ids of {@code conversationId}'s notices that no turn may read yet. */

@@ -181,6 +181,9 @@ public final class QueueDrainOrchestrator {
         } finally {
             // A turn that yielded, failed or found its conversation gone sends no reply, and the waiter still waits.
             if (waiter != null) waiter.ended();
+            // A no-op once the turn took it; a wake whose turn never started would otherwise leave it hidden until a
+            // restart, and its result unsent.
+            if (notice != null) BackgroundCompletion.release(conversationId, notice);
         }
     }
 

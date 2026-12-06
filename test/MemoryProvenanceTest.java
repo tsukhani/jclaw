@@ -1,3 +1,4 @@
+import agents.BackgroundCompletion;
 import memory.MemoryAutoCapture;
 import memory.MemoryProvenance;
 import memory.MemoryStoreFactory;
@@ -9,8 +10,10 @@ import models.MemoryVerification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.ConversationService;
+import services.TaskRunReports;
 import utils.CircuitBreaker;
 
 import java.util.List;
@@ -328,6 +331,39 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         assertEquals(java.util.Set.of(orphaned, unsourced),
                 Memory.findByAgent(aid()).stream().map(m -> m.id).collect(java.util.stream.Collectors.toSet()),
                 "both rows are still stored and listed");
+    }
+
+    @Test
+    void theSourceMessageIsNeverABackgroundNoticeNoTurnHasReadYet() {
+        var conv = ConversationService.create(agent, "web", "u-provenance-held");
+        var request = ConversationService.appendUserMessage(conv, "I moved to Porto last month.");
+        var notice = BackgroundCompletion.post(conv, "Task 'digest' (run 4) completed.",
+                TaskRunReports.MESSAGE_KIND_RESULT, "{}");
+        Long whileHeld;
+        try {
+            whileHeld = MemoryAutoCapture.latestUserMessageId(conv.id);
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
+
+        assertEquals(request.id, whileHeld, "the turn's own request");
+        assertEquals(notice.id, MemoryAutoCapture.latestUserMessageId(conv.id), "released, the notice is the newest");
+    }
+
+    @Test
+    void theSourceMessageOfATurnThatReadANoticeLaterIsThatNoticeThoughALaterRequestHasTheHigherId() {
+        var conv = ConversationService.create(agent, "web", "u-provenance-taken");
+        var notice = BackgroundCompletion.post(conv, "Task 'digest' (run 4) completed.",
+                TaskRunReports.MESSAGE_KIND_RESULT, "{}");
+        var queuedFirst = ConversationService.appendUserMessage(conv, "I moved to Porto last month.");
+        BackgroundCompletion.release(conv.id, notice.id);
+        // What the woken turn's take does to its notice: it moves after every row saved so far.
+        JPA.em().createQuery("UPDATE Message m SET m.createdAt = :later WHERE m.id = :id")
+                .setParameter("later", queuedFirst.createdAt.plusSeconds(1))
+                .setParameter("id", notice.id)
+                .executeUpdate();
+
+        assertEquals(notice.id, MemoryAutoCapture.latestUserMessageId(conv.id));
     }
 
     @Test

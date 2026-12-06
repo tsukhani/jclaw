@@ -1,6 +1,7 @@
 package tools;
 
 import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.ToolContext;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -487,6 +488,8 @@ final class SubagentAsyncRunner {
         } catch (Throwable t) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
                     "Failed to wake the parent of run " + runId + ": " + t.getMessage());
+            // A no-op once a turn took it; otherwise the notice would stay hidden from every turn until a restart.
+            BackgroundCompletion.release(parentConvId, notice);
         }
     }
 

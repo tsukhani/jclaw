@@ -1,3 +1,4 @@
+import agents.AgentRunner;
 import agents.BackgroundCompletion;
 import agents.CurrentTimeInjector;
 import agents.QueueDrainOrchestrator;
@@ -8,8 +9,11 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
+import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ToolCall;
 import llm.ProviderRegistry;
 import models.Agent;
+import models.ChannelType;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
@@ -33,6 +37,7 @@ import services.Tx;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 import utils.CircuitBreakers;
+import utils.GsonHolder;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -399,12 +405,9 @@ class BackgroundCompletionTest extends UnitTest {
         var beta = run(chat, "beta", true);
         long held = hold(chat);
         complete(chat, beta, "beta");
-        var agent = agent(chat);
-        // Twenty waiting, the wake first: the twentieth message pushes the wake out.
-        for (int i = 1; i <= 20; i++) {
-            assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(chat.conversationId(),
-                    new ConversationQueue.QueuedMessage("message " + i, "web", chat.peer(), agent), null));
-        }
+        // The wake first, then twenty: the queue holds twenty, so the twentieth message pushes the wake out.
+        queueMessages(chat, 20);
+        assertEquals(20, ConversationQueue.getQueueSize(chat.conversationId()));
 
         release(chat, held);
         awaitTurns(chat, 20);
@@ -412,6 +415,97 @@ class BackgroundCompletionTest extends UnitTest {
         var notice = "user: " + announce(chat, "beta").content;
         assertEquals(20, requests.size(), "a turn for each message, and none for the dropped wake");
         assertEquals(List.of(notice, "user: message 1"), requests.getFirst());
+    }
+
+    @Test
+    void aWakeBehindWhichNineteenMessagesQueueKeepsItsPlaceAndIsReadFirst() {
+        var chat = chat("nineteen");
+        var beta = run(chat, "beta", true);
+        long held = hold(chat);
+        complete(chat, beta, "beta");
+        queueMessages(chat, 19);
+        assertEquals(20, ConversationQueue.getQueueSize(chat.conversationId()), "the wake and nineteen messages");
+
+        release(chat, held);
+        awaitTurns(chat, 20);
+
+        var notice = "user: " + announce(chat, "beta").content;
+        assertEquals(20, requests.size(), "the wake's turn and one for each message");
+        assertEquals(List.of(notice), requests.getFirst());
+        assertEquals(List.of(notice, "assistant: reply 1", "user: message 1"), requests.get(1));
+    }
+
+    @Test
+    void aVoiceStopDropsTheWakeAndTheNextTurnReadsTheNoticeWhereItWasSaved() {
+        var chat = chat("voice-stop", "voice", "u-voice-stop");
+        hold(chat);
+        append(chat, MessageRole.USER, "What did the logs say?");
+        append(chat, MessageRole.ASSISTANT, "They show one failed migration.");
+        wake(chat, post(chat, "Scrape job 7 finished: 6 of 6 pages read."));
+        assertEquals(1, ConversationQueue.getQueueSize(chat.conversationId()), "test precondition: the wake waits");
+
+        // Lands once the turn saved its reply: the notice no turn has read is no request left unanswered.
+        assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                ConversationQueue.stopOperatorTurn(chat.conversationId(), ChannelType.VOICE.value));
+        say(chat, "And the deploy?");
+
+        var expected = List.of("user: What did the logs say?", "assistant: They show one failed migration.",
+                "user: Scrape job 7 finished: 6 of 6 pages read.", "user: And the deploy?");
+        assertEquals(List.of(expected), requests);
+        var all = new ArrayList<>(expected);
+        all.add("assistant: reply 1");
+        assertEquals(all, rows(chat));
+        assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()));
+    }
+
+    @Test
+    void aNoticeSavedInsideAToolRoundWhoseWakeIsDroppedIsReadAfterTheRoundsResult() {
+        var chat = chat("tool-round", "voice", "u-tool-round");
+        hold(chat);
+        append(chat, MessageRole.USER, "Check the logs.");
+        appendToolCall(chat, "call_logs");
+        wake(chat, post(chat, "Scrape job 7 finished: 6 of 6 pages read."));
+        appendToolResult(chat, "call_logs", "one failed migration");
+        append(chat, MessageRole.ASSISTANT, "They show one failed migration.");
+
+        assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                ConversationQueue.stopOperatorTurn(chat.conversationId(), ChannelType.VOICE.value));
+        say(chat, "And the deploy?");
+
+        assertEquals(List.of(List.of("user: Check the logs.", "assistant: let me check", "tool: one failed migration",
+                "user: Scrape job 7 finished: 6 of 6 pages read.", "assistant: They show one failed migration.",
+                "user: And the deploy?")), requests);
+    }
+
+    @Test
+    void withWakingOnAWakeWhoseChatIsDeletedBeforeItsTurnSendsTheResultToTheTelegramChat() throws Exception {
+        setWaking("true");
+        var token = "wake-gone-tg-" + System.nanoTime();
+        var chat = telegramChat("wake-gone-tg", "20603", token);
+        var run = run(chat, "alpha", false);
+
+        try (var mock = new MockTelegramServer()) {
+            mock.start();
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            try {
+                long held = hold(chat);
+                completeWithChild(chat, run, "alpha");
+                var result = announce(chat, "alpha").content;
+                assertEquals(1, ConversationQueue.getQueueSize(chat.conversationId()),
+                        "test precondition: the wake waits behind the turn");
+                Tx.run(() -> ConversationService.deleteByIds(List.of(chat.conversationId())));
+
+                release(chat, held);
+
+                await(() -> !sentTexts(mock).isEmpty(), "the result is sent");
+                assertEquals(List.of(result), sentTexts(mock));
+                assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()));
+                assertEquals(List.of(), requests, "no turn runs in a chat that is gone");
+            } finally {
+                TelegramChannel.clearForTest(token);
+                ConversationQueue.forgetForTest(chat.conversationId());
+            }
+        }
     }
 
     @Test
@@ -607,11 +701,34 @@ class BackgroundCompletionTest extends UnitTest {
 
     /** Twenty messages queued behind whatever waits: the queue's cap, so the oldest waiting is dropped. */
     private static void overflow(Chat chat) {
+        queueMessages(chat, 20);
+    }
+
+    /** {@code count} messages, "message 1" first, queued behind the turn holding {@code chat}. */
+    private static void queueMessages(Chat chat, int count) {
         var agent = agent(chat);
-        for (int i = 1; i <= 20; i++) {
+        for (int i = 1; i <= count; i++) {
             assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(chat.conversationId(),
                     new ConversationQueue.QueuedMessage("message " + i, "web", chat.peer(), agent), null));
         }
+    }
+
+    /** A turn on {@code text}, run on this thread. */
+    private static void say(Chat chat, String text) {
+        var conversation = Tx.run(() -> (Conversation) Conversation.findById(chat.conversationId()));
+        AgentRunner.run(agent(chat), conversation, text);
+    }
+
+    /** An assistant row calling {@code callId}: one call to a row, as a turn saves its calls. */
+    private static void appendToolCall(Chat chat, String callId) {
+        var call = new ToolCall(callId, "function", new FunctionCall("web_fetch", "{}"));
+        Tx.run(() -> ConversationService.appendMessage(Conversation.findById(chat.conversationId()),
+                MessageRole.ASSISTANT, "let me check", GsonHolder.GSON.toJson(call), null, null));
+    }
+
+    private static void appendToolResult(Chat chat, String callId, String content) {
+        Tx.run(() -> ConversationService.appendMessage(Conversation.findById(chat.conversationId()),
+                MessageRole.TOOL, content, null, callId, null));
     }
 
     private Chat telegramChat(String name, String peer, String token) {

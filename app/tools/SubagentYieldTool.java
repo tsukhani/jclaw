@@ -454,8 +454,8 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
      * would wait for an event that's already happened. Return the recorded
      * outcome directly as a structured "already_terminal" envelope so the
      * LLM gets the answer immediately rather than being told its yield
-     * failed. The announce stays a SYSTEM-role card, and wakes nobody
-     * ({@link SubagentAsyncRunner#readInline}); we just hand the LLM a
+     * failed. The announce is, or becomes, a SYSTEM-role card that wakes
+     * nobody ({@link SubagentAsyncRunner#readInline}); we just hand the LLM a
      * usable result for its current turn.
      */
     private static String alreadyTerminalEnvelope(SubagentRun run, long runId) {

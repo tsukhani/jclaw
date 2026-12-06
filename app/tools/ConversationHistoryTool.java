@@ -199,6 +199,8 @@ public class ConversationHistoryTool implements ToolRegistry.Tool {
         // Fetch one row beyond the requested limit so we can set {@code
         // has_more} truthfully without a second count query.
         int fetchLimit = limit + 1;
+        // A background notice the child has not read yet is listed too: this is the transcript as its chat shows it,
+        // by id, for the parent to inspect, not the child's own model input (JF-206).
         List<Message> rows;
         if (beforeMessageId != null) {
             rows = Message.find(
