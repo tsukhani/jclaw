@@ -498,13 +498,16 @@ describe('MCP Servers page', () => {
     expect(posted!.runUnfenced).toBe(false)
   })
 
-  it('shows a server\'s stored may-open-apps switch in its edit form and sends it changed (JF-718)', async () => {
+  it('shows a server\'s stored may-open-apps switch in its edit form, beside Run without the fence, and sends it changed (JF-718)', async () => {
     setupApi([server({ mayOpenApps: true })])
     const c = await mountSuspended(McpServers)
     await flushPromises()
     await clickText(c, 'Edit')
 
     const box = c.find('#edit-1-may-open-apps')
+    const label = box.element.closest('label')!
+    expect(label.textContent!.trim()).toBe('May open apps, files and links on a Mac, such as an app it starts or a sign-in page')
+    expect(label.nextElementSibling!.querySelector('#edit-1-run-unfenced')).not.toBeNull()
     expect((box.element as HTMLInputElement).checked).toBe(true)
     await box.setValue(false)
     await c.find('form').trigger('submit')

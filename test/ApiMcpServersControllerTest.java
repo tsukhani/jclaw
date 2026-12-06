@@ -496,7 +496,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             return request;
         };
         // JF-285: an agent that is not main is refused every MCP write at the door, before this field's own
-        // operator-only check, which only main can reach and a per-test main cannot be seeded to drive.
+        // operator-only check, which only main reaches.
         var refused = "Only the operator or the main agent may add, change or remove an MCP server.";
         var update = PUT(agent.get(), "/api/mcp-servers/" + id, "application/json", "{\"offerViewToolsEverywhere\":true}");
         assertEquals(403, update.status.intValue());
@@ -1575,6 +1575,86 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var update = PUT("/api/mcp-servers/" + id, "application/json",
                 "{\"runUnfenced\":false,\"fenceReadable\":[],\"mayOpenApps\":false}");
         assertIsOk(update);
+    }
+
+    @Test
+    void theMainAgentCannotLetAServerOpenAppsNorChangeHowOneThatMayStarts() {
+        login();
+        var plain = created("{\"name\":\"plain\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\"}")
+                .get("id").getAsLong();
+        var opener = created("{\"name\":\"peekaboo\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                + "\"mayOpenApps\":true}").get("id").getAsLong();
+        var openerConfig = Tx.run(() -> McpServer.<McpServer>findById(opener).configJson);
+        clearCookies();
+        var main = new MainCaller(mainAgentId(), AuthFixture.seedBearerToken());
+        var switchRefused = "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every"
+                + " stdio server starts behind, the same fence the Main Agent's own commands run behind.";
+
+        assertOperatorOnly(switchRefused, main.call(r -> PUT(r, "/api/mcp-servers/" + plain, "application/json",
+                "{\"mayOpenApps\":true}")));
+        assertOperatorOnly(switchRefused, main.call(r -> PUT(r, "/api/mcp-servers/" + opener, "application/json",
+                "{\"mayOpenApps\":false}")));
+        assertOperatorOnly(switchRefused, main.call(r -> POST(r, "/api/mcp-servers", "application/json",
+                "{\"name\":\"main-opener\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                        + "\"mayOpenApps\":true}")));
+        var startRefused = "MCP server 'peekaboo' may open apps, so only the operator may change its transport, command,"
+                + " arguments or environment: any of them could run code that opens a program outside the fence.";
+        for (var change : List.of("{\"command\":\"/bin/cat\"}", "{\"args\":[\"-n\"]}", "{\"env\":{\"EXTRA\":\"1\"}}",
+                "{\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\"}")) {
+            assertOperatorOnly(startRefused, main.call(r -> PUT(r, "/api/mcp-servers/" + opener, "application/json", change)));
+        }
+
+        // Controls: an unchanged echo is no change, and a server without the switch is main's to change.
+        assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + opener, "application/json",
+                "{\"mayOpenApps\":true,\"enabled\":false}")));
+        assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + plain, "application/json", "{\"command\":\"/bin/cat\"}")));
+        awaitCommitted(() -> McpServer.<McpServer>findById(plain).configJson.contains("/bin/cat"),
+                "main's change to the plain server never saved");
+        assertEquals("false true STDIO " + openerConfig, Tx.run(() -> {
+            McpServer stored = McpServer.findById(opener);
+            return McpServer.<McpServer>findById(plain).mayOpenApps + " " + stored.mayOpenApps + " " + stored.transport
+                    + " " + stored.configJson;
+        }), "nothing main was refused was stored");
+        assertNull(Tx.run(() -> McpServer.findByName("main-opener")));
+    }
+
+    /** A jclaw_api call from the Main Agent, as ApiSystemControllerTest sends one. */
+    private final class MainCaller {
+        private final long agentId;
+        private final String bearer;
+
+        MainCaller(long agentId, String bearer) {
+            this.agentId = agentId;
+            this.bearer = bearer;
+        }
+
+        Http.Response call(java.util.function.Function<Http.Request, Http.Response> send) {
+            var request = newRequest();
+            request.headers.put("authorization", new Http.Header("authorization", "Bearer " + bearer));
+            request.headers.put(controllers.RequestPrincipal.AGENT_ID_HEADER,
+                    new Http.Header(controllers.RequestPrincipal.AGENT_ID_HEADER, String.valueOf(agentId)));
+            try {
+                return send.apply(request);
+            } finally {
+                // A bearer call answers with a Set-Cookie carrying the agent principal; the cookie jar is JVM-global.
+                clearCookies();
+            }
+        }
+    }
+
+    /** setUp wipes the database, provisioned main included, so main is made here as ApiSystemControllerTest does. */
+    private static long mainAgentId() {
+        return Tx.run(() -> {
+            var found = models.Agent.findByName(models.Agent.MAIN_AGENT_NAME);
+            return found != null ? found.id
+                    : services.AgentService.create(models.Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1").id;
+        });
+    }
+
+    private static void assertOperatorOnly(String message, Http.Response response) {
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        var refusal = body.has("code") ? body.get("code").getAsString() + " " + body.get("message").getAsString() : body;
+        assertEquals("403 operator_only " + message, response.status + " " + refusal);
     }
 
     @Test

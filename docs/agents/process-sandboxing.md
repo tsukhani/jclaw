@@ -393,13 +393,17 @@ the fence. On macOS JF-697's rules reach a server too, so the Main Agent cannot 
 server cannot have LaunchServices start an app, nor reach a tmux or screen server started outside, and one that must
 reach such a server needs `runUnfenced` (the operator's ruling, JF-697 comment 17480). One that must only open an app,
 a file or a URL gets the narrower `mayOpenApps` (JF-718): its profile is the fence's without `(deny lsopen)`
-(`MainFence.launchServices`), so the hidden folders, the tmux and screen folders and JClaw's attach socket stay
-refused. An app LaunchServices starts runs outside the fence, so through a server whose tools open what they are
-given, the Main Agent can have a program of its choosing run there; the switch is the operator's trust in that
-server, and on Linux it changes nothing. A server with listed files or `mayOpenApps` gets a tmux folder of its own
-(`fenceTmuxName`), which the Main Agent's commands cannot reach, since a tmux server it starts there reads those files,
-or opens an app, for any client. Only the operator sets any of the three, and while one holds only the operator changes
-the server's transport, command, arguments or environment (`McpServerFence.changeRefusal`, `startChangeRefusal`).
+(`MainFence.launchServices`), so the server's own process is still refused the hidden folders, the tmux and screen
+folders and JClaw's attach socket. That bounds what the Main Agent gets from the server's other tools, not what the
+server can do: an app LaunchServices starts runs outside the fence, and the fence leaves the home folder writable, so
+the server can write an app there and open it, and that app reads the hidden folders (the route JF-697 comment 17434
+measured with a fenced `open -g -n`). Through a server whose tools open what they are given, the Main Agent can do the
+same. So the switch takes the same trust in the server as `runUnfenced`; what it keeps is the lock on how the server
+starts and the tmux folder below. On Linux it changes nothing. A server with listed files or `mayOpenApps` gets a tmux
+folder of its own (`fenceTmuxName`), which the Main Agent's commands cannot reach, since a tmux server it starts there
+reads those files, or opens an app, for any client. Only the operator sets any of the three, and while one holds only
+the operator changes the server's transport, command, arguments or environment (`McpServerFence.changeRefusal`,
+`startChangeRefusal`).
 The lock covers how the server starts, not the program files its command names: where those sit in the home folder,
 which the fence leaves writable, the Main Agent's commands can change them (inferred, JF-731). It fails closed:
 where no sandbox starts, the server does not start, and its error says why. `McpServerFenceTest` pins the profile and
