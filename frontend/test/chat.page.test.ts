@@ -55,6 +55,9 @@ function setupBaseChatApi() {
   }))
   registerEndpoint('/api/conversations', () => [])
   registerEndpoint('/api/subagent-runs', () => [])
+  // Endpoints outlive their test: an MCP form an earlier test left waiting would take the composer's place as the
+  // page's first form.
+  registerEndpoint('/api/mcp-servers/elicitations', () => [])
 }
 
 describe('Chat page — streaming state machine', () => {
@@ -808,13 +811,68 @@ describe('Chat page — the Background section (JF-207)', () => {
     expect(announcer(component).text()).toBe('Generating…')
   })
 
+  it('says an ending that comes after the turn, where a finished checklist\'s line still holds the live region', async () => {
+    serveWork()
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: () => {
+      listing = { running: [RESEARCH], ended: [{ ...CRAWL, status: 'STOPPED', recordedStatus: 'CANCELLED',
+        endedAt: '2026-12-05T07:40:49Z', elapsedMs: 97_000, outcome: 'stopped on request' }] }
+      return { id: 7, status: 'CANCELLED' }
+    } })
+    const { component } = await openAt(1200)
+    await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })
+    const stream = streamOn(601)
+    stream.send({ type: 'caught_up' }, '')
+    serveTurnStart(() => ({ status: 'started', conversationId: 601 }))
+    await component.find<HTMLTextAreaElement>('textarea').setValue('plan the trip')
+    await component.find('form').trigger('submit.prevent')
+    const checklist = (status: 'in_progress' | 'completed') => ({
+      type: 'tool_call', id: `tc-${status}`, name: 'checklist',
+      arguments: JSON.stringify({ items: [{ content: 'Find hotels', status, activeForm: 'Finding hotels' }] }),
+      resultText: 'Checklist updated successfully (1 items).',
+    })
+    stream.send({ type: 'init', conversationId: 601 })
+    stream.send(checklist('in_progress'))
+    await flushPromises()
+    stream.send(checklist('completed'))
+    stream.send({ type: 'complete', content: 'Hotels found.' })
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('Checklist done: all 1 steps'))
+
+    await component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-stop"]').trigger('click')
+
+    await vi.waitFor(() => expect(rowKeys(component, 'ended')).toEqual(['SCRAPE#7']))
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('held.test stopped'))
+  })
+
+  it('says an ending that comes while a queued send\'s line holds the live region', async () => {
+    serveWork()
+    registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: () => {
+      listing = { running: [RESEARCH], ended: [{ ...CRAWL, status: 'STOPPED', recordedStatus: 'CANCELLED',
+        endedAt: '2026-12-05T07:40:49Z', elapsedMs: 97_000, outcome: 'stopped on request' }] }
+      return { id: 7, status: 'CANCELLED' }
+    } })
+    // Busy with a turn this page has not seen open, so no turn's start or end takes the queued line back.
+    registerEndpoint('/api/conversations/601/queue', () => ({ busy: true, queueSize: 1, stoppable: true,
+      pending: [{ text: 'and the hotels next', attachmentNames: [], position: 1 }] }))
+    serveTurnStart(() => ({ status: 'queued', conversationId: 601, position: 1 }))
+    const { component } = await openAt(1200)
+    await vi.waitFor(() => expect(section(component).exists()).toBe(true), { timeout: 3000 })
+    await component.find<HTMLTextAreaElement>('textarea').setValue('and the hotels next')
+    await component.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('Queued, position 1'))
+
+    await component.find('[data-testid="chat-background-row-SCRAPE#7"] [data-testid="chat-background-stop"]').trigger('click')
+
+    await vi.waitFor(() => expect(rowKeys(component, 'ended')).toEqual(['SCRAPE#7']))
+    await vi.waitFor(() => expect(announcer(component).text()).toBe('held.test stopped'))
+  })
+
   it('badges the closed rail\'s toggle with the work running when the window has no room to dock it', async () => {
     serveWork()
     const { component } = await openAt(700)
 
     await vi.waitFor(() => expect(component.find('[data-testid="chat-rail-badge"]').exists()).toBe(true), { timeout: 3000 })
     expect(component.find('[data-testid="chat-rail-badge"]').text()).toBe('2')
-    expect(component.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity, 2 items: 2 running')
+    expect(component.find('#chat-rail-toggle').attributes('aria-label')).toBe('Show activity: 2 running')
     expect(section(component).exists()).toBe(false)
   })
 

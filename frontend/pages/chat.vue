@@ -862,10 +862,14 @@ watch(backgroundBusy, (busy) => {
 
 // The region's one line per Background ending or failed Stop (M1 D53), until a turn starts or ends, a turn the stream
 // does not report begins, or the stream's next phase replaces it. A cloud model's label reads "Generating…" from idle
-// through the whole turn, so the label alone would keep the line for good.
+// through the whole turn, so the label alone would keep the line for good. An ending is newer than a queued send's or
+// the checklist's line still held, which would otherwise outrank it and keep it unsaid.
 const backgroundAnnouncement = ref('')
 watch(backgroundWork.announcement, (text) => {
   backgroundAnnouncement.value = text
+  if (!text) return
+  queuedAnnouncement.value = ''
+  checklistAnnouncement.value = null
 })
 watch([streamProgressLabel, selectedConvoId, streamingMessageKey], () => {
   backgroundAnnouncement.value = ''
