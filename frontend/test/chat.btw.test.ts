@@ -148,6 +148,14 @@ const section = (c: VueWrapper) => c.find('[data-testid="chat-rail-section-btw"]
 const entries = (c: VueWrapper) => c.findAll('[data-testid="chat-btw-entry"]')
 const text = (c: VueWrapper, selector: string) => c.find(selector).text().replace(/\s+/g, ' ').trim()
 const announced = (c: VueWrapper) => text(c, '[data-testid="chat-progress-announcer"]')
+/** Each text the page's live region takes from now on: what a screen reader hears is a change to it. */
+function listen(c: VueWrapper): string[] {
+  const said: string[] = []
+  const region = c.find('[data-testid="chat-progress-announcer"]').element
+  new MutationObserver(() => said.push((region.textContent ?? '').replace(/\s+/g, ' ').trim()))
+    .observe(region, { childList: true, characterData: true, subtree: true })
+  return said
+}
 const transcript = (c: VueWrapper) => text(c, '[data-testid="chat-messages-scroll"]')
 /** The transcript's messages, as role and text, the live reply included. */
 const shown = (c: VueWrapper) => (c.vm as unknown as { messages: Array<{ role: string, content: string | null }> }).messages
@@ -200,7 +208,7 @@ describe('By the way (JF-213)', () => {
     await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
     expect(component.find('[data-testid="chat-btw-answer"]').element.innerHTML).toBe(ANSWER_HTML)
     expect(component.find('[data-testid="chat-btw-entry"] time').attributes('datetime')).toBe('2026-12-05T07:35:20Z')
-    expect(announced(component)).toBe('Side answer ready')
+    await vi.waitFor(() => expect(announced(component)).toBe('Side answer ready'))
     expect(transcript(component)).toBe(before)
   })
 
@@ -314,7 +322,7 @@ describe('By the way (JF-213)', () => {
     await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['error']))
     const error = component.find('[data-testid="chat-btw-error"]')
     expect(error.findAll('p').map(p => p.text())).toEqual([RATE_LIMITED.whatBroke, RATE_LIMITED.whatToCheck, RATE_LIMITED.howToRetry])
-    expect(announced(component)).toBe(`Side question not answered: ${RATE_LIMITED.whatBroke}`)
+    await vi.waitFor(() => expect(announced(component)).toBe(`Side question not answered: ${RATE_LIMITED.whatBroke}`))
     const retry = component.find('[data-testid="chat-btw-retry"]')
     expect(retry.attributes('aria-label')).toBe(`Retry: ${ASKED}`)
 
@@ -326,6 +334,41 @@ describe('By the way (JF-213)', () => {
 
     await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
     expect(bodies.map(b => b.message)).toEqual([`/btw ${ASKED}`, `/btw ${ASKED}`])
+  })
+
+  it('announces a Retry that fails as the question did, though the live region still holds those words', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    const failed = { status: 'command', conversationId: CONVO, content: '**What broke** — …', saved: false, btwFailure: RATE_LIMITED }
+    const notAnswered = `Side question not answered: ${RATE_LIMITED.whatBroke}`
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    held[0]!(failed)
+    await vi.waitFor(() => expect(announced(component)).toBe(notAnswered))
+    const said = listen(component)
+
+    await component.find('[data-testid="chat-btw-retry"]').trigger('click')
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1]!(failed)
+
+    await vi.waitFor(() => expect(said).toEqual(['', notAnswered]))
+  })
+
+  it('announces each of two answers, the second while the live region still says the first', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    const said = listen(component)
+    await send(component, `/btw ${ASKED}`)
+    await send(component, '/btw which test covers it?')
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+
+    held[0]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(41, ASKED, ANSWER) })
+    await vi.waitFor(() => expect(said.filter(t => t === 'Side answer ready')).toHaveLength(1))
+    held[1]!({ status: 'command', conversationId: CONVO, content: '> Side answer\n\nchat.btw.test.ts', saved: false,
+      btw: exchange(42, 'which test covers it?', 'chat.btw.test.ts') })
+
+    await vi.waitFor(() => expect(said.filter(t => t === 'Side answer ready')).toHaveLength(2))
+    expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered', 'answered'])
   })
 
   it('pulses the mascot while answering, never the words, which keep their contrast', async () => {
@@ -452,7 +495,7 @@ describe('By the way (JF-213)', () => {
     await vi.waitFor(() => expect(section(component).exists()).toBe(false))
     expect(dismissals).toBe(1)
     expect(component.find('#chat-rail-panel').exists()).toBe(false)
-    expect(announced(component)).toBe('Side answers dismissed')
+    await vi.waitFor(() => expect(announced(component)).toBe('Side answers dismissed'))
   })
 
   it('keeps the thread when the server refuses the dismissal, and says so', async () => {

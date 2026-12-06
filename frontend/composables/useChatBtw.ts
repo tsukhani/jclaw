@@ -72,7 +72,8 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   const revealKey = ref<string | null>(null)
   /** Bumped when exchanges this tab did not ask arrive, so a collapsed section shows its unseen dot. */
   const arrivals = ref(0)
-  const announcement = ref('')
+  /** What the page's live region says for this section; null leaves the region to the page's other news. */
+  const announcement = ref<string | null>(null)
   const reads = useLatestRequest()
   /** The exchanges this tab already shows or asked, so a reread tells another tab's arrivals from its own. */
   const known = new Set<number>()
@@ -85,12 +86,16 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   let announceTimer: ReturnType<typeof setTimeout> | undefined
   if (getCurrentScope()) onScopeDispose(() => clearTimeout(announceTimer))
   function announce(text: string) {
-    // Cleared after a while, so the same words said again are announced again.
-    announcement.value = text
+    // Emptied first, then filled: a region that already holds these words, as after a Retry failing as before or a
+    // second answer, would not change, and a screen reader says nothing. Handed back to the page after a while.
+    announcement.value = ''
     clearTimeout(announceTimer)
     announceTimer = setTimeout(() => {
-      announcement.value = ''
-    }, 4000)
+      announcement.value = text
+      announceTimer = setTimeout(() => {
+        announcement.value = null
+      }, 4000)
+    }, 100)
   }
 
   async function load() {

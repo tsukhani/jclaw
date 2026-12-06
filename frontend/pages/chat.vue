@@ -857,7 +857,7 @@ watch(backgroundBusy, (busy) => {
 // Read by the progress lines' live region: a role="status" inserted together with its text is often never announced,
 // so the region stays mounted and only this text changes. The label reads "Generating…" at idle, hence the gate.
 const progressAnnouncement = computed(() => {
-  if (btw.announcement.value) return btw.announcement.value
+  if (btw.announcement.value != null) return btw.announcement.value
   if (queuedAnnouncement.value) return queuedAnnouncement.value
   if (checklistAnnouncement.value) return checklistAnnouncement.value.text
   if (streaming.value) return streamProgressLabel.value
