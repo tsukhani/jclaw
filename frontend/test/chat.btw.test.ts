@@ -8,7 +8,8 @@ import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import type { BtwExchange } from '~/composables/useChatBtw'
 import { serveConversation } from './conversation-endpoint'
-import { fakeConversationStreams, serveTurnStart } from './conversation-stream'
+import { fakeConversationStreams, serveTurnStart, streamOn } from './conversation-stream'
+import { regionMarks, stubScrollBoxes } from './scroll-box'
 
 /**
  * JF-213: `/btw` in Chat asks a side question the rail's By the way section answers, apart from the transcript; the
@@ -54,6 +55,9 @@ const RATE_LIMITED = {
   howToRetry: 'Wait, then send again. If it keeps happening, check the rate limits on the plan behind the OpenRouter key.',
 }
 
+// ANSWER as renderMarkdown renders it.
+const ANSWER_HTML = '<p>None yet. I\'m still reading <code>bin/hooks/reload-nginx.sh</code>, and I <strong>haven\'t</strong> changed it.</p>\n'
+
 const exchange = (id: number, question: string, answer: string, askedAt = '2026-12-05T07:35:20Z'): BtwExchange =>
   ({ id, question, answer, askedAt })
 
@@ -62,6 +66,8 @@ let thread: { limit: number, exchanges: BtwExchange[] }
 let threadReads: number
 let dismissals: number
 let dismissFails: boolean
+/** What GET /api/conversations/{CONVO}/queue answers. */
+let queue: { busy: boolean, queueSize: number, stoppable: boolean, pending: unknown[] }
 
 beforeEach(() => {
   fakeConversationStreams()
@@ -73,6 +79,7 @@ beforeEach(() => {
   threadReads = 0
   dismissals = 0
   dismissFails = false
+  queue = { busy: false, queueSize: 0, stoppable: false, pending: [] }
   registerEndpoint('/api/agents', () => [
     { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
       enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
@@ -87,7 +94,7 @@ beforeEach(() => {
     peerId: 'admin', messageCount: 2, preview: 'Plan the migration', createdAt: '2026-12-05T07:00:00Z', updatedAt: '2026-12-05T07:00:00Z' }])
   registerEndpoint('/api/subagent-runs', () => [])
   registerEndpoint('/api/mcp-servers/elicitations', () => [])
-  registerEndpoint(`/api/conversations/${CONVO}/queue`, () => ({ busy: false, queueSize: 0, stoppable: false, pending: [] }))
+  registerEndpoint(`/api/conversations/${CONVO}/queue`, () => structuredClone(queue))
   serveConversation(CONVO, [
     { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
     { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z' },
@@ -142,6 +149,9 @@ const entries = (c: VueWrapper) => c.findAll('[data-testid="chat-btw-entry"]')
 const text = (c: VueWrapper, selector: string) => c.find(selector).text().replace(/\s+/g, ' ').trim()
 const announced = (c: VueWrapper) => text(c, '[data-testid="chat-progress-announcer"]')
 const transcript = (c: VueWrapper) => text(c, '[data-testid="chat-messages-scroll"]')
+/** The transcript's messages, as role and text, the live reply included. */
+const shown = (c: VueWrapper) => (c.vm as unknown as { messages: Array<{ role: string, content: string | null }> }).messages
+  .filter(m => m.content).map(m => `${m.role}: ${m.content}`)
 const rail = (c: VueWrapper) => c.find<HTMLElement>('[data-testid="chat-rail"]').element
 const describedAs = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent ?? null
 
@@ -188,11 +198,63 @@ describe('By the way (JF-213)', () => {
     held[0]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(41, ASKED, ANSWER) })
 
     await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
-    expect(component.find('[data-testid="chat-btw-answer"]').html()).toContain('<code>bin/hooks/reload-nginx.sh</code>')
-    expect(component.find('[data-testid="chat-btw-answer"]').html()).toContain('<strong>haven\'t</strong>')
+    expect(component.find('[data-testid="chat-btw-answer"]').element.innerHTML).toBe(ANSWER_HTML)
     expect(component.find('[data-testid="chat-btw-entry"] time').attributes('datetime')).toBe('2026-12-05T07:35:20Z')
     expect(announced(component)).toBe('Side answer ready')
     expect(transcript(component)).toBe(before)
+  })
+
+  it('answers a /btw sent while a turn streams in the rail, and leaves the live reply, the transcript and the queue as they were', async () => {
+    queue = { busy: true, queueSize: 0, stoppable: true, pending: [] }
+    const { bodies, held } = holdTurns()
+    const component = await openChat()
+    const stream = streamOn(CONVO)
+    stream.open()
+    stream.send({ type: 'init', conversationId: CONVO, startedAt: new Date().toISOString() })
+    stream.send({ type: 'token', content: 'Step two moves the data' })
+    // The progress line's clock is left out, since a second can pass while the side question is answered.
+    const live = () => transcript(component).replace(/Generating…\d+:\d{2}$/, 'Generating…')
+    const before = 'Plan the migration in three steps.Step one backs up the database. Step two moves the data Generating…'
+    await vi.waitFor(() => expect(live()).toBe(before))
+    const during = ['user: Plan the migration in three steps.', 'assistant: Step one backs up the database.', 'assistant: Step two moves the data']
+    expect(shown(component)).toEqual(during)
+
+    await send(component, `/btw ${ASKED}`)
+
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    expect(bodies).toEqual([{ agentId: 1, conversationId: CONVO, message: `/btw ${ASKED}` }])
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    held[0]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(41, ASKED, ANSWER) })
+    await vi.waitFor(() => expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered']))
+    expect(text(component, '[data-testid="chat-btw-question"]')).toBe(`You asked: ${ASKED}`)
+    expect(component.find('[data-testid="chat-btw-answer"]').element.innerHTML).toBe(ANSWER_HTML)
+    expect(shown(component)).toEqual(during)
+    expect(live()).toBe(before)
+    expect(component.findAll('[data-testid="queued-message"]')).toHaveLength(0)
+    expect(component.find('[data-testid="stream-progress"]').exists()).toBe(true)
+
+    stream.send({ type: 'token', content: ', then step three checks it.' })
+    await vi.waitFor(() => expect(shown(component)).toEqual([...during.slice(0, 2), 'assistant: Step two moves the data, then step three checks it.']))
+    expect(entries(component).map(e => e.attributes('data-state'))).toEqual(['answered'])
+  })
+
+  it('lets an answer wider than the rail scroll in its own box, which the keyboard can reach, and leaves one that fits alone', async () => {
+    // A four-column table measured 353 px in a 293 px answer box at 1440 (M1-35).
+    const TABLE = '| Binding | Messages | Longest wait | Reloaded at |\n|---|---|---|---|\n| bookings-bot | 23 | 8 h 54 min | 10:52 am |'
+    const stub = stubScrollBoxes(el => el.dataset.testid !== 'chat-btw-answer'
+      ? undefined
+      : el.querySelector('table') ? { scrollWidth: 353, clientWidth: 293 } : { scrollWidth: 293, clientWidth: 293 })
+    try {
+      thread = { limit: 20, exchanges: [exchange(7, 'which binding waited?', TABLE), exchange(8, 'and overnight?', 'Nine.')] }
+      const component = await openChat()
+
+      const answers = component.findAll('[data-testid="chat-btw-answer"]')
+      expect(answers.map(a => regionMarks(a.element))).toEqual([['0', 'region', 'Side answer, scrolls sideways'], [null, null, null]])
+      expect(answers.map(a => a.classes('overflow-x-auto'))).toEqual([true, true])
+    }
+    finally {
+      stub.restore()
+    }
   })
 
   it('shows the thread the server holds when the conversation opens, oldest first, with its cap', async () => {

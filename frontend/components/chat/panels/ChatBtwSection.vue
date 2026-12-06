@@ -4,10 +4,10 @@
 // every tab loses it too.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChatBubbleLeftEllipsisIcon, CheckIcon, ClipboardIcon, ExclamationCircleIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+import ChatBtwAnswer from '~/components/chat/panels/ChatBtwAnswer.vue'
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import type { BtwEntry } from '~/composables/useChatBtw'
-import { renderMarkdown } from '~/utils/chat-markdown'
 import { compactTime } from '~/utils/compact-time'
 
 const props = defineProps<{
@@ -183,13 +183,10 @@ const now = () => Date.now()
           </div>
         </div>
         <template v-else>
-          <!-- eslint-disable vue/no-v-html -- renderMarkdown runs content through DOMPurify. -->
-          <div
-            data-testid="chat-btw-answer"
-            class="prose-chat text-sm leading-6 text-fg-primary break-words"
-            v-html="renderMarkdown(entry.answer ?? '', agentId)"
+          <ChatBtwAnswer
+            :content="entry.answer ?? ''"
+            :agent-id="agentId"
           />
-          <!-- eslint-enable vue/no-v-html -->
           <div class="flex flex-wrap items-center gap-1">
             <time
               :datetime="entry.askedAt"
