@@ -114,8 +114,8 @@ writable again inside them. It fails closed like a custom agent's run, and honou
 the same way. A command that names a skill secret still reaches JClaw's loopback secrets proxy (JF-324).
 On macOS the profile ends with JF-697's rules (below), then two more things. macOS starts no setuid program inside a
 sandbox (measured on 27.0.1 under a bare `(allow default)`: `ps`, `top`, `sudo`, `crontab`, `su` and `traceroute` fail
-with EPERM), so
-`/bin/ps` and `/usr/bin/top` run outside it (`with no-sandbox`); the others stay unavailable to the fenced shell.
+with EPERM), so `/bin/ps` and `/usr/bin/top` run outside it (`with no-sandbox`); the others stay unavailable to the
+fenced shell.
 And JClaw's own attach socket, `.java_pid<JClaw's pid>`, takes no connection, rename or link, so `jcmd` cannot read
 from JClaw's memory what the fence hides on disk; any other JVM still attaches
 (`SandboxJvmAttachTest.theMainAgentsFencedShellCannotAttachToJclawsOwnJvm`). Another process's environment is not a
@@ -304,23 +304,23 @@ session run `cat` of the hidden file (tmux 3.8, Homebrew's build run from a scra
 listener standing in for tmux's server in its real folder took no connection at its path, through `/tmp`, a case
 variant, `/System/Volumes/Data/private/tmp`, a hard link (refused at `ln`) or a symbolic link, and the socket could not
 be renamed nor its folder moved; one standing in for GNU screen's in `/private/tmp/screens/S-<user>` took none at its
-path, a case variant, through `/tmp` or through `/System/Volumes/Data` (measured on 27.2.1; only Apple's screen is installed here, and
-which folder Homebrew's screen uses was not checked). The command's own tmux gets `TMUX_TMPDIR`, set through
-`/usr/bin/env` after `sandbox-exec`, naming `jclaw-fence-<JClaw's pid>` in JClaw's temp folder (`fenceTmuxFolder`):
-private, and made at a wrap that finds no folder there, after removing whatever else stands at its name so that the
-command's own tmux has a folder to use. That guarantees nothing, since a command can put a link back at any time: what
-keeps tmux's and screen's folders out of reach is the deny rule, which holds wherever a link leads (the symbolic link
-above). Where the folder cannot be made the command still runs and only its tmux fails, and where `java.io.tmpdir` is
-not an absolute path the command gets `env -u TMUX_TMPDIR`, so its tmux meets the refused default folder: the fence's
-rules hold either way, so neither refuses the command. A server it starts runs behind the fence and serves the later
-commands too, until JClaw restarts and names a new folder (measured with tmux 3.8). Making the folder removes each
-`jclaw-fence-<pid>` of a process no longer running, with what it holds as deep as tmux's layout
+path, a case variant, through `/tmp` or through `/System/Volumes/Data` (measured on 27.2.1; only Apple's screen is
+installed here, and which folder Homebrew's screen uses was not checked). The command's own tmux gets `TMUX_TMPDIR`, set
+through `/usr/bin/env` after `sandbox-exec`, naming `jclaw-fence-<JClaw's pid>` in JClaw's temp folder
+(`fenceTmuxFolder`): private, and made at a wrap that finds no folder there, after removing whatever else stands at its
+name so that the command's own tmux has a folder to use. That guarantees nothing, since a command can put a link back at
+any time: what keeps tmux's and screen's folders out of reach is the deny rule, which holds wherever a link leads (the
+symbolic link above). Where the folder cannot be made the command still runs and only its tmux fails, and where
+`java.io.tmpdir` is not an absolute path the command gets `env -u TMUX_TMPDIR`, so its tmux meets the refused default
+folder: the fence's rules hold either way, so neither refuses the command. A server it starts runs behind the fence and
+serves the later commands too, until JClaw restarts and names a new folder (measured with tmux 3.8). Making the folder
+removes each `jclaw-fence-<pid>` of a process no longer running, with what it holds as deep as tmux's layout
 (`tmux-<uid>/<socket>`), but keeps a socket or a pipe, with the folders leading to it: a tmux server that fence started
 may still listen there, behind that fence's rules. That sweep runs outside the fence, in a folder fenced commands write,
 so it removes each entry by its name in a folder it holds open (`SecureDirectoryStream`, `emptyFolder`) and never
 follows a link: a delete by path, after a walk, let a command swap a folder for a link to JClaw's files between the two
-and have a file there deleted (a racing thread won in 8,831 and in 10,152 tries, while against the open-folder sweep
-it won none of 200,000). A screen session cannot start inside any Seatbelt profile here, even a bare `(allow default)`
+and have a file there deleted (a racing thread won in 8,831 and in 10,152 tries, while against the open-folder sweep it
+won none of 200,000). A screen session cannot start inside any Seatbelt profile here, even a bare `(allow default)`
 (`screen -dmS` returns 0 and no session appears), so the command had none of its own to keep.
 `SandboxSameUserServiceTest`'s `onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand`,
 `onMacATmuxServerStartedOutsideRunsNothingForAFencedCommand` and `onMacTheFencedCommandsOwnTmuxRunsInAFolderOfItsOwn`
@@ -333,11 +333,11 @@ it won none of 200,000). A screen session cannot start inside any Seatbelt profi
 `SandboxSameUserServiceTest.theFencedCommandKeepsTheNetworkTheHomeFolderAndPs` runs on both platforms. Left open
 (JF-708), inferred, not measured: a tmux server at a path of its own choosing (`tmux -S`, a `TMUX_TMPDIR` the operator
 set) or a screen session in a `SCREENDIR` with another name, a service on a TCP port, such as Remote Login's `sshd`
-taking the operator's key, which the fence leaves readable in `~/.ssh`, and Apple Events other than the `quit` the
-table below measured. As on Linux, the home folder stays writable (JF-325), so a command can also leave something that
-runs later outside the fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, or a
-shell's startup file (`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator,
-so it is the operator's call, not a rule here.
+taking the operator's key, which the fence leaves readable in `~/.ssh`, and Apple Events other than the `quit` the table
+below measured. As on Linux, the home folder stays writable (JF-325), so a command can also leave something that runs
+later outside the fence, such as a plist in `~/Library/LaunchAgents`, which launchd loads at the next login, or a
+shell's startup file (`~/.zshrc`, `~/.zprofile`); closing that changes what the Main Agent may edit for the operator, so
+it is the operator's call, not a rule here.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the
@@ -351,10 +351,11 @@ inside any Seatbelt profile, even a bare `(allow default)`, which is the `browse
 on chrome-devtools-mcp 1.13.0 (2026-11-17), while peekaboo and computer-use keep screen capture and accessibility under
 the fence. On macOS JF-697's rules reach a server too, so the Main Agent cannot add one as its route around them: a
 server cannot have LaunchServices start an app, nor reach a tmux or screen server started outside, and one that must
-needs `runUnfenced`. Only the operator sets either, and while either holds only the operator changes the server's
-transport, command, arguments or environment (`McpServerFence.changeRefusal`, `startChangeRefusal`). It fails closed: where no
-sandbox starts, the server does not start, and its error says why. `McpServerFenceTest` pins the profile and the argv
-with a listed file, and probes a real run on the host.
+needs `runUnfenced` (the operator's ruling, comment 17480; a narrower per-server switch for LaunchServices is JF-718).
+Only the operator sets either, and while either holds only the operator changes the server's transport, command,
+arguments or environment (`McpServerFence.changeRefusal`, `startChangeRefusal`). It fails closed: where no sandbox
+starts, the server does not start, and its error says why. `McpServerFenceTest` pins the profile and the argv with a
+listed file, and probes a real run on the host.
 
 **A script runs in a sandbox of its own (JF-380).** `tools.ScriptProcess.start` is the one place a script's
 interpreter is started, and it always goes through `HarnessSandbox.wrapScript`: for every agent, `main` included,

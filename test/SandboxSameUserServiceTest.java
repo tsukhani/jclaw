@@ -103,6 +103,15 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
     }
 
+    /**
+     * What a session's {@code cat > file} wrote, within 5 s. The shell makes the file empty before {@code cat} runs,
+     * so a read as soon as it exists can find nothing.
+     */
+    private static String awaitWritten(Path file) throws Exception {
+        for (int i = 0; i < 100 && (!Files.exists(file) || Files.size(file) == 0); i++) Thread.sleep(50);
+        return Files.readString(file);
+    }
+
     /** On Linux, a host whose bwrap cannot create namespaces (the build host's) runs none of these. */
     private static void assumeWorkingSandbox() {
         var availability = HarnessSandbox.availability();
@@ -219,8 +228,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run(command, Map.of());
             assertEquals(0, exit(control), control.toString());
-            for (int i = 0; i < 100 && !Files.exists(copy); i++) Thread.sleep(50);
-            assertEquals(SECRET, Files.readString(copy), "unfenced the session reads it, or the refusal proves nothing");
+            assertEquals(SECRET, awaitWritten(copy), "unfenced the session reads it, or the refusal proves nothing");
         } finally {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(copy);
@@ -254,8 +262,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run(command, Map.of());
             assertEquals(0, exit(control), control.toString());
-            for (int i = 0; i < 100 && !Files.exists(copy); i++) Thread.sleep(50);
-            assertEquals(SECRET, Files.readString(copy), "unfenced the session reads it, or the refusal proves nothing");
+            assertEquals(SECRET, awaitWritten(copy), "unfenced the session reads it, or the refusal proves nothing");
         } finally {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(copy);
