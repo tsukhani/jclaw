@@ -54,6 +54,18 @@ class SideThreadsTest extends UnitTest {
     }
 
     @Test
+    void exchangeIdsCountUpFromTheProcessesStartSoAPageOpenAcrossARestartNeverHoldsANewOne() {
+        // Every id an earlier process issued is below this one's start, short of more questions than milliseconds.
+        long started = ProcessHandle.current().info().startInstant().orElseThrow().toEpochMilli();
+
+        var first = ask(conversation, "What does step two do?", "It moves the data.");
+        var second = ask(conversation, "When does it run?", "After the backup.");
+
+        assertTrue(first.id() > started, first.id() + " is not past the process's start, " + started);
+        assertTrue(second.id() > first.id(), "ids count up: " + first.id() + " then " + second.id());
+    }
+
+    @Test
     void anExchangeKeepsTheTimeItsQuestionWasAskedNotTheTimeItWasAdded() {
         var askedBeforeTheModelAnswered = Instant.parse("2026-12-05T07:30:00Z");
 

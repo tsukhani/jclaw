@@ -2,6 +2,7 @@ package services;
 
 import com.github.benmanes.caffeine.cache.Ticker;
 import org.jspecify.annotations.Nullable;
+import utils.AppClock;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -37,8 +38,9 @@ public final class SideThreads {
     public static final int MAX_THREADS = 500;
 
     /**
-     * One side question and its answer. {@code id} is unique in the process, so a page can name the exchange it acts
-     * on; {@code answer} is what the model wrote, without the label a channel shows it under.
+     * One side question and its answer. {@code id} counts up from the process's start in milliseconds, so a page can
+     * name the exchange it acts on, across a restart too; {@code answer} is what the model wrote, without the label a
+     * channel shows it under.
      */
     public record Exchange(long id, String question, String answer, Instant askedAt) {}
 
@@ -58,7 +60,11 @@ public final class SideThreads {
         }
     }
 
-    private static final AtomicLong NEXT_ID = new AtomicLong();
+    // From the process's start in milliseconds, so an id issued after a restart is above any a page open across it
+    // holds, which it would otherwise read as an exchange already seen; an earlier process would have had to ask more
+    // side questions than the milliseconds it ran. The start, not the clock, which a test may hold in the past.
+    private static final AtomicLong NEXT_ID = new AtomicLong(
+            ProcessHandle.current().info().startInstant().orElseGet(AppClock::now).toEpochMilli());
 
     private static volatile Ticker ticker = Ticker.systemTicker();
 

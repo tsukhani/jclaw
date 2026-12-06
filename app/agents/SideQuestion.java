@@ -30,9 +30,10 @@ import java.util.regex.Pattern;
 
 /**
  * Answers a {@code /btw} side question (JF-213) with one model call that offers no tools: on the conversation's model,
- * over the request its next turn would send (the Standing Orders and the saved rows), then the thread's earlier
- * exchanges, then the question. It writes no message row, never takes or touches the conversation's queue, and a turn
- * running meanwhile goes on unchanged; only the call's token usage is saved, for the cost panel.
+ * over the request its next turn would send (the Standing Orders and the saved rows, their tool rounds as text and
+ * without media), then the thread's earlier exchanges, then the question. It writes no message row, never takes or
+ * touches the conversation's queue, and a turn running meanwhile goes on unchanged; only the call's token usage is
+ * saved, for the cost panel.
  */
 public final class SideQuestion {
 
@@ -105,7 +106,9 @@ public final class SideQuestion {
             messages.add(ChatMessage.assistant(earlier.answer()));
         }
         messages.add(ChatMessage.user(QUESTION_PREFIX + question));
-        var sent = ContextWindowManager.trimToContextWindow(messages, agent, conversation, target.provider());
+        // Trimmed while the tool rounds are still rounds, which the trim shortens by their results.
+        var sent = SessionCompactor.withToolRoundsAsText(
+                ContextWindowManager.trimToContextWindow(messages, agent, conversation, target.provider()));
         var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, target.provider(), sent, null);
         var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
 

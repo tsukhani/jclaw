@@ -214,7 +214,8 @@ final class ChannelInboundDispatcher {
                         if (notice != null) compactSink.compacting(notice);
                     }).call(() -> Commands.execute(cmd, agent, channelType, peerId, current, args, ownerInitiated));
             var slashConvo = result.conversation();
-            Long slashConvoId = slashConvo != null ? slashConvo.id : null;
+            // A refusal, like the side answer, comes while the owner's turn may run, so its sink holds no conversation.
+            Long slashConvoId = slashConvo != null && !refused ? slashConvo.id : null;
             var heldSink = compactSink != null ? compactSink : sideSink;
             var slashSink = heldSink != null ? heldSink : sinkFactory.apply(slashConvoId);
             // JCLAW-109: an empty responseText is the handler's signal that

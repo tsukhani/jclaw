@@ -35,6 +35,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static utils.GsonHolder.GSON;
+
 /**
  * Session compaction: when a conversation's active context approaches the
  * model's input window, roll the oldest non-essential turns into
@@ -1901,6 +1903,28 @@ public final class SessionCompactor {
                 m.toolCalls(), m.toolCallId(), m.toolName());
     }
 
+    /**
+     * {@code messages} as a call that offers no tools can send them (JF-213): tool-call blocks sent with no tool
+     * definitions risk a refusal, so an assistant row's calls and a tool result become text as {@link #renderTurns}
+     * writes them, the result in a user row since the model did not write it; and a user row loses its media parts as
+     * {@link #withoutMedia} drops them, since no media rewrite fitted them to the model.
+     */
+    public static List<ChatMessage> withToolRoundsAsText(List<ChatMessage> messages) {
+        var out = new ArrayList<ChatMessage>(messages.size());
+        for (var m : messages) {
+            boolean calls = m.toolCalls() != null && !m.toolCalls().isEmpty();
+            boolean result = MessageRole.TOOL.value.equals(m.role());
+            if (!calls && !result) {
+                out.add(withoutMedia(m));
+                continue;
+            }
+            var text = renderRow(new StringBuilder(), m.role(), m.content() instanceof String s ? s : null,
+                    calls ? GSON.toJson(m.toolCalls()) : null, m.toolCallId(), Integer.MAX_VALUE).toString();
+            out.add(result ? ChatMessage.user(text) : ChatMessage.assistant(text));
+        }
+        return out;
+    }
+
     private static boolean isTextPart(Object part) {
         return part instanceof Map<?, ?> p && "text".equals(p.get("type"));
     }
@@ -2044,21 +2068,25 @@ public final class SessionCompactor {
     public static String renderTurns(List<MessageSnapshot> snaps, int toolChars) {
         var sb = new StringBuilder(snaps.size() * 200);
         for (var s : snaps) {
-            var role = s.role() == null ? "unknown" : s.role().toUpperCase();
-            sb.append("[").append(role).append("]");
-            if (s.content() != null && !s.content().isBlank()) {
-                var text = s.content().strip();
-                sb.append(' ').append(MessageRole.TOOL.value.equals(s.role()) ? shortened(text, toolChars) : text);
-            }
-            if (s.toolCalls() != null && !s.toolCalls().isBlank()) {
-                sb.append("\n[TOOL_CALLS] ").append(withShortenedArguments(s.toolCalls().strip(), toolChars));
-            }
-            if (s.toolResults() != null && !s.toolResults().isBlank()) {
-                sb.append("\n[TOOL_RESULT_ID] ").append(s.toolResults().strip());
-            }
-            sb.append("\n\n");
+            renderRow(sb, s.role(), s.content(), s.toolCalls(), s.toolResults(), toolChars).append("\n\n");
         }
         return sb.toString();
+    }
+
+    private static StringBuilder renderRow(StringBuilder sb, @Nullable String role, @Nullable String content,
+                                           @Nullable String toolCalls, @Nullable String toolResults, int toolChars) {
+        sb.append("[").append(role == null ? "unknown" : role.toUpperCase()).append("]");
+        if (content != null && !content.isBlank()) {
+            var text = content.strip();
+            sb.append(' ').append(MessageRole.TOOL.value.equals(role) ? shortened(text, toolChars) : text);
+        }
+        if (toolCalls != null && !toolCalls.isBlank()) {
+            sb.append("\n[TOOL_CALLS] ").append(withShortenedArguments(toolCalls.strip(), toolChars));
+        }
+        if (toolResults != null && !toolResults.isBlank()) {
+            sb.append("\n[TOOL_RESULT_ID] ").append(toolResults.strip());
+        }
+        return sb;
     }
 
     /** {@code text} cut to its first {@code limit} characters with its length noted, or whole when it fits. */

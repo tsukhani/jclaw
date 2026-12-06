@@ -14,6 +14,7 @@ import llm.LlmTypes.ChatMessage;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.SideAnswerUsage;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -36,7 +37,9 @@ import utils.LlmErrorTemplates;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -365,13 +368,19 @@ class SideQuestionTest extends UnitTest {
     void aGuestsSideQuestionIsRefusedWithoutCallingTheModelOrKeepingAnything(String channelType) throws Exception {
         var convo = seed(channelType, "Plan the migration.", "Step one backs up the database.");
         var sink = new ChannelTurnStopTest.RecordingSink();
+        var builtFor = new CopyOnWriteArrayList<@Nullable Long>();
 
         // No owner bound: a group guest, an owner-less Slack binding's user and every WhatsApp sender arrive so.
         onFreshThread(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, channelType, convo.peerId,
-                "/btw " + ASK, _ -> sink));
+                "/btw " + ASK, id -> {
+                    builtFor.add(id);
+                    return sink;
+                }));
         var result = Commands.execute(Commands.Command.BTW, convo.agent, channelType, convo.peerId, convo, ASK, false);
 
         assertEquals(List.of("seal " + NOT_OWNER), sink.events());
+        assertEquals(Collections.singletonList(null), builtFor,
+                "the refusal's sink holds no conversation, so sealing it leaves a running turn's checkpoint alone");
         assertEquals(NOT_OWNER, result.responseText());
         assertFalse(result.saved());
         assertNull(result.sideAnswer());
@@ -628,12 +637,70 @@ class SideQuestionTest extends UnitTest {
 
         var side = requests.stream().filter(SideQuestionTest::isSideQuestion).toList();
         assertEquals(1, side.size());
-        var expected = new ArrayList<>(saved);
-        expected.add("user " + SideQuestion.QUESTION_PREFIX + ASK);
-        assertEquals(expected, wire(side.getFirst().getAsJsonArray("messages")));
         assertEquals(List.of("user What comes after step one?", "assistant ", "tool " + NOOP_RESULT),
                 saved.subList(saved.size() - 3, saved.size()), "the round's call and its result, and nothing after");
+        var expected = new ArrayList<>(saved.subList(0, saved.size() - 2));
+        expected.addAll(List.of("assistant [ASSISTANT]\n[TOOL_CALLS] [" + NOOP_CALL + "]",
+                "user [TOOL] " + NOOP_RESULT + "\n[TOOL_RESULT_ID] call_1",
+                "user " + SideQuestion.QUESTION_PREFIX + ASK));
+        assertEquals(expected, wire(side.getFirst().getAsJsonArray("messages")));
+        assertFalse(side.getFirst().has("tools"), "no tool is offered");
         assertEquals("seal " + turnReply, turnSink.events().getLast());
+    }
+
+    @Test
+    void aSideQuestionOnAToolRoundIsAnsweredByAModelThatRefusesToolBlocksSentWithoutTools() {
+        var convo = seed("web", "Plan the migration.");
+        Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            ConversationService.appendAssistantMessage(conversation, "Checking the schema first.", SCHEMA_CALL);
+            ConversationService.appendToolResult(conversation, "call_7", "3 tables");
+            ConversationService.appendAssistantMessage(conversation, "Step one backs up the database.", null);
+            return null;
+        });
+        answer = request -> sendsToolBlocksWithoutTools(request) ? null : completion(SIDE);
+        var nextTurn = wire(nextTurnMessages(convo));
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of("user Plan the migration.", "assistant Checking the schema first.", "tool 3 tables",
+                "assistant Step one backs up the database."), nextTurn.subList(1, nextTurn.size()));
+        assertEquals(1, requests.size());
+        var request = requests.getFirst();
+        assertFalse(request.has("tools"), "no tool is offered: " + request);
+        assertEquals(List.of(nextTurn.getFirst(), "user Plan the migration.",
+                "assistant [ASSISTANT] Checking the schema first.\n[TOOL_CALLS] [" + SCHEMA_CALL + "]",
+                "user [TOOL] 3 tables\n[TOOL_RESULT_ID] call_7", "assistant Step one backs up the database.",
+                "user " + SideQuestion.QUESTION_PREFIX + ASK), wire(request.getAsJsonArray("messages")));
+    }
+
+    @Test
+    void aSideQuestionOnAnImageIsAnsweredByATextOnlyModelFromTheMessagesTextAlone() throws IOException {
+        var convo = seed("telegram");
+        var photo = new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+        Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            var message = ConversationService.appendUserMessage(conversation, "What is in this photo?");
+            attach(message, MessageAttachment.KIND_IMAGE, "image/png", "photo.png", photo);
+            ConversationService.appendAssistantMessage(conversation, "A rack of servers.", null);
+            return null;
+        });
+        answer = request -> sendsMedia(request) ? null : completion(SIDE);
+        var asked = nextTurnMessages(convo).get(1);
+        var parts = (List<?>) asked.content();
+        assertEquals(List.of("text", "image_url"), parts.stream().map(p -> ((Map<?, ?>) p).get("type")).toList());
+        var text = (String) ((Map<?, ?>) parts.getFirst()).get("text");
+        assertTrue(text.startsWith("What is in this photo?"), text);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(1, requests.size());
+        var sent = wire(requests.getFirst().getAsJsonArray("messages"));
+        assertEquals(List.of("user " + text, "assistant A rack of servers.",
+                        "user " + SideQuestion.QUESTION_PREFIX + ASK),
+                sent.subList(1, sent.size()));
     }
 
     @Test
@@ -813,6 +880,58 @@ class SideQuestionTest extends UnitTest {
                 {"id":"call_1","type":"function","function":{"name":"%s","arguments":"{}"}}]},
                 "finish_reason":"tool_calls"}],
                 "usage":{"prompt_tokens":120,"completion_tokens":5,"total_tokens":125}}""".formatted(tool);
+    }
+
+    /** The turn's call to {@link #NOOP} as {@link #toolCall} answers it, saved and sent again. */
+    private static final String NOOP_CALL = "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\""
+            + NOOP + "\",\"arguments\":\"{}\"}}";
+    private static final String SCHEMA_CALL = "{\"id\":\"call_7\",\"type\":\"function\",\"function\":{\"name\":"
+            + "\"schema_read\",\"arguments\":\"{\\\"table\\\":\\\"orders\\\"}\"}}";
+
+    /** As Anthropic's API answers, through OpenRouter too: a tool call or result in the history needs its tools. */
+    private static boolean sendsToolBlocksWithoutTools(JsonObject request) {
+        if (request.has("tools")) return false;
+        for (var element : request.getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            if ("tool".equals(message.get("role").getAsString())) return true;
+            if (message.get("tool_calls") instanceof JsonArray calls && !calls.isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** As a provider answers a model with neither vision nor audio. */
+    private static boolean sendsMedia(JsonObject request) {
+        for (var element : request.getAsJsonArray("messages")) {
+            if (!(element.getAsJsonObject().get("content") instanceof JsonArray parts)) continue;
+            for (var part : parts) {
+                var type = part.getAsJsonObject().get("type").getAsString();
+                if (!"text".equals(type)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void attach(Message message, String kind, String mimeType, String filename, byte[] bytes) {
+        var agentName = message.conversation.agent.name;
+        var uuid = UUID.randomUUID().toString();
+        var relPath = "attachments/" + message.conversation.id + "/" + uuid
+                + filename.substring(filename.lastIndexOf('.'));
+        try {
+            var file = AgentService.acquireWorkspacePath(agentName, relPath);
+            Files.createDirectories(file.getParent());
+            Files.write(file, bytes);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        var attachment = new MessageAttachment();
+        attachment.message = message;
+        attachment.uuid = uuid;
+        attachment.originalFilename = filename;
+        attachment.storagePath = agentName + "/" + relPath;
+        attachment.mimeType = mimeType;
+        attachment.sizeBytes = (long) bytes.length;
+        attachment.kind = kind;
+        attachment.save();
     }
 
     private static ToolRegistry.Tool noop(String name) {
