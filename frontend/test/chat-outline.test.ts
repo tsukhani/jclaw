@@ -200,32 +200,60 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
 })
 
 describe('ChatOutline: its column follows the prompt in view (M1-40)', () => {
-  /** The tree's items 24 px each, Latest first, in a column 48 px tall scrolled `top` px down. */
+  /** The tree's items 24 px each, Latest first and stuck to the top, in a column 48 px tall scrolled `top` px down. */
   function layColumn(top: number) {
     const column = tree().parentElement!
     let at = top
     Object.defineProperty(column, 'scrollTop', { configurable: true, get: () => at, set: (v: number) => (at = Math.max(0, v)) })
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const i = [...document.querySelectorAll('[role="treeitem"]')].indexOf(this)
-      const y = this === column ? 0 : i < 0 ? 0 : i * 24 - at
+      const y = this === column || i <= 0 ? 0 : i * 24 - at
       const height = this === column ? 48 : 24
       return { top: y, bottom: y + height, left: 0, right: 256, width: 256, height, x: 0, y, toJSON: () => ({}) } as DOMRect
     })
     return column
   }
 
-  it('scrolls up to a prompt scrolled out above, and for the first prompt up to Latest, which heads it', async () => {
+  it('keeps Latest, its running mark and its tint at the column\'s top while the prompts scroll under it (M1-49)', async () => {
+    await mountOutline({ currentId: 11, running: true })
+    expect(latest().classList).toContain('sticky')
+    expect(latest().classList).toContain('top-0')
+    expect(latest().classList).toContain('bg-(--ol-bg)')
+  })
+
+  it('scrolls up to a prompt scrolled out above, until it sits below Latest, and for the first prompt to the top', async () => {
     const { props } = await mountOutline({ currentId: 11 })
     const column = layColumn(72)
 
     props.value = { ...props.value, currentId: 5 }
     await flushPromises()
-    // Prompt 5, the third item, sits 4 px below the column's top.
-    expect(column.scrollTop).toBe(44)
+    // Prompt 5, the third item, sits 4 px below Latest's 24 px.
+    expect(column.scrollTop).toBe(20)
 
     props.value = { ...props.value, currentId: 1 }
     await flushPromises()
     expect(column.scrollTop).toBe(0)
+  })
+
+  it('scrolls to the prompt in view while Latest, which stays in sight, holds focus, and not while a prompt does', async () => {
+    const { props } = await mountOutline({ currentId: 11 })
+    const column = layColumn(72)
+    latest().focus()
+    await nextTick()
+
+    // A jump from Latest reaches its first prompt, which the column then shows under it.
+    props.value = { ...props.value, currentId: 1 }
+    await flushPromises()
+    expect(column.scrollTop).toBe(0)
+    expect(document.activeElement).toBe(latest())
+
+    column.scrollTop = 72
+    promptItem(11).focus()
+    await nextTick()
+    props.value = { ...props.value, currentId: 5 }
+    await flushPromises()
+    expect(column.scrollTop).toBe(72)
+    expect(document.activeElement).toBe(promptItem(11))
   })
 
   it('scrolls down to a prompt below the column, and not at all for one in view', async () => {

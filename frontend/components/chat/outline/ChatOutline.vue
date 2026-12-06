@@ -118,20 +118,22 @@ function followView() {
   active.value = props.currentId == null ? 'latest' : `p-${props.currentId}`
   void nextTick(() => keepInView(tabKey.value))
 }
-watch(() => props.currentId, () => {
+watch(() => props.currentId, (id) => {
   if (!focused.value) followView()
+  // Latest stays in sight at the top, so the column can follow a jump made from it without hiding the focus.
+  else if (focused.value === 'latest' && id != null) void nextTick(() => keepInView(`p-${id}`))
 }, { immediate: true })
 
 function keepInView(key: string) {
   const box = scroller.value
   const item = document.getElementById(idFor(key))
-  // The first prompt brings Latest into view with it, so the column never shows it with its group's heading cut off above.
-  const head = key === rows.value[1]?.key ? document.getElementById(idFor('latest')) : item
-  if (!box || !item || !head) return
+  if (!box || !item) return
   const outer = box.getBoundingClientRect()
-  const top = head.getBoundingClientRect().top
-  const bottom = item.getBoundingClientRect().bottom
-  if (top < outer.top) box.scrollTop -= outer.top - top + 4
+  // Latest sticks to the column's top, so a prompt is in sight only below it.
+  const head = key === 'latest' ? null : document.getElementById(idFor('latest'))
+  const ceiling = head?.getBoundingClientRect().bottom ?? outer.top
+  const { top, bottom } = item.getBoundingClientRect()
+  if (top < ceiling) box.scrollTop -= ceiling - top + 4
   else if (bottom > outer.bottom) box.scrollTop += bottom - outer.bottom + 4
 }
 
@@ -322,7 +324,8 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
         >
           <!-- M1-47 Latest. Its prompts follow it, so it is an expanded parent (APG gives one aria-expanded though it
                cannot fold); with nothing to fold it has no chevron, and the spacer keeps its node where a topic's sits
-               beside its chevron. -->
+               beside its chevron. It sticks to the top of the column, which follows the newest prompt, so M1-49's
+               running mark and the tint stay in sight; its shadow fills the column's 4 px top padding above it. -->
           <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus, vuejs-accessibility/role-has-required-aria-props -- the tree's keydown handles every item's keys; :tabindex roves; a navigation tree marks aria-current, not aria-selected (APG) -->
           <li
             v-if="!r.prompt"
@@ -335,11 +338,17 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             :aria-expanded="prompts.length ? 'true' : undefined"
             :aria-current="hasCurrent ? 'location' : undefined"
             :tabindex="tabKey === r.key ? 0 : -1"
-            :class="itemClass"
+            :class="[itemClass, 'sticky top-0 z-[1] bg-(--ol-bg) shadow-[0_-4px_0_var(--ol-bg)]']"
             @focus="onFocus(r.key)"
             @blur="onBlur(r.key)"
             @click="activate(r)"
           >
+            <!-- Its fill hides the tree's spine, which M1-42 runs on down from its node under the tint. -->
+            <span
+              v-if="prompts.length"
+              aria-hidden="true"
+              class="absolute left-8 top-3.5 bottom-0 w-px -translate-x-1/2 bg-neutral-300 dark:bg-neutral-700"
+            />
             <div :class="[rowBase, 'min-h-7 py-1', hasCurrent ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.08]' : 'hover:bg-muted']">
               <span
                 aria-hidden="true"

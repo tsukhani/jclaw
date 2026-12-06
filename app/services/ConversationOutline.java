@@ -116,28 +116,34 @@ public final class ConversationOutline {
 
     private static Map<Long, Content> contents(List<Long> messageIds) {
         if (messageIds.isEmpty()) return Map.of();
-        var em = JPA.em();
-        List<Object[]> rows = em.createQuery("SELECT m.id, SUBSTRING(m.content, 1, :n), LENGTH(m.content) FROM Message m"
-                        + " WHERE m.id IN :ids", Object[].class)
-                .setParameter("n", READ_CHARS)
+        var out = read(messageIds, READ_CHARS);
+        // A reply's quote comes ahead of the operator's words and can fill the part read: read on past the longest quote
+        // under its header line, so the words after it get as much as an unquoted prompt's and a paste is not read whole.
+        var quoted = new ArrayList<Long>();
+        int header = 0;
+        for (var e : out.entrySet()) {
+            var text = e.getValue().text();
+            if (!e.getValue().cut() || QuotedReply.wordsAfterBlock(text) == null) continue;
+            quoted.add(e.getKey());
+            header = Math.max(header, text.indexOf('\n'));
+        }
+        if (!quoted.isEmpty()) out.putAll(read(quoted, header + QuotedReply.MAX_QUOTE_CHARS + "\n\n".length() + READ_CHARS));
+        return out;
+    }
+
+    /** The first {@code chars} characters of each message's content, never ending on half a surrogate pair. */
+    private static Map<Long, Content> read(List<Long> messageIds, int chars) {
+        List<Object[]> rows = JPA.em().createQuery("SELECT m.id, SUBSTRING(m.content, 1, :n), LENGTH(m.content)"
+                        + " FROM Message m WHERE m.id IN :ids", Object[].class)
+                .setParameter("n", chars)
                 .setParameter("ids", messageIds)
                 .getResultList();
         var out = new HashMap<Long, Content>();
-        var quoted = new ArrayList<Long>();
         for (var r : rows) {
-            long id = (Long) r[0];
             var text = r[1] == null ? "" : (String) r[1];
-            boolean cut = r[2] != null && ((Number) r[2]).longValue() > READ_CHARS;
-            // A reply's quote comes ahead of the operator's words and can fill the part read.
-            if (cut && QuotedReply.wordsAfterBlock(text) != null) quoted.add(id);
+            boolean cut = r[2] != null && ((Number) r[2]).longValue() > chars;
             if (cut && Character.isHighSurrogate(text.charAt(text.length() - 1))) text = text.substring(0, text.length() - 1);
-            out.put(id, new Content(text, cut));
-        }
-        if (!quoted.isEmpty()) {
-            em.createQuery("SELECT m.id, m.content FROM Message m WHERE m.id IN :ids", Object[].class)
-                    .setParameter("ids", quoted)
-                    .getResultList()
-                    .forEach(r -> out.put((Long) r[0], new Content((String) r[1], false)));
+            out.put((Long) r[0], new Content(text, cut));
         }
         return out;
     }

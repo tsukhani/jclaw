@@ -7,7 +7,7 @@ import { OUTLINE_SHOWN_KEY } from '~/composables/useChatOutline'
 import type { ChatShellFrame } from '~/composables/useChatShell'
 import type { ConversationOutline, Message } from '~/types/api'
 import { serveConversation } from './conversation-endpoint'
-import { fakeConversationStreams } from './conversation-stream'
+import { fakeConversationStreams, streamOn } from './conversation-stream'
 
 /**
  * JF-232 on the chat page itself: the outline lists the open conversation's prompts, and a jump finds its row by the
@@ -278,6 +278,25 @@ describe('Chat page — the outline (JF-232)', () => {
     expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
       .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: the beginning of the conversation')
+  })
+
+  it('counts a turn\'s prompt in Latest\'s rows as the turn starts, and its reply once it ends (D44)', async () => {
+    const rows = structuredClone(ROWS)
+    serveConversation(ID, rows)
+    registerEndpoint(`/api/conversations/${ID}/outline`, () => outlineOf(rows))
+    const component = await openConversation()
+    const range = () => component.get('#chat-outline-panel [data-testid="chat-outline-latest-meta"] > span:last-child').text()
+    expect(range()).toBe('rows 1– to 40')
+
+    const stream = streamOn(ID)
+    stream.open()
+    rows.push({ id: 41, role: 'user', content: 'Prompt 41 about the webhook', createdAt: '2024-12-05T01:41:00Z' })
+    stream.send({ type: 'init', conversationId: ID })
+    await vi.waitFor(() => expect(range()).toBe('rows 1– to 41'))
+
+    rows.push({ id: 42, role: 'assistant', content: 'Answer 42', createdAt: '2024-12-05T01:42:00Z' })
+    stream.send({ type: 'complete', content: 'Answer 42' })
+    await vi.waitFor(() => expect(range()).toBe('rows 1– to 42'))
   })
 
   it('shows no outline for a short conversation opened next, though its outline answers while the last one\'s rows show', async () => {

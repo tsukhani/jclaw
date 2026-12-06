@@ -140,14 +140,21 @@ class ApiConversationOutlineTest extends FunctionalTest {
     }
 
     @Test
-    void aQuotedReplyThatFillsTheReadIsReadWholeForTheWordsAfterIt() {
+    void aQuotedReplyIsReadOnPastItsQuoteAt8000CharactersOfWordsAndCutWhereThatReadEnds() {
         var quote = QuotedReply.webBlock("assistant", "q".repeat(15_000));
-        var seeded = seed(user(quote + "\n\nThen rotate the token"));
+        var head = quote + "\n\nThen rotate the token";
+        // The read runs the header line, the longest a quote under it takes, the blank line after it and 8,000 more.
+        int read = quote.indexOf('\n') + QuotedReply.MAX_QUOTE_CHARS + 2 + 8_000;
+        var atTheRead = head + "\n".repeat(read - head.length() - 1) + "y";
+        var pastTheRead = head + "\n".repeat(read - head.length()) + "y";
+        var seeded = seed(user(atTheRead), user(pastTheRead));
 
         var prompts = objects(outline(seeded.conversationId()).getAsJsonArray("prompts"));
 
-        assertEquals(List.of(prompt(seeded.messageIds().getFirst(), 1, 0, "Then rotate the token", "Then rotate the token",
-                List.of())), prompts);
+        var ids = seeded.messageIds();
+        assertEquals(List.of(
+                prompt(ids.get(0), 1, 0, "Then rotate the token", "Then rotate the token\n\ny", List.of()),
+                prompt(ids.get(1), 2, 1, "Then rotate the token", "Then rotate the token…", List.of())), prompts);
     }
 
     @Test

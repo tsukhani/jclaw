@@ -381,8 +381,8 @@ watch(selectedConvoId, () => {
 // conversation during setup, ahead of a panel's immediate report, and a queued reset then wiped that report for good.
 watch(selectedConvoId, () => chatShell.reset(), { flush: 'sync' })
 
-// The outline (JF-232). Made after the reset above: a watcher runs in the order it was made, so the outline's report
-// for the conversation that opened lands after the frame forgot the last one's.
+// The outline (JF-232). The reset above runs as the id changes (flush: 'sync'), ahead of any watcher of the outline's,
+// so the outline's report for the conversation that opened always lands after the frame forgot the last one's.
 const outlineAnnouncement = ref('')
 const {
   outline: outlineData,
@@ -1240,7 +1240,7 @@ function exportConversation() {
           data-testid="chat-messages-scroll"
           tabindex="-1"
           :aria-busy="loadingOlder"
-          class="relative flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-6"
+          class="relative isolate flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-6"
           :class="SCROLL_JUMP_CLEARANCE"
         >
           <!--
@@ -1430,12 +1430,13 @@ function exportConversation() {
               </div>
             </div>
           </div>
-          <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below. -->
+          <!-- M1-52: the outline's jump target, held a moment and faded; after the content column, as the button below.
+               Painted under the rows (-z-1 in the list's isolated stack), so a user bubble inside it keeps its own fill. -->
           <div
             v-if="outlineHighlight"
             data-testid="chat-jump-highlight"
             aria-hidden="true"
-            class="pointer-events-none absolute rounded-2xl bg-emerald-500/10 ring-1 ring-emerald-600/50 dark:ring-emerald-500/50
+            class="pointer-events-none absolute -z-1 rounded-2xl bg-emerald-500/10 ring-1 ring-emerald-600/50 dark:ring-emerald-500/50
                    transition-opacity duration-[1500ms] ease-out motion-reduce:transition-none"
             :class="outlineHighlight.fading ? 'opacity-0' : 'opacity-100'"
             :style="{ top: `${outlineHighlight.top}px`, left: `${outlineHighlight.left}px`, width: `${outlineHighlight.width}px`, height: `${outlineHighlight.height}px` }"

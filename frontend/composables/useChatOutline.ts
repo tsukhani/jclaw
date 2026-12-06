@@ -93,9 +93,10 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   const shown = computed(() => remembered.value || prompts.value.length >= OUTLINE_PROMPTS || tall.value)
   // An outline that never loaded has nothing to list, so the frame keeps no slot for it.
   const available = computed(() => shown.value && !(failed.value && outline.value == null))
-  // The prompt ids the page holds, so a new or deleted one fetches the outline again.
   let seen: Set<number> | null = null
   let newest = 0
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined
+  let jumps = 0
 
   const loads = useLatestRequest()
   async function load() {
@@ -121,13 +122,14 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   // at once for one whose outline showed before, which loads under a skeleton.
   watch(conversationId, (id) => {
     loads.begin()
+    // A jump made in the last conversation would go on loading, scrolling and announcing in this one.
+    ++jumps
+    clear()
     outline.value = null
     loaded.value = false
     failed.value = false
     tall.value = false
     currentId.value = null
-    highlight.value = null
-    highlighted = null
     seen = null
     newest = 0
     remembered.value = id != null && readShown().includes(id)
@@ -145,15 +147,17 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     shell.setAvailable('outline', on, SOURCE)
   })
 
-  // A new prompt, once saved, and a deleted one change the outline. Older rows a page loads do not, and neither do the
-  // rows a conversation opens with, which its own load covers.
-  const isPrompt = (m: Message) => m.role === 'user' && typeof m.id === 'number' && !m.messageKind && m.subagentRunId == null
-  watch(() => messages.value.filter(isPrompt).map(m => m.id as number), (ids) => {
+  // Every row saved after the newest the page held changes the outline, a prompt as its turn starts and the reply as it
+  // ends, since Latest and End count every row (D44), and so does every row deleted, since each later prompt's row moves
+  // up (D37). Older rows a page loads do not, and neither do the rows a conversation opens with, which its own load
+  // covers.
+  watch(() => messages.value.flatMap(m => (typeof m.id === 'number' ? [m.id] : [])), (ids) => {
     if (!ownRows()) return
     const before = seen
     seen = new Set(ids)
-    const added = ids.some(id => id > newest)
-    newest = Math.max(newest, ...ids)
+    const top = ids.reduce((max, id) => Math.max(max, id), 0)
+    const added = top > newest
+    newest = Math.max(newest, top)
     if (!before) return
     const removed = [...before].some(id => !seen!.has(id))
     if (loaded.value && (added || removed)) void load()
@@ -228,7 +232,6 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   }, { immediate: true })
   watch(outline, () => nextTick(spy))
 
-  let highlightTimer: ReturnType<typeof setTimeout> | undefined
   onScopeDispose(() => {
     listened?.removeEventListener('scroll', onScroll)
     resizeObserver?.disconnect()
@@ -253,6 +256,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   async function loadOlderUntil(done: () => boolean, current: () => boolean) {
     while (!done() && deps.hasOlderMessages.value && current()) {
       await settledOlder()
+      if (!current()) break
       const before = messages.value.length
       await deps.loadOlderMessages(deps.keepViewport)
       await nextTick()
@@ -348,7 +352,6 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
 
   const BEGINNING = 'Showing: the beginning of the conversation'
 
-  let jumps = 0
   /** D38: loads the rows up to `prompt`, puts it at the top of the view and highlights it. Focus stays where it is. */
   async function jump(prompt: OutlinePrompt) {
     const token = ++jumps

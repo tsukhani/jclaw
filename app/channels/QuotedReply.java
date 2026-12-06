@@ -17,6 +17,13 @@ public final class QuotedReply {
     /** About 4,000 tokens: one quoted task result must not force a compaction by itself. */
     static final int MAX_CHARS = 16_000;
 
+    /**
+     * The most a {@link #block} runs after its header line, so a reader can find the words after one without reading
+     * the rest of a long message: each line of the quote and of its cut note gains "\n>" and a space, which at most
+     * doubles them.
+     */
+    public static final int MAX_QUOTE_CHARS = 2 * (MAX_CHARS + 64);
+
     /** What a web chat reply quotes (JCLAW-1299), keyed by the kind the chat sends. */
     private static final Map<String, String> WEB_SOURCES = Map.of(
             "assistant", "an earlier reply from you",

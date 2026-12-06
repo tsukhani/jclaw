@@ -33,6 +33,16 @@ class QuotedReplyTest extends UnitTest {
     }
 
     @Test
+    void aQuoteOfOneLetterLinesPastTheCapStaysWithinMaxQuoteCharsAfterItsHeader() {
+        // A one-letter line doubles as "\n> a": the most a line can grow.
+        var block = QuotedReply.block("x", "a\n".repeat(10_000), false);
+
+        var quote = block.substring("[Replying to x]".length());
+        assertEquals("\n> a".repeat(8_000) + "\n>\n> [truncated: the original is 19999 characters]", quote);
+        assertTrue(quote.length() <= QuotedReply.MAX_QUOTE_CHARS, String.valueOf(quote.length()));
+    }
+
+    @Test
     void theCutNeverSplitsASurrogatePair() {
         var block = QuotedReply.block("x", "a".repeat(15_999) + "😀" + "b", false);
 

@@ -15,7 +15,15 @@ const SHORT = 8
 const AGENTS = [{ id: 1, name: 'main', isMain: true }] as unknown as Agent[]
 
 // The server's side: the conversation's rows, answered as the messages and outline endpoints answer them.
-interface Server { rows: Message[], outlineCalls: number, outlineStatus: number, gate: Promise<void> | null, olderDown: boolean }
+interface Server {
+  rows: Message[]
+  outlineCalls: number
+  outlineStatus: number
+  gate: Promise<void> | null
+  olderDown: boolean
+  /** Holds every older page back while set. */
+  olderGate: Promise<void> | null
+}
 let server: Server
 /** SHORT's rows, and a hold on its first page of rows. */
 let short: { rows: Message[], rowsGate: Promise<void> | null }
@@ -71,10 +79,11 @@ function flushRaf() {
 }
 
 beforeEach(() => {
-  server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false }
+  server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null }
   layout = { rowPx: 100, client: 400, header: 0 }
-  registerEndpoint(`/api/conversations/${ID}/messages`, (event) => {
+  registerEndpoint(`/api/conversations/${ID}/messages`, async (event) => {
     const q = getQuery(event)
+    if (server.olderGate && q.before != null) await server.olderGate
     if (server.olderDown && q.before != null) {
       setResponseStatus(event, 502)
       return { error: 'down' }
@@ -338,30 +347,58 @@ describe('useChatOutline: when the outline shows (M1 D41)', () => {
 })
 
 describe('useChatOutline: keeping the outline current', () => {
-  it('fetches it again for a new prompt and a deleted one, and not for a reply or older rows loading', async () => {
+  it('fetches it again for every row saved after the newest, and not for older rows loading or a reply still streaming', async () => {
     server.rows = exchanges(200)
     const { conv, outline } = await mountChat()
     expect(server.outlineCalls).toBe(1)
+    expect(outline.outline.value!.rows).toBe(400)
 
     await conv.loadOlderMessages()
     await settle()
     expect(conv.messages.value[0]!.id).toBeLessThan(247)
     expect(server.outlineCalls).toBe(1)
 
-    conv.messages.value = [...conv.messages.value, { id: 401, role: 'assistant', content: 'A late reply', createdAt: '2024-12-05T08:00:00Z' }]
-    await settle()
-    expect(server.outlineCalls).toBe(1)
-
-    const prompt: Message = { id: 403, role: 'user', content: 'One more question', createdAt: '2024-12-05T08:01:00Z' }
+    // A turn's prompt lands as it starts and its reply only at its end: Latest's range and End count both (D44).
+    const prompt: Message = { id: 401, role: 'user', content: 'One more question', createdAt: '2024-12-05T08:00:00Z' }
     server.rows = [...server.rows, prompt]
     conv.messages.value = [...conv.messages.value, prompt]
     await settle()
     expect(server.outlineCalls).toBe(2)
-    expect(outline.prompts.value.at(-1)!.id).toBe(403)
+    expect(outline.prompts.value.at(-1)!.id).toBe(401)
+    expect(outline.outline.value!.rows).toBe(401)
 
-    conv.messages.value = conv.messages.value.filter(m => m.id !== 399)
+    const bubble: Message = { _key: 'streaming', role: 'assistant', content: 'A reply on its way', createdAt: '2024-12-05T08:00:30Z' }
+    conv.messages.value = [...conv.messages.value, bubble]
+    await settle()
+    expect(server.outlineCalls).toBe(2)
+
+    const reply: Message = { id: 402, role: 'assistant', content: 'A reply on its way', createdAt: '2024-12-05T08:00:30Z' }
+    server.rows = [...server.rows, reply]
+    conv.messages.value = [...conv.messages.value.filter(m => m !== bubble), reply]
     await settle()
     expect(server.outlineCalls).toBe(3)
+    expect(outline.outline.value!.rows).toBe(402)
+  })
+
+  it('fetches it again for a deleted reply, which moves every later prompt up a row (D37), and for a deleted prompt', async () => {
+    server.rows = exchanges(200)
+    const { conv, outline } = await mountChat()
+    expect(outline.prompts.value.find(p => p.id === 399)!.row).toBe(399)
+
+    server.rows = server.rows.filter(r => r.id !== 396)
+    conv.messages.value = conv.messages.value.filter(m => m.id !== 396)
+    await settle()
+    expect(server.outlineCalls).toBe(2)
+    expect(outline.outline.value!.rows).toBe(399)
+    expect(outline.prompts.value.find(p => p.id === 397)!.row).toBe(396)
+    expect(outline.prompts.value.at(-1)!.row).toBe(398)
+
+    server.rows = server.rows.filter(r => r.id !== 397)
+    conv.messages.value = conv.messages.value.filter(m => m.id !== 397)
+    await settle()
+    expect(server.outlineCalls).toBe(3)
+    expect(outline.prompts.value.map(p => p.id).slice(-2)).toEqual([395, 399])
+    expect(outline.outline.value!.rows).toBe(398)
   })
 })
 
@@ -594,4 +631,54 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     expect(scroll.scrolledAway.value).toBe(false)
     expect(announced.at(-1)).toBe('Showing: the latest message')
   })
+})
+
+describe('useChatOutline: a jump cut short by another conversation', () => {
+  const jumps: Array<[string, (outline: UseChatOutline) => Promise<void>]> = [
+    ['a prompt', outline => outline.jump(outline.prompts.value.find(p => p.id === 151)!)],
+    ['Latest', outline => outline.jumpToHeading()],
+    ['Beginning', outline => outline.jumpToStart()],
+  ]
+  // The abandoned page answers once the next conversation's first page has (or before it has): its rows, its view and
+  // the page's live region are the next conversation's, and a jump made in the last one touches none of them.
+  for (const [target, start] of jumps) {
+    for (const nextAnswersFirst of [true, false]) {
+      it(`ends a jump to ${target} when another conversation opens while an older page is on its way, the next one's rows answering ${nextAnswersFirst ? 'first' : 'last'}`, async () => {
+        server.rows = exchanges(172)
+        // A reply of two rows at its end, so its first page does not hold as many rows as the first one's: a jump still
+        // running would read the same count as no page loaded, and stop.
+        const followUp: Message = { id: 401, role: 'assistant', content: 'A follow-up', createdAt: '2024-12-05T08:00:00Z' }
+        short.rows = [...exchanges(200), followUp].map(m => ({ ...m, id: m.id! + 1000 }))
+        const { conv, scroll, outline, announced } = await mountChat()
+        await scrollTo(scroll, 2000)
+        let releaseOlder!: () => void
+        server.olderGate = new Promise(resolve => (releaseOlder = resolve))
+        const jumping = start(outline)
+        await settle()
+
+        let releaseNext!: () => void
+        short.rowsGate = new Promise(resolve => (releaseNext = resolve))
+        const opening = conv.loadConversation(SHORT)
+        await settle()
+        if (nextAnswersFirst) {
+          releaseNext()
+          await opening
+          await settle()
+        }
+        releaseOlder()
+        await settle()
+        releaseNext()
+        await opening
+        await jumping
+        await settle()
+
+        expect(conv.messages.value[0]!.id).toBe(1303)
+        expect(conv.messages.value.at(-1)!.id).toBe(1401)
+        expect(scroll.messagesEl.value!.scrollTop).toBe(2000)
+        expect(scroll.scrolledAway.value).toBe(false)
+        expect(outline.highlight.value).toBeNull()
+        expect(announced).toEqual([])
+      })
+    }
+  }
 })
