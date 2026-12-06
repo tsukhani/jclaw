@@ -379,13 +379,13 @@ final class SubagentAsyncRunner {
             // A parent yielded on the run still waits for its end (JF-220), unless the kill is that parent's turn
             // being stopped, whose stopped conversation the end must not reply into (JF-219).
             if (outcome.killedByOperator()) {
-                var resume = !SubagentSpawnTool.PARENT_STOPPED_REASON.equals(outcome.terminalOutcome())
+                var wake = !SubagentSpawnTool.PARENT_STOPPED_REASON.equals(outcome.terminalOutcome())
                         && !AWAITED.contains(runId)
-                        && Boolean.TRUE.equals(SubagentResponses.postAnnounceAndReadYieldFlag(runId, childConvId,
+                        && Boolean.TRUE.equals(SubagentResponses.postAnnounce(runId, childConvId,
                                 parentConvId, label, outcome));
                 EventLogger.flush();
                 if (collected != null) collected.complete(outcome);
-                if (resume) resumeYieldedParent(parentConvId, runId);
+                if (wake) wakeParent(parentConvId, runId);
                 return;
             }
 
@@ -396,16 +396,15 @@ final class SubagentAsyncRunner {
             SubagentRunStore.persistAsyncTerminalRun(runId, outcome);
 
             // Checked before collected completes: the yield it wakes unmarks the run.
-            var yieldedFlag = AWAITED.contains(runId) ? Boolean.FALSE
-                    : SubagentResponses.postAnnounceAndReadYieldFlag(runId, childConvId, parentConvId,
-                            label, outcome);
+            var wake = AWAITED.contains(runId) ? Boolean.FALSE
+                    : SubagentResponses.postAnnounce(runId, childConvId, parentConvId, label, outcome);
 
             SubagentResponses.emitTerminalEvent(parentAgentName, SubagentRunStore.lookupAgentName(childAgentId),
                     String.valueOf(runId), mode, context, outcome.terminalStatus(), outcome.errorReason());
             EventLogger.flush();
             if (collected != null) collected.complete(outcome);
 
-            if (Boolean.TRUE.equals(yieldedFlag)) resumeYieldedParent(parentConvId, runId);
+            if (Boolean.TRUE.equals(wake)) wakeParent(parentConvId, runId);
         } finally {
             // A throw above still ends a yield waiting on this run.
             if (collected != null) collected.complete(outcome);
@@ -413,19 +412,17 @@ final class SubagentAsyncRunner {
     }
 
     /**
-     * JCLAW-273: resume the parent agent's logical turn for a yielded caller. The announce Message just posted
-     * is the parent's next user input; AgentRunner.resumeAndDeliver kicks off a fresh turn that picks it up via
-     * ConversationService.loadRecentMessages and produces a final assistant reply. Called after {@code collected}
-     * completes: the resumed turn runs on this thread unless its conversation is busy, and a yield it makes on
-     * this run waits on that future.
+     * JCLAW-273: wake the parent agent to read the announce just posted as its next user input, in a fresh turn
+     * that ends in a final assistant reply. Called after {@code collected} completes: the woken turn runs on this
+     * thread unless its conversation is busy, and a yield it makes on this run waits on that future.
      */
     @SuppressWarnings("java:S1181")
-    private static void resumeYieldedParent(Long parentConvId, Long runId) {
+    private static void wakeParent(Long parentConvId, Long runId) {
         try {
-            SubagentResponses.resumeParentAfterYield(parentConvId, runId);
+            SubagentResponses.wakeParent(parentConvId, runId);
         } catch (Throwable t) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
-                    "Failed to resume parent for yielded run " + runId + ": " + t.getMessage());
+                    "Failed to wake the parent of run " + runId + ": " + t.getMessage());
         }
     }
 

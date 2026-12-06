@@ -2162,6 +2162,79 @@ describe('Settings page — Subagents maxHandOffs', () => {
   })
 })
 
+describe('Settings page — Subagents wakeOnCompletion (JF-206)', () => {
+  beforeEach(() => {
+    clearNuxtData()
+  })
+
+  const SWITCH = 'button[role="switch"][aria-label="Wake the agent when any run ends"]'
+
+  function withWaking(value: string) {
+    registerEndpoint('/api/config', {
+      method: 'GET',
+      handler: () => ({ entries: [...defaultConfigEntries(),
+        { key: 'subagent.wakeOnCompletion', value, updatedAt: '2026-12-06T10:00:00Z' }] }),
+    })
+  }
+
+  it('reads as off when the key is absent and writes true on the first click', async () => {
+    const posted: Array<{ key?: string, value?: string }> = []
+    setupDefaultApi({ capturePost: body => posted.push(body) })
+    const component = await mountSettingsSection('subagents')
+
+    const toggle = component.find(SWITCH)
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(toggle.element.parentElement!.textContent).toContain('wakeOnCompletion')
+
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(posted).toEqual([{ key: 'subagent.wakeOnCompletion', value: 'true' }])
+  })
+
+  it('reads a saved true as on and writes false on the click', async () => {
+    const posted: Array<{ key?: string, value?: string }> = []
+    setupDefaultApi({ capturePost: body => posted.push(body) })
+    withWaking(' TRUE ')
+    const component = await mountSettingsSection('subagents')
+
+    const toggle = component.find(SWITCH)
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(posted).toEqual([{ key: 'subagent.wakeOnCompletion', value: 'false' }])
+  })
+
+  it('reads a saved false as off', async () => {
+    setupDefaultApi()
+    withWaking('false')
+    const component = await mountSettingsSection('subagents')
+
+    expect(component.find(SWITCH).attributes('aria-checked')).toBe('false')
+  })
+
+  it('shows the refusal and keeps the switch as it was when the write is refused', async () => {
+    setupDefaultApi()
+    registerEndpoint('/api/config', {
+      method: 'POST',
+      handler: (event) => {
+        setResponseStatus(event, 403)
+        return { type: 'error', code: 'forbidden', message: 'subagent.wakeOnCompletion must be \'true\' or \'false\'.',
+          template: null }
+      },
+    })
+    const component = await mountSettingsSection('subagents')
+
+    await component.find(SWITCH).trigger('click')
+    await flushPromises()
+
+    expect(component.text()).toContain('subagent.wakeOnCompletion must be \'true\' or \'false\'.')
+    expect(component.find(SWITCH).attributes('aria-checked')).toBe('false')
+  })
+})
+
 describe('Settings page — Timezone section (app.timezone)', () => {
   beforeEach(() => {
     clearNuxtData()

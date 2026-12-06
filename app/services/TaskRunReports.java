@@ -1,10 +1,9 @@
 package services;
 
-import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import models.Agent;
 import models.Conversation;
-import models.MessageRole;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
@@ -21,8 +20,8 @@ import java.util.function.BiConsumer;
 
 /**
  * Tells the chat that ran a task how the run ended, so the agent that asked never waits on a timer:
- * a message stating the run's outcome and where its output went is posted into that conversation as
- * a USER-role row, and the agent is resumed to answer it, as a background scrape's completion is.
+ * a notice stating the run's outcome and where its output went is posted into that conversation, and
+ * the agent woken to answer it, through {@link BackgroundCompletion} as every background completion is.
  * The output itself goes only where the task's delivery sends it. The link is recorded on the task
  * when an agent runs it from a chat, moved onto the run the executor opens, and claimed once, when
  * {@code task.delivery_settled}, {@code task.failed} or {@code task.run_cancelled} is published on
@@ -46,7 +45,7 @@ public final class TaskRunReports {
     // The output went where the task delivers it; a group chat may hold readers it was not meant for.
     private static final String DO_NOT_REPEAT = "Tell the user how the run ended, without fetching or repeating its output here.";
     private static final String KEY_RUN_ID = "runId";
-    private static final CompletionTurn PRODUCTION = TaskRunReports::runReportTurn;
+    private static final CompletionTurn PRODUCTION = BackgroundCompletion::wake;
     private static final AtomicBoolean INSTALLED = new AtomicBoolean();
     private static final Set<String> REPORTED_EVENTS = Set.of(TaskLifecycleEvents.BUS_DELIVERY_SETTLED,
             TaskLifecycleEvents.BUS_FAILED, TaskLifecycleEvents.BUS_RUN_CANCELLED);
@@ -163,11 +162,8 @@ public final class TaskRunReports {
                 // Error text can carry ids, URLs or a key, so only a chat the owner reads alone is shown it.
                 boolean ownerReadsAlone = DangerousActionGate.withOwnerInitiated(ownerInitiated,
                         () -> DangerousActionGate.ownerReadsAlone(conversation.id, conversation.channelType, conversation.peerId));
-                var message = ConversationService.appendMessage(conversation, MessageRole.USER,
-                        resultText(run, ownerReadsAlone), null, null, null);
-                message.messageKind = MESSAGE_KIND_RESULT;
-                message.metadata = GsonHolder.GSON.toJson(resultMetadata(run, ownerReadsAlone));
-                message.save();
+                BackgroundCompletion.post(conversation, resultText(run, ownerReadsAlone), MESSAGE_KIND_RESULT,
+                        GsonHolder.GSON.toJson(resultMetadata(run, ownerReadsAlone)));
                 return new Posted(conversation.agent, conversation, ownerInitiated);
             });
         } catch (RuntimeException e) {
@@ -277,12 +273,5 @@ public final class TaskRunReports {
 
     private static void conversationUpdated(Long conversationId) {
         NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_UPDATED, Map.of("conversationId", conversationId));
-    }
-
-    private static void runReportTurn(Agent agent, Conversation conversation, boolean ownerInitiated) {
-        DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
-            AgentRunner.resumeAndDeliver(agent, conversation);
-            return null;
-        });
     }
 }

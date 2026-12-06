@@ -130,7 +130,9 @@ public final class MessageHydrator {
                 && !MessageRole.USER.value.equals(history.getFirst().role)) {
             messages.add(ChatMessage.user(SessionCompactor.LEADING_USER_NOTE));
         }
+        var untaken = BackgroundCompletion.untaken(conversation.id);
         for (var msg : history) {
+            if (untaken.contains(msg.id)) continue;
             var role = MessageRole.fromValue(msg.role);
             if (role == MessageRole.SYSTEM && SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE.equals(msg.messageKind)) {
                 heldAnnounces.add(ChatMessage.assistant(msg.content));

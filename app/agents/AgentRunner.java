@@ -509,7 +509,9 @@ public class AgentRunner {
     /**
      * {@link #runYieldResume}, sending the reply out on the conversation's channel (JCLAW-1272), or, on a voice
      * conversation, to the overlay open on it, which speaks it (JF-704). Web chat reads the persisted reply instead; a
-     * conversation busy with another turn queues this one, and the queue's drain sends the reply when it runs.
+     * conversation busy with another turn queues this one, and the queue's drain sends the reply when it runs. The turn
+     * reads the conversation's oldest notice {@link BackgroundCompletion#post} holds for it, through which every caller
+     * wakes the agent.
      */
     public static void resumeAndDeliver(Agent agent, Conversation conversation) {
         runYieldResume(agent, conversation, true);
@@ -814,6 +816,9 @@ public class AgentRunner {
         // prologue makes — counts against this turn's llm_call_count. The binding
         // closes before the finally block ends the trace.
         try (var _ = LatencyTrace.bind(trace)) {
+            // Once per turn and ahead of any stop check: a fallback retry must not take a second notice, and a turn
+            // stopped at once must not leave its notice held from every later turn.
+            if (skipUserAppend) BackgroundCompletion.takeNext(conversationId);
             // Until this path streams (JF-203), its watchers get the turn's start, each round's tool frames and its
             // end, never tokens: the sync loop retries after output. An inline child's frames join its parent's turn.
             broadcast = releases

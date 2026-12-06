@@ -1,3 +1,4 @@
+import agents.BackgroundCompletion;
 import agents.SystemPromptAssembler;
 import agents.ToolResultPruner;
 import channels.TelegramSettings;
@@ -291,6 +292,17 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
             assertRefused("javaRuntime.autoDownload must be 'true' or 'false'.", key, value);
         }
         for (var value : List.of("true", "false", " FALSE ")) {
+            assertAccepted(key, value);
+        }
+    }
+
+    @Test
+    void theWakeOnEveryCompletionSwitchMustBeTrueOrFalse() {
+        var key = BackgroundCompletion.WAKE_KEY;
+        for (var value : List.of("yes", "1", "on", "")) {
+            assertRefused("subagent.wakeOnCompletion must be 'true' or 'false'.", key, value);
+        }
+        for (var value : List.of("true", "false", " TRUE ")) {
             assertAccepted(key, value);
         }
     }

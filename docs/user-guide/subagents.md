@@ -40,7 +40,7 @@ Inline needs a conversation to fold the child into. A [task fire](/guide#subagen
 
 ### `mode=async`
 
-The child runs in the background. The parent gets control back immediately and can keep responding to you. When the child finishes (success, failure, or timeout), its row in the chat's **subagent list** (the shade under the chat header) shows the outcome: status, how long ago it ended, and for a failed, timed-out, or killed run, the reason. No announce card lands in your conversation unless the parent ends its turn to wait for the run with `subagent_yield` (see [Async plus yield](/guide#subagents-async-yield)).
+The child runs in the background. The parent gets control back immediately and can keep responding to you. When the child finishes (success, failure, or timeout), its row in the chat's **subagent list** (the shade under the chat header) shows the outcome: status, how long ago it ended, and for a failed, timed-out, or killed run, the reason. No announce card lands in your conversation unless the parent ends its turn to wait for the run with `subagent_yield` (see [Async plus yield](/guide#subagents-async-yield)), or **wakeOnCompletion** is on in Settings → **Subagents**.
 
 **Use when:** the child's work will take a while and you want to keep talking to the parent, or you want to fan out multiple children at once.
 
@@ -93,6 +93,8 @@ For long-running async work where the parent eventually needs the child's reply,
 
 :::note
 Without `subagent_yield`, web chat shows the result in the subagent list. On Telegram, Slack or WhatsApp it also arrives as a message in the chat. The parent reads it as something it already said, so it can talk about the result later, but it does not act on it by itself. With yield, the announce card is the parent's next input. Use yield when you want the parent to keep working with the result.
+
+To have every background run wake the parent when it ends, turn on **wakeOnCompletion** in Settings → **Subagents**. Then a run the parent did not wait for lands as an announce card that is the parent's next input, as with yield, and the parent's reply is what reaches Telegram, Slack or WhatsApp. A run you kill still wakes nobody. Whenever a result wakes the parent, the parent first finishes what it is doing and answers any message you sent before the result arrived. It then reads each result in a turn of its own, in the order they arrived.
 :::
 
 **Groups and guests.** A background result reaches the chat word for word, before the parent sees it. So `async=true` runs in the background only when the owner reads the chat alone: web chat, or the owner's private chat on a channel. In a group, or in a chat with anyone other than the owner, the child runs in the foreground instead. The parent gets the reply with a `note` and writes the answer itself. A subagent's own turn runs `async=true` in the foreground in the same way, because nothing would read a background result there. A `tasks` batch still runs in parallel there. If a background run fails anywhere except the owner's private chat, the chat gets "A background task did not finish. Ask me if you want the details." instead of the error.
@@ -253,7 +255,7 @@ A depth limit of `1` means the top-level agent can spawn children, but those chi
 
 [`agent_spawn`](/guide#subagents-agent-spawn) shares `subagent.maxChildrenPerParent`: a hand-off and a subagent count together toward the parent's running children. It does not share `subagent.maxDepth`. An agent that was handed work counts as a top-level agent, so at the default depth of `1` it can spawn subagents, and those subagents cannot spawn more. `subagent.maxHandOffs` limits hand-offs instead.
 
-The same Settings section also holds `subagent.defaultRunTimeoutSeconds` (default 300) and `subagent.defaultYieldTimeoutSeconds` (default 300). These are the fallbacks for a spawn or yield that omits its own timeout. The section also holds an optional global subagent model (`subagent.modelProvider` / `subagent.modelId`) that pins every child to one model instead of inheriting the parent's; an agent that `agent_spawn` hands work to always runs on its own model. The harness command and its model override live in Settings → **Coding**.
+The same Settings section also holds `subagent.defaultRunTimeoutSeconds` (default 300) and `subagent.defaultYieldTimeoutSeconds` (default 300). These are the fallbacks for a spawn or yield that omits its own timeout. Its **wakeOnCompletion** switch (`subagent.wakeOnCompletion`, off by default) makes every background run wake the parent when it ends (see [Async plus yield](/guide#subagents-async-yield)). The section also holds an optional global subagent model (`subagent.modelProvider` / `subagent.modelId`) that pins every child to one model instead of inheriting the parent's; an agent that `agent_spawn` hands work to always runs on its own model. The harness command and its model override live in Settings → **Coding**.
 
 ## Inspecting what a child did
 
@@ -261,7 +263,7 @@ Five surfaces exist, each with its own audience. A coding run has one more, its 
 
 ### 1. The announce card (in [Chat](/chat))
 
-This lands in your conversation when an `async` subagent the parent ended its turn to wait for with `subagent_yield` terminates. A run nobody waited on reports in the chat's subagent list instead (surface 5). The card shows the label, the terminal status (`COMPLETED`, `FAILED`, or `TIMEOUT`), and the child's reply rendered as markdown. It includes a "View full →" link. That link opens the child's full transcript in the standard chat viewer, read-only, because the child is no longer accepting input.
+This lands in your conversation when an `async` subagent the parent ended its turn to wait for with `subagent_yield` terminates, or any `async` subagent while **wakeOnCompletion** is on. Otherwise a run nobody waited on reports in the chat's subagent list instead (surface 5). The card shows the label, the terminal status (`COMPLETED`, `FAILED`, or `TIMEOUT`), and the child's reply rendered as markdown. It includes a "View full →" link. That link opens the child's full transcript in the standard chat viewer, read-only, because the child is no longer accepting input.
 
 If the child's reply was cut off by the model's output budget, the announce card shows a small amber *"Reply was truncated by the model"* marker. That marker tells you the summary is not complete.
 

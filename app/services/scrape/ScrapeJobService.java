@@ -1,15 +1,12 @@
 package services.scrape;
 
-import agents.AgentRunner;
-import agents.DangerousActionGate;
+import agents.BackgroundCompletion;
 import models.Agent;
 import models.Conversation;
-import models.MessageRole;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
-import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import tools.WebScrapeTool;
@@ -77,7 +74,7 @@ public final class ScrapeJobService {
 
     private static final Collaborators PRODUCTION = new Collaborators(
             (request, listener, resume) -> new WebScrapeTool().crawlForJob(request, listener, resume),
-            ScrapeJobService::runCompletionTurn);
+            BackgroundCompletion::wake);
 
     /**
      * Chosen when a job is submitted and kept until it ends, so however often it is paused and resumed
@@ -528,13 +525,8 @@ public final class ScrapeJobService {
             posted = Tx.run(() -> {
                 Conversation conversation = Conversation.findById(finished.conversationId());
                 if (conversation == null) return null;
-                // USER-role, as a yielded subagent's announce is: loadRecentMessages hands the model
-                // USER rows that carry a messageKind, so the turn below reads it.
-                var message = ConversationService.appendMessage(conversation, MessageRole.USER,
-                        finished.message(), null, null, null);
-                message.messageKind = MESSAGE_KIND_COMPLETE;
-                message.metadata = GsonHolder.GSON.toJson(finished.metadata());
-                message.save();
+                BackgroundCompletion.post(conversation, finished.message(), MESSAGE_KIND_COMPLETE,
+                        GsonHolder.GSON.toJson(finished.metadata()));
                 return new Posted(conversation.agent, conversation);
             });
         } catch (RuntimeException e) {
@@ -549,13 +541,6 @@ public final class ScrapeJobService {
             EventLogger.warn(EVENT_CATEGORY, "Scrape job %d: the completion turn failed: %s"
                     .formatted(finished.jobId(), reason(e)));
         }
-    }
-
-    private static void runCompletionTurn(Agent agent, Conversation conversation, boolean ownerInitiated) {
-        DangerousActionGate.withOwnerInitiated(ownerInitiated, () -> {
-            AgentRunner.resumeAndDeliver(agent, conversation);
-            return null;
-        });
     }
 
     private static String reason(Exception e) {

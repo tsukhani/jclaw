@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Subagents settings panel (JCLAW-266, moved in JCLAW-680). Recursion caps for
-// the subagent_spawn tool, agent_spawn's hand-off budget (JF-164) and the
+// the subagent_spawn tool, agent_spawn's hand-off budget (JF-164), whether a
+// run the agent did not wait for wakes it (JF-206) and the
 // pinned subagent model; the coding-harness
 // rows live in SettingsCodingPanel. Reads the shared config store +
 // provider-model catalog; derives agent routing from its own (Nuxt-deduped)
@@ -67,6 +68,12 @@ const subagentDefaultYieldTimeout = computed(() => {
   return entries.find(e => e.key === 'subagent.defaultYieldTimeoutSeconds')?.value ?? '300'
 })
 
+// Absent reads as off, as ConfigService.getBoolean's default does on the read side.
+const wakesOnCompletion = computed(() => {
+  const entries = configData.value?.entries ?? []
+  return (entries.find(e => e.key === 'subagent.wakeOnCompletion')?.value ?? '').trim().toLowerCase() === 'true'
+})
+
 const editingSubagentField = ref<string | null>(null)
 const subagentFieldEdit = ref('')
 
@@ -81,6 +88,10 @@ async function saveSubagentField(configKey: string, value: string) {
     refresh()
   }
   saving.value = false
+}
+
+async function toggleWakeOnCompletion() {
+  await saveSubagentField('subagent.wakeOnCompletion', wakesOnCompletion.value ? 'false' : 'true')
 }
 
 // JCLAW-422: subagent model. Unset (the default) = inherit the conversation's
@@ -142,7 +153,9 @@ async function saveSubagentModel(value: string) {
       plain-text refusal to the model. The two
       <span class="font-mono">default…TimeoutSeconds</span> rows set the fallback
       timeouts a spawn / yield uses when its own arg is omitted — a call-site
-      value still overrides. Changes apply live; no restart needed.
+      value still overrides. <span class="font-mono">wakeOnCompletion</span>
+      decides whether a run the agent did not wait for wakes it when it ends.
+      Changes apply live; no restart needed.
     </p>
     <div class="bg-surface-elevated border border-border">
       <div class="divide-y divide-border">
@@ -419,6 +432,34 @@ async function saveSubagentModel(value: string) {
               />
             </button>
           </template>
+        </div>
+        <div class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3">
+          <span class="text-xs font-mono text-fg-muted w-56 max-sm:w-full shrink-0 flex items-center gap-1.5">
+            wakeOnCompletion
+            <InfoTip
+              label="About wakeOnCompletion"
+              content-class="w-72 font-mono"
+            >
+              On: a subagent or coding run the agent did not wait for with subagent_yield wakes it when the run ends, as one it waited for does. The agent reads the result as its next message and replies in the chat. Off: the result shows in the chat as a card the agent reads as its own earlier reply, and nothing wakes it.
+            </InfoTip>
+          </span>
+          <button
+            role="switch"
+            :aria-checked="wakesOnCompletion"
+            aria-label="Wake the agent when any run ends"
+            :title="wakesOnCompletion
+              ? 'Wake the agent only for a run it waited for'
+              : 'Wake the agent when any run ends'"
+            :class="wakesOnCompletion ? 'bg-emerald-600 hover:bg-emerald-700 dark:hover:bg-emerald-600' : 'bg-muted hover:bg-muted ring-1 ring-inset ring-input dark:ring-0'"
+            class="relative w-9 h-5 shrink-0 rounded-full transition-colors"
+            @click="toggleWakeOnCompletion"
+          >
+            <span
+              :class="wakesOnCompletion ? 'translate-x-4' : 'translate-x-0.5'"
+              class="block w-4 h-4 bg-white rounded-full transition-transform"
+            />
+          </button>
+          <span class="text-sm text-fg-primary font-mono">{{ wakesOnCompletion ? 'true' : 'false' }}</span>
         </div>
         <!-- JCLAW-422: model subagents run on. Default (inherit) tracks the
              conversation's model; a specific value pins all fan-outs. -->

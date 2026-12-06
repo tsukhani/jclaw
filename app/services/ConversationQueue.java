@@ -1,6 +1,7 @@
 package services;
 
 import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.TurnCancellation;
@@ -370,7 +371,7 @@ public class ConversationQueue {
             }
         }
 
-        dropWaiters(dropped);
+        dropWaiters(conversationId, dropped);
         // Queued too: every tab open on the conversation re-reads its queue and shows the message waiting (JF-202).
         announceBusy(conversationId, true);
         if (acquired != NOT_ACQUIRED) return acquired;
@@ -433,7 +434,7 @@ public class ConversationQueue {
         }
         if (!dropped.isEmpty()) {
             discardPending(pendingIdsOf(dropped));
-            dropWaiters(dropped);
+            dropWaiters(conversationId, dropped);
             EventLogger.warn(QUEUE, first.agent().name, first.channelType(),
                     "Queue overflow for conversation %d, dropped %d oldest message(s)"
                             .formatted(conversationId, dropped.size()));
@@ -683,7 +684,7 @@ public class ConversationQueue {
                     .formatted(conversationId, markerFailure.getMessage()));
         }
         TurnCancellation.cancel(stopped);
-        dropWaiters(dropped);
+        dropWaiters(conversationId, dropped);
         if (notice != null) {
             // Ahead of the thread, whose drain can find nothing queued and announce the conversation idle.
             announceBusy(conversationId, true);
@@ -1316,7 +1317,7 @@ public class ConversationQueue {
             state.clears++;
             discardPending(pendingIdsOf(dropped));
         }
-        dropWaiters(dropped);
+        dropWaiters(conversationId, dropped);
         // Something was queued, so a turn still holds the conversation; every tab open on it reads the queue again.
         announceBusy(conversationId, true);
         return dropped;
@@ -1352,12 +1353,18 @@ public class ConversationQueue {
         return dropped;
     }
 
-    /** Outside the state lock: each {@link Waiter} on a dropped message learns that it will never run. */
-    private static void dropWaiters(List<QueuedMessage> dropped) {
+    /**
+     * Outside the state lock: each {@link Waiter} on a dropped message learns that it will never run, and the
+     * background completion a dropped wake was to read stops waiting for it.
+     */
+    private static void dropWaiters(Long conversationId, List<QueuedMessage> dropped) {
+        int wakes = 0;
         for (var message : dropped) {
             var waiter = message.waiter();
             if (waiter != null) waiter.dropped();
+            if (message.skipUserAppend()) wakes++;
         }
+        if (wakes > 0) BackgroundCompletion.wakesDropped(conversationId, wakes);
     }
 
     // A Chat send into a channel conversation waits as "web" from the operator, never as the channel's sender.

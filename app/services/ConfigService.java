@@ -1,5 +1,6 @@
 package services;
 
+import agents.BackgroundCompletion;
 import agents.DangerousActionGate;
 import agents.SystemPromptAssembler;
 import agents.ToolResultPruner;
@@ -447,6 +448,9 @@ public class ConfigService {
             (key, value) -> key.equals(SessionCompactor.CHECK_SUMMARY_KEY) && !isTrueOrFalse(value)
                     ? key + " must be true or false." : null,
             (key, value) -> key.equals(JavaRuntimePatchCheck.AUTO_DOWNLOAD_KEY) && !isTrueOrFalse(value)
+                    ? key + " must be 'true' or 'false'." : null,
+            // A typo would read as off, and every result nobody waited for would sit unread.
+            (key, value) -> key.equals(BackgroundCompletion.WAKE_KEY) && !isTrueOrFalse(value)
                     ? key + " must be 'true' or 'false'." : null,
             atLeast(ToolResultPruner.EVERY_TURNS_KEY, 1, " must be a whole number of turns, at least 1."),
             (key, value) -> key.equals(ToolResultPruner.USER_PREVIEW_PERCENT_KEY) && !isIntBetween(value, 0, 100)

@@ -245,6 +245,7 @@ public final class ConfigKeyCatalog {
             subagent.modelId
             subagent.modelProvider
             subagent.parentContextMaxTokens
+            subagent.wakeOnCompletion
             tailscale.funnel.enabled
             tailscale.funnel.port
             tasks.defaultTimezone
