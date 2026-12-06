@@ -130,6 +130,34 @@ describe('ChatBackgroundDetail — a coding run\'s steps', () => {
     expect(w.find('[data-testid="chat-background-open-run"]').attributes('href')).toBe('/chat?conversation=604')
   })
 
+  it('puts a tool step\'s leading word in the label column and keeps only an unfinished call\'s status, as M1-57 shows', async () => {
+    registerEndpoint('/api/subagent-runs/418/steps', () => [
+      { seq: 1, kind: 'tool_call', text: 'Read bin/hooks/reload-nginx.sh (completed)' },
+      { seq: 2, kind: 'tool_call', text: 'Bash bats test/hooks/reload-nginx.bats (in_progress)' },
+      { seq: 3, kind: 'tool_call', text: 'Write probe.txt: /work/probe.txt (failed)' },
+      { seq: 4, kind: 'tool_call', text: 'cat notes (draft).md (pending)' },
+      { seq: 5, kind: 'tool_call', text: 'ls (completed)' },
+      { seq: 6, kind: 'tool_call', text: '`grep -c webhook access.log` (completed)' },
+      { seq: 7, kind: 'tool_call', text: 'Investigated the hook (completed)' },
+      { seq: 8, kind: 'tool_call', text: 'Investigating the hook (completed)' },
+      { seq: 9, kind: 'step', text: 'Opened folder /Users/admin/coding/jclaw-ops (completed)' },
+    ])
+    const w = await mountDetail(hook)
+
+    await vi.waitFor(() => expect(lines(w)).toEqual([
+      ['Read', 'bin/hooks/reload-nginx.sh'],
+      ['Bash', 'bats test/hooks/reload-nginx.bats (in progress)'],
+      ['Write', 'probe.txt: /work/probe.txt (failed)'],
+      ['cat', 'notes (draft).md (pending)'],
+      ['Tool', 'ls'],
+      ['Tool', '`grep -c webhook access.log`'],
+      // A leading word of up to 12 characters takes the column; a longer one would squeeze the text it labels.
+      ['Investigated', 'the hook'],
+      ['Tool', 'Investigating the hook'],
+      ['Step', 'Opened folder /Users/admin/coding/jclaw-ops (completed)'],
+    ]))
+  })
+
   it('says so while the run has no steps yet', async () => {
     registerEndpoint('/api/subagent-runs/418/steps', () => [])
     const w = await mountDetail(hook)

@@ -3,7 +3,7 @@
 // transcript, read through the same feeds its monitor and its transcript panel use. The full run opens as the child
 // conversation, which holds every step and message.
 import { computed, nextTick, ref, watch } from 'vue'
-import { codingStepKind, useCodingRunSteps } from '~/composables/useCodingRunSteps'
+import { codingStepKind, useCodingRunSteps, type CodingStep } from '~/composables/useCodingRunSteps'
 import { useScrollRegion } from '~/composables/useScrollRegion'
 import { useSubagentTranscript } from '~/composables/useSubagentTranscript'
 import type { BackgroundRow } from '~/composables/useChatBackgroundWork'
@@ -30,13 +30,28 @@ function callText(tc: ToolCall): string {
   return toolCallArgument(tc) ?? ''
 }
 
+// A persisted tool step is its call's title and status, "Read bin/hooks/reload-nginx.sh (completed)" (AcpEventMapper,
+// AcpToolCallTracker), with no tool name: the title's leading word takes the label column, as M1-57's "Read" and
+// "Edit" do. A word past 12 characters would squeeze the line it labels, so that title keeps the kind's word.
+const TOOL_STATUS = / \((pending|in_progress|completed|failed)\)$/
+const LEADING_WORD = /^([A-Za-z][\w-]{0,11}) +(\S.*)$/
+
+function stepLine(step: CodingStep): Line {
+  const text = firstLine(step.text ?? step.diff)
+  if (step.kind.toLowerCase() !== 'tool_call') return { label: step.tool || codingStepKind(step.kind).label, text }
+  const status = TOOL_STATUS.exec(text)?.[1]
+  const title = status ? text.slice(0, -` (${status})`.length) : text
+  // Most calls complete, so only a call that has not says how it stands.
+  const tail = status && status !== 'completed' ? ` (${status.replace('_', ' ')})` : ''
+  if (step.tool) return { label: step.tool, text: title + tail }
+  const lead = LEADING_WORD.exec(title)
+  return lead ? { label: lead[1]!, text: lead[2]! + tail } : { label: codingStepKind(step.kind).label, text: title + tail }
+}
+
 function codingFeed(runId: number) {
   const { steps, loaded, loadError } = useCodingRunSteps(runId)
   return {
-    lines: computed<Line[]>(() => steps.value.map(step => ({
-      label: step.tool || codingStepKind(step.kind).label,
-      text: firstLine(step.text ?? step.diff),
-    }))),
+    lines: computed<Line[]>(() => steps.value.map(stepLine)),
     note: computed(() => {
       if (!loaded.value) return 'Loading steps…'
       if (loadError.value && !steps.value.length) return 'Couldn\'t load the steps.'
@@ -159,7 +174,7 @@ watch(() => feed.lines.value.length, () => {
         :to="`/chat?conversation=${childId}`"
         data-testid="chat-background-open-run"
         class="inline-block py-1 -my-1 rounded-sm text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-2
-               focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current"
+               focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       >
         Open full run
       </NuxtLink>

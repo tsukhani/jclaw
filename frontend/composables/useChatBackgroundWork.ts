@@ -127,6 +127,9 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
   const runningRows = ref<BackgroundRow[]>([])
   const endedRows = ref<BackgroundRow[]>([])
   const loadedFor = ref<number | null>(null)
+  // The conversation whose listing the rows hold. A failed read answers for the conversation (loadedFor) but lists
+  // nothing, and the next read that answers must not count everything it lists as news.
+  let baselineFor: number | null = null
   const receivedAt = ref(Date.now())
   const now = ref(Date.now())
   const arrivals = ref(0)
@@ -156,11 +159,27 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     runningRows.value = []
     endedRows.value = []
     loadedFor.value = null
+    baselineFor = null
     asked.clear()
     errors.clear()
   }
 
-  async function refresh(): Promise<void> {
+  let newestRead: Promise<void> = Promise.resolve()
+  function refresh(): Promise<void> {
+    const read = readListing()
+    newestRead = read
+    return read
+  }
+  // Settles once the newest read has, including any read that began while it was in flight.
+  async function readsSettled(): Promise<void> {
+    let read: Promise<void>
+    do {
+      read = newestRead
+      await read
+    } while (read !== newestRead)
+  }
+
+  async function readListing(): Promise<void> {
     const convo = conversationId.value
     const token = latest.begin()
     if (convo == null) {
@@ -184,7 +203,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     const nextRunning = listing.running.map(withKey)
     const nextEnded = listing.ended.map(withKey)
 
-    if (loadedFor.value === convo) {
+    if (baselineFor === convo) {
       const before = new Set(runningRows.value.map(r => r.key))
       const known = new Set([...before, ...endedRows.value.map(r => r.key)])
       const started = nextRunning.some(r => !before.has(r.key))
@@ -210,6 +229,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     receivedAt.value = Date.now()
     now.value = receivedAt.value
     loadedFor.value = convo
+    baselineFor = convo
   }
 
   watch(conversationId, () => {
@@ -272,9 +292,11 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
       return
     }
     asked.delete(row.key)
-    // Each kind refuses work that already ended in its own way (a scrape 409s, a task run 400s), so the read after
-    // the refusal decides: work it lists as ended stopped on its own, and that read announces how.
-    await refresh()
+    // Each kind refuses work that already ended in its own way (a scrape 409s, a task run 400s), so a read after the
+    // refusal decides: work it lists as ended stopped on its own, and that read announces how. An event's read that
+    // began meanwhile discards this one, and is also newer than the refusal, so the decision waits for it.
+    void refresh()
+    await readsSettled()
     if (loadedFor.value !== convo || !runningRows.value.some(r => r.key === row.key)) return
     const reason = stopFailure(errorDetails.value)
     errors.set(row.key, `Couldn't stop it: ${reason}.`)

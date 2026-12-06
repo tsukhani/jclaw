@@ -279,7 +279,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
             data-testid="chat-background-stop"
             :aria-label="`Stop ${row.name}`"
             class="ml-auto inline-flex items-center gap-1 h-6 px-1.5 -my-0.5 rounded-md text-xs font-medium text-red-700 dark:text-red-400
-                   hover:bg-red-50 dark:hover:bg-red-400/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current"
+                   hover:bg-red-50 dark:hover:bg-red-400/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong"
             @click="stop(row)"
           >
             <StopIcon
@@ -383,15 +383,15 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
       View all:
       <NuxtLink
         :to="`/subagents?parentConversationId=${conversationId}`"
-        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       >Subagents</NuxtLink>,
       <NuxtLink
         to="/scrapes"
-        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       >Scrapes</NuxtLink>,
       <NuxtLink
         to="/tasks"
-        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+        class="inline-block py-1 -my-1 underline underline-offset-2 hover:text-fg-strong rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg-strong"
       >Tasks</NuxtLink>
     </p>
   </ChatRailSection>

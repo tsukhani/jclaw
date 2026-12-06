@@ -426,12 +426,23 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
   })
 
   it('expands a coding run to its steps', async () => {
-    registerEndpoint('/api/subagent-runs/418/steps', () => [])
+    registerEndpoint('/api/subagent-runs/418/steps', () => [{ seq: 1, kind: 'token', text: 'The hook runs before the reload.' }])
     serve([hook])
     const w = await mountSection()
+    const chevron = () => row(w, 'CODING#418').find('[data-testid="chat-background-expand"]')
+    expect(chevron().attributes('aria-label')).toBe('Show steps of Fix the cert-renewal hook')
 
-    expect(row(w, 'CODING#418').find('[data-testid="chat-background-expand"]').attributes('aria-label'))
-      .toBe('Show steps of Fix the cert-renewal hook')
+    await chevron().trigger('click')
+
+    expect(chevron().attributes('aria-expanded')).toBe('true')
+    expect(chevron().attributes('aria-label')).toBe('Hide steps of Fix the cert-renewal hook')
+    expect(chevron().attributes('aria-controls')).toBe('chat-background-detail-CODING-418')
+    const detail = row(w, 'CODING#418').find('#chat-background-detail-CODING-418')
+    expect(detail.attributes('data-testid')).toBe('chat-background-detail')
+    await vi.waitFor(() => expect(detail.findAll('ol > li').map(li => li.findAll('span').map(s => s.text())))
+      .toEqual([['Message', 'The hook runs before the reload.']]))
+    expect(detail.find('ol').attributes('aria-label')).toBe('Latest steps of Fix the cert-renewal hook')
+    expect(detail.find('[data-testid="chat-background-open-run"]').attributes('href')).toBe('/chat?conversation=604')
   })
 
   it('names its icon-only chevron in a tooltip that opens on keyboard focus, in the words it is named by', async () => {

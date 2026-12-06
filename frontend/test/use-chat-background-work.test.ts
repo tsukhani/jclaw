@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { defineComponent, h, ref, watch, type Ref } from 'vue'
 import { setResponseStatus } from 'h3'
+import { createFetchError } from 'ofetch'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import {
   ENDED_ROW_SHOWN_MS,
@@ -21,17 +22,39 @@ import { bgEnded, crawl, digest, hook, research } from './background-work-fixtur
  * the ten seconds an ended row shows.
  */
 
-const bus = vi.hoisted(() => ({ handlers: [] as Array<{ type: string, handler: (data: unknown) => void }> }))
+const bus = vi.hoisted(() => ({
+  handlers: [] as Array<{ type: string, handler: (data: unknown) => void }>,
+  opens: [] as Array<() => void>,
+}))
 vi.mock('~/composables/useEventBus', () => ({
   useEventBus: () => ({
     on: () => {},
     off: () => {},
     onEvent: (type: string, handler: (data: unknown) => void) => bus.handlers.push({ type, handler }),
-    onOpen: () => {},
+    onOpen: (handler: () => void) => bus.opens.push(handler),
   }),
 }))
 function emit(type: string, data: unknown) {
   for (const h of bus.handlers) if (h.type === type) h.handler(data)
+}
+/** The bus connecting again after it was down, which replays none of the events it missed. */
+function reconnect() {
+  for (const handler of bus.opens) handler()
+}
+
+// A request that never gets a response. The in-process test server always answers, and the composable's $fetch is
+// bound when Nuxt's #build/fetch.mjs loads, so a later stub of the global never reaches it.
+const unreachable = vi.hoisted(() => new Set<string>())
+mockNuxtImport('$fetch', () => (url: string, opts?: Record<string, unknown>) =>
+  unreachable.has(url) ? Promise.reject(noResponseTo(url, opts)) : untypedFetch(url, opts))
+
+// Nitro types $fetch per route; a plain string URL sends vue-tsc past its stack depth.
+function untypedFetch(url: string, opts?: Record<string, unknown>) {
+  return (globalThis.$fetch as unknown as (u: string, o?: Record<string, unknown>) => Promise<unknown>)(url, opts)
+}
+
+function noResponseTo(url: string, opts?: Record<string, unknown>) {
+  return createFetchError({ request: url, options: opts ?? {}, error: new TypeError('fetch failed') } as never)
 }
 
 enableAutoUnmount(afterEach)
@@ -65,6 +88,8 @@ const keys = (rows: { key: string }[]) => rows.map(r => r.key)
 
 beforeEach(() => {
   bus.handlers.length = 0
+  bus.opens.length = 0
+  unreachable.clear()
   listings.clear()
   reads.clear()
   resetBackgroundWorkMemory()
@@ -142,6 +167,21 @@ describe('useChatBackgroundWork — the list', () => {
     expect(reads.get(601)).toBe(2)
   })
 
+  it('reads the list again when the bus reconnects, so work that ended while it was down leaves the running list', async () => {
+    serve(601, [research])
+    const { api } = await mountWork(ref(601))
+
+    // Its end event went out while the bus was down, and the bus replays nothing.
+    serve(601, [], [bgEnded(research, 'COMPLETED', 'COMPLETED', '23 messages in 9 hours')])
+    reconnect()
+    await vi.waitFor(() => expect(api.running.value).toEqual([]))
+    await flushPromises()
+
+    expect(keys(api.ended.value)).toEqual(['SUBAGENT#41'])
+    expect(api.ended.value[0]!.outcome).toBe('23 messages in 9 hours')
+    expect(api.announcement.value).toBe('research completed')
+  })
+
   it('shows the conversation that opened, not a read of the last one that answers late', async () => {
     let release!: () => void
     const held = new Promise<void>((resolve) => {
@@ -200,6 +240,38 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
 
     expect(api.arrivals.value).toBe(0)
     expect(api.announcement.value).toBe('')
+  })
+
+  it('counts no arrival and announces nothing for the first read that answers after a failed one', async () => {
+    let fail = true
+    registerEndpoint('/api/conversations/601/background-work', (event) => {
+      if (fail) {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal', message: 'boom' }
+      }
+      return { asOf: '2026-12-05T07:40:00Z', ...listings.get(601)! }
+    })
+    const { api } = await mountWork(ref(601))
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(601))
+
+    // JClaw was restarting when the conversation opened; the work and its endings predate the operator's look.
+    fail = false
+    serve(601, [research], [bgEnded(digest, 'FAILED', 'FAILED', 'No answer from the PMS API in 5 min')])
+    reconnect()
+    await vi.waitFor(() => expect(keys(api.running.value)).toEqual(['SUBAGENT#41']))
+    await flushPromises()
+
+    expect(keys(api.ended.value)).toEqual(['TASK#12'])
+    expect(api.arrivals.value).toBe(0)
+    expect(api.announcement.value).toBe('')
+
+    // What changes after that read is news.
+    serve(601, [], [bgEnded(research, 'COMPLETED', 'COMPLETED', null), bgEnded(digest, 'FAILED', 'FAILED', 'No answer from the PMS API in 5 min')])
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.arrivals.value).toBe(1)
+    expect(api.announcement.value).toBe('research completed')
   })
 
   it('counts work that starts as an arrival, and announces nothing for it', async () => {
@@ -365,6 +437,21 @@ describe('useChatBackgroundWork — Stop', () => {
     expect(api.announcement.value).toBe('Couldn\'t stop research: JClaw hit an error.')
   })
 
+  it('says JClaw didn\'t answer a Stop that got no response, and announces it', async () => {
+    unreachable.add('/api/task-runs/12/cancel')
+    serve(601, [digest])
+    const { api } = await mountWork(ref(601))
+    const said = heard(api)
+
+    await api.stop(api.running.value[0]!)
+    await flushPromises()
+
+    expect(keys(api.running.value)).toEqual(['TASK#12'])
+    expect(api.isStopping(api.running.value[0]!)).toBe(false)
+    expect(api.stopError(api.running.value[0]!)).toBe('Couldn\'t stop it: JClaw didn\'t answer.')
+    expect(said).toEqual(['Couldn\'t stop nightly-digest: JClaw didn\'t answer.'])
+  })
+
   it('gives the server\'s reason for a refused Stop', async () => {
     registerEndpoint('/api/scrape-jobs/7/cancel', { method: 'POST', handler: (event) => {
       setResponseStatus(event, 403)
@@ -444,6 +531,39 @@ describe('useChatBackgroundWork — Stop', () => {
     expect(reads.get(601)).toBe(before + 1)
     expect(api.stopError(api.ended.value[0]!)).toBeNull()
     expect(said).toEqual(['held.test completed'])
+  })
+
+  it('lets a read an event began after a refused Stop decide it, when that read supersedes the Stop\'s own', async () => {
+    const held: Array<() => void> = []
+    let hold = false
+    registerEndpoint('/api/conversations/601/background-work', async () => {
+      if (hold) await new Promise<void>(resolve => held.push(resolve))
+      return { asOf: '2026-12-05T07:40:00Z', ...listings.get(601)! }
+    })
+    // The run ended just before its cancel arrived, and its end event reaches the page after the refusal does.
+    refuseTaskRunCancelAsPlayDoes(() => {
+      serve(601, [], [bgEnded(digest, 'COMPLETED', 'COMPLETED', 'Digest sent')])
+      hold = true
+    })
+    serve(601, [digest])
+    const { api } = await mountWork(ref(601))
+    const said = heard(api)
+
+    const stopping = api.stop(api.running.value[0]!)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+    emit('conversation.background_work', { conversationId: 601, kind: 'TASK', id: 12, status: 'COMPLETED' })
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    // The Stop's own read answers first, and is discarded as older than the event's.
+    held[0]!()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    held[1]!()
+    await stopping
+    await vi.waitFor(() => expect(api.running.value).toEqual([]))
+    await flushPromises()
+
+    expect(keys(api.ended.value)).toEqual(['TASK#12'])
+    expect(api.stopError(api.ended.value[0]!)).toBeNull()
+    expect(said).toEqual(['nightly-digest completed'])
   })
 })
 

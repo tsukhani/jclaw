@@ -212,6 +212,16 @@ describe('ConfirmDialog — named, and Tab stays inside it', () => {
     expect(name()).toBe('Confirm')
   })
 
+  it('is described by the message it asks about, so the question is read with its name', async () => {
+    await mountSuspended(ConfirmDialog, { attachTo: document.body })
+    const { confirm } = useConfirm()
+    void confirm({ title: 'Kill coding run', message: 'Stop coding run "Fix the hook"? The external harness will be force-terminated.', variant: 'danger' })
+    await flushPromises()
+
+    const description = document.getElementById(getDialog()!.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent?.trim()).toBe('Stop coding run "Fix the hook"? The external harness will be force-terminated.')
+  })
+
   it('wraps Tab from its last control to its first and back, and still opens on the confirm button', async () => {
     await mountSuspended(ConfirmDialog, { attachTo: document.body })
     const { confirm } = useConfirm()

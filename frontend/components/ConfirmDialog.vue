@@ -18,6 +18,7 @@ const requireValue = ref('')
 // "Type 'delete' to confirm" prompt as part of the input.
 const requireInputId = useId()
 const titleId = useId()
+const messageId = useId()
 
 const requireSatisfied = computed(() => {
   if (!state.requireText) return true
@@ -97,6 +98,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
         role="dialog"
         aria-modal="true"
         :aria-labelledby="titleId"
+        :aria-describedby="messageId"
         @click.self="onCancel"
       >
         <!-- Keeps Tab inside the dialog. Its own auto-focus is off: the watcher above picks the field or the button to focus and restores focus on close. -->
@@ -126,7 +128,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
             </div>
 
             <div class="px-5 py-4">
-              <p class="text-xs text-fg-primary leading-relaxed whitespace-pre-line">
+              <p
+                :id="messageId"
+                class="text-xs text-fg-primary leading-relaxed whitespace-pre-line"
+              >
                 {{ state.message }}
               </p>
               <label
