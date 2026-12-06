@@ -361,6 +361,30 @@ class GithubSkillFetcherTest extends UnitTest {
         assertEquals("fetched 1 files", result.message());
         assertTrue(Files.exists(stagedDir.resolve("SKILL.md")));
         assertFalse(Files.exists(stagedDir.resolve("broken.md")), "failed download must leave no file behind");
+        assertEquals(java.util.List.of("broken.md could not be downloaded from GitHub (HTTP 404), so the skill was"
+                + " imported without it: import the skill again to try once more."), result.notFetched());
+    }
+
+    /** A file whose name holds a space, a hash or a question mark is requested by its encoded path, and arrives. */
+    @Test
+    void aFileWhoseNameHoldsAHashOrAQuestionMarkIsRequestedByItsEncodedPath() throws Exception {
+        server.enqueue(json(200, "{}"));
+        server.enqueue(json(200, treeOf("s/SKILL.md", "s/docs/notes #1.md", "s/docs/why?.md")));
+        server.enqueue(raw(200, "# S"));
+        server.enqueue(raw(200, "notes"));
+        server.enqueue(raw(200, "why"));
+
+        var result = GithubSkillFetcher.fetch("o", "r", "s", stagedDir);
+
+        assertTrue(result.ok(), result.message());
+        assertEquals(3, result.fileCount());
+        server.takeRequest();
+        server.takeRequest();
+        assertEquals("/o/r/main/s/SKILL.md", server.takeRequest().getTarget());
+        assertEquals("/o/r/main/s/docs/notes%20%231.md", server.takeRequest().getTarget());
+        assertEquals("/o/r/main/s/docs/why%3F.md", server.takeRequest().getTarget());
+        assertEquals("notes", Files.readString(stagedDir.resolve("docs/notes #1.md")));
+        assertEquals("why", Files.readString(stagedDir.resolve("docs/why?.md")));
     }
 
     @Test

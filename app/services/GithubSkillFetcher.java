@@ -1,6 +1,7 @@
 package services;
 
 import com.google.gson.JsonParser;
+import okhttp3.HttpUrl;
 import okhttp3.Request;
 import org.jspecify.annotations.Nullable;
 import play.Play;
@@ -56,11 +57,15 @@ public final class GithubSkillFetcher {
 
     private GithubSkillFetcher() {}
 
-    /** {@code leftOut}: the repository clutter the fetch skipped, which the import's result names as left out. */
-    public record FetchResult(boolean ok, int fileCount, String message, List<SkillVaultConverter.LeftOut> leftOut) {
+    /**
+     * {@code leftOut}: the repository clutter the fetch skipped, which the import's result names as left out;
+     * {@code notFetched}: a warning for each file that could not be downloaded, which the skill imports without.
+     */
+    public record FetchResult(boolean ok, int fileCount, String message, List<SkillVaultConverter.LeftOut> leftOut,
+                              List<String> notFetched) {
 
         FetchResult(boolean ok, int fileCount, String message) {
-            this(ok, fileCount, message, List.of());
+            this(ok, fileCount, message, List.of(), List.of());
         }
     }
 
@@ -113,6 +118,7 @@ public final class GithubSkillFetcher {
 
         int n = 0;
         long fetchedBytes = 0;
+        var notFetched = new ArrayList<String>();
         for (var blob : wanted) {
             var path = blob.path();
             var rel = relativize(path, prefix);
@@ -132,10 +138,13 @@ public final class GithubSkillFetcher {
                 n++;
             } catch (IOException e) {
                 EventLogger.warn(CATEGORY, "Import: failed to download %s: %s".formatted(path, e.getMessage()));
+                notFetched.add(("%s could not be downloaded from GitHub (%s), so the skill was imported without it:"
+                        + " import the skill again to try once more.").formatted(rel, e.getMessage()));
             }
         }
         if (n == 0) return new FetchResult(false, 0, "no files downloaded for skill '" + skillId + "'");
-        return new FetchResult(true, n, "fetched %d files".formatted(n), List.copyOf(leftOut.values()));
+        return new FetchResult(true, n, "fetched %d files".formatted(n), List.copyOf(leftOut.values()),
+                List.copyOf(notFetched));
     }
 
     private static FetchResult tooLarge(String skillId, String owner, String repo) {
@@ -218,13 +227,13 @@ public final class GithubSkillFetcher {
     /** The file's bytes, or null when it is larger than {@code budget}, which is then all of it that was read. */
     private static byte @Nullable [] downloadRaw(String owner, String repo, String branch, String path, long budget)
             throws IOException {
-        var call = HttpFactories.general().newCall(authorized(
-                new Request.Builder().url(rawBase() + "/" + owner + "/" + repo + "/" + branch + "/" + path).get()).build());
+        var call = HttpFactories.general().newCall(authorized(new Request.Builder().url(rawUrl(owner, repo, branch, path))
+                .get()).build());
         call.timeout().timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         try (var resp = call.execute()) {
             var rb = resp.body();
             if (!resp.isSuccessful()) {
-                throw new IOException("HTTP " + resp.code() + " for " + path);
+                throw new IOException("HTTP " + resp.code());
             }
             if (rb.contentLength() > budget) return null;
             try (var in = rb.byteStream()) {
@@ -232,6 +241,18 @@ public final class GithubSkillFetcher {
                 return bytes.length > budget ? null : bytes;
             }
         }
+    }
+
+    /**
+     * The raw URL of {@code path}, each of its segments encoded: a tree path is a file's name as written, so a
+     * {@code #} or {@code ?} in it would otherwise end the path.
+     */
+    private static HttpUrl rawUrl(String owner, String repo, String branch, String path) throws IOException {
+        var base = HttpUrl.parse(rawBase());
+        if (base == null) throw new IOException("not a URL: " + rawBase());
+        var url = base.newBuilder().addPathSegment(owner).addPathSegment(repo).addPathSegments(branch);
+        for (var segment : path.split("/", -1)) url.addPathSegment(segment);
+        return url.build();
     }
 
     private static String getString(String url) throws IOException {

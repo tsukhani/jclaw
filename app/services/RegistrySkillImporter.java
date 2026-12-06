@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
@@ -74,6 +75,15 @@ public final class RegistrySkillImporter {
             return new ImportResult(outcome, skillName, message, warnings, conversion.withLeftOut(notFetched), version,
                     replacedVersion, heldByAgents, replacesOldFormat);
         }
+
+        /** This result with {@code more} warnings after its own, among the conversion's checks too. */
+        ImportResult withWarnings(List<String> more) {
+            if (conversion == null || more.isEmpty()) return this;
+            var all = new ArrayList<>(warnings);
+            all.addAll(more);
+            return new ImportResult(outcome, skillName, message, List.copyOf(all), conversion.withWarnings(more), version,
+                    replacedVersion, heldByAgents, replacesOldFormat);
+        }
     }
 
     /**
@@ -102,6 +112,7 @@ public final class RegistrySkillImporter {
             boolean fetchOk;
             String fetchMsg;
             List<SkillVaultConverter.LeftOut> notFetched = List.of();
+            List<String> fetchWarnings = List.of();
             if ("clawhub".equalsIgnoreCase(provider)) {
                 var f = ClawhubSkillFetcher.fetch(skillId, owner, staged);   // skillId == clawhub slug
                 fetchOk = f.ok();
@@ -115,11 +126,12 @@ public final class RegistrySkillImporter {
                 fetchOk = f.ok();
                 fetchMsg = f.message();
                 notFetched = f.leftOut();
+                fetchWarnings = f.notFetched();
             }
             if (!fetchOk) return ImportResult.fail(fetchMsg);
 
             var result = conformAndPublish(staged, skillId, source, "%s (%s)".formatted(source, provider), null);
-            return result.withLeftOut(notFetched);
+            return result.withLeftOut(notFetched).withWarnings(fetchWarnings);
         } finally {
             try {
                 SkillPromotionService.deleteRecursive(staged);

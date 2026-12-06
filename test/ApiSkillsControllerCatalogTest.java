@@ -348,6 +348,48 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
         }
     }
 
+    /** A file GitHub fails to serve is named in the result, since the skill imports without it. */
+    @Test
+    void aFileGitHubFailsToServeIsNamedInTheImportResult() throws Exception {
+        login();
+        var registry = Files.createTempDirectory("catalog-import-registry-");
+        SkillsPathFixture.point(registry);
+        SkillLoader.clearCache();
+        try (var server = new MockWebServer()) {
+            server.start();
+            var base = server.url("/").toString().replaceFirst("/$", "");
+            Play.configuration.setProperty("jclaw.skills.catalog.github.api.url", base);
+            Play.configuration.setProperty("jclaw.skills.catalog.github.raw.url", base);
+            server.enqueue(json("{\"default_branch\":\"main\"}"));
+            server.enqueue(json("{\"tree\":[" + String.join(",", List.of("SKILL.md", "credentials/config.json",
+                    "references/guide.md").stream().map(p -> "{\"path\":\"" + p + "\",\"type\":\"blob\",\"size\":10}")
+                    .toList()) + "],\"truncated\":false}"));
+            server.enqueue(text("---\nname: partial\ndescription: Partly served.\nmetadata:\n  jclaw-tools: \"\"\n---\n"
+                    + "# Partial\n"));
+            server.enqueue(new mockwebserver3.MockResponse.Builder().code(404).body("gone").build());
+            server.enqueue(text("Guide.\n"));
+
+            var resp = POST("/api/skills/catalog/import", "application/json",
+                    "{\"source\": \"acme/partial\", \"skillId\": \"partial\", \"provider\": \"github\"}");
+
+            assertIsOk(resp);
+            var warning = "credentials/config.json could not be downloaded from GitHub (HTTP 404), so the skill was"
+                    + " imported without it: import the skill again to try once more.";
+            assertEquals("{\"status\":\"imported\",\"skillName\":\"partial\",\"message\":null,\"warnings\":[\""
+                    + warning + "\"],\"conversion\":{\"declared\":[],\"valueFiles\":[],\"moved\":[],\"leftOut\":[],"
+                    + "\"checks\":[{\"kind\":\"warning\",\"script\":null,\"reads\":null,\"names\":[],\"movedTo\":null,"
+                    + "\"file\":null,\"reason\":null,\"text\":\"" + warning + "\"}],\"declaresValues\":false},"
+                    + "\"version\":\"1.0.0\",\"replacedVersion\":null,\"heldByAgents\":false,\"replacesOldFormat\":false}",
+                    getContent(resp));
+        } finally {
+            Play.configuration.remove("jclaw.skills.catalog.github.api.url");
+            Play.configuration.remove("jclaw.skills.catalog.github.raw.url");
+            SkillsPathFixture.restore();
+            SkillLoader.clearCache();
+            SkillPromotionService.deleteRecursive(registry);
+        }
+    }
+
     private Long seededAgentId;
 
     private String createAgent(String name) throws Exception {
