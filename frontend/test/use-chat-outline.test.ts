@@ -50,6 +50,8 @@ let server: Server
 const OPENED = 2
 /** SHORT's rows, and a hold on its first page of rows. */
 let short: { rows: Message[], rowsGate: Promise<void> | null }
+/** A reply streams or runs in the background, as the chat page tells the outline. */
+const running = ref(false)
 
 /** `prompts` exchanges: odd ids are the operator's prompts, even ids the replies, a minute apart in 2024. */
 function exchanges(prompts: number): Message[] {
@@ -106,6 +108,7 @@ function flushRaf() {
 
 beforeEach(() => {
   server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null, topics: [], asked: [] }
+  running.value = false
   bus.handlers.length = 0
   layout = { rowPx: 100, client: 400, header: 0 }
   registerEndpoint(`/api/conversations/${ID}/messages`, async (event) => {
@@ -198,6 +201,7 @@ async function mountChat(open = true) {
         scrollToBottom: scroll.scrollToBottom,
         announce: text => announced.push(text),
         shell,
+        running,
       })
       const setScroller = (el: unknown) => {
         if (el instanceof HTMLElement && !laid.has(el)) {
@@ -832,7 +836,20 @@ describe('useChatOutline: topic headings (JF-691)', () => {
     expect(announced.slice(2)).toEqual(['', 'Showing: Prompt 301 about the webhook, 5 Dec 2024'])
   })
 
-  it('fetches the outline again, moving nothing, for a topic whose first row was deleted since it loaded', async () => {
+  it('places the reader in Latest past the last topic while a reply runs, though Latest holds no prompt', async () => {
+    server.rows = [...exchanges(172), { id: 345, role: 'assistant', content: 'A background result, read', createdAt: '2024-12-06T01:00:00Z' }]
+    server.topics = [topic(3, 'One', 1, 250), topic(4, 'Two', 251, 344)]
+    const { scroll, outline } = await mountChat()
+
+    await scrollTo(scroll, 1_000_000)
+    expect(outline.currentGroup.value).toBe('t-4')
+
+    running.value = true
+    await nextTick()
+    expect(outline.currentGroup.value).toBe('latest')
+  })
+
+  it('fetches the outline again, moving nothing and saying the topic changed, for a topic whose first row was deleted since it loaded', async () => {
     server.rows = exchanges(172)
     server.topics = [topic(3, 'One', 1, 150), topic(4, 'Two', 151, 300)]
     const { conv, scroll, outline, announced } = await mountChat()
@@ -846,7 +863,7 @@ describe('useChatOutline: topic headings (JF-691)', () => {
     expect(conv.messages.value[0]!.id).toBe(145)
     expect(scroll.messagesEl.value!.scrollTop).toBe(conv.messages.value.findIndex(m => m.id === 247) * 100)
     expect(outline.highlight.value).toBeNull()
-    expect(announced).toEqual([])
+    expect(announced).toEqual(['', 'That topic has changed; the outline is updated'])
     expect(server.outlineCalls).toBe(OPENED + 1)
   })
 })

@@ -105,7 +105,9 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
     }
 
     public Source source() {
-        return overridden ? Source.COMPACTION : routed ? Source.ROUTER : Source.OWN;
+        if (overridden) return Source.COMPACTION;
+        if (routed) return Source.ROUTER;
+        return Source.OWN;
     }
 
     /**

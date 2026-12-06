@@ -52,6 +52,8 @@ export interface UseChatOutlineDeps {
   scrollToBottom: () => void
   announce: (text: string) => void
   shell: ChatShellApi
+  /** A reply streams or runs in the background, which keeps Latest listed though it holds no prompt. */
+  running?: Readonly<Ref<boolean>>
 }
 
 function readShown(): number[] {
@@ -120,7 +122,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   const ownRows = () => conversationId.value != null && rowsOf.value === conversationId.value
 
   const prompts = computed(() => outline.value?.prompts ?? [])
-  const groups = computed(() => outlineGroups(outline.value))
+  const groups = computed(() => outlineGroups(outline.value, deps.running?.value ?? false))
   const shown = computed(() => remembered.value || prompts.value.length >= OUTLINE_PROMPTS || tall.value)
   // An outline that never loaded has nothing to list, so the frame keeps no slot for it.
   const available = computed(() => shown.value && !(failed.value && outline.value == null))
@@ -394,6 +396,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   }
 
   const BEGINNING = 'Showing: the beginning of the conversation'
+  const TOPIC_MOVED = 'That topic has changed; the outline is updated'
 
   /** D38: loads the rows up to `prompt`, puts it at the top of the view and highlights it. Focus stays where it is. */
   async function jump(prompt: OutlinePrompt) {
@@ -464,7 +467,10 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (!current()) return
     if (!rowFor(topic.firstId)) {
       // Its first row was deleted since the outline loaded: the ranges have moved (D37).
-      if (reached() || !deps.hasOlderMessages.value) void load()
+      if (reached() || !deps.hasOlderMessages.value) {
+        say(TOPIC_MOVED)
+        void load()
+      }
       return
     }
     if (await revealRow(topic.firstId, current)) say(said)

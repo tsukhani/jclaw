@@ -236,21 +236,31 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
   })
 })
 
-describe('ChatOutline: its column follows the prompt in view (M1-40)', () => {
-  /** The tree's items 24 px each, Latest first and stuck to the top, in a column 48 px tall scrolled `top` px down. */
-  function layColumn(top: number) {
-    const column = tree().parentElement!
-    let at = top
-    Object.defineProperty(column, 'scrollTop', { configurable: true, get: () => at, set: (v: number) => (at = Math.max(0, v)) })
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const i = [...document.querySelectorAll('[role="treeitem"]')].indexOf(this)
-      const y = this === column || i <= 0 ? 0 : i * 24 - at
-      const height = this === column ? 48 : 24
-      return { top: y, bottom: y + height, left: 0, right: 256, width: 256, height, x: 0, y, toJSON: () => ({}) } as DOMRect
-    })
-    return column
-  }
+/** A browser drops the focus of an element moved within the document, as removed and inserted again; jsdom keeps it. */
+function dropFocusOnMove() {
+  const insert = Node.prototype.insertBefore
+  vi.spyOn(Node.prototype, 'insertBefore').mockImplementation(function <T extends Node>(this: Node, node: T, child: Node | null): T {
+    const focused = document.activeElement
+    if (node.isConnected && focused instanceof HTMLElement && node.contains(focused)) focused.blur()
+    return insert.call(this, node, child) as T
+  })
+}
 
+/** The tree's items 24 px each, the first stuck to the top, in a column 48 px tall scrolled `top` px down. */
+function layColumn(top: number) {
+  const column = tree().parentElement!
+  let at = top
+  Object.defineProperty(column, 'scrollTop', { configurable: true, get: () => at, set: (v: number) => (at = Math.max(0, v)) })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const i = [...document.querySelectorAll('[role="treeitem"]')].indexOf(this)
+    const y = this === column || i <= 0 ? 0 : i * 24 - at
+    const height = this === column ? 48 : 24
+    return { top: y, bottom: y + height, left: 0, right: 256, width: 256, height, x: 0, y, toJSON: () => ({}) } as DOMRect
+  })
+  return column
+}
+
+describe('ChatOutline: its column follows the prompt in view (M1-40)', () => {
   it('keeps Latest, its running mark and its tint at the column\'s top while the prompts scroll under it (M1-49)', async () => {
     await mountOutline({ currentId: 11, running: true })
     expect(latest().classList).toContain('sticky')
@@ -627,7 +637,8 @@ describe('ChatOutline: topics (JF-691, M1-43, M1-44, M1-46)', () => {
       'latest 1 3 3 true', 'p-59 2 1 2 null', 'p-63 2 2 2 null',
     ])
     expect(text(topicItem(4).querySelector('[data-testid="chat-outline-heading"]'))).toBe('Telegram webhook 404s after the certificate renewal')
-    expect(topicItem(4).querySelector('[data-testid="chat-outline-heading"]')!.classList).toContain('line-clamp-2')
+    // Never clamped: WCAG 1.4.12's text spacing put a clamped heading's last words out of sight.
+    expect(topicItem(4).querySelector('[data-testid="chat-outline-heading"]')!.className).not.toContain('line-clamp')
     expect([shown(topicMeta(4)), spoken(topicMeta(4))]).toEqual(['4 Dec · 1–34', '4 Dec · rows 1 to 34'])
     expect([shown(topicMeta(7)), spoken(topicMeta(7))]).toEqual(['4–5 Dec · 35–58', '4–5 Dec · rows 35 to 58'])
     expect([shown(meta()), spoken(meta())]).toEqual(['59–70', 'rows 59 to 70'])
@@ -731,6 +742,74 @@ describe('ChatOutline: topics (JF-691, M1-43, M1-44, M1-46)', () => {
     expect(events.jump).toEqual([])
   })
 
+  it('keeps a pressed heading under the pointer while focus leaves another topic, so the press jumps', async () => {
+    const { headings } = await mountOutline({ outline: TOPICS, currentId: 63, currentGroup: 'latest' })
+    topicItem(7).focus()
+    await nextTick()
+    const column = layColumn(0)
+
+    // A browser's mousedown moves the focus as a blur, a microtask checkpoint once its listener returns, then a focus.
+    pointer('down', topicItem(4))
+    topicItem(7).blur()
+    await flushPromises()
+    topicItem(4).focus()
+    await flushPromises()
+    expect(column.scrollTop).toBe(0)
+    topicItem(4).click()
+    await flushPromises()
+
+    expect(headings).toEqual(['t-4'])
+    expect(document.activeElement).toBe(topicItem(4))
+    expect(column.scrollTop).toBe(0)
+  })
+
+  it('keeps focus on Latest when a summary puts a new topic ahead of it', async () => {
+    // Three prompts move under the new topic, so Vue moves Latest past them rather than them ahead of it.
+    const prompts = [...TOPIC_PROMPTS.slice(0, 4), ...[59, 61, 63, 65].map(row => at(row, '2026-12-05T05:00:00Z'))]
+    const { props } = await mountOutline({ outline: { ...TOPICS, prompts } })
+    latest().focus()
+    await nextTick()
+    const drafted = { id: 9, heading: 'Drafting FAQ.md from guest questions', from: 59, to: 64, firstId: 59, lastId: 64 }
+    dropFocusOnMove()
+
+    props.value = { ...props.value, outline: { ...TOPICS, prompts, topics: [...TOPICS.topics, drafted] } }
+    await flushPromises()
+
+    expect(treeShape().slice(6)).toEqual(['t-9 1 3 4 true', 'p-59 2 1 3 null', 'p-61 2 2 3 null', 'p-63 2 3 3 null',
+      'latest 1 4 4 true', 'p-65 2 1 1 null'])
+    expect(document.activeElement).toBe(latest())
+  })
+
+  it('moves focus from a Latest the summary emptied to the topic its prompts moved under', async () => {
+    const { props } = await mountOutline({ outline: { ...TOPICS, summarizing: true } })
+    latest().focus()
+    await nextTick()
+    const drafted = { id: 9, heading: 'Drafting FAQ.md from guest questions', from: 59, to: 70, firstId: 59, lastId: 70 }
+
+    props.value = { ...props.value, outline: { ...TOPICS, topics: [...TOPICS.topics, drafted] } }
+    await flushPromises()
+
+    expect(document.querySelector('[data-testid="chat-outline-latest"]')).toBeNull()
+    expect(document.activeElement).toBe(topicItem(9))
+  })
+
+  it('keeps Latest, with no prompt, to mark a running reply or summary once every prompt is under a topic', async () => {
+    const drafted = { id: 9, heading: 'Drafting FAQ.md from guest questions', from: 59, to: 70, firstId: 59, lastId: 70 }
+    const covered = { ...TOPICS, topics: [...TOPICS.topics, drafted] }
+    const { props } = await mountOutline({ outline: covered })
+    expect(document.querySelector('[data-testid="chat-outline-latest"]')).toBeNull()
+
+    // Its meta line is empty, with no row after the last topic's and no prompt to date; textContent runs its lines together.
+    props.value = { ...props.value, running: true }
+    await nextTick()
+    expect(spoken(latest())).toBe('Latest (not yet summarized)Reply in progress')
+    expect(latest().getAttribute('aria-expanded')).toBeNull()
+
+    props.value = { ...props.value, running: false, outline: { ...covered, summarizing: true } }
+    await nextTick()
+    expect(spoken(latest())).toBe('Latest (not yet summarized)Summarizing…')
+  })
+
   it('gives a topic whose prompts were all deleted no chevron and nothing to expand', async () => {
     const outline = { ...TOPICS, prompts: TOPIC_PROMPTS.filter(p => p.row > 34) }
     await mountOutline({ outline })
@@ -780,7 +859,7 @@ describe('ChatOutline: Latest while a part is summarized or no model can name it
 })
 
 describe('ChatOutlineSlim (M1-74)', () => {
-  async function mountSlim(initial: { outline?: ConversationOutline, currentId?: number | null, currentGroup?: string | null, running?: boolean } = {}) {
+  async function mountSlim(initial: { outline?: ConversationOutline | null, currentId?: number | null, currentGroup?: string | null, running?: boolean } = {}) {
     const shell = createChatShell({ settleMs: 0 })
     const expand = vi.spyOn(shell, 'expandSlim')
     const events = { heading: 0, start: 0, end: 0 }
@@ -909,5 +988,26 @@ describe('ChatOutlineSlim (M1-74)', () => {
     marks()[1]!.click()
     expect(headings).toEqual(['t-4', 'latest', 't-7'])
     expect(expand).toHaveBeenCalledWith('chat-ol-slim-t-4')
+  })
+
+  it('holds Latest\'s mark, named by its heading alone, while the outline loads', async () => {
+    await mountSlim({ outline: null })
+    const marks = [...document.querySelectorAll<HTMLElement>('[data-testid="chat-outline-slim-mark"]')]
+
+    expect(marks.map(m => [m.getAttribute('role'), m.getAttribute('aria-label'), m.tabIndex])).toEqual([['treeitem', 'Latest (not yet summarized)', 0]])
+    marks[0]!.focus()
+    await flushPromises()
+    expect(tip(document.querySelector('[data-testid="chat-outline-slim-preview"]'))).toBe('Latest (not yet summarized)')
+  })
+
+  it('keeps Latest\'s mark for a running reply once every prompt is under a topic, with no rows to name', async () => {
+    const drafted = { id: 9, heading: 'Drafting FAQ.md from guest questions', from: 59, to: 70, firstId: 59, lastId: 70 }
+    await mountSlim({ outline: { ...TOPICS, topics: [...TOPICS.topics, drafted] }, running: true })
+    const marks = [...document.querySelectorAll<HTMLElement>('[data-testid="chat-outline-slim-mark"]')]
+
+    expect(marks.map(m => m.getAttribute('aria-label')).at(-1)).toBe('Latest (not yet summarized), reply in progress')
+    marks.at(-1)!.focus()
+    await flushPromises()
+    expect(tip(document.querySelector('[data-testid="chat-outline-slim-preview"]'))).toBe('Latest (not yet summarized) 0 prompts')
   })
 })

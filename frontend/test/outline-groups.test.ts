@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ConversationOutline, OutlinePrompt, OutlineTopic } from '~/types/api'
-import { LATEST_KEY, currentGroupKey, groupOf, outlineGroups, unavailableReason } from '~/utils/outline-groups'
+import { LATEST_KEY, currentGroupKey, groupOf, hasRows, outlineGroups, unavailableReason } from '~/utils/outline-groups'
 
 /** A prompt on row `row`, whose message id is the row number plus 100. */
 const prompt = (row: number): OutlinePrompt => ({
@@ -12,8 +12,8 @@ const topic = (id: number, heading: string, from: number, to: number): OutlineTo
 const outline = (rows: number, prompts: number[], topics: OutlineTopic[] = []): ConversationOutline => ({
   rows, timezone: 'UTC', prompts: prompts.map(prompt), topics, summarizing: false, unavailable: null,
 })
-const shape = (o: ConversationOutline | null) =>
-  outlineGroups(o).map(g => ({ key: g.key, heading: g.heading, from: g.from, to: g.to, rows: g.prompts.map(p => p.row) }))
+const shape = (o: ConversationOutline | null, running = false) =>
+  outlineGroups(o, running).map(g => ({ key: g.key, heading: g.heading, from: g.from, to: g.to, rows: g.prompts.map(p => p.row) }))
 
 describe('outlineGroups: topics then Latest (JF-691, D44)', () => {
   it('puts each prompt under the topic whose rows hold it, and every later prompt under Latest to the last row', () => {
@@ -37,10 +37,19 @@ describe('outlineGroups: topics then Latest (JF-691, D44)', () => {
       { key: LATEST_KEY, heading: 'Latest (not yet summarized)', from: 9, to: 9, rows: [9] })
   })
 
-  it('lists every prompt under Latest from row 1 while no topic has come, and Latest alone with none', () => {
+  it('lists every prompt under Latest from row 1 while no topic has come, and Latest alone with none or no outline yet', () => {
     expect(shape(outline(4, [1, 3]))).toEqual([{ key: LATEST_KEY, heading: 'Latest (not yet summarized)', from: 1, to: 4, rows: [1, 3] }])
     expect(shape(outline(0, []))).toEqual([{ key: LATEST_KEY, heading: 'Latest (not yet summarized)', from: 1, to: 0, rows: [] }])
-    expect(shape(null)).toEqual([])
+    expect(shape(null)).toEqual([{ key: LATEST_KEY, heading: 'Latest (not yet summarized)', from: 1, to: 0, rows: [] }])
+  })
+
+  it('keeps Latest with no prompt while a reply or a summary runs, which only Latest marks (M1-49, M1-50)', () => {
+    const covered = outline(10, [1, 3], [topic(1, 'One', 1, 8)])
+    const latest = { key: LATEST_KEY, heading: 'Latest (not yet summarized)', from: 9, to: 10, rows: [] }
+
+    expect(shape(covered, true).at(-1)).toEqual(latest)
+    expect(shape({ ...covered, summarizing: true }).at(-1)).toEqual(latest)
+    expect(shape(covered).map(g => g.key)).toEqual(['t-1'])
   })
 
   it('keeps a topic whose prompts were deleted, with no prompt under it', () => {
@@ -48,6 +57,14 @@ describe('outlineGroups: topics then Latest (JF-691, D44)', () => {
       { key: 't-1', heading: 'Replies left', from: 1, to: 4, rows: [] },
       { key: LATEST_KEY, heading: 'Latest (not yet summarized)', from: 5, to: 6, rows: [5] },
     ])
+  })
+})
+
+describe('hasRows: whether a group covers a row', () => {
+  const group = (from: number, to: number) => ({ key: LATEST_KEY, topic: null, heading: 'Latest', from, to, prompts: [] })
+
+  it('is true from one row up, and false for a group past the last row or of an empty conversation', () => {
+    expect([group(9, 9), group(9, 10), group(11, 10), group(1, 0)].map(hasRows)).toEqual([true, true, false, false])
   })
 })
 

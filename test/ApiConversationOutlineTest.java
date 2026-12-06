@@ -247,7 +247,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
             assertEquals(json(topic(stored, "A topic", 1, 10, seeded.messageIds().getFirst(), seeded.messageIds().getLast())),
                     answered.getAsJsonArray("topics"));
             assertEquals(1, stub.requests(stub.compaction).size());
-            ConversationTopics.forgetForTest(seeded.conversationId());
+            ConversationTopics.forget(seeded.conversationId());
         }
     }
 
@@ -266,7 +266,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
             assertFalse(outline.get("summarizing").getAsBoolean());
             assertEquals(new JsonArray(), outline.getAsJsonArray("topics"));
             assertEquals(5, outline.getAsJsonArray("prompts").size());
-            ConversationTopics.forgetForTest(seeded.conversationId());
+            ConversationTopics.forget(seeded.conversationId());
         }
     }
 

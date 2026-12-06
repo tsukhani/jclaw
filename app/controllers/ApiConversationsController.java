@@ -705,7 +705,13 @@ public class ApiConversationsController extends Controller {
             reason = "the chat's outline beside the conversation; an agent reads the rows themselves from /messages")
     public static void getOutline(Long id, boolean shown) {
         Conversation conversation = requireConversation(id);
-        ConversationTopics.nudge(conversation.id, shown);
+        try {
+            ConversationTopics.nudge(conversation.id, shown);
+        } catch (RuntimeException e) {
+            // The outline reads the same without the summary it could not start, so the chat still shows it.
+            EventLogger.warn("outline", null, null, "Checking the outline of conversation %d failed: %s"
+                    .formatted(conversation.id, e.getMessage()));
+        }
         renderJSON(gson.toJson(ConversationOutline.of(conversation)));
     }
 

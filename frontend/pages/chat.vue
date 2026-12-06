@@ -386,6 +386,7 @@ watch(selectedConvoId, () => chatShell.reset(), { flush: 'sync' })
 // The outline (JF-232). The reset above runs as the id changes (flush: 'sync'), ahead of any watcher of the outline's,
 // so the outline's report for the conversation that opened always lands after the frame forgot the last one's.
 const outlineAnnouncement = ref('')
+const outlineRunning = computed(() => streaming.value || backgroundBusy.value)
 const {
   outline: outlineData,
   shown: outlineShown,
@@ -414,8 +415,8 @@ const {
     outlineAnnouncement.value = text
   },
   shell: chatShell,
+  running: outlineRunning,
 })
-const outlineRunning = computed(() => streaming.value || backgroundBusy.value)
 
 // Made after the reset above, so its report for the conversation that opened lands after the frame forgot the last one.
 const btw = useChatBtw({ selectedConvoId, selectedAgentId, shell: chatShell })

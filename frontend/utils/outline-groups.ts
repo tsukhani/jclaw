@@ -18,27 +18,31 @@ export const topicKey = (topic: OutlineTopic) => `t-${topic.id}`
 
 /**
  * The outline's groups in order (JF-691): each topic with the prompts in its rows, then Latest from the row after the
- * last topic to the conversation's last row. Latest shows while it holds a prompt, and always when no topic has come,
- * as JF-232's outline was.
+ * last topic to the conversation's last row. Latest shows while it holds a prompt; always while no topic has come or the
+ * outline has not loaded, as JF-232's outline was; and while a reply (`running`) or a summary runs, since only Latest
+ * marks them (M1-49, M1-50) and a turn such as a background wake adds no prompt.
  */
-export function outlineGroups(outline: ConversationOutline | null): OutlineGroup[] {
-  if (!outline) return []
-  const topics = outline.topics ?? []
+export function outlineGroups(outline: ConversationOutline | null, running = false): OutlineGroup[] {
+  const topics = outline?.topics ?? []
+  const prompts = outline?.prompts ?? []
   const groups: OutlineGroup[] = topics.map(topic => ({
     key: topicKey(topic),
     topic,
     heading: topic.heading,
     from: topic.from,
     to: topic.to,
-    prompts: outline.prompts.filter(p => p.row >= topic.from && p.row <= topic.to),
+    prompts: prompts.filter(p => p.row >= topic.from && p.row <= topic.to),
   }))
   const after = topics.at(-1)?.to ?? 0
-  const latest = outline.prompts.filter(p => p.row > after)
-  if (latest.length || !topics.length) {
-    groups.push({ key: LATEST_KEY, topic: null, heading: LATEST_LABEL, from: after + 1, to: outline.rows, prompts: latest })
+  const latest = prompts.filter(p => p.row > after)
+  if (latest.length || !topics.length || running || outline?.summarizing) {
+    groups.push({ key: LATEST_KEY, topic: null, heading: LATEST_LABEL, from: after + 1, to: outline?.rows ?? 0, prompts: latest })
   }
   return groups
 }
+
+/** Whether a group covers any row: Latest kept for a running reply may start past the last row. */
+export const hasRows = (group: OutlineGroup) => group.to >= group.from && group.to > 0
 
 /**
  * The group message `id` sits in, by the topics' first and last rows; any row after the last topic is Latest's. Null

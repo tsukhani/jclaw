@@ -898,7 +898,6 @@ public final class Commands {
                 result.compacted() ? new CompactionOutcome(tokensBefore, tokensAfter[0], tookMs) : null);
     }
 
-    /** The conversation's override, else the agent's default, else the agent's own fallback, as a turn resolves it. */
     /**
      * Format the canned ack for {@link #executeCompact} — Telegram and
      * web both render the leading {@code >} as a blockquote for a clear

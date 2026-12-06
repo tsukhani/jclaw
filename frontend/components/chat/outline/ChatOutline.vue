@@ -10,7 +10,7 @@ import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka
 import ChatOutlineLatestNode from '~/components/chat/outline/ChatOutlineLatestNode.vue'
 import { CHAT_SHELL, OVERLAY_ONLY_BELOW } from '~/composables/useChatShell'
 import type { ConversationOutline, OutlinePrompt } from '~/types/api'
-import { LATEST_KEY, currentGroupKey, outlineGroups, unavailableReason, type OutlineGroup } from '~/utils/outline-groups'
+import { LATEST_KEY, currentGroupKey, hasRows, outlineGroups, unavailableReason, type OutlineGroup } from '~/utils/outline-groups'
 import { attachmentsLabel, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
 import { dayClock, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
 
@@ -41,7 +41,7 @@ const scroller = ref<HTMLElement | null>(null)
 
 const zone = computed(() => props.outline?.timezone ?? 'UTC')
 const prompts = computed(() => props.outline?.prompts ?? [])
-const groups = computed(() => outlineGroups(props.outline))
+const groups = computed(() => outlineGroups(props.outline, props.running))
 const hasTopics = computed(() => (props.outline?.topics.length ?? 0) > 0)
 // "Today" moves on at the zone's midnight though no new outline arrives, as in a tab left open overnight; it changes only
 // with the day, so the minute's check redraws nothing.
@@ -211,9 +211,30 @@ function onFocus(key: string) {
   hovered.value = null
   focusTip.value = key
 }
+// Vue moves a row whose place changed by taking it out of the document, which drops its focus: a summary ending puts a
+// new topic ahead of a focused Latest. The focus goes back to that row, else to the group it was in, else the last one.
+let moved: string | null = null
+let movedGroup: string | null = null
+watch(rows, (_, before) => {
+  const key = focused.value
+  const held = key != null && document.activeElement === document.getElementById(idFor(key))
+  moved = held ? key : null
+  movedGroup = held ? (before?.find(r => r.key === key)?.group.key ?? null) : null
+}, { flush: 'pre' })
+watch(rows, (list) => {
+  const key = moved
+  moved = null
+  if (!key || (document.activeElement && document.activeElement !== document.body)) return
+  const to = [key, movedGroup, groups.value.at(-1)?.key].find(k => k != null && list.some(r => r.key === k))
+  if (to) focusKey(to)
+}, { flush: 'post' })
+
 function onBlur(key: string) {
   focused.value = null
   if (focusTip.value === key) focusTip.value = null
+  // A press on another row focuses it next, and a row Vue moves gets its focus back. Following the view in between
+  // scrolled the pressed row from under the pointer, so its release landed on another row and the press did nothing.
+  if (pressing || moved === key) return
   followView()
 }
 
@@ -435,10 +456,12 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                     />
                   </span>
                   <span class="ml-1 flex-1 min-w-0">
+                    <!-- Wrapped to every line it needs: a two-line clamp hid a heading's last words under WCAG 1.4.12's
+                         text spacing, and nothing else shows them. -->
                     <span
                       data-testid="chat-outline-heading"
                       class="text-[13px] leading-5 font-medium break-words"
-                      :class="[r.group.topic ? 'line-clamp-2' : '', isCurrentGroup(r.group) ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong']"
+                      :class="isCurrentGroup(r.group) ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong'"
                     >{{ r.group.heading }}</span>
                     <!-- M1-49: still under reduced motion, where the words carry it. -->
                     <span
@@ -458,7 +481,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                       v-if="dayOf(r.group)"
                       class="whitespace-nowrap"
                     >{{ dayOf(r.group) }} · </span><span
-                      v-if="r.group.to >= r.group.from && r.group.to > 0"
+                      v-if="hasRows(r.group)"
                       class="whitespace-nowrap"
                     ><span class="sr-only">rows </span>{{ r.group.from }}<span aria-hidden="true">–</span><span class="sr-only"> to </span>{{ r.group.to }}</span></span>
                     <!-- M1-50 -->

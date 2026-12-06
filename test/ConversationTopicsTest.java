@@ -1,3 +1,6 @@
+import llm.routing.ModelRouter;
+import llm.routing.RouterPolicy;
+import llm.routing.TaskClass;
 import models.Agent;
 import models.Conversation;
 import models.ConversationTopic;
@@ -9,21 +12,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConfigService;
+import services.ConversationOutline;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTopics;
 import services.ConversationTopics.Heading;
 import services.ConversationTopics.Unavailable;
 import services.EventLogger;
+import services.NotificationBus;
 import services.Tx;
 import utils.AppClock;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -52,7 +60,7 @@ class ConversationTopicsTest extends UnitTest {
             for (var id : conversations) {
                 awaitSummary(id);
                 ConversationQueue.forgetForTest(id);
-                ConversationTopics.forgetForTest(id);
+                ConversationTopics.forget(id);
             }
         } finally {
             stub.close();
@@ -118,6 +126,65 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void tenQuietMinutesAfterATurnEndsCloseAPartOfTwoWithNoOutlineRead() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 2);
+        var lastRow = start.plusSeconds(3);
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "two exchanges a minute old are no part yet");
+
+        endATurn(seeded);
+        assertTrue(AppClock.callWith(Clock.fixed(lastRow.plus(ConversationTopics.QUIET).minusSeconds(1), ZoneOffset.UTC),
+                () -> ConversationTopics.runQuietCheckForTest(seeded.conversationId())), "the turn's end armed a quiet check");
+        assertEquals(0, stub.requests(stub.compaction).size());
+        assertEquals(List.of(), topics(seeded.conversationId()));
+
+        endATurn(seeded);
+        assertTrue(AppClock.callWith(Clock.fixed(lastRow.plus(ConversationTopics.QUIET), ZoneOffset.UTC),
+                () -> ConversationTopics.runQuietCheckForTest(seeded.conversationId())));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 2)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(2), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aTurnsEndArmsNoCheckForAConversationNeitherShownNorKnownToHaveTopics() {
+        var unknown = seed(withCompactionModel(), longAgo(), 6);
+        var outlined = seed(withCompactionModel(), recent(), 6);
+        Tx.run(() -> storeTopic(outlined.conversationId(), "Webhook outage", outlined.lastIdOf(5)));
+
+        endATurn(unknown);
+        assertFalse(ConversationTopics.runQuietCheckForTest(unknown.conversationId()));
+        assertEquals(0, stub.requests(stub.compaction).size());
+
+        assertFalse(ConversationTopics.nudge(outlined.conversationId(), false), "one exchange after its topic is no part");
+        endATurn(outlined);
+        assertTrue(ConversationTopics.runQuietCheckForTest(outlined.conversationId()), "reading its topics made it known");
+    }
+
+    @Test
+    void aShownOutlineIsRememberedForTheLast200ConversationsShown() {
+        var dropped = seed(withCompactionModel(), recent(), 1);
+        var kept = seed(withCompactionModel(), recent(), 1);
+        assertFalse(ConversationTopics.nudge(dropped.conversationId(), true));
+        assertFalse(ConversationTopics.nudge(kept.conversationId(), true));
+        for (long other = 1; other < 200; other++) {
+            conversations.add(-other);
+            assertFalse(ConversationTopics.nudge(-other, true), "no conversation " + -other);
+        }
+        for (int n = 2; n <= 5; n++) {
+            append(dropped.conversationId(), recent().plusSeconds(2L * n), n);
+            append(kept.conversationId(), recent().plusSeconds(2L * n), n);
+        }
+
+        assertFalse(ConversationTopics.nudge(dropped.conversationId(), false), "the 201st shown is forgotten");
+        assertTrue(ConversationTopics.nudge(kept.conversationId(), false), "the 200th shown is still known");
+        awaitSummary(kept.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5)), stub.contents(stub.compaction, 1));
+    }
+
+    @Test
     void aReplyStillRunningIsLeftOutAndItsEndClosesThePart() {
         var seeded = seed(withCompactionModel(), recent(), 5);
         var agent = Tx.run(() -> (Agent) Agent.findById(seeded.agentId()));
@@ -161,9 +228,21 @@ class ConversationTopicsTest extends UnitTest {
                 "{\"continues\": true, \"heading\": \"Telegram webhook outage and the token\"}",
                 "{\"continues\": false, \"heading\": \"Drafting the FAQ\"}");
 
-        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
-        awaitSummary(seeded.conversationId());
+        var announced = new CopyOnWriteArrayList<Object>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_OUTLINE.equals(type)
+                    && Long.valueOf(seeded.conversationId()).equals(data.get("conversationId"))) {
+                announced.add(data.get("summarizing"));
+            }
+        });
+        try {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        } finally {
+            unsubscribe.run();
+        }
 
+        assertEquals(List.of(true, true, true, true, false), announced, "the start, each stored part, and the end");
         assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5),
                         "The last topic's heading: Telegram webhook outage" + exchanges(6, 10),
                         "The last topic's heading: Telegram webhook outage and the token" + exchanges(11, 12)),
@@ -176,10 +255,10 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
-    void aLastTopicWhoseRowsWereAllDeletedGoesAndTheNextPartMayContinueTheOneBefore() {
+    void aPartAfterALastTopicWhoseRowsWereAllDeletedStartsATopicAndRewritesNoHeading() {
         var start = recent();
         var seeded = seed(withCompactionModel(), start, 10);
-        long webhook = Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
+        Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
         Tx.run(() -> storeTopic(seeded.conversationId(), "Token rotation", seeded.lastIdOf(10)));
         Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(5)));
         long lastReply = 0;
@@ -189,10 +268,13 @@ class ConversationTopicsTest extends UnitTest {
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
 
-        assertEquals(List.of("The last topic's heading: Webhook outage" + exchanges(11, 15)), stub.contents(stub.compaction, 1));
-        assertEquals(List.of(topic("Webhook outage and its fix", lastReply, stub.compaction)), topics(seeded.conversationId()));
-        assertEquals(webhook, (long) Tx.run(() -> ((ConversationTopic) ConversationTopic.find("conversation.id = ?1",
-                seeded.conversationId()).first()).id));
+        assertEquals(List.of("There is no last topic to continue: these exchanges start a new topic." + exchanges(11, 15)),
+                stub.contents(stub.compaction, 1));
+        assertEquals(List.of(new StoredTopic("Webhook outage", seeded.lastIdOf(5), "seeded"),
+                new StoredTopic("Token rotation", seeded.lastIdOf(10), "seeded"),
+                topic("Webhook outage and its fix", lastReply, stub.compaction)), topics(seeded.conversationId()));
+        assertEquals(List.of("Webhook outage", "Webhook outage and its fix"), Tx.run(() -> ConversationOutline.of(
+                Conversation.findById(seeded.conversationId())).topics().stream().map(ConversationOutline.Topic::heading).toList()));
     }
 
     @Test
@@ -246,6 +328,20 @@ class ConversationTopicsTest extends UnitTest {
                 + "\nAssistant: Both files read."), stub.contents(stub.compaction, 1));
     }
 
+    @Test
+    void aPromptAndAReplyAtTheirLimitsArriveWhole() {
+        var prompt = "p".repeat(ConversationTopics.PROMPT_CHARS);
+        var reply = "r".repeat(ConversationTopics.REPLY_CHARS);
+        var seeded = seed(withCompactionModel(), longAgo(), 0, user(prompt), assistant(reply), user("Prompt 2"),
+                assistant("Reply 2"));
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + "\n\nExchange 1\nUser: " + prompt + "\nAssistant: " + reply
+                + "\n\nExchange 2\nUser: Prompt 2\nAssistant: Reply 2"), stub.contents(stub.compaction, 1));
+    }
+
     // ─── Which model (D30) and when it cannot answer ───────────────────
 
     @Test
@@ -260,17 +356,55 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void aRouterAgentsPartGoesToTheRoutersSummarizerAndItsFailureIsTheRouters() {
+        var chatKey = RouterPolicy.modelsKey(TaskClass.CHAT);
+        var summarizeKey = RouterPolicy.modelsKey(TaskClass.SUMMARIZE);
+        var chatBefore = ConfigService.get(chatKey);
+        var summarizeBefore = ConfigService.get(summarizeKey);
+        ConfigService.set(chatKey, candidate(stub.own));
+        ConfigService.set(summarizeKey, candidate(stub.compaction));
+        try {
+            var routed = seed(onTheRouter(), recent(), 5);
+
+            assertTrue(ConversationTopics.nudge(routed.conversationId(), true));
+            awaitSummary(routed.conversationId());
+
+            assertEquals(0, stub.requests(stub.own).size(), "the router's chat model is sent nothing");
+            assertEquals(List.of(stub.model(stub.compaction)),
+                    stub.requests(stub.compaction).stream().map(r -> r.get("model").getAsString()).toList());
+            assertEquals(List.of(topic("A topic", routed.lastIdOf(5), stub.compaction)), topics(routed.conversationId()));
+
+            var failing = seed(onTheRouter(), recent(), 5);
+            stub.fail(stub.compaction, 400);
+            stub.fail(stub.own, 400);
+
+            assertTrue(ConversationTopics.nudge(failing.conversationId(), true));
+            awaitSummary(failing.conversationId());
+
+            assertEquals(Unavailable.ROUTER, ConversationTopics.unavailable(failing.conversationId()));
+            assertEquals("router", Unavailable.ROUTER.wire());
+            assertEquals(List.of(), topics(failing.conversationId()));
+        } finally {
+            restore(chatKey, chatBefore);
+            restore(summarizeKey, summarizeBefore);
+        }
+    }
+
+    @Test
     void anUnavailableModelLeavesThePromptsWaitingAndIsAskedAgainFiveMinutesLater() {
         var start = recent();
         var seeded = seed(withCompactionModel(), start, 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
-        var failedAt = start.plusSeconds(60);
+        var startedAt = start.plusSeconds(60);
+        long before = System.nanoTime();
 
-        AppClock.runWith(Clock.fixed(failedAt, ZoneOffset.UTC), () -> {
+        AppClock.runWith(Clock.fixed(startedAt, ZoneOffset.UTC), () -> {
             assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
             awaitSummary(seeded.conversationId());
         });
+        // It failed this long after the frozen clock's start at most.
+        var took = Duration.ofNanos(System.nanoTime() - before);
 
         assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
         assertEquals(List.of(), topics(seeded.conversationId()));
@@ -280,18 +414,84 @@ class ConversationTopicsTest extends UnitTest {
         stub.recover(stub.compaction);
         stub.recover(stub.own);
         // A part is due all along, but the model is asked again only five minutes after it failed.
-        var retryAt = failedAt.plus(ConversationTopics.RETRY_AFTER);
+        var retryAt = startedAt.plus(ConversationTopics.RETRY_AFTER);
         assertFalse(AppClock.callWith(Clock.fixed(retryAt.minusSeconds(1), ZoneOffset.UTC),
                 () -> ConversationTopics.nudge(seeded.conversationId(), true)));
         assertEquals(1, stub.requests(stub.compaction).size());
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()),
+                "the part is still due while it waits");
 
-        boolean retried = AppClock.callWith(Clock.fixed(retryAt, ZoneOffset.UTC),
+        boolean retried = AppClock.callWith(Clock.fixed(retryAt.plus(took), ZoneOffset.UTC),
                 () -> ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
 
         assertTrue(retried);
         assertNull(ConversationTopics.unavailable(seeded.conversationId()));
         assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aModelThatFailsLateWaitsFiveMinutesFromItsFailureNotFromItsStart() {
+        var seeded = seed(withCompactionModel(), longAgo(), 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        var startedAt = longAgo().plus(Duration.ofHours(1));
+        stub.hold();
+        long before = System.nanoTime();
+        try {
+            assertTrue(AppClock.callWith(Clock.fixed(startedAt, ZoneOffset.UTC),
+                    () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+            sleep(1_500);
+        } finally {
+            stub.release();
+        }
+        awaitSummary(seeded.conversationId());
+        var took = Duration.ofNanos(System.nanoTime() - before);
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        stub.recover(stub.compaction);
+        stub.recover(stub.own);
+
+        assertFalse(AppClock.callWith(Clock.fixed(startedAt.plus(ConversationTopics.RETRY_AFTER).plusMillis(500), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)), "it failed 1.5 s or more after it started");
+        assertEquals(1, stub.requests(stub.compaction).size());
+
+        assertTrue(AppClock.callWith(Clock.fixed(startedAt.plus(ConversationTopics.RETRY_AFTER).plus(took), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        awaitSummary(seeded.conversationId());
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void anAnswerWithNoHeadingStoresNothingNamesNoModelAndWaitsForItsRetry() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.answer(stub.compaction, "\n");
+        var at = AppClock.now();
+
+        assertTrue(AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(), topics(seeded.conversationId()));
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()), "the model answered, so it is not unavailable");
+        assertFalse(AppClock.callWith(Clock.fixed(at.plusSeconds(60), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        assertEquals(1, stub.requests(stub.compaction).size());
+        assertEquals(0, stub.requests(stub.own).size(), "an answer is no failure the fallback takes over");
+    }
+
+    @Test
+    void aFailureIsForgottenOnceNoPartIsDue() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+
+        Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(3)));
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "three exchanges a minute old are no part");
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
     }
 
     @Test
@@ -329,6 +529,20 @@ class ConversationTopicsTest extends UnitTest {
         assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(seeded.conversationId()))));
 
         assertEquals(0L, (long) Tx.run(() -> ConversationTopic.count("conversation.id = ?1", seeded.conversationId())));
+    }
+
+    @Test
+    void deletingAConversationForgetsWhyItsHeadingsStopped() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+
+        assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(seeded.conversationId()))));
+
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
     }
 
     // ─── Reading the answer ─────────────────────────────────────────────
@@ -380,6 +594,30 @@ class ConversationTopicsTest extends UnitTest {
             a.compactionProvider = stub.compaction;
             a.compactionModel = stub.model(stub.compaction);
         };
+    }
+
+    private static Consumer<Agent> onTheRouter() {
+        return a -> {
+            a.modelProvider = ModelRouter.PROVIDER;
+            a.modelId = ModelRouter.MODEL_ID;
+        };
+    }
+
+    private String candidate(String provider) {
+        return "[{\"provider\":\"%s\",\"model\":\"%s\"}]".formatted(provider, stub.model(provider));
+    }
+
+    private static void restore(String key, String before) {
+        if (before == null) ConfigService.delete(key);
+        else ConfigService.set(key, before);
+    }
+
+    /** A turn of the conversation starts and ends, as the queue tells the bus. */
+    private static void endATurn(Seeded seeded) {
+        var agent = Tx.run(() -> (Agent) Agent.findById(seeded.agentId()));
+        assertTrue(ConversationQueue.tryAcquire(seeded.conversationId(),
+                new ConversationQueue.QueuedMessage("A turn", "web", "outline", agent)));
+        ConversationQueue.releaseOwnership(seeded.conversationId());
     }
 
     private static Instant recent() {

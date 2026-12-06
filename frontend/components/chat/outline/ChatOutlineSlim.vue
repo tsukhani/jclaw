@@ -10,7 +10,7 @@ import ChatOutlineLatestNode from '~/components/chat/outline/ChatOutlineLatestNo
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { CHAT_SHELL } from '~/composables/useChatShell'
 import type { ConversationOutline } from '~/types/api'
-import { LATEST_KEY, currentGroupKey, outlineGroups } from '~/utils/outline-groups'
+import { LATEST_KEY, currentGroupKey, hasRows, outlineGroups, type OutlineGroup } from '~/utils/outline-groups'
 
 const props = withDefaults(defineProps<{
   outline: ConversationOutline | null
@@ -24,12 +24,15 @@ const emit = defineEmits<{ heading: [key: string], start: [], end: [] }>()
 const shell = inject(CHAT_SHELL, null)
 
 const rows = computed(() => props.outline?.rows ?? 0)
-const marks = computed(() => outlineGroups(props.outline))
+const marks = computed(() => outlineGroups(props.outline, props.running))
 const current = computed(() => currentGroupKey(marks.value, props.currentGroup, props.currentId))
 const markId = (key: string) => `chat-ol-slim-${key}`
-const label = (key: string, heading: string, from: number, to: number) =>
-  `${heading}, rows ${from} to ${to}${key === LATEST_KEY && props.running ? ', reply in progress' : ''}`
+const label = (m: OutlineGroup) => [m.heading, hasRows(m) ? `rows ${m.from} to ${m.to}` : '',
+  m.key === LATEST_KEY && props.running ? 'reply in progress' : ''].filter(Boolean).join(', ')
 const count = (n: number) => `${n} ${n === 1 ? 'prompt' : 'prompts'}`
+// Before the outline loads, Latest's mark holds the tree's place with nothing to count.
+const detail = (m: OutlineGroup) => [hasRows(m) ? `Rows ${m.from}–${m.to}` : '', props.outline ? count(m.prompts.length) : '']
+  .filter(Boolean).join(' · ')
 
 // One tab stop, on the mark in view until the reader moves it.
 const active = ref<string | null>(null)
@@ -138,7 +141,7 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
                 :aria-setsize="marks.length"
                 :aria-selected="current === m.key"
                 :aria-current="current === m.key ? 'location' : undefined"
-                :aria-label="label(m.key, m.heading, m.from, m.to)"
+                :aria-label="label(m)"
                 :tabindex="tabKey === m.key ? 0 : -1"
                 :class="[MARK, current === m.key ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.12]' : 'hover:bg-muted']"
                 @focus="focused = m.key; active = m.key"
@@ -174,8 +177,11 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
                 <p class="text-[13px] leading-5 font-medium text-fg-strong">
                   {{ m.heading }}
                 </p>
-                <p class="text-xs tabular-nums text-fg-muted">
-                  Rows {{ m.from }}–{{ m.to }} · {{ count(m.prompts.length) }}
+                <p
+                  v-if="detail(m)"
+                  class="text-xs tabular-nums text-fg-muted"
+                >
+                  {{ detail(m) }}
                 </p>
               </TooltipContent>
             </TooltipPortal>
