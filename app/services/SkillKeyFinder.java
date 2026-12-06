@@ -49,6 +49,7 @@ final class SkillKeyFinder {
     /** The name of the header a key goes in, as an API spec gives it: {@code X-API-Key}. */
     private static final Pattern HEADER_NAME = Pattern.compile("(?i)x(?:-[a-z]++)++");
     private static final Set<String> NO_NAME = Set.of("AUTHORIZATION", "COOKIE", "BEARER", "BASIC", "U", "USER", "P");
+    private static final int MIN_TOKEN_RUN = 8;
 
     private static final List<Shape> SHAPES = List.of(
             new Shape(Pattern.compile("sk-ant-[A-Za-z0-9_-]{20,}+"), "ANTHROPIC_API_KEY"),
@@ -79,8 +80,9 @@ final class SkillKeyFinder {
     }
 
     /**
-     * {@code masked} with each address written beside a webhook's name, as {@code SLACK_WEBHOOK_URL=} gives one: the
-     * address is the credential, and the redactor masks none, since its token is a run it has no shape for.
+     * {@code masked} with each address written beside a webhook's name that carries a token, as
+     * {@code SLACK_WEBHOOK_URL=} gives one: the address is the credential, and the redactor masks none, since its
+     * token is a run it has no shape for.
      */
     private static List<Span> withWebhooks(String text, List<Span> masked) {
         List<Span> out = null;
@@ -90,7 +92,8 @@ final class SkillKeyFinder {
             int end = m.end();
             while (end > start && ".,;:!?".indexOf(text.charAt(end - 1)) >= 0) end--;
             int stop = end;
-            if (!namesAWebhook(besideName(text, start)) || masked.stream().anyMatch(s -> s.start() < stop && s.end() > start)) {
+            if (!namesAWebhook(besideName(text, start)) || !carriesAToken(text.substring(start, end))
+                    || masked.stream().anyMatch(s -> s.start() < stop && s.end() > start)) {
                 continue;
             }
             if (out == null) out = new ArrayList<>(masked);
@@ -186,8 +189,8 @@ final class SkillKeyFinder {
      * Whether a masked run holds a value rather than a reference to one, a placeholder, code, or what a spec or a
      * config of endpoints names beside a key's name: a URL, a header's name, or a JSON or YAML structure. A run with a
      * key's shape is a value unless it is plainly a placeholder, and so is a URL whose name {@code beside} it says it
-     * is a credential, as a webhook's is. A run starting with a brace or a bracket is structure only when it parses
-     * as such, since a password can start with one.
+     * is a credential, as a webhook's does when the URL carries a token. A run starting with a brace or a bracket is
+     * structure only when it parses as such, since a password can start with one.
      */
     static boolean isAValue(String raw, @Nullable String beside) {
         var v = stripEdges(raw);
@@ -196,7 +199,7 @@ final class SkillKeyFinder {
         if (shaped) return true;
         var trimmed = raw.strip();
         if (isStructure(trimmed) || HEADER_NAME.matcher(v).matches()) return false;
-        if (URL.matcher(v).matches()) return holdsAKeyRun(v) || namesASecret(beside);
+        if (URL.matcher(v).matches()) return holdsAKeyRun(v) || namesASecret(beside, v);
         // A key is one word; a run with a space in it is the prose a header's mask runs on into.
         if (v.chars().anyMatch(Character::isWhitespace) || CODE.matcher(v).find() || HOST.matcher(v).matches()) return false;
         // A bare word with no digit is a variable or a word of prose, not a key: token=token, password: required.
@@ -215,13 +218,31 @@ final class SkillKeyFinder {
     }
 
     /**
-     * Whether the name beside an address says the address is a credential: a webhook's, or one whose last part is a
-     * credential's word, as {@code slack_token} is, while {@code token_uri} and {@code auth_endpoint} name endpoints.
+     * Whether the name beside {@code url} says the address is a credential: a webhook's, when the address carries a
+     * token, or one whose last part is a credential's word, as {@code slack_token} is, while {@code token_uri} and
+     * {@code auth_endpoint} name endpoints.
      */
-    private static boolean namesASecret(@Nullable String beside) {
+    private static boolean namesASecret(@Nullable String beside, String url) {
         if (beside == null) return false;
         var parts = beside.split("_");
-        return namesAWebhook(beside) || SkillSecrets.looksLikeCredential(parts[parts.length - 1]);
+        return namesAWebhook(beside) && carriesAToken(url) || SkillSecrets.looksLikeCredential(parts[parts.length - 1]);
+    }
+
+    /**
+     * Whether a URL's path or query holds a run of 8 or more letters and digits mixing both, as a webhook's does
+     * (Slack's {@code T0AB12CD3}): a docs link such as {@code /messaging/webhooks} or an API's {@code /bot} holds none.
+     */
+    private static boolean carriesAToken(String url) {
+        int scheme = url.indexOf("://");
+        int path = url.indexOf('/', scheme < 0 ? 0 : scheme + 3);
+        if (path < 0) return false;
+        for (var run : NOT_ALPHANUMERIC.split(url.substring(path))) {
+            if (run.length() >= MIN_TOKEN_RUN && run.chars().anyMatch(Character::isLetter)
+                    && run.chars().anyMatch(Character::isDigit)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean namesAWebhook(@Nullable String beside) {
@@ -299,7 +320,8 @@ final class SkillKeyFinder {
 
     /**
      * The name written just before the value, as {@code SLACK_BOT_TOKEN=} or {@code "api_key": "} give it, past the
-     * quotes, the separator and an auth scheme; null when there is none or it names only a header.
+     * quotes, the separator and an auth scheme; null when there is none, it names only a header, or it is itself a
+     * value, as a token written where a dict's key goes is: a name reaches SKILL.md.
      */
     static @Nullable String besideName(String text, int start) {
         int i = start;
@@ -308,7 +330,7 @@ final class SkillKeyFinder {
         var trimmed = before.replaceFirst("(?i)(?:bearer|basic|token|digest)\\s++$", "")
                 .replaceFirst("[\\s\"'`:=\\\\]++$", "");
         var m = BESIDE.matcher(trimmed);
-        if (!m.find()) return null;
+        if (!m.find() || SkillValueFiles.keyHoldsAValue(m.group(1))) return null;
         var name = SkillValueFiles.name(m.group(1).replaceFirst("^-++", ""));
         return name.isEmpty() || NO_NAME.contains(name) ? null : name;
     }

@@ -452,13 +452,6 @@ public final class KeptSkillFiles {
     }
 
     /**
-     * {@code "From credentials/config.json (stripe_api_key)"}: the description the vault converter writes for a value
-     * it declared from a file (JF-410), naming the file and the key, or {@code the whole file}.
-     */
-    private static final Pattern ORIGIN = Pattern.compile("From (\\S++) \\((.+)\\)");
-    private static final String WHOLE_FILE = "the whole file";
-
-    /**
      * The names the skill in {@code skillDir} declares as coming from the file at {@code path}, by the description
      * the vault converter wrote, each with its key, or null for the whole file.
      */
@@ -469,9 +462,13 @@ public final class KeptSkillFiles {
         return out;
     }
 
+    /**
+     * {@code "From credentials/config.json (stripe_api_key)"}: the description the vault converter writes for a value
+     * it declared from a file (JF-410), naming the file and the key, or the whole file.
+     */
     private static void addOrigin(Map<String, @Nullable String> out, String name, String description, String path) {
-        var m = ORIGIN.matcher(description);
-        if (m.matches() && m.group(1).equals(path)) out.put(name, m.group(2).equals(WHOLE_FILE) ? null : m.group(2));
+        var origin = SkillValueFiles.originIn(description, path);
+        if (origin != null) out.put(name, origin.key());
     }
 
     /**

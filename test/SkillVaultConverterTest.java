@@ -959,8 +959,9 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * A file of named values or a key file is never published unread, however large: one over the 2 MB JClaw reads is
-     * dropped with its check line wherever it sits, tools/ included, and one at the limit is read. A data file as large
-     * is still kept, with a check that it went unread.
+     * dropped with its check line wherever it sits, tools/ included, a PEM file among them, since one may end in a
+     * private key after its certificates, and one at the limit is read. A data file as large, or an INI file not named
+     * for values, is still kept, with a check that it went unread.
      */
     @Test
     void aNamedValuesOrKeyFileOverTheReadLimitIsDroppedWhereverItSitsAndADataFileAsLargeIsKept() throws Exception {
@@ -970,8 +971,10 @@ class SkillVaultConverterTest extends UnitTest {
                 "password.txt", "p".repeat(limit + 1),
                 "tools/.env", "API_TOKEN=" + "b".repeat(limit),
                 "tools/at-limit.env", "API_KEY=" + "c".repeat(limit - 9) + "\n",
+                "tools/ca-bundle.pem", "-----BEGIN CERTIFICATE-----\n" + "M".repeat(limit) + "\n",
                 "tools/data.json", "{\"a\": \"" + "b".repeat(limit) + "\"}",
-                "tools/deploy.key", "k".repeat(limit + 1));
+                "tools/deploy.key", "k".repeat(limit + 1),
+                "tools/lookup.ini", "[a]\nb = " + "c".repeat(limit) + "\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
@@ -982,13 +985,17 @@ class SkillVaultConverterTest extends UnitTest {
                 new ValueFile("password.txt", "removed-undeclared", List.of(), tooLarge),
                 new ValueFile("tools/.env", "removed-undeclared", List.of(), tooLarge),
                 new ValueFile("tools/at-limit.env", "removed", List.of("API_KEY"), null),
+                new ValueFile("tools/ca-bundle.pem", "removed-undeclared", List.of(), tooLarge),
                 new ValueFile("tools/deploy.key", "removed-undeclared", List.of(), tooLarge)), c.valueFiles());
         var dropped = "JClaw does not read a file this large";
         assertEquals(List.of(Check.dropped("config.json", dropped), Check.dropped("password.txt", dropped),
-                Check.dropped("tools/.env", dropped), Check.dropped("tools/deploy.key", dropped),
+                Check.dropped("tools/.env", dropped), Check.dropped("tools/ca-bundle.pem", dropped),
+                Check.dropped("tools/deploy.key", dropped),
                 Check.warning("JClaw did not read tools/data.json for keys, since it is larger than 2 MB: check that it"
+                        + " holds none."),
+                Check.warning("JClaw did not read tools/lookup.ini for keys, since it is larger than 2 MB: check that it"
                         + " holds none.")), c.checks());
-        assertEquals(List.of("SKILL.md", "tools/data.json"), List.copyOf(converted.files().keySet()));
+        assertEquals(List.of("SKILL.md", "tools/data.json", "tools/lookup.ini"), List.copyOf(converted.files().keySet()));
     }
 
     /**
@@ -1177,6 +1184,162 @@ class SkillVaultConverterTest extends UnitTest {
                 "tools/i18n/en.json", labels,
                 "tools/policy.json", policy), written(converted));
         assertFalse(allText(converted).contains("horse"), allText(converted));
+    }
+
+    /**
+     * An address beside a webhook's name is the credential only when it carries a token, as a webhook's path does with
+     * a run of 8 or more letters and digits mixing both: a docs link after "webhook:", an API endpoint a script builds
+     * a webhook call from, and a data file's help link stay, and a run of 7 is no token.
+     */
+    @Test
+    void anAddressBesideAWebhooksNameIsAValueOnlyWhenItCarriesAToken() throws Exception {
+        var setup = "Create an incoming webhook: https://api.slack.com/messaging/webhooks\n"
+                + "See the Discord webhook https://discord.com/developers/docs/resources/webhook for details.\n";
+        var hooks = "TEAMS_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d4/IncomingWebhook\n"
+                + "SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook\n";
+        var bot = "TOKEN = os.environ[\"TELEGRAM_BOT_TOKEN\"]\n"
+                + "SET_WEBHOOK = \"https://api.telegram.org/bot\" + TOKEN + \"/setWebhook\"\n";
+        var slack = "{\"webhook_help\": \"https://api.slack.com/messaging/webhooks\", \"channels\": {\"ops\": \"alerts\"}}";
+        var post = "import json\nconfig = json.load(open(HERE / 'slack.json'))\n";
+        var dir = skill("SKILL.md", HEAD, "references/hooks.md", hooks, "references/setup.md", setup,
+                "tools/bot.py", bot, "tools/post.py", post, "tools/slack.json", slack);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("TEAMS_WEBHOOK", SECRET, "references/hooks.md (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/hooks.md", "keys-replaced", List.of("TEAMS_WEBHOOK"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", written(converted).get("SKILL.md"),
+                "references/hooks.md", "TEAMS_WEBHOOK=$TEAMS_WEBHOOK\n"
+                        + "SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook\n",
+                "references/setup.md", setup, "tools/bot.py", bot, "tools/post.py", post, "tools/slack.json", slack),
+                written(converted));
+    }
+
+    /**
+     * A file is named for a credential only by its whole name or its last word: one whose name starts with or holds
+     * such a word, as token-limits.txt, api_key_setup.txt, token_prices.csv and password_reset_email.txt do, stays,
+     * and so do a word that is a credential's only as the whole name (second_pass.txt), a data format left to what it
+     * holds (keys.csv), and a config file with no extension outside an AWS or kubectl folder (ssh/config).
+     */
+    @Test
+    void aFileWhoseNameOnlyStartsWithOrHoldsACredentialsWordStays() throws Exception {
+        var skillMd = HEAD + "\nSee [the limits](references/token-limits.txt).\n";
+        var limits = "Each model accepts up to 200k tokens.\n";
+        var setup = "Create an API key in the console, then add it on the agent.\n";
+        var prices = "model,price\nsonnet,3\n";
+        var price = "rows = open(HERE / 'data/token_prices.csv').read()\n";
+        var email = "Hello, follow the link to reset it.\n";
+        var keys = "action,key\nsave,ctrl+s\n";
+        var second = "Review the draft again.\n";
+        var ssh = "Host build\n  HostName build.example.com\n  User deploy\n";
+        var dir = skill("SKILL.md", skillMd, "references/api_key_setup.txt", setup, "references/token-limits.txt", limits,
+                "tools/data/token_prices.csv", prices, "tools/keys.csv", keys, "tools/price.py", price,
+                "tools/prompts/password_reset_email.txt", email, "tools/second_pass.txt", second, "tools/ssh/config", ssh);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(List.of(new Moved("references/api_key_setup.txt", "references/api_key_setup.md", 1, false, null),
+                new Moved("references/token-limits.txt", "references/token-limits.md", 1, true, null)), c.moved());
+        assertEquals(Map.of("SKILL.md", HEAD + "\nSee [the limits](references/token-limits.md).\n",
+                "references/api_key_setup.md", setup, "references/token-limits.md", limits,
+                "tools/data/token_prices.csv", prices, "tools/keys.csv", keys, "tools/price.py", price,
+                "tools/prompts/password_reset_email.txt", email, "tools/second_pass.txt", second, "tools/ssh/config", ssh),
+                written(converted));
+    }
+
+    /**
+     * A name ending in a credential's word still makes its file a values file, as db_password.txt and github-token do,
+     * and so does a config file with no extension in an AWS folder.
+     */
+    @Test
+    void aFileWhoseNameEndsInACredentialsWordGoesToTheVault() throws Exception {
+        var dir = skill("SKILL.md", HEAD, ".aws/config", "[default]\nregion = eu-west-1\n",
+                "tools/db_password.txt", "Tr0ub4dor3xyz\n", "tools/github-token", "Tr0ub4dor3abc\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("REGION", SETTING, ".aws/config (default.region)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/db_password.txt (the whole file)"),
+                new Declared("GITHUB_TOKEN", SECRET, "tools/github-token (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile(".aws/config", "removed", List.of("REGION"), null),
+                new ValueFile("tools/db_password.txt", "removed", List.of("DB_PASSWORD"), null),
+                new ValueFile("tools/github-token", "removed", List.of("GITHUB_TOKEN"), null)), c.valueFiles());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+    }
+
+    /** A token used as the name of another key names nothing: each value is named by its shape, never the token. */
+    @Test
+    void aTokenWrittenWhereAKeysNameGoesNamesNothing() throws Exception {
+        var token = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
+        var anthropic = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123";
+        var dir = skill("SKILL.md", HEAD, "tools/run.py", "PAIRS = {\"" + token + "\": \"" + anthropic + "\"}\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "tools/run.py (line 1)"),
+                new Declared("ANTHROPIC_API_KEY", SECRET, "tools/run.py (line 1)")), c.declared());
+        assertEquals("PAIRS = {\"$GITHUB_TOKEN\": \"$ANTHROPIC_API_KEY\"}\n", written(converted).get("tools/run.py"));
+        var record = (c + allText(converted)).toUpperCase(java.util.Locale.ROOT);
+        assertFalse(record.contains("0123456789ABCDEFGHIJ"), record);
+    }
+
+    /**
+     * A flat file of a page's labels in a translations folder stays whatever its password label says, as "Mot de
+     * passe" does; one holding a key's shape there still goes to the vault.
+     */
+    @Test
+    void aTranslationFileStaysWhateverItsPasswordLabelSays() throws Exception {
+        var fr = "{\"title\": \"Connexion\", \"password\": \"Mot de passe\", \"submit\": \"Envoyer\"}";
+        var dir = skill("SKILL.md", HEAD, "tools/app.js", "const t = require('./i18n/fr.json')\n",
+                "tools/i18n/fr.json", fr, "tools/locales/de.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DE_API_KEY", SECRET, "tools/locales/de.json (api_key)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/locales/de.json", "removed", List.of("DE_API_KEY"), null)),
+                c.valueFiles());
+        assertEquals(List.of("SKILL.md", "tools/app.js", "tools/i18n/fr.json"), List.copyOf(converted.files().keySet()));
+        assertEquals(fr, written(converted).get("tools/i18n/fr.json"));
+    }
+
+    /** A credentials folder spelled with a capital is the credentials folder: a file in it is read as values. */
+    @Test
+    void aCredentialsFolderSpelledWithACapitalIsReadAsValues() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "Credentials/notes.txt", "password: correct horse battery staple\n",
+                "Docs/guide.md", "Guide.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "Credentials/notes.txt (password)")), c.declared());
+        assertEquals(List.of(new ValueFile("Credentials/notes.txt", "removed", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(new Moved("Docs/guide.md", "references/guide.md", 1, false, null)), c.moved());
+        assertEquals(java.util.Set.of("SKILL.md", "references/guide.md"), converted.files().keySet());
+        assertFalse(allText(converted).contains("horse"), allText(converted));
+    }
+
+    /**
+     * A YAML values file whose alias makes it contain itself is not read as YAML, whose walk would never end, but as
+     * its lines.
+     */
+    @Test
+    void aYamlValuesFileThatContainsItselfIsReadAsItsLines() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "credentials/loop.yaml", "a: &x [1, *x]\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Declared("A", SECRET, "credentials/loop.yaml (a)")), converted.conversion().declared());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
     }
 
     @Test

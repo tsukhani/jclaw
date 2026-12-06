@@ -1,13 +1,13 @@
 package services;
 
 import agents.SkillFrontmatter;
-import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import org.yaml.snakeyaml.error.YAMLException;
+import utils.GsonHolder;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
@@ -61,25 +61,36 @@ final class SkillValueFiles {
     private static final Set<String> VALUES_EXTENSIONS = Set.of(".json", ".yaml", ".yml", ".properties", ".ini", ".toml",
             ".cfg", ".conf");
     /**
-     * Name parts that make a text file a values file by its name alone, as {@code password.txt}, {@code api_key} or
-     * {@code auth.json}: the redactor leaves a password of letters and digits unmasked, so the name is what catches
-     * it. Narrower than {@link SkillSecrets#looksLikeCredential}, which also reads AUTHORS, {@code tokenizer.json} and a
-     * design system's {@code tokens.json} as keys; a file of plural tokens is left to the check of what it holds.
+     * The last word of a name that makes a text file a values file by its name alone, as {@code db_password.txt},
+     * {@code github-token} or {@code api_key} do: the redactor leaves a password of letters and digits unmasked, so the
+     * name is what catches it. Only the last word counts, so {@code token_prices.csv}, {@code token-limits.txt} and
+     * {@code password_reset_email.txt} are data and prose. Narrower than {@link SkillSecrets#looksLikeCredential},
+     * which also reads AUTHORS, {@code tokenizer.json} and a design system's {@code tokens.json} as keys; a file of
+     * plural tokens is left to the check of what it holds.
      */
-    private static final Pattern CREDENTIAL_STEM_PART = Pattern.compile("[A-Z0-9]*PASSWORDS?|PASSWD|PASSPHRASE|PASS|PWD"
-            + "|[A-Z0-9]*TOKEN|SECRETS?|CREDENTIALS?|CREDS|AUTH|COOKIES?"
-            + "|(?:API|ACCESS|SECRET|PRIVATE|SIGNING|MASTER|ENCRYPTION|LICENSE|SSH|GPG|PGP)?KEYS?");
-    /** Text formats such a file comes in; a document or a script named so is prose or code, not a value. */
+    private static final Pattern CREDENTIAL_LAST_WORD = Pattern.compile("[A-Z0-9]*PASSWORDS?|PASSWD|PASSPHRASE|PWD"
+            + "|[A-Z0-9]*TOKEN|SECRETS?|CREDENTIALS?|CREDS|COOKIES?");
+    /** The kinds of key a name's last word can be, alone or after its kind: {@code apikey}, {@code ssh-key}. */
+    private static final String KEY_KINDS = "API|ACCESS|SECRET|PRIVATE|SIGNING|MASTER|ENCRYPTION|LICENSE|DEPLOY|SSH|GPG|PGP";
+    private static final Pattern KEY_WORD = Pattern.compile("(?:" + KEY_KINDS + ")?KEYS?");
+    private static final Pattern KEY_KIND = Pattern.compile(KEY_KINDS);
+    /** Words that name a credential only as the whole name: {@code auth.json}, but not {@code second_pass.txt}. */
+    private static final Set<String> CREDENTIAL_WHOLE_NAMES = Set.of("PASS", "AUTH");
+    /**
+     * Text formats such a file comes in; a document or a script named so is prose or code, not a value, and a table
+     * ({@code .csv}, {@code .tsv}, {@code .xml}, {@code .dat}) is data, judged by what it holds.
+     */
     private static final Set<String> CREDENTIAL_EXTENSIONS = Set.of("", ".txt", ".text", ".json", ".yaml", ".yml",
-            ".properties", ".ini", ".toml", ".cfg", ".conf", ".xml", ".csv", ".tsv", ".dat", ".pem");
-    /** Files a tool keeps its sign-in in, by name; a {@code config} with no extension is AWS's or kubectl's. */
+            ".properties", ".ini", ".toml", ".cfg", ".conf", ".pem");
+    /** Files a tool keeps its sign-in in, by name. */
     private static final Set<String> CREDENTIAL_FILES = Set.of(".netrc", "_netrc", ".pgpass", ".git-credentials",
-            ".pypirc", "config");
+            ".pypirc");
+    /** The folders AWS's and kubectl's {@code config} sits in: anywhere else a {@code config} is ssh's or another's. */
+    private static final Set<String> SIGN_IN_CONFIG_FOLDERS = Set.of("aws", ".aws", "kube", ".kube");
     private static final Pattern UUID = Pattern.compile(
             "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     /** A PuTTY key's first line: the key is text the redactor has no shape for. */
     static final String PUTTY_KEY = "PuTTY-User-Key-File-";
-    private static final Gson GSON = new Gson();
     private static final Pattern CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
     private static final Pattern NOT_NAME = Pattern.compile("[^A-Z0-9]++");
     private static final int MAX_NAME = 64;
@@ -157,15 +168,18 @@ final class SkillValueFiles {
     /**
      * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}); a
      * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema; a text
-     * file named for a credential ({@code password.txt}, {@code github-token.json}, {@code api_key}); or a file a tool
-     * keeps its sign-in in ({@code .netrc}, {@code .pgpass}, {@code .git-credentials}, {@code .pypirc}, and a
-     * {@code credentials} or {@code config} with no extension). The caller sets a template such as
-     * {@code .env.example} aside.
+     * file whose name is, or ends in, a credential's word ({@code password.txt}, {@code github-token.json},
+     * {@code api_key}); or a file a tool keeps its sign-in in ({@code .netrc}, {@code .pgpass},
+     * {@code .git-credentials}, {@code .pypirc}, and a {@code config} with no extension in an AWS or kubectl folder).
+     * The caller sets a template such as {@code .env.example} aside.
      */
     static boolean isNamedValuesFile(String path) {
         var name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
         if (name.equals(".env") || name.startsWith(".env.") || name.endsWith(".env")) return true;
         if (CREDENTIAL_FILES.contains(name)) return true;
+        if (name.equals("config") && SIGN_IN_CONFIG_FOLDERS.contains(parentFolder(path).toLowerCase(Locale.ROOT))) {
+            return true;
+        }
         int dot = name.lastIndexOf('.');
         var extension = dot > 0 ? name.substring(dot) : "";
         var stem = dot > 0 ? name.substring(0, dot) : name.replaceFirst("^\\.", "");
@@ -176,10 +190,21 @@ final class SkillValueFiles {
     }
 
     private static boolean namesACredential(String stem) {
-        for (var part : name(stem).split("_")) {
-            if (CREDENTIAL_STEM_PART.matcher(part).matches()) return true;
-        }
-        return false;
+        var name = name(stem);
+        if (CREDENTIAL_WHOLE_NAMES.contains(name)) return true;
+        var words = name.split("_");
+        var last = words[words.length - 1];
+        if (CREDENTIAL_LAST_WORD.matcher(last).matches()) return true;
+        if (!KEY_WORD.matcher(last).matches()) return false;
+        // A bare key is a credential's only as the whole name or after its kind: hot_key.txt is a shortcut.
+        boolean bare = last.equals("KEY") || last.equals("KEYS");
+        return !bare || words.length == 1 || KEY_KIND.matcher(words[words.length - 2]).matches();
+    }
+
+    private static String parentFolder(String path) {
+        int slash = path.lastIndexOf('/');
+        if (slash < 0) return "";
+        return path.substring(path.lastIndexOf('/', slash - 1) + 1, slash);
     }
 
     /**
@@ -271,12 +296,12 @@ final class SkillValueFiles {
     private static @Nullable JsonObject yamlMapping(String text) {
         Object root;
         try {
-            root = SkillFrontmatter.loader().load(text);
+            root = SkillFrontmatter.valuesLoader().load(text);
         } catch (YAMLException _) {
             return null;
         }
         if (!(root instanceof Map<?, ?> mapping)) return null;
-        var tree = GSON.toJsonTree(mapping);
+        var tree = GsonHolder.GSON.toJsonTree(mapping);
         return tree.isJsonObject() ? tree.getAsJsonObject() : null;
     }
 
@@ -346,6 +371,33 @@ final class SkillValueFiles {
             return valid(base, prefix);
         }
         return valid(prefix + "_" + base, prefix);
+    }
+
+    /** What a declaration's description starts with when the converter wrote it, before the value's origin. */
+    static final String FROM = "From ";
+    /** An origin's key for a value that is a whole file. */
+    static final String WHOLE_FILE = "the whole file";
+
+    /**
+     * Where a value a file held came from, as a declaration's description gives it after {@link #FROM}: the file's
+     * path, then its key, or {@link #WHOLE_FILE}, in brackets.
+     */
+    static String origin(String path, @Nullable String key) {
+        return path + " (" + (key == null ? WHOLE_FILE : key) + ")";
+    }
+
+    /** The key an origin names: null for a whole file. */
+    record Origin(@Nullable String key) {}
+
+    /**
+     * The origin a declaration's {@code description} gives in the file at {@code path}, or null when it names another
+     * file or none. The path is matched as written, so one holding a space or a bracket is still the file's.
+     */
+    static @Nullable Origin originIn(String description, String path) {
+        var prefix = FROM + path + " (";
+        if (!description.startsWith(prefix) || !description.endsWith(")")) return null;
+        var key = description.substring(prefix.length(), description.length() - 1);
+        return key.isEmpty() ? null : new Origin(key.equals(WHOLE_FILE) ? null : key);
     }
 
     /** A whole-value file's name: its stem as a name, {@code webhook-signing-secret.txt} giving WEBHOOK_SIGNING_SECRET. */

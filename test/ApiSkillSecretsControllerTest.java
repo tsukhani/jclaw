@@ -1796,6 +1796,23 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertEquals("{\"pass\": \"" + VALUE + "\"}", plaintext(stored("NAS_PASS")), "no key to take, so the whole file");
     }
 
+    /** A kept file whose path holds a space still gives each converted declaration only the key it names. */
+    @Test
+    void aConvertedDeclarationFromAPathWithASpaceTakesOnlyItsKey() throws Exception {
+        var json = "{\"stripe_api_key\": \"" + VALUE + "\", \"account_password\": \"correct horse battery staple\"}";
+        var lines = convertedDeclarations("credentials/my config.json", json);
+        assertEquals("MY_CONFIG_STRIPE_API_KEY=   # From credentials/my config.json (stripe_api_key)\n"
+                + "MY_CONFIG_ACCOUNT_PASSWORD=   # From credentials/my config.json (account_password)\n", lines);
+        declare("demo", lines);
+        var id = keep("credentials/my config.json", json);
+
+        assertIsOk(put("MY_CONFIG_STRIPE_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"api.stripe.com\"]}"));
+
+        assertEquals(VALUE, plaintext(stored("MY_CONFIG_STRIPE_API_KEY")), "the password never reaches Stripe's secret");
+        assertEquals(List.of("credentials/my config.json"), keptPaths(), "MY_CONFIG_ACCOUNT_PASSWORD still waits");
+        assertEquals("[\"MY_CONFIG_ACCOUNT_PASSWORD\"]", missingOf("demo"));
+    }
+
     // ==================== the skill's own copy goes with a used-up kept file (JF-405) ====================
 
     /** Put {@code content} at {@code path} in demo's own folder, as an update carries a kept file back into it. */

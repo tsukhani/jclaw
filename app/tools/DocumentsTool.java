@@ -7,15 +7,12 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import org.apache.tika.exception.TikaConfigException;
 import org.apache.tika.exception.TikaException;
-import org.apache.tika.io.TikaInputStream;
-import org.apache.tika.metadata.Metadata;
 import org.apache.tika.parser.AutoDetectParser;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.Parser;
 import org.apache.tika.parser.ocr.TesseractOCRConfig;
 import org.apache.tika.parser.pages.TextPolicy;
 import org.apache.tika.parser.pdf.PDFParserConfig;
-import org.apache.tika.sax.BodyContentHandler;
 import org.jspecify.annotations.Nullable;
 import org.xml.sax.SAXException;
 import play.Logger;
@@ -25,6 +22,7 @@ import services.ConfigService;
 import services.DocumentWriter;
 import services.OcrHealthProbe;
 import services.OcrInstallHint;
+import utils.DocumentText;
 import utils.JsonArgs;
 import utils.TikaHolder;
 import utils.ToolErrorTemplates;
@@ -48,8 +46,6 @@ import java.util.Objects;
  */
 public class DocumentsTool implements ToolRegistry.Tool {
 
-    private static final long MAX_DOCUMENT_READ_BYTES = 25L * 1024 * 1024;
-    private static final int MAX_DOCUMENT_TEXT_CHARS = 2_000_000;
     private static final int MAX_WRITE_MARKDOWN_CHARS = 500_000;
     private static final List<String> WRITE_FORMATS = List.of("html", "pdf", "docx");
 
@@ -431,33 +427,18 @@ public class DocumentsTool implements ToolRegistry.Tool {
     }
 
     /** {@link #readDocument(Path)} with the parser given. Public because test sources are the default package. */
-    // Nested try/catch (S1141) intentional: the inner try-with-resources lets us
-    // distinguish Tika's WriteLimitReached (a SAXException subclass that signals
-    // successful truncation, not failure) from other SAX failures, while the outer
-    // catch handles the orthogonal TikaException + IOException paths.
-    @SuppressWarnings("java:S1141")
     public static String readDocument(Path path, Parser parser) {
         try {
             if (!Files.exists(path)) return "Error: File not found: %s".formatted(path.getFileName());
             var size = Files.size(path);
-            if (size > MAX_DOCUMENT_READ_BYTES) {
+            if (size > DocumentText.MAX_BYTES) {
                 return "Error: Document exceeds read limit (%d bytes). File size: %d bytes."
-                        .formatted(MAX_DOCUMENT_READ_BYTES, size);
+                        .formatted(DocumentText.MAX_BYTES, size);
             }
 
-            var handler = new BodyContentHandler(MAX_DOCUMENT_TEXT_CHARS);
-            var metadata = new Metadata();
             boolean ocrActive = ocrEnabled();
-            boolean truncated = false;
-            try (var in = TikaInputStream.get(path)) {
-                parser.parse(in, handler, metadata, buildParseContext(ocrActive));
-            } catch (SAXException e) {
-                if (!e.getClass().getSimpleName().contains("WriteLimitReached")) {
-                    return "Error parsing document: %s".formatted(e.getMessage());
-                }
-                truncated = true;
-            }
-            var text = handler.toString();
+            var extracted = DocumentText.extract(path, parser, buildParseContext(ocrActive));
+            var text = extracted.text();
             if (text.isBlank()) {
                 if (!ocrActive) {
                     return "Error: OCR is disabled in Settings, so '"
@@ -470,18 +451,14 @@ public class DocumentsTool implements ToolRegistry.Tool {
                         + path.getFileName() + ")"
                         + (hint == null ? "" : " " + hint);
             }
-            if (truncated) {
-                text += "\n\n[... truncated at " + MAX_DOCUMENT_TEXT_CHARS + " characters ...]";
+            if (extracted.truncated()) {
+                text += "\n\n[... truncated at " + DocumentText.MAX_CHARS + " characters ...]";
             }
             return text;
-        } catch (TikaException e) {
+        } catch (TikaException | SAXException e) {
             return "Error parsing document: %s".formatted(e.getMessage());
         } catch (IOException e) {
             return "Error reading document: %s".formatted(e.getMessage());
-        } catch (LinkageError e) {
-            // poi-ooxml-lite holds only the schema classes POI's own tests use; a document that needs another
-            // fails with a NoClassDefFoundError, which the tool call would otherwise let escape.
-            return "Error parsing document: %s".formatted(e);
         }
     }
 
@@ -500,22 +477,19 @@ public class DocumentsTool implements ToolRegistry.Tool {
      * the next call.
      */
     private static ParseContext buildParseContext(boolean ocrActive) {
+        if (!ocrActive) return DocumentText.withoutOcr();
         var ctx = new ParseContext();
 
         var ocr = new TesseractOCRConfig();
-        if (ocrActive) {
-            ocr.setLanguage(configOrDefault(KEY_OCR_LANGUAGES, "eng"));
-            ocr.setTimeoutMillis(1000L * positiveIntOrDefault(KEY_OCR_TIMEOUT, 60));
-            applyTesseractPath(ocr);
-        }
-        ocr.setSkipOcr(!ocrActive);
+        ocr.setLanguage(configOrDefault(KEY_OCR_LANGUAGES, "eng"));
+        ocr.setTimeoutMillis(1000L * positiveIntOrDefault(KEY_OCR_TIMEOUT, 60));
+        applyTesseractPath(ocr);
+        ocr.setSkipOcr(false);
         ctx.set(TesseractOCRConfig.class, ocr);
 
         var pdf = new PDFParserConfig();
-        pdf.pages().setText(ocrActive
-                ? parsePdfStrategy(configOrDefault(KEY_OCR_PDF_STRATEGY, "auto"))
-                : TextPolicy.EXTRACT);
-        pdf.setExtractInlineImages(ocrActive);
+        pdf.pages().setText(parsePdfStrategy(configOrDefault(KEY_OCR_PDF_STRATEGY, "auto")));
+        pdf.setExtractInlineImages(true);
         ctx.set(PDFParserConfig.class, pdf);
 
         return ctx;

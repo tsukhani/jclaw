@@ -207,14 +207,23 @@ public final class SkillFrontmatter {
 
     // --- helpers ---
 
+    private static Yaml loader() {
+        return loader(new LoaderOptions());
+    }
+
     /**
-     * A YAML loader for text a skill brings, which the vault converter also reads values files with. Every scalar loads
-     * as a string: {@code 1.0} would otherwise be a double and {@code no} false. An alias to a collection is refused:
-     * one can make a document contain itself, and no walk of such a document ends.
+     * The loader the vault converter reads a skill's YAML values files with, as front matter is read, but refusing an
+     * alias to a collection: one can make a document contain itself, and the converter's walk of such a document
+     * would never end. Front matter keeps its aliases, which a skill may use to share a mapping.
      */
-    public static Yaml loader() {
+    public static Yaml valuesLoader() {
         var loading = new LoaderOptions();
         loading.setMaxAliasesForCollections(0);
+        return loader(loading);
+    }
+
+    /** Every scalar loads as a string: {@code 1.0} would otherwise be a double and {@code no} false. */
+    private static Yaml loader(LoaderOptions loading) {
         var dumping = new DumperOptions();
         return new Yaml(new SafeConstructor(loading), new Representer(dumping), dumping, loading, new Resolver() {
             @Override

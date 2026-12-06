@@ -2,16 +2,10 @@ package services;
 
 import agents.SkillLoader;
 import org.apache.tika.exception.TikaException;
-import org.apache.tika.io.TikaInputStream;
-import org.apache.tika.metadata.Metadata;
-import org.apache.tika.parser.ParseContext;
-import org.apache.tika.parser.ocr.TesseractOCRConfig;
-import org.apache.tika.parser.pages.TextPolicy;
-import org.apache.tika.parser.pdf.PDFParserConfig;
-import org.apache.tika.sax.BodyContentHandler;
 import org.jspecify.annotations.Nullable;
 import org.xml.sax.SAXException;
 import utils.BuiltInSkills;
+import utils.DocumentText;
 import utils.TikaHolder;
 
 import java.io.IOException;
@@ -72,10 +66,6 @@ public final class SkillVaultConverter {
     /** How much of a file too large to read is looked at to tell text from binary. */
     private static final int SNIFFED_BYTES = 8192;
     private static final int MAX_DECLARED = 32;
-    private static final String WHOLE_FILE = "the whole file";
-    /** The documents tool's limits: a larger document is not read, and text past the cap is left out. */
-    private static final long MAX_DOCUMENT_BYTES = 25L * 1024 * 1024;
-    private static final int MAX_DOCUMENT_CHARS = 2_000_000;
     private static final String TEXT_ONLY = "converted to Markdown: its text only, without its layout or images";
 
     /** A value the conversion declared: its name, its kind ({@value #SECRET} or {@value #SETTING}) and where it was. */
@@ -265,6 +255,8 @@ public final class SkillVaultConverter {
      */
     private static final Set<String> OFFICE_DOCUMENTS = Set.of(".pdf", ".doc", ".docx", ".odt", ".rtf");
     private static final Set<String> TEMPLATE_FOLDERS = Set.of("templates", "template");
+    private static final Set<String> TRANSLATION_FOLDERS = Set.of("i18n", "l10n", "locales", "locale", "lang", "langs",
+            "languages", "translations", "messages");
     /**
      * Names a file of values or keys goes by: one of these JClaw cannot read as text is dropped with its check line,
      * never copied unread, but for a {@code .key} that is a zip, which is a Keynote presentation.
@@ -588,7 +580,7 @@ public final class SkillVaultConverter {
             }
             for (var path : truncated) {
                 checks.add(Check.warning("%s holds only the first %,d characters of %s's text.".formatted(
-                        placed.getOrDefault(path, path), MAX_DOCUMENT_CHARS, path)));
+                        placed.getOrDefault(path, path), DocumentText.MAX_CHARS, path)));
             }
             for (var path : leftWords) {
                 checks.add(Check.warning("%s looks like it holds a value JClaw did not replace: check it."
@@ -652,7 +644,8 @@ public final class SkillVaultConverter {
             var file = dir.resolve(path);
             var lower = fileName(path).toLowerCase(Locale.ROOT);
             boolean keynote = lower.endsWith(".key") && startsWith(head(file, 4), 'P', 'K', 3, 4);
-            if (!code && !keynote && isNamedValuesFile(path)) {
+            // A PEM bundle may end in a private key after its certificates, so one too large to read is not kept.
+            if (!code && !keynote && (isNamedValuesFile(path) || lower.endsWith(".pem"))) {
                 readValuesFile(path);
             } else if (tooLargeToRead(path)) {
                 unread.put(path, "it is larger than %d MB".formatted(MAX_SCANNED_BYTES / (1024 * 1024)));
@@ -697,7 +690,7 @@ public final class SkillVaultConverter {
             var names = new ArrayList<String>();
             boolean allExisting = true;
             for (var v : values) {
-                var origin = "%s (%s)".formatted(path, v.key() == null ? WHOLE_FILE : v.key());
+                var origin = SkillValueFiles.origin(path, v.key());
                 var name = book.declare(v.name(), v.value(), origin);
                 if (!names.contains(name)) names.add(name);
                 allExisting &= book.existing.contains(name);
@@ -713,7 +706,8 @@ public final class SkillVaultConverter {
          * extension, so a note holding a password never leaves the folder. A README JClaw cannot read is dropped too.
          */
         private boolean isCredentialsValues(String path) throws IOException {
-            if (!path.startsWith(CREDENTIALS)) return false;
+            // A skill made on macOS, whose disk ignores case, may spell the folder Credentials/.
+            if (!path.regionMatches(true, 0, CREDENTIALS, 0, CREDENTIALS.length())) return false;
             return !README_NAMES.contains(fileName(path).toLowerCase(Locale.ROOT)) || text(path) == null;
         }
 
@@ -723,20 +717,31 @@ public final class SkillVaultConverter {
          * never is. Other JSON or YAML is data unless it holds a real value, or is flat and holds a value beside a
          * credential's name, since a spec, a file of endpoints and a page's labels all name keys; another file of
          * {@code NAME=value} lines is one when the redactor masks a value in it; and any other file is one when it
-         * holds keys and nothing else, as a PEM file does.
+         * holds keys and nothing else, as a PEM file does. In a translations folder only a real value counts.
          */
         private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
             if (SkillValueFiles.isDocument(path)) return false;
             boolean template = isTemplate(path);
             if (!template && (isNamedValuesFile(path) || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) return true;
+            // A page's labels name a password field in their own words ("Mot de passe"), so in a translations
+            // folder only a key's shape makes a flat file one of values.
+            boolean labels = template || isTranslation(path);
             if (SkillValueFiles.isStructured(path, text)) {
                 return !template && (!found.isEmpty()
-                        || SkillValueFiles.onlyValues(path, text) && SkillKeyFinder.flagsACredential(text));
+                        || !labels && SkillValueFiles.onlyValues(path, text) && SkillKeyFinder.flagsACredential(text));
             }
             if (SkillValueFiles.onlyValues(path, text)) {
-                return !found.isEmpty() || !template && SkillKeyFinder.flagsAValue(text);
+                return !found.isEmpty() || !labels && SkillKeyFinder.flagsAValue(text);
             }
             return !found.isEmpty() && coversAll(text, found);
+        }
+
+        private static boolean isTranslation(String path) {
+            var parts = path.split("/");
+            for (int i = 0; i < parts.length - 1; i++) {
+                if (TRANSLATION_FOLDERS.contains(parts[i].toLowerCase(Locale.ROOT))) return true;
+            }
+            return false;
         }
 
         /** A file of named values, or one that holds a key and nothing else, by its name alone. */
@@ -1047,7 +1052,8 @@ public final class SkillVaultConverter {
          */
         private static @Nullable String movingFolder(String path) {
             var top = top(path);
-            if (top == null || path.startsWith(TOOLS) || TOOL_FOLDERS.contains(top) || REFERENCE_FOLDERS.contains(top)) {
+            var folder = top == null ? null : top.toLowerCase(Locale.ROOT);
+            if (folder == null || path.startsWith(TOOLS) || TOOL_FOLDERS.contains(folder) || REFERENCE_FOLDERS.contains(folder)) {
                 return null;
             }
             if (!path.startsWith(REFERENCES)) return top + "/";
@@ -1145,30 +1151,19 @@ public final class SkillVaultConverter {
          */
         private @Nullable String extracted(String path) throws IOException {
             var file = dir.resolve(path);
-            if (Files.size(file) > MAX_DOCUMENT_BYTES) {
+            if (Files.size(file) > DocumentText.MAX_BYTES) {
                 leaveOutDocument(path, "a document too large to convert", "%s was left out: it is larger than %d MB, too"
-                        + " large for JClaw to read, and a skill keeps a document only as Markdown.", MAX_DOCUMENT_BYTES);
+                        + " large for JClaw to read, and a skill keeps a document only as Markdown.", DocumentText.MAX_BYTES);
                 return null;
             }
-            var handler = new BodyContentHandler(MAX_DOCUMENT_CHARS);
-            var context = new ParseContext();
-            var ocr = new TesseractOCRConfig();
-            ocr.setSkipOcr(true);
-            context.set(TesseractOCRConfig.class, ocr);
-            var pdf = new PDFParserConfig();
-            pdf.pages().setText(TextPolicy.EXTRACT);
-            pdf.setExtractInlineImages(false);
-            context.set(PDFParserConfig.class, pdf);
-            try (var in = TikaInputStream.get(file)) {
-                TikaHolder.PARSER.parse(in, handler, new Metadata(), context);
-            } catch (SAXException e) {
-                // Tika signals the character cap with a SAXException of its own, after filling the handler.
-                if (!e.getClass().getSimpleName().contains("WriteLimitReached")) return noText(path);
-                truncated.add(path);
-            } catch (TikaException | IOException | LinkageError _) {
+            DocumentText.Extracted extracted;
+            try {
+                extracted = DocumentText.extract(file, TikaHolder.PARSER, DocumentText.withoutOcr());
+            } catch (TikaException | SAXException | IOException _) {
                 return noText(path);
             }
-            var text = handler.toString().strip();
+            if (extracted.truncated()) truncated.add(path);
+            var text = extracted.text().strip();
             return text.isEmpty() ? noText(path) : text + "\n";
         }
 
@@ -1322,8 +1317,8 @@ public final class SkillVaultConverter {
             for (var settings : List.of(false, true)) {
                 for (var d : added) {
                     if (SETTING.equals(d.kind()) != settings) continue;
-                    lines.append(settings ? "setting " : "").append(d.name()).append("=   # From ").append(d.origin())
-                            .append('\n');
+                    lines.append(settings ? "setting " : "").append(d.name()).append("=   # ")
+                            .append(SkillValueFiles.FROM).append(d.origin()).append('\n');
                 }
             }
             var lifted = SkillSecrets.liftDeclaration(skillMd, "");
