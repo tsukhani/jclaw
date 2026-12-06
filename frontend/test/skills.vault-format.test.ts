@@ -250,6 +250,43 @@ describe('an upload\'s result banner', () => {
     ])
   })
 
+  // ApiSkillsControllerTest.anUploadsValuesFileTooLargeToReadIsDroppedAndADataFileAsLargeIsKept pins this answer.
+  it('values files too large to read are named as removed, each with its check, and a large data file with its warning', async () => {
+    const dropped = (file: string) => check({ kind: 'dropped', file, reason: 'JClaw does not read a file this large' })
+    const large: SkillConversion = {
+      ...EMPTY,
+      valueFiles: [
+        { path: 'tools/.env', outcome: 'removed-undeclared', names: [], why: 'too large to read' },
+        { path: 'tools/config.json', outcome: 'removed-undeclared', names: [], why: 'too large to read' },
+      ],
+      checks: [dropped('tools/.env'), dropped('tools/config.json'), check({
+        text: 'JClaw did not read tools/data.json for keys, since it is larger than 2 MB: check that it holds none.',
+      })],
+    }
+    await upload(() => imported({ skillName: 'large', conversion: large }))
+
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(text(document.querySelector('[data-testid="skill-result-summary"]'))).toBe(
+      'Imported \'large\': tools/.env and tools/config.json removed.')
+    expect(text(document.querySelector('[data-testid="skill-result-values-note"]'))).toBe('No values were kept.')
+    expect([...document.querySelectorAll('[data-testid="skill-result-check"]')].map(text)).toEqual([
+      'Check: tools/.env was dropped without a declaration, because JClaw does not read a file this large. No agent '
+      + 'shows Needs values for it until skill-creator declares it.',
+      'Check: tools/config.json was dropped without a declaration, because JClaw does not read a file this large. No '
+      + 'agent shows Needs values for it until skill-creator declares it.',
+      'Check: JClaw did not read tools/data.json for keys, since it is larger than 2 MB: check that it holds none.',
+    ])
+
+    button('Show details')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="skill-result-details-dialog"]')).not.toBeNull())
+    const dialog = document.querySelector('[data-testid="skill-result-details-dialog"]')!
+    expect([...dialog.querySelectorAll('[data-testid="skill-result-value-files"] li')].map(row)).toEqual([
+      'tools/.env removed with nothing declared: too large to read',
+      'tools/config.json removed with nothing declared: too large to read',
+    ])
+    expect(dialog.querySelector('[data-testid="skill-result-declared"]')).toBeNull()
+  })
+
   it('stays until dismissed, and Dismiss puts focus on the page heading', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
