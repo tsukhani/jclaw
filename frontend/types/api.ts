@@ -1267,6 +1267,15 @@ export interface ProviderModelDef {
   [key: string]: unknown
 }
 
+/** One use a refused model delete names, from the 409's `references` (`ProviderModelReferences.Reference`). */
+export interface ProviderModelReference {
+  kind: 'agent' | 'task' | 'setting'
+  id: string
+  name: string | null
+  /** The agent or task field naming the model; null for a setting, which `id` names by its config key. */
+  field: string | null
+}
+
 /**
  * Shape returned by POST /api/providers/:name/discover-models — includes the
  * stored ProviderModelDef fields plus provider-detection hints and an

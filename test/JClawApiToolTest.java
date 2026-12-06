@@ -776,8 +776,9 @@ class JClawApiToolTest extends TransactionalUnitTest {
                         + "written into the path as it is, slashes included; a 409 lists the agents, live tasks and "
                         + "settings still on it, and chats that picked it go back to their agent's model",
                 "- PUT /api/providers/{name}/models/{<.+>modelId} - Change one of a provider's models by its id, "
-                        + "written into the path as it is, slashes included; only the fields sent change, and a "
-                        + "price sent as null is removed  [body: id, name, contextWindow, maxTokens, "
+                        + "written into the path as it is, slashes included; only the fields sent change, a price "
+                        + "sent as null is removed, and alwaysThinks or thinkingLevels need supportsThinking true  "
+                        + "[body: id, name, contextWindow, maxTokens, "
                         + "supportsThinking, alwaysThinks, thinkingLevels, supportsVision, supportsAudio, supportsVideo, "
                         + "supportsTools, promptPrice, completionPrice, cachedReadPrice, cacheWritePrice]"), lines);
     }

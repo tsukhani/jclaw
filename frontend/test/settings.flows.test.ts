@@ -12,7 +12,8 @@ import { openPicker, picker, pickerOptions, pickerOptionValues, pickerValue, pic
  * settings.page.test.ts pins the structural / read-only render contracts
  * for the provider/OCR/Subagents/Transcription sections. This sibling
  * spec exercises the write paths and the long tail of sections that
- * weren't reached: per-provider toggle, model add/edit/delete, model
+ * weren't reached: per-provider toggle, the model add/edit forms (each
+ * model write: settings.provider-models.test.ts), model
  * discovery panel, payment modality / subscription rows, ollama keepAlive,
  * search providers (toggle, recency, apiKey, baseUrl), price refresh
  * toggle + manual refresh, Chat + Performance + Uploads + Skills
@@ -508,45 +509,6 @@ describe('Settings page — model management', () => {
     expect(component.find('#addmodel-audio-ollama-cloud').exists()).toBe(true)
   })
 
-  it('POSTs the merged models JSON when a new model is added', async () => {
-    const captured: Array<{ key?: string, value?: string }> = []
-    setupDefaultApi({ capturePost: b => captured.push(b) })
-    const component = await mountSettingsSection('providers')
-
-    const manageBtn = component.find('button[title="Manage models"]')
-    await manageBtn.trigger('click')
-    await flushPromises()
-
-    const addBtn = component.find('button[title="Add model"]')
-    await addBtn.trigger('click')
-    await flushPromises()
-
-    const idInput = component.find<HTMLInputElement>('#addmodel-id-ollama-cloud')
-    await idInput.setValue('new-model-v1')
-    const nameInput = component.find<HTMLInputElement>('#addmodel-name-ollama-cloud')
-    await nameInput.setValue('New Model v1')
-
-    // Save button has title="Add model" — same icon, sibling of the input.
-    // Find the Save check (CheckIcon) — there are many on the page; the new-model
-    // form's check sits next to the Cancel X with title="Add model".
-    const saveBtns = component.findAll('button[title="Add model"]')
-    // First one is the original "+", filtered out by being a Plus; the now-disabled
-    // version is the new one. Differentiate by checking for disabled attribute.
-    // Simpler: find the button immediately preceding the Cancel one.
-    // Actually the new-model form's check has title="Add model" too. Two with
-    // that title: the original plus button (gone now since addingModel=true) and
-    // the save check. We want whichever is currently in DOM that isn't disabled.
-    const submitBtn = saveBtns.find(b => b.attributes('disabled') === undefined)
-    expect(submitBtn).toBeTruthy()
-    await submitBtn!.trigger('click')
-    await flushPromises()
-
-    const hit = captured.find(b => b.key === 'provider.ollama-cloud.models')
-    expect(hit).toBeTruthy()
-    expect(hit!.value).toContain('new-model-v1')
-    expect(hit!.value).toContain('New Model v1')
-  })
-
   it('enters edit mode for an existing model when the pencil is clicked', async () => {
     setupDefaultApi()
     const component = await mountSettingsSection('providers')
@@ -564,29 +526,6 @@ describe('Settings page — model management', () => {
     expect(component.find('#model-id-ollama-cloud').exists()).toBe(true)
     expect(component.find('#model-ctx-ollama-cloud').exists()).toBe(true)
     expect(component.find('#model-thinking-ollama-cloud').exists()).toBe(true)
-  })
-
-  it('POSTs the trimmed models JSON when a model is deleted', async () => {
-    const captured: Array<{ key?: string, value?: string }> = []
-    setupDefaultApi({ capturePost: b => captured.push(b) })
-    const component = await mountSettingsSection('providers')
-
-    const manageBtn = component.find('button[title="Manage models"]')
-    await manageBtn.trigger('click')
-    await flushPromises()
-
-    const editModelBtn = component.find('button[title="Edit model"]')
-    await editModelBtn.trigger('click')
-    await flushPromises()
-
-    const deleteBtn = component.find('button[title="Delete model"]')
-    expect(deleteBtn.exists()).toBe(true)
-    await deleteBtn.trigger('click')
-    await flushPromises()
-
-    const hit = captured.find(b => b.key === 'provider.ollama-cloud.models')
-    expect(hit).toBeTruthy()
-    expect(hit!.value).toBe('[]')
   })
 
   it('renders the discovery loading state when the operator clicks the discover-models button', async () => {

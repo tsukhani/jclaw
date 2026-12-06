@@ -863,6 +863,105 @@ class ApiProvidersControllerTest extends FunctionalTest {
     }
 
     @Test
+    void updateSetsEveryModelFieldInOneRequest() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/b", "application/json", "{\"name\":\"B Pro\",\"contextWindow\":1000000,"
+                + "\"maxTokens\":131072,\"supportsThinking\":true,\"alwaysThinks\":true,\"thinkingLevels\":[\"low\",\"max\"],"
+                + "\"supportsVision\":true,\"supportsAudio\":true,\"supportsVideo\":true,\"supportsTools\":false,"
+                + "\"promptPrice\":0.3,\"completionPrice\":1.2,\"cachedReadPrice\":0.03,\"cacheWritePrice\":0.375}"));
+
+        assertEquals(json("[{\"id\":\"vendor/b\",\"name\":\"B Pro\",\"contextWindow\":1000000,\"maxTokens\":131072,"
+                + "\"supportsThinking\":true,\"alwaysThinks\":true,\"thinkingLevels\":[\"low\",\"max\"],"
+                + "\"supportsVision\":true,\"supportsAudio\":true,\"supportsVideo\":true,\"supportsTools\":false,"
+                + "\"promptPrice\":0.3,\"completionPrice\":1.2,\"cachedReadPrice\":0.03,\"cacheWritePrice\":0.375}]"),
+                storedModels());
+    }
+
+    private static final List<String> NEEDS_THINKING = List.of("400", "invalid_request",
+            "'alwaysThinks' and 'thinkingLevels' need a model that supports thinking: send \"supportsThinking\": true "
+                    + "with them");
+
+    @Test
+    void updateRefusesAlwaysThinksOnAModelThatDoesNotThinkAndStoresNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/b", "application/json", "{\"alwaysThinks\":true}");
+
+        assertEquals(NEEDS_THINKING, statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void updateRefusesAThinkingLadderOnAModelThatDoesNotThinkAndStoresNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/b", "application/json", "{\"thinkingLevels\":[\"low\",\"high\"]}");
+
+        assertEquals(NEEDS_THINKING, statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
+    void updateRefusesAlwaysThinksSentWithThinkingTurnedOffAndStoresNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A + "]");
+
+        var resp = PUT(MODELS_URL + "vendor/a", "application/json", "{\"supportsThinking\":false,\"alwaysThinks\":true}");
+
+        assertEquals(NEEDS_THINKING, statusCodeAndMessage(resp));
+        assertEquals(json("[" + ENTRY_A + "]"), storedModels());
+    }
+
+    @Test
+    void updateTurnsThinkingOnWithAlwaysThinksAndALadderInOneRequest() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertIsOk(PUT(MODELS_URL + "vendor/b", "application/json",
+                "{\"supportsThinking\":true,\"alwaysThinks\":true,\"thinkingLevels\":[\"low\",\"max\"]}"));
+
+        assertEquals(json("[{\"id\":\"vendor/b\",\"name\":\"B\",\"contextWindow\":1000,\"supportsThinking\":true,"
+                + "\"alwaysThinks\":true,\"thinkingLevels\":[\"low\",\"max\"]}]"), storedModels());
+    }
+
+    @Test
+    void updateTurningThinkingOffWithTheFlagAndLadderClearedIsAccepted() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_A + "]");
+
+        // What the Settings form sends when the operator unticks thinking.
+        assertIsOk(PUT(MODELS_URL + "vendor/a", "application/json",
+                "{\"supportsThinking\":false,\"alwaysThinks\":false,\"thinkingLevels\":[]}"));
+
+        assertEquals(json("[" + ENTRY_A.replace("\"supportsThinking\":true,\"alwaysThinks\":true,"
+                + "\"thinkingLevels\":[\"low\",\"high\"]", "\"supportsThinking\":false") + "]"), storedModels());
+    }
+
+    @Test
+    void addRefusesAlwaysThinksOrALadderWithoutThinkingAndAddsNothing() {
+        login();
+        configureProvider();
+        seedModels("[" + ENTRY_B + "]");
+
+        assertEquals(List.of(NEEDS_THINKING, NEEDS_THINKING), List.of(
+                statusCodeAndMessage(POST("/api/providers/test-provider/models", "application/json",
+                        "{\"id\":\"m\",\"alwaysThinks\":true}")),
+                statusCodeAndMessage(POST("/api/providers/test-provider/models", "application/json",
+                        "{\"id\":\"m\",\"supportsThinking\":false,\"thinkingLevels\":[\"high\"]}"))));
+        assertEquals(json("[" + ENTRY_B + "]"), storedModels());
+    }
+
+    @Test
     void updateWithNoJsonObjectBodyIsRefused() {
         login();
         configureProvider();

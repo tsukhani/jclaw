@@ -19,7 +19,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { isDeclaredToolIncapable, isLocalProvider } from '~/composables/useProviders'
 import { isSensitiveKey } from '~/utils/secrets'
-import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef } from '~/types/api'
+import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef, ProviderModelReference } from '~/types/api'
 import OllamaCloudUsage from './OllamaCloudUsage.vue'
 import SettingsConfigField from './SettingsConfigField.vue'
 
@@ -189,8 +189,11 @@ function agentsRoutingToProvider(name: string): number {
 }
 
 // --- Model management ---
+// Each change goes through the per-model routes and the list is re-read after it (JF-721): posting the list this
+// page loaded would put back whatever another writer changed since.
 const expandedModelsProvider = ref<string | null>(null)
-const editingModelIdx = ref<number | null>(null)
+// By id, not position: the re-read list can hold a model another writer put ahead of this one.
+const editingModelId = ref<string | null>(null)
 // contextWindow/maxTokens default to 0 ("unknown — please set"). Seeding a
 // plausible-but-wrong number here used to mask provider-discovery gaps —
 // e.g. Ollama Cloud's /v1/models returns no context field, so the frontend
@@ -211,7 +214,7 @@ function toggleModelsPanel(providerName: string) {
     expandedModelsProvider.value = providerName
     fetchRanksForProvider(providerName)
   }
-  editingModelIdx.value = null
+  editingModelId.value = null
   addingModel.value = false
 }
 
@@ -233,39 +236,39 @@ function indexDiscoveredModels(discovered: DiscoveredModel[]): {
   return { rankMap, discoveredMap }
 }
 
+const PRICE_FIELDS = ['promptPrice', 'completionPrice', 'cachedReadPrice', 'cacheWritePrice'] as const
+
 /**
- * Backfill any missing price field on {@code model} from {@code discovered}.
- * A model field is "missing" when null/undefined; a discovered value counts
- * as present when ≥ 0 (-1 / undefined are the unset sentinels). Returns true
- * iff at least one field was filled in.
+ * The prices {@code discovered} has that {@code model} lacks, as the PUT body that fills them. A model price
+ * is missing when null/undefined; a discovered one counts when ≥ 0 (-1 / undefined are the unset sentinels).
  */
-function backfillModelPrices(model: ProviderModelDef, discovered: DiscoveredModel): boolean {
-  const fields: Array<'promptPrice' | 'completionPrice' | 'cachedReadPrice' | 'cacheWritePrice'> = [
-    'promptPrice',
-    'completionPrice',
-    'cachedReadPrice',
-    'cacheWritePrice',
-  ]
-  let updated = false
-  for (const field of fields) {
-    if (model[field] == null && (discovered[field] ?? -1) >= 0) {
-      model[field] = discovered[field]
-      updated = true
-    }
+function missingPrices(model: ProviderModelDef, discovered: DiscoveredModel): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const field of PRICE_FIELDS) {
+    const price = discovered[field] ?? -1
+    if (model[field] == null && price >= 0) out[field] = price
   }
-  return updated
+  return out
 }
 
-function backfillConfiguredModelPrices(
-  configured: ProviderModelDef[],
-  discoveredMap: Map<string, DiscoveredModel>,
-): boolean {
-  let updated = false
-  for (const model of configured) {
+async function backfillConfiguredModelPrices(providerName: string, discoveredMap: Map<string, DiscoveredModel>) {
+  const offersPrices = [...discoveredMap.values()].some(m => PRICE_FIELDS.some(f => (m[f] ?? -1) >= 0))
+  if (!offersPrices) return
+  // Judged against the stored list, not the one this page loaded: a model deleted or priced since stays so.
+  await refresh()
+  let wrote = false
+  let saved = true
+  for (const model of getProviderModels(providerName)) {
     const discovered = discoveredMap.get(model.id)
-    if (discovered && backfillModelPrices(model, discovered)) updated = true
+    const prices = discovered ? missingPrices(model, discovered) : {}
+    if (Object.keys(prices).length === 0) continue
+    wrote = true
+    saved = await providerSave.attempt(async () => {
+      await $fetch(modelUrl(providerName, model.id), { method: 'PUT', body: prices })
+    })
+    if (!saved) break
   }
-  return updated
+  if (wrote) await settleModelWrite(providerName, saved)
 }
 
 const { mutate: mutateRankDiscovery } = useApiMutation()
@@ -276,21 +279,55 @@ async function fetchRanksForProvider(providerName: string) {
   if (res === null) return
   const { rankMap, discoveredMap } = indexDiscoveredModels(res.models || [])
   configuredModelRanks.value = new Map(configuredModelRanks.value).set(providerName, rankMap)
-
-  // Backfill pricing on configured models that are missing it
-  const configured = getProviderModels(providerName)
-  if (backfillConfiguredModelPrices(configured, discoveredMap)) {
-    await saveModels(providerName, configured)
-  }
+  await backfillConfiguredModelPrices(providerName, discoveredMap)
 }
 
 function getModelRank(providerName: string, modelId: string): number | null {
   return configuredModelRanks.value.get(providerName)?.get(modelId) ?? null
 }
 
-function startEditModel(providerName: string, idx: number) {
-  const models = getProviderModels(providerName)
-  const m = models[idx]
+// A delete refused while the model is in use: what still uses it, shown under the refusal on its provider's card.
+const modelRefusal = ref<{ provider: string, references: ProviderModelReference[] } | null>(null)
+
+function clearModelError() {
+  providerError.value = null
+  modelRefusal.value = null
+}
+
+/** The model routes' path, or one model's: the id goes in segment by segment, its slashes kept as the route takes them. */
+function modelUrl(provider: string, modelId?: string): string {
+  const base = `/api/providers/${encodeURIComponent(provider)}/models`
+  return modelId === undefined ? base : `${base}/${modelId.split('/').map(encodeURIComponent).join('/')}`
+}
+
+/** Re-reads the store after a model write, refused or not, so the list shown is the stored one, and keeps a refusal's reason on the card. */
+async function settleModelWrite(provider: string, saved: boolean): Promise<boolean> {
+  await refresh()
+  if (!saved && providerSave.saveError.value) providerError.value = { provider, error: providerSave.saveError.value }
+  return saved
+}
+
+// The labels the agent form shows for the fields a refused delete names.
+const REFERENCE_FIELD_LABELS: Record<string, string> = {
+  modelId: 'Model',
+  fallbackModelId: 'Fallback Model',
+  compactionModel: 'Compaction model',
+  memoryAutocaptureModel: 'Memory autocapture model',
+}
+
+function describeReference(r: ProviderModelReference): string {
+  if (r.kind === 'setting') return `Setting ${r.id}`
+  const named = `"${r.name ?? r.id}"`
+  if (r.kind === 'task') return `Task ${named}`
+  return `Agent ${named}: ${REFERENCE_FIELD_LABELS[r.field ?? ''] ?? r.field}`
+}
+
+// The form as it stood when the edit opened, so a save sends only what the operator changed and leaves every
+// other field as the stored model now has it.
+let editBaseline: Record<string, unknown> = {}
+
+function startEditModel(providerName: string, modelId: string) {
+  const m = getProviderModels(providerName).find(model => model.id === modelId)
   if (!m) return
   modelForm.value = {
     id: m.id || '',
@@ -311,18 +348,22 @@ function startEditModel(providerName: string, idx: number) {
     cachedReadPrice: m.cachedReadPrice ?? -1,
     cacheWritePrice: m.cacheWritePrice ?? -1,
   }
-  editingModelIdx.value = idx
+  editBaseline = modelFormToBody()
+  editingModelId.value = modelId
   addingModel.value = false
+  clearModelError()
+}
+
+function cancelEditModel() {
+  editingModelId.value = null
+  clearModelError()
 }
 
 function startAddModel() {
   modelForm.value = { id: '', name: '', contextWindow: 0, maxTokens: 0, supportsThinking: false, alwaysThinks: false, thinkingLevels: '', supportsVision: false, supportsAudio: false, supportsVideo: false, supportsTools: true, promptPrice: -1, completionPrice: -1, cachedReadPrice: -1, cacheWritePrice: -1 }
   addingModel.value = true
-  editingModelIdx.value = null
-}
-
-function saveModels(providerName: string, models: ProviderModelDef[]): Promise<boolean> {
-  return writeProviderConfig(providerName, `provider.${providerName}.models`, JSON.stringify(models))
+  editingModelId.value = null
+  clearModelError()
 }
 
 /**
@@ -338,57 +379,73 @@ function parseThinkingLevels(raw: string): string[] {
 }
 
 /**
- * Strip sentinel -1 price values from the form before persisting. -1 means "unset"
- * for any of the four price fields; letting it reach the saved JSON would confuse
- * the cost-computation fallbacks on the frontend.
+ * The form as the model routes take it, every field present. A price the form holds at -1 ("unset") goes as
+ * null, which the route removes. With thinking off, the always-thinks flag and the ladder go as false and empty:
+ * the route refuses either set on a model that does not think.
  */
-function modelFormToSaved(): ProviderModelDef {
+function modelFormToBody(): Record<string, unknown> {
   const f = modelForm.value
-  const out: ProviderModelDef = {
-    id: f.id,
+  const price = (v: number) => (v >= 0 ? v : null)
+  return {
     name: f.name,
     contextWindow: f.contextWindow,
     maxTokens: f.maxTokens,
     supportsThinking: f.supportsThinking,
-    // Enforce the invariant: alwaysThinks implies supportsThinking. If the
-    // operator unchecked thinking, drop the alwaysThinks flag too — saving
-    // {supportsThinking:false, alwaysThinks:true} would be incoherent.
-    ...(f.supportsThinking && f.alwaysThinks ? { alwaysThinks: true } : {}),
+    alwaysThinks: f.supportsThinking && f.alwaysThinks,
+    thinkingLevels: f.supportsThinking ? parseThinkingLevels(f.thinkingLevels) : [],
     supportsVision: f.supportsVision,
     supportsAudio: f.supportsAudio,
     supportsVideo: f.supportsVideo,
-    // Written only when the operator says no. Leaving it out otherwise keeps
-    // "unknown", which reads as supported — see isDeclaredToolIncapable.
-    ...(f.supportsTools ? {} : { supportsTools: false }),
+    // The route stores only a false: unset reads as supported, see isDeclaredToolIncapable.
+    supportsTools: f.supportsTools,
+    promptPrice: price(f.promptPrice),
+    completionPrice: price(f.completionPrice),
+    cachedReadPrice: price(f.cachedReadPrice),
+    cacheWritePrice: price(f.cacheWritePrice),
   }
-  const levels = f.supportsThinking ? parseThinkingLevels(f.thinkingLevels) : []
-  if (levels.length) out.thinkingLevels = levels
-  if (f.promptPrice >= 0) out.promptPrice = f.promptPrice
-  if (f.completionPrice >= 0) out.completionPrice = f.completionPrice
-  if (f.cachedReadPrice >= 0) out.cachedReadPrice = f.cachedReadPrice
-  if (f.cacheWritePrice >= 0) out.cacheWritePrice = f.cacheWritePrice
-  return out
 }
 
 async function saveEditedModel(providerName: string) {
-  const models = getProviderModels(providerName)
-  if (editingModelIdx.value !== null) {
-    models[editingModelIdx.value] = modelFormToSaved()
+  const modelId = editingModelId.value
+  if (modelId === null) return
+  const body = modelFormToBody()
+  const changes = Object.fromEntries(Object.entries(body)
+    .filter(([field, value]) => JSON.stringify(value) !== JSON.stringify(editBaseline[field])))
+  if (Object.keys(changes).length === 0) {
+    cancelEditModel()
+    return
   }
-  if (await saveModels(providerName, models)) editingModelIdx.value = null
+  clearModelError()
+  const saved = await providerSave.attempt(async () => {
+    await $fetch(modelUrl(providerName, modelId), { method: 'PUT', body: changes })
+  })
+  if (await settleModelWrite(providerName, saved)) editingModelId.value = null
 }
 
 async function saveNewModel(providerName: string) {
-  if (!modelForm.value.id.trim()) return
-  const models = getProviderModels(providerName)
-  models.push(modelFormToSaved())
-  if (await saveModels(providerName, models)) addingModel.value = false
+  const id = modelForm.value.id.trim()
+  if (!id) return
+  clearModelError()
+  const saved = await providerSave.attempt(async () => {
+    await $fetch(modelUrl(providerName), { method: 'POST', body: { id, ...modelFormToBody() } })
+  })
+  if (await settleModelWrite(providerName, saved)) addingModel.value = false
 }
 
-async function deleteModel(providerName: string, idx: number) {
-  const models = getProviderModels(providerName)
-  models.splice(idx, 1)
-  if (await saveModels(providerName, models)) editingModelIdx.value = null
+async function deleteModel(providerName: string, modelId: string) {
+  clearModelError()
+  let references: ProviderModelReference[] = []
+  const saved = await providerSave.attempt(async () => {
+    await $fetch(modelUrl(providerName, modelId), {
+      method: 'DELETE',
+      // ApiErrorDetails has no place for the 409's list of what still uses the model.
+      onResponseError({ response }) {
+        references = (response._data as { references?: ProviderModelReference[] } | undefined)?.references ?? []
+      },
+    })
+  })
+  if (references.length > 0) modelRefusal.value = { provider: providerName, references }
+  if (await settleModelWrite(providerName, saved)) editingModelId.value = null
 }
 
 // --- Model discovery ---
@@ -555,8 +612,8 @@ function selectAllDiscovered() {
 }
 
 async function addDiscoveredModels() {
-  if (!discoveryProvider.value || discoverySelected.value.size === 0) return
-  const existing = getProviderModels(discoveryProvider.value)
+  const providerName = discoveryProvider.value
+  if (!providerName || discoverySelected.value.size === 0) return
   const toAdd: ProviderModelDef[] = discoveredModels.value
     .filter(m => discoverySelected.value.has(m.id))
     .map(m => ({
@@ -583,8 +640,23 @@ async function addDiscoveredModels() {
       ...((m.cachedReadPrice ?? -1) >= 0 ? { cachedReadPrice: m.cachedReadPrice } : {}),
       ...((m.cacheWritePrice ?? -1) >= 0 ? { cacheWritePrice: m.cacheWritePrice } : {}),
     }))
-  const merged = [...existing, ...toAdd]
-  if (await saveModels(discoveryProvider.value, merged)) discoveryProvider.value = null
+  clearModelError()
+  let saved = true
+  for (const body of toAdd) {
+    saved = await providerSave.attempt(async () => {
+      await $fetch(modelUrl(providerName), { method: 'POST', body })
+    })
+    if (!saved) break
+  }
+  if (await settleModelWrite(providerName, saved)) {
+    discoveryProvider.value = null
+    return
+  }
+  if (discoveryProvider.value !== providerName) return
+  // What landed, and what another writer added meanwhile, leave the catalog, so a retry adds only the rest.
+  const listed = new Set(getProviderModels(providerName).map(m => m.id))
+  discoveredModels.value = discoveredModels.value.filter(m => !listed.has(m.id))
+  discoverySelected.value = new Set([...discoverySelected.value].filter(id => !listed.has(id)))
 }
 
 function closeDiscovery() {
@@ -1123,6 +1195,18 @@ const groupedProviders = computed(() => {
             :error="providerError.error"
             class="px-4 py-2.5"
           />
+          <ul
+            v-if="modelRefusal?.provider === name"
+            class="px-4 pb-2.5 text-xs text-danger bg-surface-elevated list-disc list-inside"
+            data-testid="model-references"
+          >
+            <li
+              v-for="r in modelRefusal.references"
+              :key="`${r.kind}:${r.id}:${r.field ?? ''}`"
+            >
+              {{ describeReference(r) }}
+            </li>
+          </ul>
           <!-- Models row -->
           <div class="px-4 py-2 flex max-sm:flex-wrap items-center gap-3">
             <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0">models</span>
@@ -1165,12 +1249,12 @@ const groupedProviders = computed(() => {
         >
           <div class="divide-y divide-border">
             <div
-              v-for="(model, idx) in getProviderModels(name)"
+              v-for="model in getProviderModels(name)"
               :key="model.id"
               class="px-4 py-2.5"
             >
               <!-- Editing a model -->
-              <template v-if="editingModelIdx === idx">
+              <template v-if="editingModelId === model.id">
                 <div class="grid grid-cols-2 gap-2 mb-2">
                   <label
                     :for="`model-id-${name}`"
@@ -1180,6 +1264,8 @@ const groupedProviders = computed(() => {
                     <input
                       :id="`model-id-${name}`"
                       v-model="modelForm.id"
+                      readonly
+                      title="A model's id cannot change: delete the model and add it under the new id"
                       class="w-full px-2 py-1 bg-muted border border-input text-xs text-fg-strong font-mono focus:outline-hidden"
                     >
                   </label>
@@ -1376,7 +1462,7 @@ const groupedProviders = computed(() => {
                     <button
                       class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
                       title="Cancel"
-                      @click="editingModelIdx = null"
+                      @click="cancelEditModel"
                     >
                       <XMarkIcon
                         class="w-3.5 h-3.5"
@@ -1386,7 +1472,7 @@ const groupedProviders = computed(() => {
                     <button
                       class="p-1 text-fg-muted hover:text-red-700 dark:hover:text-red-400 transition-colors"
                       title="Delete model"
-                      @click="deleteModel(name, idx)"
+                      @click="deleteModel(name, model.id)"
                     >
                       <TrashIcon
                         class="w-3.5 h-3.5"
@@ -1439,7 +1525,7 @@ const groupedProviders = computed(() => {
                     <button
                       class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
                       title="Edit model"
-                      @click="startEditModel(name, idx)"
+                      @click="startEditModel(name, model.id)"
                     >
                       <PencilIcon
                         class="w-3.5 h-3.5"

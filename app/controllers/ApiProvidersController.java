@@ -303,7 +303,7 @@ public class ApiProvidersController extends Controller {
     @SuppressWarnings("java:S2259")
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ModelInfoRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = AddModelResponse.class)))
-    @Operation(summary = "Add a model to a provider by id")
+    @Operation(summary = "Add a model to a provider by id; alwaysThinks or thinkingLevels need supportsThinking true")
     @AgentAccess(value = OPEN,
             reason = "extends a provider's model list, which every model picker shows: the operator and main only "
                     + "(RequestPrincipal.requireOperatorOrMain); the baseUrl it dials stays behind SsrfGuard")
@@ -346,7 +346,8 @@ public class ApiProvidersController extends Controller {
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ModelInfoRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = UpdateModelResponse.class)))
     @Operation(summary = "Change one of a provider's models by its id, written into the path as it is, slashes "
-            + "included; only the fields sent change, and a price sent as null is removed")
+            + "included; only the fields sent change, a price sent as null is removed, and alwaysThinks or "
+            + "thinkingLevels need supportsThinking true")
     @AgentAccess(value = OPEN,
             reason = "changes a model every model picker shows: the operator and main only "
                     + "(RequestPrincipal.requireOperatorOrMain); the list it writes passes the config write rules")
@@ -416,7 +417,8 @@ public class ApiProvidersController extends Controller {
      * The body of {@link #addModel} and {@link #updateModel}, documented for the OpenAPI schema. Add takes the id
      * from the body and fills what it leaves out; update takes the id from the path and changes only the fields sent.
      * A price that is null or negative is left unset, which update applies by removing it; {@code supportsTools} is
-     * stored only as {@code false}, since unset reads as supported.
+     * stored only as {@code false}, since unset reads as supported. {@code alwaysThinks} or a non-empty
+     * {@code thinkingLevels} on a model that would not support thinking is refused with 400.
      */
     @SuppressWarnings("unused")
     public record ModelInfoRequest(String id,
@@ -668,8 +670,13 @@ public class ApiProvidersController extends Controller {
                 addPriceIfSet(entry, body, field);
             }
         }
-        // alwaysThinks implies supportsThinking, and a ladder means nothing without it: the form drops both.
+        // alwaysThinks implies supportsThinking, and a ladder means nothing without it. A request setting either on a
+        // model that does not think is refused, so a caller is not answered 200 for a change it never got.
         if (!JsonArgs.optBool(entry, KEY_SUPPORTS_THINKING)) {
+            if (JsonArgs.optBool(body, KEY_ALWAYS_THINKS) || namesALevel(body)) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "'alwaysThinks' and 'thinkingLevels' need a model "
+                        + "that supports thinking: send \"supportsThinking\": true with them");
+            }
             entry.remove(KEY_ALWAYS_THINKS);
             entry.remove(KEY_THINKING_LEVELS);
         } else if (!JsonArgs.optBool(entry, KEY_ALWAYS_THINKS)) {
@@ -699,6 +706,12 @@ public class ApiProvidersController extends Controller {
             if (!level.isEmpty()) levels.add(level);
         }
         if (!levels.isEmpty()) out.add(KEY_THINKING_LEVELS, levels);
+    }
+
+    private static boolean namesALevel(JsonObject body) {
+        var probe = new JsonObject();
+        addThinkingLevelsIfSet(probe, body);
+        return probe.has(KEY_THINKING_LEVELS);
     }
 
     private static void addPriceIfSet(JsonObject out, JsonObject body, String key) {
