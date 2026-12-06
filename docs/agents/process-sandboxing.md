@@ -231,14 +231,16 @@ names while one to another process went through. The x86_64 tables have not run 
 
 Left open (JF-686), documented by the same ruling:
 - `kill` takes the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signals the whole process, while
-  the program knows only the pid, and JClaw's threads come and go after it is loaded. Measured in the dev image (Linux
-  7.0.14): inside the filtered fence, with the trigger file written, `kill` of the pid was refused and `kill` of another
-  thread's id started the listener. `rt_sigqueueinfo` takes the same path in the kernel (inferred). `tkill` with
-  another thread's id signals that thread alone, which for HotSpot's VM Thread, the one thread HotSpot leaves SIGQUIT
-  unblocked in, for the JVM's whole life, starts the listener too (inferred from HotSpot's per-thread signal masks, not
-  measured): the program checks `tkill` against the pid alone. So a command that knows this still restarts the
-  listener once the socket is gone: the filter closes only the `kill` of JClaw's pid, and the operator's ruling of
-  2026-12-06 left the thread-id route to JF-706.
+  the program knows only the pid, and JClaw's threads come and go after it is loaded. `rt_sigqueueinfo` does the same.
+  `tkill` with another thread's id signals that thread alone, which for HotSpot's VM Thread, the one thread HotSpot
+  leaves SIGQUIT unblocked in, for the JVM's whole life, starts the listener too: the program checks `tkill` against
+  the pid alone. Measured in the dev image (Linux 7.0.14 aarch64, JDK 25.0.5, bubblewrap 0.11.1, uid 1000; JF-706),
+  inside the filtered fence, with the socket removed outside and the trigger file written: `kill` and `tkill` of the
+  pid were refused, while `kill` and `rt_sigqueueinfo` of another thread's id and `tkill` of the VM Thread's each
+  started the listener, and `jcmd` attached. A `tkill` of another thread's id (Common-Cleaner's) started nothing: of a
+  plain JVM's 18 threads only the VM Thread and the first, whose id is the pid, leave SIGQUIT unblocked, so elsewhere
+  it stays pending. So a command that knows this still restarts the listener once the socket is gone: the filter
+  closes only a SIGQUIT to JClaw's pid, and the operator's ruling of 2026-12-06 left the thread-id route to JF-706.
 - The socket can still go some other way: the operator removes it, or a cleaner ages by birth time alone or by an age
   under an hour. The listener JClaw's next fenced run (`OwnAttachListener.own()`) or the operator's `jcmd` then starts
   is in reach of every fenced command still running, signal or none (inferred from the measured route).
