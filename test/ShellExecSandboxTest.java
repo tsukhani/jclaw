@@ -1237,6 +1237,69 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-707: a custom agent's {@code exec} starts bwrap, which runs outside the sandbox it builds, so a library the
+     * model names in {@code env.LD_PRELOAD} loads only inside it. Confined, the file the library creates in
+     * {@code data/}, which the sandbox hides, never appears on the host, and the command still gets the variable;
+     * unconfined, the same call creates it.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxALibraryTheModelPreloadsLoadsOnlyInsideACustomAgentsSandbox() throws Exception {
+        assumeWorkingSandbox();
+        var workspace = AgentService.workspacePath(AGENT);
+        Files.createDirectories(workspace);
+        assertPreloadedLibraryLoadsOnlyInside(agent, workspace, "custom",
+                () -> HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH));
+    }
+
+    /**
+     * JF-707: the Main Agent's {@code exec} under {@code shell.sandbox} starts bwrap too, so the model's
+     * {@code env.LD_PRELOAD} loads only inside the sandbox; with the key off and the fence passed through, the same
+     * call creates the file.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox() throws Exception {
+        assumeWorkingSandbox();
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        Files.createDirectories(workspace);
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertEquals(Confinement.KEY, ShellExecTool.confinement(main(), true));
+        assertPreloadedLibraryLoadsOnlyInside(main(), workspace, "key", () -> {
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        });
+    }
+
+    /**
+     * Runs {@code printenv LD_PRELOAD} as {@code who} with a marking library built in {@code workspace} preloaded,
+     * confined as {@code who} is now and then unconfined after {@code unconfine}: only the unconfined run marks.
+     */
+    private void assertPreloadedLibraryLoadsOnlyInside(Agent who, Path workspace, String what, Runnable unconfine)
+            throws Exception {
+        ConfigService.set("shell.allowlist", "printenv");
+        var marker = hiddenMarker("jf707-" + what);
+        var library = MarkingLibrary.build(workspace, marker);
+        var env = Map.of("LD_PRELOAD", library.toString());
+        try {
+            var confined = run(who, "printenv LD_PRELOAD", env);
+            assertEquals(List.of(library.toString()), confined.get("output").getAsString().lines().toList(),
+                    confined.toString());
+            assertFalse(Files.exists(marker), "the library ran outside the sandbox: " + confined);
+
+            unconfine.run();
+            var control = run(who, "printenv LD_PRELOAD", env);
+            assertEquals(List.of(library.toString()), control.get("output").getAsString().lines().toList(),
+                    control.toString());
+            assertTrue(Files.exists(marker), "unconfined the library marks, or its absence proves nothing: " + control);
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+            Files.deleteIfExists(library);
+            Files.deleteIfExists(marker);
+        }
+    }
+
+    /**
      * JF-686: bash, {@code /bin/sh} on Fedora and RHEL, runs a command in {@code PS4} once {@code SHELLOPTS} turns
      * tracing on, so the model's pair never runs one outside the fence: the fence's shell gets JClaw's values, the
      * pair is set inside, and the command's bash runs there, where {@code data/} is a folder of its own. Unfenced, the

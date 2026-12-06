@@ -817,35 +817,30 @@ public class ShellExecTool implements ToolRegistry.Tool {
         var script = "exec 3>&1 " + BackgroundProcesses.HELD_FD + "<\"$" + OUTPUT_ENV + "\" >>\"$" + OUTPUT_ENV
                 + "\" 2>&1\n" + command;
         var shell = List.of("/bin/sh", "-c", script);
-        var custom = confinement == Confinement.CUSTOM_AGENT
-                ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile()) : null;
+        var environment = new LinkedHashMap<>(env);
+        // The fence leaves the home folder writable, so a fenced command keeps its own caches.
+        if (confinement != Confinement.FENCE) environment.putAll(confinedCaches(workspace));
+        if (confinement == Confinement.CUSTOM_AGENT) environment.putAll(customAgentConfig(workspace));
+        environment.put(OUTPUT_ENV, output.toString());
+        // Wrapped with the whole environment: the process a sandbox starts with gets only part of it.
         List<String> argv;
-        if (custom != null) argv = custom.argv();
-        else if (confinement == Confinement.FENCE) argv = shell;
-        else argv = HarnessSandbox.wrap(shell, workspace.toFile(), List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, trustedOrigin);
+        Map<String, String> started;
+        if (confinement == Confinement.FENCE) {
+            var fenced = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile(), environment);
+            argv = fenced.argv();
+            started = fenced.environment();
+        } else {
+            var confined = confinement == Confinement.CUSTOM_AGENT
+                    ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile(), environment)
+                    : HarnessSandbox.wrapKeyConfinedShell(shell, workspace.toFile(), trustedOrigin, environment);
+            argv = confined.argv();
+            started = confined.env();
+        }
         var pb = new ProcessBuilder(argv);
         pb.directory(workdir.toFile());
         pb.redirectErrorStream(true);
         pb.environment().clear();
-        pb.environment().putAll(env);
-        // The fence leaves the home folder writable, so a fenced command keeps its own caches.
-        if (confinement != Confinement.FENCE) {
-            pb.environment().putAll(confinedCaches(workspace));
-        }
-        if (custom != null) {
-            pb.environment().putAll(customAgentConfig(workspace));
-            // Last, so a TMPDIR the model passes cannot point the run's tools back at the shared temp folder.
-            pb.environment().putAll(custom.env());
-        }
-        pb.environment().put(OUTPUT_ENV, output.toString());
-        if (confinement == Confinement.FENCE) {
-            // Wrapped last: the process the fence starts gets only part of the command's environment.
-            var fenced = HarnessSandbox.wrapMainFence(shell, WorkspaceFiles.workspaceRoot().toFile(),
-                    Map.copyOf(pb.environment()));
-            pb.command(fenced.argv());
-            pb.environment().clear();
-            pb.environment().putAll(fenced.environment());
-        }
+        pb.environment().putAll(started);
         return pb.start();
     }
 

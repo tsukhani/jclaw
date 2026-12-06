@@ -202,7 +202,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
         for (var signal : List.of("TERM", "KILL")) {
             int killedBy = 128 + (signal.equals("TERM") ? 15 : 9);
             var shell = List.of("/bin/sh", "-c", "kill -%s 0".formatted(signal));
-            var confined = HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile());
+            var confined = HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile(), Map.of());
 
             var inside = inAProcessGroupOfItsOwn(confined.argv(), confined.env(), workspace);
 

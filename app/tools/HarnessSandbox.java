@@ -551,11 +551,13 @@ public final class HarnessSandbox {
      * {@link #linuxOwnRuntime runtime folders of its own} and in a
      * {@link LinuxPids PID namespace and session of its own}.
      *
+     * @param environment the command's whole environment, which on Linux bwrap gets only in part
+     *                    ({@link #withStartVariablesInside})
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
-    public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot) {
+    public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot, Map<String, String> environment) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
-        if (override == CustomAgentOverride.PASSTHROUGH) return new ConfinedShell(argv, Map.of());
+        if (override == CustomAgentOverride.PASSTHROUGH) return new ConfinedShell(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
@@ -566,9 +568,11 @@ public final class HarnessSandbox {
         if (ready.mechanism().equals(BWRAP)) {
             var readOnly = new ArrayList<>(extraReads);
             readOnly.addAll(builtInSkillFolders(writeRoot));
-            return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(argv, writeRoot, withTrustFolder(readOnly), home,
-                    linuxHiddenRoots(ownSecretFolders(), hidden),
-                    deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT, linuxOwnRuntimeHere(pathEnv), confinedRunPids()), writeRoot)), Map.of());
+            var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
+            return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(inside.argv(), writeRoot,
+                    withTrustFolder(readOnly), home, linuxHiddenRoots(ownSecretFolders(), hidden),
+                    deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT, linuxOwnRuntimeHere(pathEnv), confinedRunPids()),
+                    writeRoot)), inside.environment());
         }
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
         var temp = customAgentTempDir(writeRoot);
@@ -576,14 +580,40 @@ public final class HarnessSandbox {
                 deniesNetwork(SHELL_SANDBOX_KEY), homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp));
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile + macTrustFolderReadOnly()));
         out.addAll(argv);
-        return new ConfinedShell(List.copyOf(out), Map.of("TMPDIR", temp.toString()));
+        var started = new LinkedHashMap<>(environment);
+        // After the command's own, so a TMPDIR the model passes cannot point the run's tools back at the shared folder.
+        started.put("TMPDIR", temp.toString());
+        return new ConfinedShell(List.copyOf(out), Collections.unmodifiableMap(started));
     }
 
     /**
-     * A custom agent's run as {@link #wrapCustomAgentShell} confines it: the argv to start, and the variables
-     * its rules count on, which go into the environment after the caller's own.
+     * Wrap the Main Agent's {@code exec} run under {@link #SHELL_SANDBOX_KEY} as
+     * {@link #wrap(List, File, List, String, boolean)} does, with no allowance. Only bwrap needs the command's loader
+     * variables set inside: {@code sandbox-exec} is a platform binary, into which dyld loads no {@code DYLD_} library
+     * (measured on macOS 27.2.1, JF-707).
+     *
+     * @param environment the command's whole environment, which on Linux bwrap gets only in part
+     *                    ({@link #withStartVariablesInside})
+     * @throws SandboxUnavailableException when the key confines this run and no sandbox can start here
+     */
+    public static ConfinedShell wrapKeyConfinedShell(List<String> argv, File writeRoot, boolean trustedOrigin,
+                                                     Map<String, String> environment) {
+        var inside = appliesTo(SHELL_SANDBOX_KEY, trustedOrigin) && onLinux()
+                ? withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv())
+                : new FencedStart(argv, Map.copyOf(environment));
+        return new ConfinedShell(wrap(inside.argv(), writeRoot, List.of(), SHELL_SANDBOX_KEY, trustedOrigin),
+                inside.environment());
+    }
+
+    /**
+     * A run as {@link #wrapCustomAgentShell} or {@link #wrapKeyConfinedShell} confines it: the argv to start, and the
+     * whole environment to start it with, which is not the command's own where bwrap starts it (JF-707).
      */
     public record ConfinedShell(List<String> argv, Map<String, String> env) {}
+
+    private static boolean onLinux() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux");
+    }
 
     /**
      * JF-324: the secrets proxy's trust files sit in the temp folder, which a Linux sandbox replaces with an empty
@@ -709,7 +739,7 @@ public final class HarnessSandbox {
                     RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
         var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable);
-        // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
+        // sandbox-exec is a platform binary: dyld loads no DYLD_ library into it and passes none on (measured, JF-707).
         return new FencedStart(mainFenceMacosArgv(argv, fence, tmux), Map.copyOf(environment));
     }
 
@@ -1056,17 +1086,19 @@ public final class HarnessSandbox {
     private static final String INSIDE_ENV = "/usr/bin/env";
 
     /**
-     * {@code command} as it starts inside the fence, with the environment the processes outside it start with; public
-     * so a test can pin both. The fence's first steps, its shell and a bwrap that is not setuid, run outside every
-     * sandbox, where the model's {@linkplain SubprocessEnv#isLoaderVariable loader variables} would load the model's
-     * code (measured with {@code LD_PRELOAD}) and a {@linkplain #SHELL_START_VARIABLES shell's start variables} would
-     * run it. There each keeps JClaw's own value from {@code jclawEnvironment}, and {@code env} starts the command
-     * with every one of them its {@code environment} holds, and without those of JClaw's it does not. Inside, not with
-     * bwrap's {@code --setenv}: a setuid bwrap's loader drops the loader variables from bwrap's own environment, which
-     * would lose a value the command shares with JClaw (measured), and {@code --setenv} would put the model's
-     * {@code GCONV_PATH} back into the setuid bwrap, from which glibc loads code should bwrap convert a character set
-     * (inferred). Only these names go on the argv, which every user on the host can read; every other variable, a
-     * credential's included, stays in the environment. A command with none of them starts as it is.
+     * {@code command} as it starts inside a Linux sandbox, the fence or a confined run's, with the environment the
+     * processes outside it start with; public so a test can pin both. The sandbox's first steps, the fence's shell and a
+     * bwrap that is not setuid, run outside every sandbox, where the model's
+     * {@linkplain SubprocessEnv#isLoaderVariable loader variables} would load the model's code (measured with
+     * {@code LD_PRELOAD}, in the fence's shell and in a confined run's bwrap, JF-707) and a
+     * {@linkplain #SHELL_START_VARIABLES shell's start variables} would run it. There each keeps JClaw's own value from
+     * {@code jclawEnvironment}, and {@code env} starts the command with every one of them its {@code environment} holds,
+     * and without those of JClaw's it does not. Inside, not with bwrap's {@code --setenv}: a setuid bwrap's loader drops
+     * the loader variables from bwrap's own environment, which would lose a value the command shares with JClaw
+     * (measured), and {@code --setenv} would put the model's {@code GCONV_PATH} back into the setuid bwrap, from which
+     * glibc loads code should bwrap convert a character set (inferred). Only these names go on the argv, which every
+     * user on the host can read; every other variable, a credential's included, stays in the environment. A command
+     * with none of them starts as it is.
      *
      * @param environment      the command's whole environment
      * @param jclawEnvironment {@link SubprocessEnv#filteredHostEnv()}, whose values of these names are JClaw's own

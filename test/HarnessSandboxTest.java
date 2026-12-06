@@ -19,6 +19,7 @@ import tools.HarnessSandbox;
 import tools.PiAdapter;
 import utils.BuiltInSkills;
 import utils.SandboxHiddenRoots;
+import utils.SubprocessEnv;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -175,7 +176,8 @@ class HarnessSandboxTest extends UnitTest {
      * namespaces and its own session with runtime folders of its own before the $HOME tmpfs, under shell.sandbox's
      * network rule with the key itself unset, plus the custom agent's own binds and hidden folders. Its /proc is the
      * PID namespace's own where this host mounts one, and the one the root bind brings where it does not. It has a
-     * /tmp of its own already, so its TMPDIR is left alone.
+     * /tmp of its own already, so the wrap sets no TMPDIR, and bwrap starts with JClaw's loader variables, the
+     * command's set inside (JF-707).
      */
     @Test
     void linuxCustomAgentWrapIsTheShellArgvInItsOwnNamespacesAndSessionUnderTheNetworkRule() throws Exception {
@@ -186,11 +188,13 @@ class HarnessSandboxTest extends UnitTest {
         try {
             var argv = List.of("/bin/sh", "-c", "true");
             var root = session.toFile();
+            var environment = Map.of("PATH", "/usr/bin:/bin", "LD_PRELOAD", "/w/jf707.so");
+            var inside = HarnessSandbox.withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             for (var network : List.of("deny", "allow")) {
                 ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, network);
-                var confined = HarnessSandbox.wrapCustomAgentShell(argv, root);
+                var confined = HarnessSandbox.wrapCustomAgentShell(argv, root, environment);
                 var wrapped = confined.argv();
-                assertEquals(Map.of(), confined.env(), "network=" + network);
+                assertEquals(inside.environment(), confined.env(), "network=" + network);
                 assertEquals("--unshare-user", wrapped.get(1), "network=" + network);
                 assertEquals(network.equals("deny"), wrapped.contains("--unshare-net"), "network=" + network);
                 int rootBind = wrapped.indexOf("--ro-bind");
@@ -222,8 +226,8 @@ class HarnessSandboxTest extends UnitTest {
                 // Once any class in this JVM starts the secrets proxy its trust folder stays, and both wraps bind it.
                 var trust = services.secrets.SecretProxy.trustFolder();
                 var trustBind = trust == null ? List.<String>of() : List.of(SandboxHiddenRoots.canonical(trust).toString());
-                assertEquals(HarnessSandbox.linuxArgv(argv, root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY, ownRuntime, pids),
-                        asMains, "network=" + network);
+                assertEquals(HarnessSandbox.linuxArgv(inside.argv(), root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY,
+                        ownRuntime, pids), asMains, "network=" + network);
             }
         } finally {
             ShellSandboxDefaults.reset();
@@ -451,7 +455,7 @@ class HarnessSandboxTest extends UnitTest {
         var temp = HarnessSandbox.customAgentTempDir(writeRoot);
         ShellSandboxDefaults.reset();
         try {
-            var profile = HarnessSandbox.wrapCustomAgentShell(List.of("true"), writeRoot).argv().get(2);
+            var profile = HarnessSandbox.wrapCustomAgentShell(List.of("true"), writeRoot, Map.of()).argv().get(2);
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
             var skills = SandboxHiddenRoots.canonical(SkillLoader.globalSkillsPath());
             var own = SandboxHiddenRoots.canonical(writeRoot.toPath());
@@ -519,7 +523,7 @@ class HarnessSandboxTest extends UnitTest {
         var temp = HarnessSandbox.customAgentTempDir(writeRoot);
         ShellSandboxDefaults.reset();
         try {
-            var profile = HarnessSandbox.wrapCustomAgentShell(List.of("true"), writeRoot).argv().get(2);
+            var profile = HarnessSandbox.wrapCustomAgentShell(List.of("true"), writeRoot, Map.of()).argv().get(2);
             var root = SandboxHiddenRoots.canonical(writeRoot.toPath());
             int reopen = profile.indexOf("(allow file-read* file-write* (subpath \"" + root + "\"))\n");
             assertTrue(reopen >= 0, "its own workspace is reopened: " + profile);
@@ -755,7 +759,7 @@ class HarnessSandboxTest extends UnitTest {
             allowances.add(socket.toString());
             var harnessArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), allowances,
                     HarnessSandbox.ACP_SANDBOX_KEY, false);
-            var custom = HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile());
+            var custom = HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile(), Map.of());
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
             var deniedArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
                     HarnessSandbox.SHELL_SANDBOX_KEY, false);
@@ -1265,13 +1269,78 @@ class HarnessSandboxTest extends UnitTest {
                 "a socket that is gone declares nothing");
     }
 
-    /** With the override in place of the sandbox, the argv comes back unwrapped and no variable is set. */
+    /** With the override in place of the sandbox, the argv and the environment come back as given. */
     @Test
-    void theCustomAgentPassthroughOverrideSetsNoVariable() {
+    void theCustomAgentPassthroughOverrideStartsTheCommandAsGiven() {
         ShellSandboxDefaults.resetUnconfined();
         try {
-            assertEquals(new HarnessSandbox.ConfinedShell(List.of("true"), Map.of()),
-                    HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile()));
+            var environment = Map.of("PATH", "/usr/bin:/bin", "LD_PRELOAD", "/w/jf707.so");
+            assertEquals(new HarnessSandbox.ConfinedShell(List.of("true"), environment),
+                    HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile(), environment));
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
+    }
+
+    /** Where shell.sandbox does not confine the run, nothing outside a sandbox runs, so the start is as given. */
+    @Test
+    void theKeyConfinedShellOutsideTheKeyStartsTheCommandAsGiven() {
+        ShellSandboxDefaults.reset();
+        var environment = Map.of("PATH", "/usr/bin:/bin", "LD_PRELOAD", "/w/jf707.so");
+        assertEquals(new HarnessSandbox.ConfinedShell(List.of("true"), environment),
+                HarnessSandbox.wrapKeyConfinedShell(List.of("true"), session.toFile(), false, environment));
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "untrusted");
+        try {
+            assertEquals(new HarnessSandbox.ConfinedShell(List.of("true"), environment),
+                    HarnessSandbox.wrapKeyConfinedShell(List.of("true"), session.toFile(), true, environment),
+                    "an operator-origin run under untrusted is not confined");
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
+    }
+
+    /**
+     * Under shell.sandbox on Linux the run is the argv {@link HarnessSandbox#wrap} gives the command as it starts
+     * inside, and bwrap starts with JClaw's loader variables, the command's set inside (JF-707).
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void linuxKeyConfinedShellSetsTheCommandsLoaderVariablesInsideTheSandbox() {
+        var a = HarnessSandbox.availability();
+        org.junit.jupiter.api.Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
+                "no working bwrap here: " + a);
+        ShellSandboxDefaults.reset();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        try {
+            var argv = List.of("/bin/sh", "-c", "true");
+            var environment = Map.of("PATH", "/usr/bin:/bin", "LD_PRELOAD", "/w/jf707.so");
+            var inside = HarnessSandbox.withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
+            var confined = HarnessSandbox.wrapKeyConfinedShell(argv, session.toFile(), false, environment);
+            assertEquals(new HarnessSandbox.ConfinedShell(HarnessSandbox.wrap(inside.argv(), session.toFile(), List.of(),
+                    HarnessSandbox.SHELL_SANDBOX_KEY, false), inside.environment()), confined);
+            assertEquals(SubprocessEnv.filteredHostEnv().get("LD_PRELOAD"), confined.env().get("LD_PRELOAD"),
+                    "bwrap keeps JClaw's own value");
+        } finally {
+            ShellSandboxDefaults.reset();
+        }
+    }
+
+    /**
+     * On macOS sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables, so the command's
+     * environment starts it as given and the command is the argv's tail.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macKeyConfinedShellStartsWithTheCommandsWholeEnvironment() {
+        ShellSandboxDefaults.reset();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        try {
+            var environment = Map.of("PATH", "/usr/bin:/bin", "DYLD_INSERT_LIBRARIES", "/w/jf707.dylib");
+            var confined = HarnessSandbox.wrapKeyConfinedShell(List.of("true"), session.toFile(), false, environment);
+            var argv = confined.argv();
+            assertEquals(List.of("sandbox-exec", "true"), List.of(argv.getFirst(), argv.getLast()), "argv=" + argv);
+            assertFalse(argv.contains("DYLD_INSERT_LIBRARIES=/w/jf707.dylib"), "argv=" + argv);
+            assertEquals(environment, confined.env());
         } finally {
             ShellSandboxDefaults.reset();
         }

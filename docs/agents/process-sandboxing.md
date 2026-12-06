@@ -26,6 +26,23 @@ A run either key below confines also signals nothing outside it and attaches to 
 LaunchServices starts no app for it, and it reaches a Unix socket outside it only where its harness declares one and at
 name resolution's; on Linux the sockets under `/run` and `/var/run` are gone (JF-682, JF-695, below).
 
+**No variable the model sets changes how a sandbox's first process loads (JF-707).** bwrap runs outside the sandbox it
+builds, and one that is not setuid, as Ubuntu and Debian ship it, runs the dynamic loader there first: a library the
+model named in `exec`'s `env.LD_PRELOAD` loaded in bwrap with JClaw's reach (measured in the dev image, bubblewrap
+0.11.1 as uid 1000: from a custom agent's `exec` and from the Main Agent's under `shell.sandbox`, the library created a
+file in `data/`, which the sandbox hides). So every bwrap JClaw starts with an environment the model sets, the Main
+Agent's fence and a stdio MCP server's (below), a custom agent's `exec` and the Main Agent's under `shell.sandbox`,
+starts with JClaw's own values of the loader variables (`SubprocessEnv.isLoaderVariable`) and of a shell's start
+variables, and `/usr/bin/env`, the command's first step inside, sets the command's own and unsets JClaw's others
+(`HarnessSandbox.withStartVariablesInside`, through `wrapMainFence`, `wrapMcpServer`, `wrapCustomAgentShell` and
+`wrapKeyConfinedShell`). The command still gets every variable it was given, under a setuid bwrap too, whose loader
+drops them from bwrap and so from the command. No other process JClaw starts in a sandbox takes a variable from the
+model: a coding harness gets JClaw's environment and the names `HarnessModelBinding.env` fixes, a script `HOME` and
+`TMPDIR`, and the two ffmpeg runs JClaw's environment. On macOS nothing changes: `sandbox-exec` is a platform binary,
+into which dyld loads no `DYLD_` library and to which it passes none on, and the `/bin/sh` every `exec` starts drops
+them unconfined too (measured on macOS 27.2.1 with SIP on). `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideACustomAgentsSandbox`
+and `onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox` drive the route, each with an unconfined control.
+
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
 operator's own web chat or voice mode):
@@ -193,8 +210,8 @@ turned tracing on, outside the fence (measured). Inside, not with bwrap's `--set
 the loader variables from its own environment, so a value the command shares with JClaw was lost (measured), and
 `--setenv GCONV_PATH` would put the model's value back into the setuid bwrap, whose C library loads code from there
 when it converts a character set (inferred). Only those names go on an argv every user on the host can read; the
-other variables, a credential's included, go through the environment. Every other bwrap JClaw starts with the model's
-environment still takes the loader variables as given (JF-707).
+other variables, a credential's included, go through the environment. A custom agent's `exec` and the Main Agent's under
+`shell.sandbox` start bwrap the same way (JF-707, above).
 `SandboxJvmAttachTest.onLinuxAFencedCommandCannotSigquitJclawsPidOnceItsSocketIsRemovedOutside` drives the measured
 route, a `kill` to JClaw's pid, with an unfenced control, `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
 makes one syscall for each check, `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheFence`,
@@ -562,7 +579,7 @@ A run either key confines follows the operator's ruling instead, which gives it 
   temp folder of its own, `HarnessSandbox.customAgentTempDir`: `jclaw-<hash of the write root>` in `java.io.tmpdir`,
   made by the wrap, named in the profile by its path with the folders above it resolved and in the run's
   environment by `TMPDIR`
-  (`ConfinedShell.env`, put after the model's `env`, so a `TMPDIR` the model passes changes nothing). The
+  (set by the wrap after the model's `env`, so a `TMPDIR` the model passes changes nothing). The
   name is short because a socket path holds 103 bytes. A tool that keeps a socket beside its temp files
   still reaches it (measured with Python's `multiprocessing.Manager`: it works under that `TMPDIR` and
   fails with `Operation not permitted` in the shared folder). A tool that puts its socket in `/tmp` by a
