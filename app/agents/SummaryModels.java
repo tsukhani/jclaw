@@ -41,6 +41,9 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
         }
     }
 
+    /** Where the models came from, so a caller can say which one failed: an agent's compaction model, the router, or its own. */
+    public enum Source { COMPACTION, ROUTER, OWN }
+
     private final List<Choice> choices;
     private final boolean routed;
     private final boolean overridden;
@@ -99,6 +102,22 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
 
     public boolean isEmpty() {
         return choices.isEmpty();
+    }
+
+    public Source source() {
+        return overridden ? Source.COMPACTION : routed ? Source.ROUTER : Source.OWN;
+    }
+
+    /**
+     * The model a conversation's own turns run on, the conversation's override else its agent's, or the agent's
+     * fallback when that provider is not configured; null when there is neither.
+     */
+    public static @Nullable Choice ownModel(Agent agent, ModelOverrideResolver.Resolved configured) {
+        var provider = ProviderRegistry.get(configured.provider());
+        var modelId = configured.modelId();
+        if (provider != null && modelId != null) return new Choice(provider, modelId);
+        var fallback = LlmProvider.Fallback.forAgent(agent);
+        return fallback != null ? new Choice(fallback.provider(), fallback.modelId()) : null;
     }
 
     /** The model expected to write the summary; call only when not {@link #isEmpty}. */

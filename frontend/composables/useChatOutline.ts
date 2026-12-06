@@ -1,8 +1,10 @@
 import { computed, nextTick, onScopeDispose, readonly, ref, shallowRef, watch, type Ref } from 'vue'
 import type { PrependOlder } from '~/composables/useChatConversation'
 import type { ChatShellApi } from '~/composables/useChatShell'
+import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
 import type { ConversationOutline, Message, OutlinePrompt } from '~/types/api'
+import { groupOf, outlineGroups } from '~/utils/outline-groups'
 import { firstWords, sentAt } from '~/utils/outline-prompt'
 import { compactTime } from '~/utils/outline-time'
 
@@ -12,6 +14,8 @@ export const OUTLINE_PROMPTS = 20
 export const OUTLINE_SCREENS = 3
 /** Conversations whose outline has shown: once shown it stays, so deleting a prompt or two never takes it away. */
 export const OUTLINE_SHOWN_KEY = 'jclaw-chat-outline-shown'
+/** D42: the groups folded in each conversation's outline, as `[conversationId, keys]` pairs, the last folded last. */
+export const OUTLINE_FOLDED_KEY = 'jclaw-chat-outline-folded'
 const SHOWN_KEPT = 200
 /** The frame keys reports by source; the outline has one. */
 const SOURCE = 'outline'
@@ -71,6 +75,29 @@ function rememberShown(id: number) {
   }
 }
 
+function readFolded(): Array<[number, string[]]> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(OUTLINE_FOLDED_KEY) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((e): e is [number, string[]] => Array.isArray(e) && typeof e[0] === 'number'
+      && Array.isArray(e[1]) && e[1].every((k: unknown) => typeof k === 'string'))
+  }
+  catch {
+    return []
+  }
+}
+
+function rememberFolded(id: number, keys: string[]) {
+  const kept = readFolded().filter(([n]) => n !== id)
+  if (keys.length) kept.push([id, keys])
+  try {
+    localStorage.setItem(OUTLINE_FOLDED_KEY, JSON.stringify(kept.slice(-SHOWN_KEPT)))
+  }
+  catch {
+    // Private mode: the fold still holds for this page.
+  }
+}
+
 const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
@@ -85,11 +112,15 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   const tall = ref(false)
   const remembered = ref(false)
   const currentId = ref<number | null>(null)
+  /** The row in view's message id, which places the reader in a topic even where it lost its prompts to deletes. */
+  const viewId = ref<number | null>(null)
+  const folded = ref<string[]>([])
   const highlight = ref<JumpHighlight | null>(null)
   let highlighted: HTMLElement | null = null
   const ownRows = () => conversationId.value != null && rowsOf.value === conversationId.value
 
   const prompts = computed(() => outline.value?.prompts ?? [])
+  const groups = computed(() => outlineGroups(outline.value))
   const shown = computed(() => remembered.value || prompts.value.length >= OUTLINE_PROMPTS || tall.value)
   // An outline that never loaded has nothing to list, so the frame keeps no slot for it.
   const available = computed(() => shown.value && !(failed.value && outline.value == null))
@@ -104,7 +135,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     const request = loads.begin()
     if (id == null) return
     try {
-      const data = await $fetch<ConversationOutline>(`/api/conversations/${id}/outline`)
+      // A shown outline asks for topic headings (JF-691): the server summarizes only what a chat shows.
+      const data = await $fetch<ConversationOutline>(`/api/conversations/${id}/outline`, shown.value ? { query: { shown: true } } : {})
       if (!loads.isCurrent(request) || id !== conversationId.value) return
       outline.value = data
       failed.value = false
@@ -130,6 +162,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     failed.value = false
     tall.value = false
     currentId.value = null
+    viewId.value = null
+    folded.value = id == null ? [] : readFolded().find(([n]) => n === id)?.[1] ?? []
     seen = null
     newest = 0
     remembered.value = id != null && readShown().includes(id)
@@ -143,6 +177,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (on && id != null && !remembered.value) {
       remembered.value = true
       rememberShown(id)
+      // Its first load did not say it shows, so the server has not been asked for headings yet.
+      void load()
     }
     shell.setAvailable('outline', on, SOURCE)
   })
@@ -161,6 +197,11 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (!before) return
     const removed = [...before].some(id => !seen!.has(id))
     if (loaded.value && (added || removed)) void load()
+  })
+  // A summary started or ended (JF-691): Latest's Summarizing mark, or the topic it wrote.
+  useEventBus().onEvent('conversation.outline', (data) => {
+    const id = (data as { conversationId?: unknown } | null)?.conversationId
+    if (id != null && id === conversationId.value && loaded.value) void load()
   })
   // D41's three screens, of the rows the page holds: older rows not yet loaded only add to it.
   function measure() {
@@ -184,6 +225,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     const list = prompts.value
     if (!el || !list.length) {
       currentId.value = null
+      viewId.value = null
       return
     }
     const box = el.getBoundingClientRect()
@@ -204,6 +246,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     }
     const before = at == null ? undefined : list.findLast(p => p.id <= at)
     currentId.value = (before ?? list[0])!.id
+    viewId.value = at
   }
   let spyRaf: number | null = null
   function onScroll() {
@@ -374,9 +417,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   }
 
   /**
-   * A heading jumps as a prompt line does, to its first row (AC3). Until topic headings come (JF-691) the one heading is
-   * Latest (M1-47), whose first row is row 1: its first prompt, unless the conversation opens with a row the operator
-   * did not write.
+   * Latest's heading while no topic has come (M1-47) jumps as a prompt line does, to its first row, which is row 1: its
+   * first prompt, unless the conversation opens with a row the operator did not write.
    */
   async function jumpToHeading() {
     const first = prompts.value[0]
@@ -398,6 +440,47 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     say(BEGINNING)
   }
 
+  /** A topic's heading (JF-691): its first row, announced by its heading. Latest jumps as {@link jumpToHeading} does. */
+  async function jumpToGroup(key: string) {
+    const group = groups.value.find(g => g.key === key)
+    if (!group) return
+    const topic = group.topic
+    if (!topic) {
+      const first = group.prompts[0]
+      if (group.from === 1 || !first) return jumpToHeading()
+      return jump(first)
+    }
+    const token = ++jumps
+    const current = () => token === jumps
+    const said = `Showing: ${topic.heading}`
+    if (topic.from === 1) {
+      if (!await loadEveryPage(current)) return
+      const row = firstRow()
+      if (row && await revealRow(Number(row.dataset.messageId), current)) say(said)
+      return
+    }
+    const reached = () => rowFor(topic.firstId) != null || messages.value.some(m => typeof m.id === 'number' && m.id <= topic.firstId)
+    await loadOlderUntil(reached, current)
+    if (!current()) return
+    if (!rowFor(topic.firstId)) {
+      // Its first row was deleted since the outline loaded: the ranges have moved (D37).
+      if (reached() || !deps.hasOlderMessages.value) void load()
+      return
+    }
+    if (await revealRow(topic.firstId, current)) say(said)
+  }
+
+  /** D42: folds or opens a group, remembered for this conversation in this browser. */
+  function setFolded(key: string, fold: boolean) {
+    const id = conversationId.value
+    if (id == null) return
+    const known = new Set(groups.value.map(g => g.key))
+    const next = folded.value.filter(k => k !== key && known.has(k))
+    if (fold) next.push(key)
+    folded.value = next
+    rememberFolded(id, next)
+  }
+
   /** End: the latest row, following again. */
   function jumpToEnd() {
     ++jumps
@@ -413,10 +496,16 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     loading: computed(() => !loaded.value && outline.value == null),
     failed: readonly(failed),
     currentId: readonly(currentId),
+    /** The key of the group the row in view sits in: its topic's, or Latest's. */
+    currentGroup: computed(() => (currentId.value == null ? null : groupOf(groups.value, viewId.value)?.key ?? null)),
+    /** The keys of the groups folded (D42). */
+    folded: readonly(folded),
+    setFolded,
     highlight: readonly(highlight),
     reload: load,
     jump,
     jumpToHeading,
+    jumpToGroup,
     jumpToStart,
     jumpToEnd,
   }

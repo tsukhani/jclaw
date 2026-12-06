@@ -4,7 +4,9 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
+import models.Agent;
 import models.Conversation;
+import models.ConversationTopic;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
@@ -16,6 +18,7 @@ import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
+import services.ConversationTopics;
 import services.TimezoneResolver;
 import services.Tx;
 import utils.AppClock;
@@ -26,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -168,6 +172,105 @@ class ApiConversationOutlineTest extends FunctionalTest {
     }
 
     @Test
+    void topicsListTheirHeadingAndRowsAndLatestHoldsWhatFollows() {
+        // One exchange under Latest is no part to summarize, so the outline reads as stored.
+        var seeded = seed(user("Why does the webhook 404?"), assistant("nginx dropped the location."),
+                user("Rotate the token"), assistant("Rotated."), user("Add the timeline as a table"), assistant("Added."));
+        var ids = seeded.messageIds();
+        long first = addTopic(seeded.conversationId(), "Telegram webhook 404s after the renewal", ids.get(1));
+        long second = addTopic(seeded.conversationId(), "Rotating the bot token", ids.get(3));
+
+        var outline = outline(seeded.conversationId());
+
+        assertEquals(json(topic(first, "Telegram webhook 404s after the renewal", 1, 2, ids.get(0), ids.get(1)),
+                topic(second, "Rotating the bot token", 3, 4, ids.get(2), ids.get(3))), outline.getAsJsonArray("topics"));
+        assertFalse(outline.get("summarizing").getAsBoolean());
+        assertEquals(JsonNull.INSTANCE, outline.get("unavailable"));
+        assertEquals(List.of(1, 3, 5), rows(outline));
+    }
+
+    @Test
+    void aDeletedMessageMovesTheRangesAndATopicLeftWithNoRowsGoes() {
+        var seeded = seed(user("First"), assistant("one"), user("Second"), assistant("two"), user("Third"),
+                assistant("three"), user("Latest"));
+        var ids = seeded.messageIds();
+        long first = addTopic(seeded.conversationId(), "The first topic", ids.get(1));
+        addTopic(seeded.conversationId(), "The second topic", ids.get(3));
+        long third = addTopic(seeded.conversationId(), "The third topic", ids.get(5));
+        login();
+
+        for (var gone : List.of(ids.get(1), ids.get(2), ids.get(3))) {
+            assertIsOk(DELETE("/api/conversations/" + seeded.conversationId() + "/messages/" + gone));
+        }
+        var outline = outline(seeded.conversationId());
+
+        assertEquals(4, outline.get("rows").getAsInt());
+        assertEquals(json(topic(first, "The first topic", 1, 1, ids.get(0), ids.get(0)),
+                topic(third, "The third topic", 2, 3, ids.get(4), ids.get(5))), outline.getAsJsonArray("topics"));
+        assertEquals(List.of(1, 2, 4), rows(outline));
+    }
+
+    @Test
+    void anOutlineNotShownStartsNoSummary() throws Exception {
+        try (var stub = new TopicModelStub()) {
+            var seeded = seedFor(withCompactionModel(stub), exchanges(5));
+
+            var outline = outline(seeded.conversationId());
+
+            assertFalse(outline.get("summarizing").getAsBoolean());
+            assertEquals(new JsonArray(), outline.getAsJsonArray("topics"));
+            assertEquals(0, stub.requests(stub.compaction).size());
+        }
+    }
+
+    @Test
+    void aShownOutlineStartsTheDuePartAndSaysASummaryRunsUntilItsTopicIsThere() throws Exception {
+        try (var stub = new TopicModelStub()) {
+            var seeded = seedFor(withCompactionModel(stub), exchanges(5));
+            stub.hold();
+            try {
+                var asked = shownOutline(seeded.conversationId());
+
+                assertTrue(asked.get("summarizing").getAsBoolean());
+                assertEquals(new JsonArray(), asked.getAsJsonArray("topics"));
+                assertEquals(5, asked.getAsJsonArray("prompts").size());
+            } finally {
+                stub.release();
+                awaitSummary(seeded.conversationId());
+            }
+
+            var answered = shownOutline(seeded.conversationId());
+
+            assertFalse(answered.get("summarizing").getAsBoolean());
+            var stored = Tx.run(() -> ((ConversationTopic) ConversationTopic.find("conversation.id = ?1",
+                    seeded.conversationId()).first()).id);
+            assertEquals(json(topic(stored, "A topic", 1, 10, seeded.messageIds().getFirst(), seeded.messageIds().getLast())),
+                    answered.getAsJsonArray("topics"));
+            assertEquals(1, stub.requests(stub.compaction).size());
+            ConversationTopics.forgetForTest(seeded.conversationId());
+        }
+    }
+
+    @Test
+    void anUnavailableModelIsNamedWhileThePromptsStayUnderLatest() throws Exception {
+        try (var stub = new TopicModelStub()) {
+            var seeded = seedFor(withCompactionModel(stub), exchanges(5));
+            stub.fail(stub.compaction, 400);
+            stub.fail(stub.own, 400);
+            shownOutline(seeded.conversationId());
+            awaitSummary(seeded.conversationId());
+
+            var outline = shownOutline(seeded.conversationId());
+
+            assertEquals("compaction", outline.get("unavailable").getAsString());
+            assertFalse(outline.get("summarizing").getAsBoolean());
+            assertEquals(new JsonArray(), outline.getAsJsonArray("topics"));
+            assertEquals(5, outline.getAsJsonArray("prompts").size());
+            ConversationTopics.forgetForTest(seeded.conversationId());
+        }
+    }
+
+    @Test
     void aMissingConversationIsNotFound() {
         login();
         assertIsNotFound(GET("/api/conversations/999999999/outline"));
@@ -195,12 +298,46 @@ class ApiConversationOutlineTest extends FunctionalTest {
         };
     }
 
+    private static Consumer<Message> assistant(String content) {
+        return m -> {
+            m.role = MessageRole.ASSISTANT.value;
+            m.content = content;
+        };
+    }
+
+    /** {@code n} prompt and reply pairs. */
+    @SuppressWarnings("unchecked")
+    private static Consumer<Message>[] exchanges(int n) {
+        var out = new ArrayList<Consumer<Message>>();
+        for (int i = 1; i <= n; i++) {
+            out.add(user("Prompt " + i));
+            out.add(assistant("Reply " + i));
+        }
+        return out.toArray(new Consumer[0]);
+    }
+
+    private static Consumer<Agent> withCompactionModel(TopicModelStub stub) {
+        return a -> {
+            a.modelProvider = stub.own;
+            a.modelId = stub.model(stub.own);
+            a.compactionProvider = stub.compaction;
+            a.compactionModel = stub.model(stub.compaction);
+        };
+    }
+
     /** One row per shape, each saved a second after the last, so its createdAt is {@code BASE} plus its index. */
     @SafeVarargs
     private static Seeded seed(Consumer<Message>... shapes) {
+        return seedFor(_ -> {}, shapes);
+    }
+
+    @SafeVarargs
+    private static Seeded seedFor(Consumer<Agent> agentShape, Consumer<Message>... shapes) {
         return Tx.run(() -> {
             var agent = AgentService.create("jf232-" + UUID.randomUUID().toString().substring(0, 12), "openrouter",
                     "gpt-4.1");
+            agentShape.accept(agent);
+            agent.save();
             Conversation conversation = ConversationService.create(agent, "web", "outline");
             var ids = new ArrayList<Long>();
             for (int i = 0; i < shapes.length; i++) {
@@ -240,6 +377,46 @@ class ApiConversationOutlineTest extends FunctionalTest {
         return o;
     }
 
+    private static long addTopic(long conversationId, String heading, long throughMessageId) {
+        return Tx.run(() -> {
+            var t = new ConversationTopic();
+            t.conversation = Conversation.findById(conversationId);
+            t.heading = heading;
+            t.throughMessageId = throughMessageId;
+            t.model = "openrouter/gpt-4.1";
+            t.save();
+            return t.id;
+        });
+    }
+
+    private static JsonObject topic(long id, String heading, int from, int to, long firstId, long lastId) {
+        var o = new JsonObject();
+        o.addProperty("id", id);
+        o.addProperty("heading", heading);
+        o.addProperty("from", from);
+        o.addProperty("to", to);
+        o.addProperty("firstId", firstId);
+        o.addProperty("lastId", lastId);
+        return o;
+    }
+
+    private static JsonArray json(JsonObject... items) {
+        var out = new JsonArray();
+        for (var item : items) out.add(item);
+        return out;
+    }
+
+    private static List<Integer> rows(JsonObject outline) {
+        var out = new ArrayList<Integer>();
+        outline.getAsJsonArray("prompts").forEach(p -> out.add(p.getAsJsonObject().get("row").getAsInt()));
+        return out;
+    }
+
+    private static void awaitSummary(long conversationId) throws Exception {
+        var running = ConversationTopics.runningForTest(conversationId);
+        if (running != null) running.get(30, TimeUnit.SECONDS);
+    }
+
     private static List<JsonObject> objects(JsonArray array) {
         var out = new ArrayList<JsonObject>();
         array.forEach(e -> out.add(e.getAsJsonObject()));
@@ -248,6 +425,13 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
     private void login() {
         assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
+    }
+
+    private JsonObject shownOutline(long conversationId) {
+        login();
+        var response = GET("/api/conversations/" + conversationId + "/outline?shown=true");
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
     private JsonObject outline(long conversationId) {

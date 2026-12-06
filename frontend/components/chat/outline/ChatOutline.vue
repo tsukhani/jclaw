@@ -1,15 +1,17 @@
 <script setup lang="ts">
-// M1-40 to M1-52 (JF-232): the conversation's outline. An APG tree, flat with aria-level, one tab stop: ↑/↓, Home and
-// End move, → on Latest enters its prompts, ← on a prompt goes back to Latest, Enter or Space jumps. Every prompt sits
-// under Latest until topic headings come (JF-691). A prompt's preview is a reka tooltip on hover and keyboard focus, and
-// its full text and time are also its accessible description.
+// M1-40 to M1-52 (JF-232, JF-691): the conversation's outline. An APG tree, flat with aria-level, one tab stop: ↑/↓,
+// Home and End move, → opens a folded group or enters its prompts, ← folds an open group or goes from a prompt to its
+// group, Enter or Space jumps. The topics a summary model named come first, each with its prompts, then Latest with
+// every prompt not yet summarized. A prompt's preview is a reka tooltip on hover and keyboard focus, and its full text
+// and time are also its accessible description.
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowDownIcon, ArrowUpIcon, PaperClipIcon } from '@heroicons/vue/24/outline'
+import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, InformationCircleIcon, PaperClipIcon } from '@heroicons/vue/24/outline'
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka-ui'
 import ChatOutlineLatestNode from '~/components/chat/outline/ChatOutlineLatestNode.vue'
 import { CHAT_SHELL, OVERLAY_ONLY_BELOW } from '~/composables/useChatShell'
 import type { ConversationOutline, OutlinePrompt } from '~/types/api'
-import { LATEST_LABEL, attachmentsLabel, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
+import { LATEST_KEY, currentGroupKey, outlineGroups, unavailableReason, type OutlineGroup } from '~/utils/outline-groups'
+import { attachmentsLabel, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
 import { dayClock, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
 
 const props = withDefaults(defineProps<{
@@ -19,16 +21,28 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   /** The prompt in view, from the transcript's scroll-spy. */
   currentId?: number | null
+  /** The key of the group the row in view sits in. */
+  currentGroup?: string | null
+  /** The keys of the groups folded (D42). */
+  folded?: readonly string[]
   /** A reply streams: M1-49's mark on Latest. */
   running?: boolean
-}>(), { mode: 'docked', loading: false, currentId: null, running: false })
-const emit = defineEmits<{ jump: [prompt: OutlinePrompt], heading: [], start: [], end: [] }>()
+}>(), { mode: 'docked', loading: false, currentId: null, currentGroup: null, folded: () => [], running: false })
+const emit = defineEmits<{
+  jump: [prompt: OutlinePrompt]
+  heading: [key: string]
+  fold: [key: string, folded: boolean]
+  start: []
+  end: []
+}>()
 const shell = inject(CHAT_SHELL, null)
 const root = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 
 const zone = computed(() => props.outline?.timezone ?? 'UTC')
 const prompts = computed(() => props.outline?.prompts ?? [])
+const groups = computed(() => outlineGroups(props.outline))
+const hasTopics = computed(() => (props.outline?.topics.length ?? 0) > 0)
 // "Today" moves on at the zone's midnight though no new outline arrives, as in a tab left open overnight; it changes only
 // with the day, so the minute's check redraws nothing.
 const now = shallowRef(new Date())
@@ -40,27 +54,42 @@ onMounted(() => {
   }, 60_000)
 })
 onBeforeUnmount(() => clearInterval(dayCheck))
-const groupStart = computed(() => {
-  const first = prompts.value[0]
+const groupStart = (group: OutlineGroup) => {
+  const first = group.prompts[0]
   return first ? sentAt(first) : ''
-})
-const latestDay = computed(() => {
-  const list = prompts.value
-  const first = list[0]
-  const last = list.at(-1)
+}
+const dayOf = (group: OutlineGroup) => {
+  const first = group.prompts[0]
+  const last = group.prompts.at(-1)
   return first && last ? dayRange(sentAt(first), sentAt(last), zone.value, now.value) : ''
-})
-const totalRows = computed(() => props.outline?.rows ?? 0)
-const hasCurrent = computed(() => props.currentId != null)
+}
+const unavailable = computed(() => props.outline?.unavailable ?? null)
+const reason = computed(() => (unavailable.value ? unavailableReason(unavailable.value) : ''))
+const whyId = computed(() => `chat-ol-why-${props.mode}`)
+/** M1-47's unavailable state: Latest's tooltip says why no headings come. */
+const hasTip = (group: OutlineGroup) => !group.topic && reason.value !== ''
+/** Latest sticks to the column's top while it is the only group, the newest prompt last below it (JF-232). */
+const sticks = (group: OutlineGroup) => !group.topic && !hasTopics.value
+const closed = computed(() => new Set(props.folded))
+const isOpen = (key: string) => !closed.value.has(key)
+const canFold = (group: OutlineGroup) => group.prompts.length > 0
 
-interface Row { key: string, prompt?: OutlinePrompt, pos: number, size: number }
-const rows = computed<Row[]>(() => [
-  { key: 'latest', pos: 1, size: 1 },
-  ...prompts.value.map((prompt, i) => ({ key: `p-${prompt.id}`, prompt, pos: i + 1, size: prompts.value.length })),
-])
+interface Row { key: string, group: OutlineGroup, prompt?: OutlinePrompt, parent: string | null, pos: number, size: number }
+const rows = computed<Row[]>(() => {
+  const out: Row[] = []
+  const list = groups.value
+  list.forEach((group, i) => {
+    out.push({ key: group.key, group, parent: null, pos: i + 1, size: list.length })
+    if (!isOpen(group.key)) return
+    group.prompts.forEach((prompt, j) => out.push({ key: `p-${prompt.id}`, group, prompt, parent: group.key, pos: j + 1, size: group.prompts.length }))
+  })
+  return out
+})
 const idFor = (key: string) => `chat-ol-${props.mode}-${key}`
 const describedBy = (prompt: OutlinePrompt) => `chat-ol-pd-${props.mode}-${prompt.id}`
-const isCurrent = (prompt?: OutlinePrompt) => prompt != null && prompt.id === props.currentId
+const currentKey = computed(() => currentGroupKey(groups.value, props.currentGroup, props.currentId))
+const isCurrentGroup = (group: OutlineGroup) => currentKey.value === group.key
+const isCurrent = (r: Row) => r.prompt != null && r.prompt.id === props.currentId && isCurrentGroup(r.group)
 
 function previewText(prompt: OutlinePrompt): string {
   const files = prompt.attachments.length
@@ -81,8 +110,14 @@ function description(prompt: OutlinePrompt): string {
   return sentences([words, files, fullTime(sentAt(prompt), zone.value), queuedUntil(prompt, zone.value)])
 }
 
-const active = ref('latest')
-const tabKey = computed(() => rows.value.some(r => r.key === active.value) ? active.value : 'latest')
+const active = ref<string>(LATEST_KEY)
+const tabKey = computed(() => {
+  const list = rows.value
+  if (list.some(r => r.key === active.value)) return active.value
+  // A prompt in a folded group hands the tab stop to its group's row.
+  const holder = groups.value.find(g => g.prompts.some(p => `p-${p.id}` === active.value))
+  return holder?.key ?? list[0]?.key ?? LATEST_KEY
+})
 const focused = ref<string | null>(null)
 
 // The preview that shows: the hovered row's, else the focused row's, as the mockup's hovered ?? focused, so a focused
@@ -118,13 +153,13 @@ function onPress() {
 // The tab stop follows the prompt in view while the reader is elsewhere, so Tab lands where they are reading, and the
 // outline's own column scrolls to keep that line in sight. Focus leaving the tree catches it up with a jump made from it.
 function followView() {
-  active.value = props.currentId == null ? 'latest' : `p-${props.currentId}`
+  active.value = props.currentId == null ? (rows.value[0]?.key ?? LATEST_KEY) : `p-${props.currentId}`
   void nextTick(() => keepInView(tabKey.value))
 }
 watch(() => props.currentId, (id) => {
   if (!focused.value) followView()
-  // Latest stays in sight at the top, so the column can follow a jump made from it without hiding the focus.
-  else if (focused.value === 'latest' && id != null) void nextTick(() => keepInView(`p-${id}`))
+  // A sticky Latest stays in sight at the top, so the column can follow a jump made from it without hiding the focus.
+  else if (focused.value === LATEST_KEY && !hasTopics.value && id != null) void nextTick(() => keepInView(`p-${id}`))
 }, { immediate: true })
 
 function keepInView(key: string) {
@@ -132,8 +167,8 @@ function keepInView(key: string) {
   const item = document.getElementById(idFor(key))
   if (!box || !item) return
   const outer = box.getBoundingClientRect()
-  // Latest sticks to the column's top, so a prompt is in sight only below it.
-  const head = key === 'latest' ? null : document.getElementById(idFor('latest'))
+  // A sticky Latest covers the column's top, so a prompt is in sight only below it.
+  const head = key !== LATEST_KEY && !hasTopics.value ? document.getElementById(idFor(LATEST_KEY)) : null
   const ceiling = head?.getBoundingClientRect().bottom ?? outer.top
   const { top, bottom } = item.getBoundingClientRect()
   if (top < ceiling) box.scrollTop -= ceiling - top + 4
@@ -169,7 +204,9 @@ function focusKey(key: string) {
 function onFocus(key: string) {
   focused.value = key
   active.value = key
-  if (pressing || key === 'latest') return
+  if (pressing) return
+  const row = rows.value.find(r => r.key === key)
+  if (!row || (!row.prompt && !hasTip(row.group))) return
   // Focus moved after a hover, so the reader follows the focus, not the pointer resting elsewhere.
   hovered.value = null
   focusTip.value = key
@@ -183,7 +220,7 @@ function onBlur(key: string) {
 function activate(row: Row) {
   active.value = row.key
   if (row.prompt) emit('jump', row.prompt)
-  else emit('heading')
+  else emit('heading', row.key)
 }
 
 function onKey(e: KeyboardEvent) {
@@ -211,10 +248,13 @@ function onKey(e: KeyboardEvent) {
       focusAt(list.length - 1)
       break
     case 'ArrowRight':
-      if (!cur.prompt) focusAt(1)
+      if (cur.prompt || !canFold(cur.group)) break
+      if (isOpen(cur.key)) focusAt(i + 1)
+      else emit('fold', cur.key, false)
       break
     case 'ArrowLeft':
-      if (cur.prompt) focusKey('latest')
+      if (cur.parent) focusKey(cur.parent)
+      else if (canFold(cur.group) && isOpen(cur.key)) emit('fold', cur.key, true)
       break
     case 'Enter':
     case ' ':
@@ -233,7 +273,7 @@ function onKey(e: KeyboardEvent) {
   e.preventDefault()
 }
 
-// The row ring sits on the row, not the treeitem, so a prompt's ring and Latest's are drawn alike.
+// The row ring sits on the row, not the treeitem, so a prompt's ring and a heading's are drawn alike.
 const itemClass = 'group/ti outline-none [&:focus-visible>div]:outline-2 [&:focus-visible>div]:-outline-offset-2 [&:focus-visible>div]:outline-fg-strong'
 const rowBase = 'relative flex items-start rounded-md pr-1.5 cursor-pointer'
 const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-xs font-medium text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
@@ -325,76 +365,138 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
           v-for="r in rows"
           :key="r.key"
         >
-          <!-- M1-47 Latest. Its prompts follow it, so it is an expanded parent (APG gives one aria-expanded though it
-               cannot fold); with nothing to fold it has no chevron, and the spacer keeps its node where a topic's sits
-               beside its chevron. It sticks to the top of the column, which follows the newest prompt, so M1-49's
-               running mark and the tint stay in sight; its shadow fills the column's 4 px top padding above it. -->
-          <!-- Selected is the prompt in view, which Latest holds but never is. -->
+          <!-- M1-44 a topic, M1-47 Latest. An open group is an expanded parent; one with no prompt left has nothing to
+               fold, so no chevron, and the spacer keeps its node on the spine. Latest alone sticks to the column's top,
+               which follows the newest prompt, so M1-49's running mark and the tint stay in sight; its shadow fills the
+               column's 4 px top padding above it. -->
+          <!-- Selected is the prompt in view, which a group holds but never is. -->
           <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus -- the tree's keydown handles every item's keys; :tabindex roves -->
           <li
             v-if="!r.prompt"
             :id="idFor(r.key)"
-            data-testid="chat-outline-latest"
+            :data-testid="r.group.topic ? 'chat-outline-topic' : 'chat-outline-latest'"
+            :data-topic-id="r.group.topic?.id"
             role="treeitem"
             aria-level="1"
             :aria-posinset="r.pos"
             :aria-setsize="r.size"
-            :aria-expanded="prompts.length ? 'true' : undefined"
+            :aria-expanded="canFold(r.group) ? String(isOpen(r.key)) : undefined"
             aria-selected="false"
-            :aria-current="hasCurrent ? 'location' : undefined"
+            :aria-current="isCurrentGroup(r.group) ? 'location' : undefined"
+            :aria-describedby="hasTip(r.group) ? whyId : undefined"
             :tabindex="tabKey === r.key ? 0 : -1"
-            :class="[itemClass, 'sticky top-0 z-[1] bg-(--ol-bg) shadow-[0_-4px_0_var(--ol-bg)]']"
+            :class="[itemClass, sticks(r.group) ? 'sticky top-0 z-[1] bg-(--ol-bg) shadow-[0_-4px_0_var(--ol-bg)]' : '']"
             @focus="onFocus(r.key)"
             @blur="onBlur(r.key)"
+            @pointerdown="onPress"
             @click="activate(r)"
           >
-            <!-- Its fill hides the tree's spine, which M1-42 runs on down from its node under the tint. -->
+            <TooltipRoot
+              :open="hasTip(r.group) && tipKey === r.key"
+              :delay-duration="100"
+              @update:open="(open: boolean) => hasTip(r.group) && onTipOpen(r.key, open)"
+            >
+              <TooltipTrigger as-child>
+                <div :class="[rowBase, 'min-h-7 py-1', isCurrentGroup(r.group) ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.08]' : 'hover:bg-muted']">
+                  <!-- M1-46: a 24 px pointer target, not a control of its own; the keyboard folds with ← and →. -->
+                  <span
+                    v-if="canFold(r.group)"
+                    data-testid="chat-outline-chevron"
+                    aria-hidden="true"
+                    class="w-6 h-6 -my-0.5 shrink-0 inline-flex items-center justify-center rounded text-fg-muted hover:text-fg-strong"
+                    @click.stop="emit('fold', r.key, isOpen(r.key))"
+                  >
+                    <ChevronDownIcon
+                      class="w-3 h-3 transition-transform motion-reduce:transition-none"
+                      :class="isOpen(r.key) ? '' : '-rotate-90'"
+                    />
+                  </span>
+                  <span
+                    v-else
+                    aria-hidden="true"
+                    class="w-6 shrink-0"
+                  />
+                  <!-- M1-43 -->
+                  <span
+                    aria-hidden="true"
+                    class="w-4 h-5 shrink-0 flex items-center justify-center"
+                  >
+                    <span
+                      v-if="r.group.topic"
+                      data-testid="chat-outline-topic-node"
+                      class="w-2.5 h-2.5 rounded-full border-2"
+                      :class="isCurrentGroup(r.group)
+                        ? 'bg-emerald-600 border-emerald-600 dark:bg-emerald-500 dark:border-emerald-500 ring-[3px] ring-emerald-600/25 dark:ring-emerald-500/30'
+                        : 'bg-(--ol-bg) border-neutral-400 dark:border-neutral-500'"
+                    />
+                    <ChatOutlineLatestNode
+                      v-else
+                      :current="isCurrentGroup(r.group)"
+                    />
+                  </span>
+                  <span class="ml-1 flex-1 min-w-0">
+                    <span
+                      data-testid="chat-outline-heading"
+                      class="text-[13px] leading-5 font-medium break-words"
+                      :class="[r.group.topic ? 'line-clamp-2' : '', isCurrentGroup(r.group) ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong']"
+                    >{{ r.group.heading }}</span>
+                    <!-- M1-49: still under reduced motion, where the words carry it. -->
+                    <span
+                      v-if="!r.group.topic && running"
+                      aria-hidden="true"
+                      class="ml-1.5 inline-block align-middle w-1.5 h-1.5 -mt-0.5 rounded-full bg-info motion-safe:animate-pulse"
+                    />
+                    <!-- On the tinted row the meta line steps up to fg-primary: fg-muted measured 4.27:1 on the dark tint. -->
+                    <span
+                      :data-testid="r.group.topic ? 'chat-outline-topic-meta' : 'chat-outline-latest-meta'"
+                      class="block text-xs leading-4 tabular-nums"
+                      :class="isCurrentGroup(r.group) ? 'text-fg-primary' : 'text-fg-muted'"
+                    ><template v-if="hasTip(r.group)"><InformationCircleIcon
+                      aria-hidden="true"
+                      class="inline-block w-3.5 h-3.5 -mt-0.5 mr-0.5"
+                    />No headings · </template><span
+                      v-if="dayOf(r.group)"
+                      class="whitespace-nowrap"
+                    >{{ dayOf(r.group) }} · </span><span
+                      v-if="r.group.to >= r.group.from && r.group.to > 0"
+                      class="whitespace-nowrap"
+                    ><span class="sr-only">rows </span>{{ r.group.from }}<span aria-hidden="true">–</span><span class="sr-only"> to </span>{{ r.group.to }}</span></span>
+                    <!-- M1-50 -->
+                    <span
+                      v-if="!r.group.topic && outline?.summarizing"
+                      data-testid="chat-outline-summarizing"
+                      class="block text-xs italic"
+                      :class="isCurrentGroup(r.group) ? 'text-fg-primary' : 'text-fg-muted'"
+                    >Summarizing…</span>
+                    <span
+                      v-if="!r.group.topic && running"
+                      class="block text-xs"
+                      :class="isCurrentGroup(r.group) ? 'text-fg-primary' : 'text-fg-muted'"
+                    >Reply in progress</span>
+                  </span>
+                </div>
+              </TooltipTrigger>
+              <TooltipPortal>
+                <TooltipContent
+                  data-testid="chat-outline-why"
+                  :side="placement.side"
+                  :collision-boundary="placement.boundary"
+                  align="start"
+                  :side-offset="6"
+                  :collision-padding="8"
+                  :style="{ maxWidth: placement.maxWidth }"
+                  class="z-50 w-64 rounded-md px-3 py-2 bg-muted border border-input text-xs leading-5 text-fg-primary shadow-xl"
+                >
+                  {{ reason }}
+                </TooltipContent>
+              </TooltipPortal>
+            </TooltipRoot>
+            <!-- A sticky Latest's fill hides the tree's spine, which M1-42 runs on down from its node under the tint. -->
             <span
-              v-if="prompts.length"
+              v-if="sticks(r.group) && isOpen(r.key) && r.group.prompts.length"
               aria-hidden="true"
               class="absolute left-8 top-3.5 bottom-0 w-px -translate-x-1/2 bg-neutral-300 dark:bg-neutral-700"
             />
-            <div :class="[rowBase, 'min-h-7 py-1', hasCurrent ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.08]' : 'hover:bg-muted']">
-              <span
-                aria-hidden="true"
-                class="w-6 shrink-0"
-              />
-              <span
-                aria-hidden="true"
-                class="w-4 h-5 shrink-0 flex items-center justify-center"
-              >
-                <ChatOutlineLatestNode :current="hasCurrent" />
-              </span>
-              <span class="ml-1 flex-1 min-w-0">
-                <span
-                  class="text-[13px] leading-5 font-medium break-words"
-                  :class="hasCurrent ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong'"
-                >{{ LATEST_LABEL }}</span>
-                <!-- M1-49: still under reduced motion, where the words carry it. -->
-                <span
-                  v-if="running"
-                  aria-hidden="true"
-                  class="ml-1.5 inline-block align-middle w-1.5 h-1.5 -mt-0.5 rounded-full bg-info motion-safe:animate-pulse"
-                />
-                <!-- On the tinted row the meta line steps up to fg-primary: fg-muted measured 4.27:1 on the dark tint. -->
-                <span
-                  data-testid="chat-outline-latest-meta"
-                  class="block text-xs leading-4 tabular-nums"
-                  :class="hasCurrent ? 'text-fg-primary' : 'text-fg-muted'"
-                ><span
-                  v-if="latestDay"
-                  class="whitespace-nowrap"
-                >{{ latestDay }} · </span><span
-                  v-if="totalRows"
-                  class="whitespace-nowrap"
-                ><span class="sr-only">rows </span>1<span aria-hidden="true">–</span><span class="sr-only"> to </span>{{ totalRows }}</span></span>
-                <span
-                  v-if="running"
-                  class="block text-xs"
-                  :class="hasCurrent ? 'text-fg-primary' : 'text-fg-muted'"
-                >Reply in progress</span>
-              </span>
-            </div>
           </li>
 
           <!-- M1-45 -->
@@ -408,8 +510,8 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             aria-level="2"
             :aria-posinset="r.pos"
             :aria-setsize="r.size"
-            :aria-selected="isCurrent(r.prompt)"
-            :aria-current="isCurrent(r.prompt) ? 'location' : undefined"
+            :aria-selected="isCurrent(r)"
+            :aria-current="isCurrent(r) ? 'location' : undefined"
             :aria-describedby="describedBy(r.prompt)"
             :tabindex="tabKey === r.key ? 0 : -1"
             :class="itemClass"
@@ -432,7 +534,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                   >
                     <span
                       class="absolute left-2 top-1/2 -translate-y-1/2 w-2"
-                      :class="isCurrent(r.prompt) ? 'h-0.5 bg-emerald-600 dark:bg-emerald-500 rounded-full' : 'h-px bg-neutral-300 dark:bg-neutral-700'"
+                      :class="isCurrent(r) ? 'h-0.5 bg-emerald-600 dark:bg-emerald-500 rounded-full' : 'h-px bg-neutral-300 dark:bg-neutral-700'"
                     />
                   </span>
                   <!-- On a coarse pointer a tap jumps and opens no preview: the line wraps to two lines and the time
@@ -440,7 +542,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                   <span
                     data-testid="chat-outline-prompt-line"
                     class="ml-1 flex-1 min-w-0 truncate text-xs pointer-coarse:whitespace-normal pointer-coarse:line-clamp-2 pointer-coarse:leading-4"
-                    :class="isCurrent(r.prompt) ? 'text-fg-strong font-medium' : 'text-fg-muted'"
+                    :class="isCurrent(r) ? 'text-fg-strong font-medium' : 'text-fg-muted'"
                   ><PaperClipIcon
                     v-if="!r.prompt.line"
                     aria-hidden="true"
@@ -450,8 +552,8 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                     data-testid="chat-outline-prompt-time"
                     :datetime="isoWithOffset(sentAt(r.prompt))"
                     class="ml-2 shrink-0 text-xs tabular-nums pointer-coarse:leading-4"
-                    :class="isCurrent(r.prompt) ? 'text-fg-primary' : 'text-fg-muted'"
-                  ><span class="pointer-coarse:hidden">{{ promptTime(sentAt(r.prompt), groupStart, zone, now) }}</span><span class="hidden pointer-coarse:inline">{{ dayClock(sentAt(r.prompt), zone, now) }}</span></time>
+                    :class="isCurrent(r) ? 'text-fg-primary' : 'text-fg-muted'"
+                  ><span class="pointer-coarse:hidden">{{ promptTime(sentAt(r.prompt), groupStart(r.group), zone, now) }}</span><span class="hidden pointer-coarse:inline">{{ dayClock(sentAt(r.prompt), zone, now) }}</span></time>
                 </div>
               </TooltipTrigger>
               <TooltipPortal>
@@ -490,6 +592,10 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
           :id="describedBy(prompt)"
           :key="prompt.id"
         >{{ description(prompt) }}</span>
+        <span
+          v-if="reason"
+          :id="whyId"
+        >{{ reason }}</span>
       </div>
     </div>
 

@@ -69,10 +69,30 @@ public final class ConversationOutline {
                          List<String> attachments) {}
 
     /**
-     * @param rows     every row of the conversation, the last row an End jump reaches
-     * @param timezone the zone Settings shows times in (JCLAW-438), so the chat need not resolve it again
+     * A topic a summary model named (JF-691), over the rows still there in its stretch of the conversation.
+     *
+     * @param from    the 1-based row its first remaining row is at
+     * @param to      the row its last remaining row is at
+     * @param firstId that first row's message id, a heading's jump target
+     * @param lastId  its last remaining row's message id, so the chat can tell which topic the row in view is in
      */
-    public record Outline(int rows, String timezone, List<Prompt> prompts) {}
+    public record Topic(long id, String heading, int from, int to, long firstId, long lastId) {}
+
+    /**
+     * @param rows        every row of the conversation, the last row an End jump reaches
+     * @param timezone    the zone Settings shows times in (JCLAW-438), so the chat need not resolve it again
+     * @param topics      its topics in order; every prompt after the last one's rows is under Latest
+     * @param summarizing a summary model is reading its next part now (M1-50)
+     * @param unavailable why no headings come, the model that failed ({@code compaction}, {@code router} or
+     *                    {@code agent}) or {@code none} when it has no model to ask; null otherwise
+     */
+    public record Outline(int rows, String timezone, List<Prompt> prompts, List<Topic> topics, boolean summarizing,
+                          @Nullable String unavailable) {}
+
+    /** Whether a row of this role, kind and inline run is one of the operator's prompts. */
+    static boolean isPrompt(@Nullable Object role, @Nullable Object kind, @Nullable Object subagentRunId) {
+        return MessageRole.USER.value.equals(role) && kind == null && subagentRunId == null;
+    }
 
     /**
      * The outline of {@code conversation}. Its prompts are its USER rows the operator wrote: a subagent's result, an
@@ -90,7 +110,7 @@ public final class ConversationOutline {
         var rows = new ArrayList<Integer>();
         for (int i = 0; i < all.size(); i++) {
             var r = all.get(i);
-            if (!MessageRole.USER.value.equals(r[1]) || r[2] != null || r[3] != null) continue;
+            if (!isPrompt(r[1], r[2], r[3])) continue;
             userRows.add(r);
             rows.add(i + 1);
         }
@@ -113,7 +133,29 @@ public final class ConversationOutline {
             prompts.add(new Prompt(id, rows.get(i), u[4].toString(),
                     receivedAt == null ? null : receivedAt.toString(), line(words), text, names));
         }
-        return new Outline(all.size(), TimezoneResolver.appZone().getId(), prompts);
+        var unavailable = ConversationTopics.unavailable(conversation.id);
+        return new Outline(all.size(), TimezoneResolver.appZone().getId(), prompts, topics(conversation, all),
+                ConversationTopics.isSummarizing(conversation.id), unavailable != null ? unavailable.wire() : null);
+    }
+
+    /** The topics with rows left in their stretch, each stretch running on from the topic before it (D37). */
+    private static List<Topic> topics(Conversation conversation, List<Object[]> all) {
+        List<Object[]> stored = JPA.em().createQuery("SELECT t.id, t.heading, t.throughMessageId FROM ConversationTopic t"
+                        + " WHERE t.conversation = :c ORDER BY t.throughMessageId, t.id", Object[].class)
+                .setParameter("c", conversation)
+                .getResultList();
+        var out = new ArrayList<Topic>(stored.size());
+        int next = 0;
+        for (var t : stored) {
+            long through = (Long) t[2];
+            int first = next;
+            while (next < all.size() && (Long) all.get(next)[0] <= through) next++;
+            if (next > first) {
+                out.add(new Topic((Long) t[0], (String) t[1], first + 1, next, (Long) all.get(first)[0],
+                        (Long) all.get(next - 1)[0]));
+            }
+        }
+        return out;
     }
 
     /** The part of a prompt read, and whether more of it was left unread. */
@@ -153,7 +195,7 @@ public final class ConversationOutline {
         return out;
     }
 
-    private static Map<Long, List<String>> attachmentNames(List<Long> messageIds) {
+    static Map<Long, List<String>> attachmentNames(List<Long> messageIds) {
         if (messageIds.isEmpty()) return Map.of();
         List<Object[]> rows = JPA.em().createQuery("SELECT a.message.id, a.originalFilename FROM MessageAttachment a"
                         + " WHERE a.message.id IN :ids ORDER BY a.id", Object[].class)

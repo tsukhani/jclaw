@@ -19,7 +19,7 @@ const PROMPTS: OutlinePrompt[] = [
   { id: 9, row: 9, createdAt: '2026-12-05T04:16:00Z', receivedAt: '2026-12-05T04:14:00Z', line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
   { id: 11, row: 11, createdAt: '2026-12-05T04:32:00Z', receivedAt: null, line: '', text: '', attachments: ['incident-timeline.png', 'guest-faq-notes.md'] },
 ]
-const OUTLINE: ConversationOutline = { rows: 161, timezone: ZONE, prompts: PROMPTS }
+const OUTLINE: ConversationOutline = { rows: 161, timezone: ZONE, prompts: PROMPTS, topics: [], summarizing: false, unavailable: null }
 
 const mounted: Array<{ unmount: () => void }> = []
 
@@ -35,12 +35,23 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-type OutlineProps = { outline?: ConversationOutline | null, loading?: boolean, currentId?: number | null, running?: boolean, mode?: 'docked' | 'overlay' }
+type OutlineProps = {
+  outline?: ConversationOutline | null
+  loading?: boolean
+  currentId?: number | null
+  currentGroup?: string | null
+  folded?: string[]
+  running?: boolean
+  mode?: 'docked' | 'overlay'
+}
 
 /** The outline in its slot, as the chat page renders it, with the frame's state above it. */
 async function mountOutline(initial: OutlineProps = {}, shell: ChatShellFrame = createChatShell({ settleMs: 0 })) {
   const props = ref<OutlineProps>({ outline: OUTLINE, ...initial })
   const events = { jump: [] as number[], heading: 0, start: 0, end: 0 }
+  /** The groups whose headings were activated, and each fold asked for, which the page keeps as it does (D42). */
+  const headings: string[] = []
+  const folds: Array<[string, boolean]> = []
   const wrapper = await mountSuspended(defineComponent({
     setup() {
       provide(CHAT_SHELL, shell)
@@ -48,14 +59,22 @@ async function mountOutline(initial: OutlineProps = {}, shell: ChatShellFrame = 
         ...props.value,
         outline: props.value.outline ?? null,
         onJump: (p: OutlinePrompt) => events.jump.push(p.id),
-        onHeading: () => events.heading++,
+        onHeading: (key: string) => {
+          events.heading++
+          headings.push(key)
+        },
+        onFold: (group: string, fold: boolean) => {
+          folds.push([group, fold])
+          const kept = (props.value.folded ?? []).filter(k => k !== group)
+          props.value = { ...props.value, folded: fold ? [...kept, group] : kept }
+        },
         onStart: () => events.start++,
         onEnd: () => events.end++,
       }))
     },
   }), { attachTo: document.body })
   mounted.push(wrapper)
-  return { wrapper, props, events, shell }
+  return { wrapper, props, events, shell, headings, folds }
 }
 
 const tree = () => document.querySelector<HTMLElement>('[role="tree"]')!
@@ -566,25 +585,223 @@ describe('ChatOutline: the preview (M1-45, F17, D40)', () => {
   })
 })
 
+// Topics as M1's mockup has them: one on 4 Dec, one across 4 and 5 Dec, then Latest today. A prompt's id is its row.
+const at = (row: number, createdAt: string): OutlinePrompt => ({ id: row, row, createdAt, receivedAt: null, line: `Prompt on row ${row}`, text: `Prompt on row ${row}`, attachments: [] })
+const TOPIC_PROMPTS = [
+  at(1, '2026-12-04T03:42:00Z'), at(9, '2026-12-04T04:10:00Z'),
+  at(35, '2026-12-04T10:12:00Z'), at(44, '2026-12-05T04:14:00Z'),
+  at(59, '2026-12-05T05:00:00Z'), at(63, '2026-12-05T06:00:00Z'),
+]
+const TOPICS: ConversationOutline = {
+  rows: 70,
+  timezone: ZONE,
+  prompts: TOPIC_PROMPTS,
+  topics: [
+    { id: 4, heading: 'Telegram webhook 404s after the certificate renewal', from: 1, to: 34, firstId: 1, lastId: 34 },
+    { id: 7, heading: 'Rotating the bot token and re-registering the webhook', from: 35, to: 58, firstId: 35, lastId: 58 },
+  ],
+  summarizing: false,
+  unavailable: null,
+}
+const topicItem = (id: number) => document.querySelector<HTMLElement>(`[data-testid="chat-outline-topic"][data-topic-id="${id}"]`)!
+const topicMeta = (id: number) => topicItem(id).querySelector('[data-testid="chat-outline-topic-meta"]')
+/** Every treeitem in order: its key, level, place among its siblings and expanded state. */
+const treeShape = () => [...document.querySelectorAll<HTMLElement>('[role="tree"] [role="treeitem"]')].map(li => [
+  li.dataset.topicId ? `t-${li.dataset.topicId}` : li.dataset.promptId ? `p-${li.dataset.promptId}` : 'latest',
+  li.getAttribute('aria-level'), li.getAttribute('aria-posinset'), li.getAttribute('aria-setsize'), li.getAttribute('aria-expanded'),
+].map(String).join(' '))
+/** A tooltip's own words: reka also renders a hidden copy for its role="tooltip". */
+function tipWords(el: Element | null) {
+  const copy = el?.cloneNode(true) as Element | undefined
+  copy?.querySelectorAll('[role="tooltip"]').forEach(n => n.remove())
+  return text(copy ?? null)
+}
+
+describe('ChatOutline: topics (JF-691, M1-43, M1-44, M1-46)', () => {
+  it('lists each topic with its heading, its days and its rows, its prompts beneath, then Latest from the row after it', async () => {
+    await mountOutline({ outline: TOPICS })
+
+    expect(treeShape()).toEqual([
+      't-4 1 1 3 true', 'p-1 2 1 2 null', 'p-9 2 2 2 null',
+      't-7 1 2 3 true', 'p-35 2 1 2 null', 'p-44 2 2 2 null',
+      'latest 1 3 3 true', 'p-59 2 1 2 null', 'p-63 2 2 2 null',
+    ])
+    expect(text(topicItem(4).querySelector('[data-testid="chat-outline-heading"]'))).toBe('Telegram webhook 404s after the certificate renewal')
+    expect(topicItem(4).querySelector('[data-testid="chat-outline-heading"]')!.classList).toContain('line-clamp-2')
+    expect([shown(topicMeta(4)), spoken(topicMeta(4))]).toEqual(['4 Dec · 1–34', '4 Dec · rows 1 to 34'])
+    expect([shown(topicMeta(7)), spoken(topicMeta(7))]).toEqual(['4–5 Dec · 35–58', '4–5 Dec · rows 35 to 58'])
+    expect([shown(meta()), spoken(meta())]).toEqual(['59–70', 'rows 59 to 70'])
+    // The clock alone on the topic's first day, its own day on a later one (F13).
+    const times = [35, 44, 59].map(id => text(promptItem(id).querySelector('[data-testid="chat-outline-prompt-time"] .pointer-coarse\\:hidden')))
+    expect(times).toEqual(['3:42 pm', '5 Dec, 9:44 am', '10:30 am'])
+    // Latest follows the topics in the list, so it no longer sticks to the column's top.
+    expect(latest().classList).not.toContain('sticky')
+  })
+
+  it('marks the topic in view: its row tinted, its node filled and current, the others hollow', async () => {
+    const { props } = await mountOutline({ outline: TOPICS, currentId: 44, currentGroup: 't-7' })
+    const node = (id: number) => topicItem(id).querySelector('[data-testid="chat-outline-topic-node"]')!.classList
+
+    expect([topicItem(4), topicItem(7), latest()].map(li => li.getAttribute('aria-current'))).toEqual([null, 'location', null])
+    expect(promptItem(44).getAttribute('aria-current')).toBe('location')
+    expect(topicItem(7).querySelector('[data-testid="chat-outline-heading"]')!.classList).toContain('text-emerald-700')
+    expect(topicItem(7).firstElementChild!.classList).toContain('bg-emerald-500/10')
+    expect(node(7)).toContain('bg-emerald-600')
+    expect([node(4).contains('border-neutral-400'), node(4).contains('bg-emerald-600')]).toEqual([true, false])
+    expect(topicMeta(7)!.classList).toContain('text-fg-primary')
+
+    // A row in view under the first topic, whose prompt line above it is still the last one read.
+    props.value = { ...props.value, currentId: 9, currentGroup: 't-4' }
+    await nextTick()
+    expect([topicItem(4), topicItem(7)].map(li => li.getAttribute('aria-current'))).toEqual(['location', null])
+    expect(promptItem(9).getAttribute('aria-current')).toBe('location')
+  })
+
+  it('folds a topic on its chevron and opens it again, without jumping, and the page keeps each fold', async () => {
+    const { events, folds } = await mountOutline({ outline: TOPICS })
+    const chevron = () => topicItem(4).querySelector<HTMLElement>('[data-testid="chat-outline-chevron"]')!
+
+    chevron().click()
+    await nextTick()
+    expect(folds).toEqual([['t-4', true]])
+    expect(topicItem(4).getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('[data-prompt-id="1"]')).toBeNull()
+    expect(chevron().querySelector('svg')!.classList).toContain('-rotate-90')
+    expect(chevron().getAttribute('aria-hidden')).toBe('true')
+
+    chevron().click()
+    await nextTick()
+    expect(folds).toEqual([['t-4', true], ['t-4', false]])
+    expect(topicItem(4).getAttribute('aria-expanded')).toBe('true')
+    expect(promptItem(1)).not.toBeNull()
+    expect(events.heading).toBe(0)
+  })
+
+  it('folds with ← and opens with → on a topic and on Latest; → enters an open one and ← goes from a prompt to its group', async () => {
+    const { folds } = await mountOutline({ outline: TOPICS })
+    topicItem(4).focus()
+
+    await key('ArrowLeft')
+    expect(topicItem(4).getAttribute('aria-expanded')).toBe('false')
+    await key('ArrowLeft')
+    expect(folds).toEqual([['t-4', true]])
+    await key('ArrowRight')
+    expect(topicItem(4).getAttribute('aria-expanded')).toBe('true')
+    await key('ArrowRight')
+    expect(document.activeElement).toBe(promptItem(1))
+    await key('ArrowLeft')
+    expect(document.activeElement).toBe(topicItem(4))
+
+    latest().focus()
+    await key('ArrowLeft')
+    expect([latest().getAttribute('aria-expanded'), document.querySelector('[data-prompt-id="59"]')]).toEqual(['false', null])
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(latest())
+    await key('ArrowRight')
+    expect(latest().getAttribute('aria-expanded')).toBe('true')
+    expect(folds).toEqual([['t-4', true], ['t-4', false], ['latest', true], ['latest', false]])
+  })
+
+  it('folds Latest while no topic has come, as JF-232\'s Latest could not', async () => {
+    await mountOutline({ currentId: 5 })
+    latest().focus()
+
+    await key('ArrowLeft')
+    expect(latest().getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelectorAll('[data-testid="chat-outline-prompt"]')).toHaveLength(0)
+    expect(latest().getAttribute('tabindex')).toBe('0')
+  })
+
+  it('hands the tab stop to a folded topic\'s row while the prompt in view sits under it', async () => {
+    await mountOutline({ outline: TOPICS, currentId: 9, currentGroup: 't-4', folded: ['t-4'] })
+
+    const stops = [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(li => li.tabIndex === 0)
+    expect(stops).toEqual([topicItem(4)])
+    expect(topicItem(4).getAttribute('aria-current')).toBe('location')
+  })
+
+  it('jumps to a topic on a click, Enter or Space on its row, naming the topic to the page', async () => {
+    const { headings, events } = await mountOutline({ outline: TOPICS })
+
+    topicItem(7).click()
+    topicItem(4).focus()
+    await key('Enter')
+    await key(' ')
+    expect(headings).toEqual(['t-7', 't-4', 't-4'])
+    expect(events.jump).toEqual([])
+  })
+
+  it('gives a topic whose prompts were all deleted no chevron and nothing to expand', async () => {
+    const outline = { ...TOPICS, prompts: TOPIC_PROMPTS.filter(p => p.row > 34) }
+    await mountOutline({ outline })
+
+    expect(topicItem(4).getAttribute('aria-expanded')).toBeNull()
+    expect(topicItem(4).querySelector('[data-testid="chat-outline-chevron"]')).toBeNull()
+    expect([shown(topicMeta(4)), spoken(topicMeta(4))]).toEqual(['1–34', 'rows 1 to 34'])
+  })
+})
+
+describe('ChatOutline: Latest while a part is summarized or no model can name it (M1-47, M1-50)', () => {
+  it('says Summarizing… under Latest\'s meta line while a summary model reads the next part', async () => {
+    const { props } = await mountOutline({ outline: { ...TOPICS, summarizing: true } })
+
+    expect(text(latest().querySelector('[data-testid="chat-outline-summarizing"]'))).toBe('Summarizing…')
+    expect(latest().querySelector('[data-testid="chat-outline-summarizing"]')!.classList).toContain('italic')
+
+    props.value = { ...props.value, outline: TOPICS }
+    await nextTick()
+    expect(latest().querySelector('[data-testid="chat-outline-summarizing"]')).toBeNull()
+  })
+
+  it('says why no headings come on Latest: on its meta line, in its description and in a tooltip on focus', async () => {
+    const reason = 'Topic headings need a summary model. This agent\'s Compaction model is unavailable, so prompts stay listed here until it answers again.'
+    await mountOutline({ outline: { ...OUTLINE, unavailable: 'compaction' } })
+
+    expect(shown(meta())).toBe('No headings · 4–5 Dec · 1–161')
+    expect(document.getElementById(latest().getAttribute('aria-describedby')!)!.textContent).toBe(reason)
+    expect(document.querySelector('[data-testid="chat-outline-why"]')).toBeNull()
+
+    latest().focus()
+    await flushPromises()
+    expect(tipWords(document.querySelector('[data-testid="chat-outline-why"]'))).toBe(reason)
+    await key('Escape')
+    expect(document.querySelector('[data-testid="chat-outline-why"]')).toBeNull()
+  })
+
+  it('gives Latest no tooltip and no description while headings can come', async () => {
+    await mountOutline({ outline: TOPICS })
+    latest().focus()
+    await flushPromises()
+
+    expect(latest().getAttribute('aria-describedby')).toBeNull()
+    expect(document.querySelector('[data-testid="chat-outline-why"]')).toBeNull()
+    expect(shown(meta())).toBe('59–70')
+  })
+})
+
 describe('ChatOutlineSlim (M1-74)', () => {
-  async function mountSlim(initial: { currentId?: number | null, running?: boolean } = {}) {
+  async function mountSlim(initial: { outline?: ConversationOutline, currentId?: number | null, currentGroup?: string | null, running?: boolean } = {}) {
     const shell = createChatShell({ settleMs: 0 })
     const expand = vi.spyOn(shell, 'expandSlim')
     const events = { heading: 0, start: 0, end: 0 }
+    const headings: string[] = []
     const wrapper = await mountSuspended(defineComponent({
       setup() {
         provide(CHAT_SHELL, shell)
         return () => h(TooltipProvider, { delayDuration: 0 }, () => h(ChatOutlineSlim, {
           outline: OUTLINE,
           ...initial,
-          onHeading: () => events.heading++,
+          onHeading: (key: string) => {
+            events.heading++
+            headings.push(key)
+          },
           onStart: () => events.start++,
           onEnd: () => events.end++,
         }))
       },
     }), { attachTo: document.body })
     mounted.push(wrapper)
-    return { events, expand }
+    return { events, expand, headings }
   }
   const mark = () => document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-mark"]')!
 
@@ -665,5 +882,32 @@ describe('ChatOutlineSlim (M1-74)', () => {
     await flushPromises()
     expect(slimPreview()).toBeNull()
     document.removeEventListener('keydown', outer)
+  })
+
+  it('gives each topic and Latest a mark named by its heading and rows, previewed with its prompts, moved between by the arrows', async () => {
+    const { headings, expand } = await mountSlim({ outline: TOPICS, currentGroup: 't-7' })
+    const marks = () => [...document.querySelectorAll<HTMLElement>('[data-testid="chat-outline-slim-mark"]')]
+
+    expect(marks().map(m => [m.getAttribute('aria-label'), m.getAttribute('aria-posinset'), m.getAttribute('aria-setsize'), m.getAttribute('aria-current'), m.tabIndex])).toEqual([
+      ['Telegram webhook 404s after the certificate renewal, rows 1 to 34', '1', '3', null, -1],
+      ['Rotating the bot token and re-registering the webhook, rows 35 to 58', '2', '3', 'location', 0],
+      ['Latest (not yet summarized), rows 59 to 70', '3', '3', null, -1],
+    ])
+
+    marks()[1]!.focus()
+    await flushPromises()
+    expect(tip(document.querySelector('[data-testid="chat-outline-slim-preview"]'))).toBe('Rotating the bot token and re-registering the webhook Rows 35–58 · 2 prompts')
+    await key('ArrowUp')
+    expect(document.activeElement).toBe(marks()[0])
+    await key('Enter')
+    await key('End')
+    expect(document.activeElement).toBe(marks()[2])
+    await key(' ')
+    await key('Home')
+    expect(document.activeElement).toBe(marks()[0])
+    await key('ArrowRight')
+    marks()[1]!.click()
+    expect(headings).toEqual(['t-4', 'latest', 't-7'])
+    expect(expand).toHaveBeenCalledWith('chat-ol-slim-t-4')
   })
 })

@@ -65,6 +65,9 @@ public class NotificationBus {
      *  answer was not kept had its tokens saved, so an open chat page re-reads the thread and what its side answers
      *  cost (JF-729). Payload carries {@code conversationId}. */
     public static final String BUS_CONVERSATION_BTW = "conversation.btw";
+    /** A summary model began or finished reading a part of a conversation for its outline's topics (JF-691). Payload
+     *  carries {@code conversationId} and {@code summarizing}; the open chat reloads the outline on either. */
+    public static final String BUS_CONVERSATION_OUTLINE = "conversation.outline";
     /** JClaw is back after a hand-off that stopped it, and its notice went out (JF-351). Payload carries {@code id},
      *  the hand-off's event, {@code kind} (restart, upgrade, restore, repair or compact), {@code requestedBy},
      *  {@code conversationId} when a turn asked,

@@ -391,9 +391,12 @@ const {
   shown: outlineShown,
   loading: outlineLoading,
   currentId: outlineCurrentId,
+  currentGroup: outlineCurrentGroup,
+  folded: outlineFolded,
+  setFolded: setOutlineFolded,
   highlight: outlineHighlight,
   jump: jumpToPrompt,
-  jumpToHeading,
+  jumpToGroup,
   jumpToStart,
   jumpToEnd,
 } = useChatOutline({
@@ -2020,9 +2023,12 @@ function exportConversation() {
           :outline="outlineData"
           :loading="outlineLoading"
           :current-id="outlineCurrentId"
+          :current-group="outlineCurrentGroup"
+          :folded="outlineFolded"
           :running="outlineRunning"
           @jump="jumpToPrompt"
-          @heading="jumpToHeading"
+          @heading="jumpToGroup"
+          @fold="setOutlineFolded"
           @start="jumpToStart"
           @end="jumpToEnd"
         />
@@ -2032,8 +2038,9 @@ function exportConversation() {
           v-if="outlineShown"
           :outline="outlineData"
           :current-id="outlineCurrentId"
+          :current-group="outlineCurrentGroup"
           :running="outlineRunning"
-          @heading="jumpToHeading"
+          @heading="jumpToGroup"
           @start="jumpToStart"
           @end="jumpToEnd"
         />

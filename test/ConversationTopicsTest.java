@@ -1,0 +1,506 @@
+import models.Agent;
+import models.Conversation;
+import models.ConversationTopic;
+import models.Message;
+import models.MessageAttachment;
+import models.MessageRole;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import play.test.UnitTest;
+import services.AgentService;
+import services.ConversationQueue;
+import services.ConversationService;
+import services.ConversationTopics;
+import services.ConversationTopics.Heading;
+import services.ConversationTopics.Unavailable;
+import services.EventLogger;
+import services.Tx;
+import utils.AppClock;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/**
+ * The outline's topic headings (JF-691): when a part of a conversation closes (M1 D32), what the summary model is sent
+ * (D31) and by which model (D30), how its answer becomes a new topic or extends the last one (D33), and what is left when
+ * the model cannot answer. The models are {@link TopicModelStub}'s, on a loopback server of the class's own.
+ */
+class ConversationTopicsTest extends UnitTest {
+
+    private static final String NO_LAST_TOPIC =
+            "There is no last topic: these are the conversation's first exchanges, so they start a new topic.";
+
+    private TopicModelStub stub;
+    private final List<Long> conversations = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() throws Exception {
+        stub = new TopicModelStub();
+        ConversationTopics.install();
+    }
+
+    @AfterEach
+    void tearDown() {
+        try {
+            for (var id : conversations) {
+                awaitSummary(id);
+                ConversationQueue.forgetForTest(id);
+                ConversationTopics.forgetForTest(id);
+            }
+        } finally {
+            stub.close();
+        }
+    }
+
+    // ─── When a part closes (D32) ─────────────────────────────────────
+
+    @Test
+    void fiveEndedExchangesBecomeATopicTheCompactionModelNamesAndItsTokensAreRecorded() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+
+        var logged = EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
+                && seeded.agentName().equals(e.agentId()), _ -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+
+        assertEquals(0, stub.requests(stub.own).size(), "the conversation's own model is sent nothing");
+        assertEquals(List.of(stub.model(stub.compaction)),
+                stub.requests(stub.compaction).stream().map(r -> r.get("model").getAsString()).toList());
+        assertEquals(List.of(ConversationTopics.INSTRUCTIONS), stub.contents(stub.compaction, 0));
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+        assertEquals(List.of("INFO Outlined 5 exchanges of conversation %d as a new topic via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                        .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction))),
+                logged.stream().map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList());
+    }
+
+    @Test
+    void fourEndedExchangesWaitForTenQuietMinutesFromTheLastRow() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 4);
+        var lastRow = start.plusSeconds(7);
+
+        boolean early = AppClock.callWith(Clock.fixed(lastRow.plus(ConversationTopics.QUIET).minusSeconds(1), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true));
+        assertFalse(early);
+        assertEquals(0, stub.requests(stub.compaction).size());
+
+        boolean quiet = AppClock.callWith(Clock.fixed(lastRow.plus(ConversationTopics.QUIET), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertTrue(quiet);
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 4)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(4), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void oneQuietExchangeIsNoPartButTwoAre() {
+        var seeded = seed(withCompactionModel(), longAgo(), 1);
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true));
+        assertEquals(0, stub.requests(stub.compaction).size());
+
+        var second = append(seeded.conversationId(), longAgo().plusSeconds(60), 2);
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 2)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", second, stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aReplyStillRunningIsLeftOutAndItsEndClosesThePart() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        var agent = Tx.run(() -> (Agent) Agent.findById(seeded.agentId()));
+        assertTrue(ConversationQueue.tryAcquire(seeded.conversationId(),
+                new ConversationQueue.QueuedMessage("Prompt 5", "web", "outline", agent)));
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "four have ended while the fifth runs");
+        assertEquals(0, stub.requests(stub.compaction).size());
+
+        // The queue going idle is the turn's end on the bus, which the listener answers.
+        ConversationQueue.releaseOwnership(seeded.conversationId());
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (topics(seeded.conversationId()).isEmpty() && System.nanoTime() < deadline) sleep(20);
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aConversationNoChatHasShownIsLeftAloneUntilOneDoes() {
+        var seeded = seed(withCompactionModel(), longAgo(), 6);
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), false));
+        assertEquals(0, stub.requests(stub.compaction).size());
+        assertEquals(List.of(), topics(seeded.conversationId()));
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5)), stub.contents(stub.compaction, 1),
+                "the sixth waits for four more, or for quiet minutes with another");
+    }
+
+    // ─── Backfill and the running topic (D32, D33) ─────────────────────
+
+    @Test
+    void aBackfillSendsFiveExchangesACallAndAPartThatContinuesExtendsTheLastTopic() {
+        var seeded = seed(withCompactionModel(), longAgo(), 12);
+        stub.answer(stub.compaction,
+                "{\"continues\": false, \"heading\": \"Telegram webhook outage\"}",
+                "{\"continues\": true, \"heading\": \"Telegram webhook outage and the token\"}",
+                "{\"continues\": false, \"heading\": \"Drafting the FAQ\"}");
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5),
+                        "The last topic's heading: Telegram webhook outage" + exchanges(6, 10),
+                        "The last topic's heading: Telegram webhook outage and the token" + exchanges(11, 12)),
+                stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("Telegram webhook outage and the token", seeded.lastIdOf(10), stub.compaction),
+                topic("Drafting the FAQ", seeded.lastIdOf(12), stub.compaction)), topics(seeded.conversationId()));
+
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "nothing is left to summarize");
+        assertEquals(3, stub.requests(stub.compaction).size());
+    }
+
+    @Test
+    void aLastTopicWhoseRowsWereAllDeletedGoesAndTheNextPartMayContinueTheOneBefore() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 10);
+        long webhook = Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
+        Tx.run(() -> storeTopic(seeded.conversationId(), "Token rotation", seeded.lastIdOf(10)));
+        Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(5)));
+        long lastReply = 0;
+        for (int n = 11; n <= 15; n++) lastReply = append(seeded.conversationId(), start.plusSeconds(30L + 2L * n), n);
+        stub.answer(stub.compaction, "{\"continues\": true, \"heading\": \"Webhook outage and its fix\"}");
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of("The last topic's heading: Webhook outage" + exchanges(11, 15)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("Webhook outage and its fix", lastReply, stub.compaction)), topics(seeded.conversationId()));
+        assertEquals(webhook, (long) Tx.run(() -> ((ConversationTopic) ConversationTopic.find("conversation.id = ?1",
+                seeded.conversationId()).first()).id));
+    }
+
+    @Test
+    void aFirstPartAnsweredAsContinuingStillStartsATopic() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.answer(stub.compaction, "{\"continues\": true, \"heading\": \"Rotating the bot token\"}");
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(topic("Rotating the bot token", seeded.lastIdOf(5), stub.compaction)),
+                topics(seeded.conversationId()));
+    }
+
+    @Test
+    void theTranscriptCutsThePromptAndTheReplyAndNamesToolsOnly() {
+        var start = longAgo();
+        var prompt = "p".repeat(ConversationTopics.PROMPT_CHARS) + "q";
+        var seeded = seed(withCompactionModel(), start, 0,
+                user(prompt),
+                m -> {
+                    m.role = MessageRole.ASSISTANT.value;
+                    m.toolCalls = "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"name\\\":\\\"x\\\"}\"}}";
+                },
+                m -> {
+                    m.role = MessageRole.TOOL.value;
+                    m.content = "a tool's result is never sent";
+                },
+                assistant("r".repeat(1_000)),
+                assistant("s".repeat(300)),
+                m -> {
+                    assistant("an inline child's reply is not this reply").accept(m);
+                    m.subagentRunId = 77L;
+                },
+                user(""),
+                assistant("Both files read."));
+        Tx.run(() -> {
+            Message files = Message.findById(seeded.ids().get(6));
+            attach(files, "incident-timeline.png");
+            attach(files, "guest-faq-notes.md");
+        });
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC
+                + "\n\nExchange 1\nUser: " + "p".repeat(ConversationTopics.PROMPT_CHARS) + "…"
+                + "\nAssistant: " + "r".repeat(1_000) + "\n" + "s".repeat(199) + "…"
+                + "\nTools used: web_search"
+                + "\n\nExchange 2\nUser: [attached: incident-timeline.png, guest-faq-notes.md]"
+                + "\nAssistant: Both files read."), stub.contents(stub.compaction, 1));
+    }
+
+    // ─── Which model (D30) and when it cannot answer ───────────────────
+
+    @Test
+    void withoutACompactionModelTheAgentsOwnModelNamesTheTopic() {
+        var seeded = seed(a -> {}, recent(), 5);
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(0, stub.requests(stub.compaction).size());
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.own)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void anUnavailableModelLeavesThePromptsWaitingAndIsAskedAgainFiveMinutesLater() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        var failedAt = start.plusSeconds(60);
+
+        AppClock.runWith(Clock.fixed(failedAt, ZoneOffset.UTC), () -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(List.of(), topics(seeded.conversationId()));
+        assertEquals(1, stub.requests(stub.compaction).size());
+        assertEquals(1, stub.requests(stub.own).size(), "the agent's own model is the Compaction model's fallback");
+
+        stub.recover(stub.compaction);
+        stub.recover(stub.own);
+        // A part is due all along, but the model is asked again only five minutes after it failed.
+        var retryAt = failedAt.plus(ConversationTopics.RETRY_AFTER);
+        assertFalse(AppClock.callWith(Clock.fixed(retryAt.minusSeconds(1), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        assertEquals(1, stub.requests(stub.compaction).size());
+
+        boolean retried = AppClock.callWith(Clock.fixed(retryAt, ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertTrue(retried);
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void anOwnModelThatFailsIsUnavailableAsTheAgents() {
+        var seeded = seed(a -> {}, recent(), 5);
+        stub.fail(stub.own, 400);
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(Unavailable.AGENT, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals("agent", Unavailable.AGENT.wire());
+    }
+
+    @Test
+    void anAgentWithNoModelToAskIsUnavailableAsNone() {
+        var seeded = seed(a -> a.modelProvider = "jf691-missing-" + UUID.randomUUID().toString().substring(0, 8),
+                recent(), 5);
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(Unavailable.NONE, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(0, stub.requests(stub.own).size() + stub.requests(stub.compaction).size());
+        assertEquals(List.of(), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void deletingTheConversationDeletesItsTopics() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+        assertEquals(1, topics(seeded.conversationId()).size());
+
+        assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(seeded.conversationId()))));
+
+        assertEquals(0L, (long) Tx.run(() -> ConversationTopic.count("conversation.id = ?1", seeded.conversationId())));
+    }
+
+    // ─── Reading the answer ─────────────────────────────────────────────
+
+    @Test
+    void anAnswerIsReadAsJsonOrAsItsFirstLine() {
+        assertEquals(new Heading(true, "Rotating the bot token"),
+                ConversationTopics.parse("{\"continues\": true, \"heading\": \"Rotating the bot token\"}"));
+        assertEquals(new Heading(false, "Drafting FAQ.md"),
+                ConversationTopics.parse("```json\n{\"continues\": false, \"heading\": \"**Drafting FAQ.md.**\"}\n```"));
+        assertEquals(new Heading(false, "Scraping Penang hotel prices"),
+                ConversationTopics.parse("\nHeading: \"Scraping Penang hotel prices.\"\nIt is a new topic."));
+        assertEquals(new Heading(false, "A heading with no verdict"), ConversationTopics.parse("{\"heading\": \"A heading with no verdict\"}"));
+    }
+
+    @Test
+    void anAnswerWithNoHeadingIsNone() {
+        assertNull(ConversationTopics.parse(""));
+        assertNull(ConversationTopics.parse("\n  \n"));
+        assertNull(ConversationTopics.parse("{\"continues\": true, \"heading\": \"  \"}"));
+        assertNull(ConversationTopics.parse("{\"continues\": true}"));
+    }
+
+    @Test
+    void aHeadingIsCutAtAWordPastItsLimit() {
+        var atTheLimit = ("word ".repeat(24)).strip() + "s";
+        assertEquals(ConversationTopics.HEADING_CHARS, atTheLimit.length());
+        assertEquals(atTheLimit, ConversationTopics.clean(atTheLimit));
+        assertEquals("word ".repeat(23).strip() + "…", ConversationTopics.clean(atTheLimit + "x"));
+    }
+
+    // ─── Helpers ────────────────────────────────────────────────────────
+
+    private record Seeded(long agentId, String agentName, long conversationId, List<Long> ids) {
+        /** The id of exchange {@code n}'s reply, its last row, in a conversation of prompt and reply pairs. */
+        long lastIdOf(int n) {
+            return ids.get(2 * n - 1);
+        }
+    }
+
+    private record StoredTopic(String heading, long throughMessageId, String model) {}
+
+    private StoredTopic topic(String heading, long throughMessageId, String provider) {
+        return new StoredTopic(heading, throughMessageId, provider + "/" + stub.model(provider));
+    }
+
+    private Consumer<Agent> withCompactionModel() {
+        return a -> {
+            a.compactionProvider = stub.compaction;
+            a.compactionModel = stub.model(stub.compaction);
+        };
+    }
+
+    private static Instant recent() {
+        return AppClock.now().minusSeconds(60);
+    }
+
+    private static Instant longAgo() {
+        return Instant.parse("2026-12-04T01:02:00Z");
+    }
+
+    /** {@code exchanges} prompt and reply pairs, then each of {@code shapes}, a second apart from {@code start}. */
+    @SafeVarargs
+    private Seeded seed(Consumer<Agent> agentShape, Instant start, int exchanges, Consumer<Message>... shapes) {
+        var seeded = Tx.run(() -> {
+            var agent = AgentService.create("jf691-" + UUID.randomUUID().toString().substring(0, 12), stub.own,
+                    stub.model(stub.own));
+            agentShape.accept(agent);
+            agent.save();
+            Conversation conversation = ConversationService.create(agent, "web", "outline");
+            var all = new ArrayList<Consumer<Message>>();
+            for (int i = 1; i <= exchanges; i++) {
+                all.add(user("Prompt " + i));
+                all.add(assistant("Reply " + i));
+            }
+            all.addAll(List.of(shapes));
+            var ids = new ArrayList<Long>();
+            for (int i = 0; i < all.size(); i++) ids.add(save(conversation, all.get(i), start.plusSeconds(i)));
+            return new Seeded(agent.id, agent.name, conversation.id, ids);
+        });
+        conversations.add(seeded.conversationId());
+        return seeded;
+    }
+
+    /** Exchange {@code n}, a prompt and its reply, at {@code at}; the reply's id. */
+    private static long append(long conversationId, Instant at, int n) {
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            save(conversation, user("Prompt " + n), at);
+            return save(conversation, assistant("Reply " + n), at.plusSeconds(1));
+        });
+    }
+
+    private static long save(Conversation conversation, Consumer<Message> shape, Instant at) {
+        var m = new Message();
+        m.conversation = conversation;
+        shape.accept(m);
+        AppClock.runWith(Clock.fixed(at, ZoneOffset.UTC), m::save);
+        return m.id;
+    }
+
+    private static Consumer<Message> user(String content) {
+        return m -> {
+            m.role = MessageRole.USER.value;
+            m.content = content;
+        };
+    }
+
+    private static Consumer<Message> assistant(String content) {
+        return m -> {
+            m.role = MessageRole.ASSISTANT.value;
+            m.content = content;
+        };
+    }
+
+    private static String exchanges(int from, int to) {
+        var out = new StringBuilder();
+        for (int i = from; i <= to; i++) {
+            out.append("\n\nExchange ").append(i - from + 1).append("\nUser: Prompt ").append(i)
+                    .append("\nAssistant: Reply ").append(i);
+        }
+        return out.toString();
+    }
+
+    private static void attach(Message message, String name) {
+        var a = new MessageAttachment();
+        a.message = message;
+        a.uuid = UUID.randomUUID().toString();
+        a.originalFilename = name;
+        a.storagePath = "attachments/" + a.uuid;
+        a.mimeType = name.endsWith(".png") ? "image/png" : "text/markdown";
+        a.sizeBytes = 42;
+        a.kind = name.endsWith(".png") ? MessageAttachment.KIND_IMAGE : MessageAttachment.KIND_FILE;
+        a.save();
+    }
+
+    private static long storeTopic(long conversationId, String heading, long throughMessageId) {
+        var t = new ConversationTopic();
+        t.conversation = Conversation.findById(conversationId);
+        t.heading = heading;
+        t.throughMessageId = throughMessageId;
+        t.model = "seeded";
+        t.save();
+        return t.id;
+    }
+
+    private static List<StoredTopic> topics(long conversationId) {
+        return Tx.run(() -> {
+            List<ConversationTopic> rows = ConversationTopic.find("conversation.id = ?1 ORDER BY throughMessageId",
+                    conversationId).fetch();
+            var out = new ArrayList<StoredTopic>();
+            for (var t : rows) out.add(new StoredTopic(t.heading, t.throughMessageId, t.model));
+            return out;
+        });
+    }
+
+    private static void awaitSummary(long conversationId) {
+        var running = ConversationTopics.runningForTest(conversationId);
+        if (running == null) return;
+        try {
+            running.get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("the summary of conversation " + conversationId + " did not end", e);
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+}

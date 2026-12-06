@@ -60,6 +60,9 @@ function outlineOf(rows: Array<Message & { id: number }>): ConversationOutline {
       id: r.id, row: rows.indexOf(r) + 1, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!,
       attachments: (r.attachments ?? []).map(a => a.originalFilename),
     })),
+    topics: [],
+    summarizing: false,
+    unavailable: null,
   }
 }
 const OUTLINE = outlineOf(ROWS)
@@ -134,6 +137,9 @@ beforeEach(() => {
     timezone: 'UTC',
     prompts: [101, 103].map(id => ({ id, row: id - 100, createdAt: SHORT_ROWS[id - 101]!.createdAt, receivedAt: null,
       line: SHORT_ROWS[id - 101]!.content!, text: SHORT_ROWS[id - 101]!.content!, attachments: [] })),
+    topics: [],
+    summarizing: false,
+    unavailable: null,
   }))
   registerEndpoint('/api/subagent-runs', () => [])
   registerEndpoint('/api/mcp-servers/elicitations', () => [])
@@ -318,5 +324,52 @@ describe('Chat page — the outline (JF-232)', () => {
     expect(component.find('#chat-outline-panel').exists()).toBe(false)
     expect(component.find('#chat-outline-toggle').exists()).toBe(false)
     expect(JSON.parse(localStorage.getItem(OUTLINE_SHOWN_KEY)!)).toEqual([ID])
+  })
+})
+
+describe('Chat page — topic headings (JF-691)', () => {
+  // LONG's row r is message 1000 + r: two topics of 100 rows each, then Latest's last 20.
+  const LONG_TOPICS = [
+    { id: 31, heading: 'Long topic one', from: 1, to: 100, firstId: 1001, lastId: 1100 },
+    { id: 32, heading: 'Long topic two', from: 101, to: 200, firstId: 1101, lastId: 1200 },
+  ]
+  beforeEach(() => {
+    registerEndpoint(`/api/conversations/${LONG}/outline`, () => ({ ...outlineOf(LONG_ROWS), topics: LONG_TOPICS }))
+  })
+  const topicRow = (component: VueWrapper, id: number) => component.get(`#chat-outline-panel [data-testid="chat-outline-topic"][data-topic-id="${id}"]`)
+
+  it('lists the topics, then Latest, and jumps to a topic\'s first row on a click of its heading, saying its heading', async () => {
+    const component = await openConversation(LONG)
+    expect(component.findAll('#chat-outline-panel [data-testid="chat-outline-heading"]').map(h => h.text()))
+      .toEqual(['Long topic one', 'Long topic two', 'Latest (not yet summarized)'])
+    expect(shownRows(component)).not.toContain(1101)
+
+    await topicRow(component, 32).trigger('click')
+    await settle()
+
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    const index = shownRows(component).indexOf(1101)
+    expect(index).toBeGreaterThan(0)
+    expect(scroller.scrollTop).toBe(index * ROW_PX - 24)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect(highlight.style.top).toBe(`${index * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long topic two')
+    expect(topicRow(component, 32).attributes('aria-current')).toBe('location')
+  })
+
+  it('keeps a topic folded when its conversation opens again (D42)', async () => {
+    const component = await openConversation(LONG)
+
+    await topicRow(component, 31).get('[data-testid="chat-outline-chevron"]').trigger('click')
+    expect(topicRow(component, 31).attributes('aria-expanded')).toBe('false')
+    expect(component.find('#chat-outline-panel [data-prompt-id="1001"]').exists()).toBe(false)
+
+    await load(component, ID)
+    await flushPromises()
+    await load(component, LONG)
+    await flushPromises()
+    expect(topicRow(component, 31).attributes('aria-expanded')).toBe('false')
+    expect(topicRow(component, 32).attributes('aria-expanded')).toBe('true')
+    expect(component.find('#chat-outline-panel [data-prompt-id="1001"]').exists()).toBe(false)
   })
 })

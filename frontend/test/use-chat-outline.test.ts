@@ -5,9 +5,27 @@ import { getQuery, setResponseStatus } from 'h3'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { useChatConversation, type UseChatConversation } from '~/composables/useChatConversation'
 import { useChatScroll, type UseChatScroll } from '~/composables/useChatScroll'
-import { FADE_MS, HOLD_MS, HOLD_STILL_MS, OUTLINE_SHOWN_KEY, useChatOutline, type UseChatOutline } from '~/composables/useChatOutline'
+import { FADE_MS, HOLD_MS, HOLD_STILL_MS, OUTLINE_FOLDED_KEY, OUTLINE_SHOWN_KEY, useChatOutline, type UseChatOutline } from '~/composables/useChatOutline'
 import { createChatShell, type ChatShellFrame } from '~/composables/useChatShell'
-import type { Agent, ConversationOutline, Message } from '~/types/api'
+import type { Agent, ConversationOutline, Message, OutlineTopic } from '~/types/api'
+
+// The SSE bus is mocked so a test can deliver the server's events.
+const bus = vi.hoisted(() => ({ handlers: [] as Array<{ type: string, handler: (data: unknown) => void }> }))
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => ({
+    on: () => {},
+    off: () => {},
+    onEvent: (type: string, handler: (data: unknown) => void) => {
+      bus.handlers.push({ type, handler })
+    },
+    onOpen: () => {},
+  }),
+}))
+function emitBus(type: string, data: unknown) {
+  for (const entry of bus.handlers) {
+    if (entry.type === type) entry.handler(data)
+  }
+}
 
 const ID = 7
 /** A second, short conversation, opened after the long one. */
@@ -23,8 +41,13 @@ interface Server {
   olderDown: boolean
   /** Holds every older page back while set. */
   olderGate: Promise<void> | null
+  topics: OutlineTopic[]
+  /** Whether each outline request said the outline shows. */
+  asked: boolean[]
 }
 let server: Server
+/** A conversation that shows its outline is fetched on opening, then again saying it shows, which asks for headings. */
+const OPENED = 2
 /** SHORT's rows, and a hold on its first page of rows. */
 let short: { rows: Message[], rowsGate: Promise<void> | null }
 
@@ -45,6 +68,9 @@ function outlineOf(rows: Message[]): ConversationOutline {
     prompts: rows.filter(r => r.role === 'user').map(r => ({
       id: r.id!, row: rows.indexOf(r) + 1, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!, attachments: [],
     })),
+    topics: [],
+    summarizing: false,
+    unavailable: null,
   }
 }
 
@@ -79,7 +105,8 @@ function flushRaf() {
 }
 
 beforeEach(() => {
-  server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null }
+  server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null, topics: [], asked: [] }
+  bus.handlers.length = 0
   layout = { rowPx: 100, client: 400, header: 0 }
   registerEndpoint(`/api/conversations/${ID}/messages`, async (event) => {
     const q = getQuery(event)
@@ -103,12 +130,13 @@ beforeEach(() => {
   registerEndpoint(`/api/conversations/${SHORT}/outline`, () => outlineOf(short.rows))
   registerEndpoint(`/api/conversations/${ID}/outline`, async (event) => {
     server.outlineCalls++
+    server.asked.push(getQuery(event).shown === 'true')
     if (server.gate) await server.gate
     if (server.outlineStatus !== 200) {
       setResponseStatus(event, server.outlineStatus)
       return { error: 'down' }
     }
-    return outlineOf(server.rows)
+    return { ...outlineOf(server.rows), topics: server.topics }
   })
   localStorage.clear()
   rafQueue = []
@@ -284,7 +312,7 @@ describe('useChatOutline: when the outline shows (M1 D41)', () => {
     server.rows = server.rows.filter(r => r.id !== 39 && r.id !== 40)
     conv.messages.value = conv.messages.value.filter(m => m.id !== 39 && m.id !== 40)
     await settle()
-    expect(server.outlineCalls).toBe(2)
+    expect(server.outlineCalls).toBe(OPENED + 1)
     expect(outline.prompts.value.map(p => p.id)).toEqual(Array.from({ length: 19 }, (_, i) => 2 * i + 1))
     expect(shell.outline.value.reachable).toBe(true)
   })
@@ -350,33 +378,33 @@ describe('useChatOutline: keeping the outline current', () => {
   it('fetches it again for every row saved after the newest, and not for older rows loading or a reply still streaming', async () => {
     server.rows = exchanges(200)
     const { conv, outline } = await mountChat()
-    expect(server.outlineCalls).toBe(1)
+    expect(server.outlineCalls).toBe(OPENED)
     expect(outline.outline.value!.rows).toBe(400)
 
     await conv.loadOlderMessages()
     await settle()
     expect(conv.messages.value[0]!.id).toBeLessThan(247)
-    expect(server.outlineCalls).toBe(1)
+    expect(server.outlineCalls).toBe(OPENED)
 
     // A turn's prompt lands as it starts and its reply only at its end: Latest's range and End count both (D44).
     const prompt: Message = { id: 401, role: 'user', content: 'One more question', createdAt: '2024-12-05T08:00:00Z' }
     server.rows = [...server.rows, prompt]
     conv.messages.value = [...conv.messages.value, prompt]
     await settle()
-    expect(server.outlineCalls).toBe(2)
+    expect(server.outlineCalls).toBe(OPENED + 1)
     expect(outline.prompts.value.at(-1)!.id).toBe(401)
     expect(outline.outline.value!.rows).toBe(401)
 
     const bubble: Message = { _key: 'streaming', role: 'assistant', content: 'A reply on its way', createdAt: '2024-12-05T08:00:30Z' }
     conv.messages.value = [...conv.messages.value, bubble]
     await settle()
-    expect(server.outlineCalls).toBe(2)
+    expect(server.outlineCalls).toBe(OPENED + 1)
 
     const reply: Message = { id: 402, role: 'assistant', content: 'A reply on its way', createdAt: '2024-12-05T08:00:30Z' }
     server.rows = [...server.rows, reply]
     conv.messages.value = [...conv.messages.value.filter(m => m !== bubble), reply]
     await settle()
-    expect(server.outlineCalls).toBe(3)
+    expect(server.outlineCalls).toBe(OPENED + 2)
     expect(outline.outline.value!.rows).toBe(402)
   })
 
@@ -388,7 +416,7 @@ describe('useChatOutline: keeping the outline current', () => {
     server.rows = server.rows.filter(r => r.id !== 396)
     conv.messages.value = conv.messages.value.filter(m => m.id !== 396)
     await settle()
-    expect(server.outlineCalls).toBe(2)
+    expect(server.outlineCalls).toBe(OPENED + 1)
     expect(outline.outline.value!.rows).toBe(399)
     expect(outline.prompts.value.find(p => p.id === 397)!.row).toBe(396)
     expect(outline.prompts.value.at(-1)!.row).toBe(398)
@@ -396,7 +424,7 @@ describe('useChatOutline: keeping the outline current', () => {
     server.rows = server.rows.filter(r => r.id !== 397)
     conv.messages.value = conv.messages.value.filter(m => m.id !== 397)
     await settle()
-    expect(server.outlineCalls).toBe(3)
+    expect(server.outlineCalls).toBe(OPENED + 2)
     expect(outline.prompts.value.map(p => p.id).slice(-2)).toEqual([395, 399])
     expect(outline.outline.value!.rows).toBe(398)
   })
@@ -450,7 +478,7 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     // M1-52 wraps the whole row as the mockup does (-mx-3 px-3 py-2): 12 px past each side of the column, 8 px above and below.
     expect(outline.highlight.value).toEqual({ top: at - 8, left: -12, width: 624, height: 116, fading: false })
     expect(announced).toEqual(['', 'Showing: Prompt 151 about the webhook, 5 Dec 2024'])
-    expect(server.outlineCalls).toBe(1)
+    expect(server.outlineCalls).toBe(OPENED)
   })
 
   it('stops loading at a prompt deleted since the outline loaded, says it is gone and fetches the outline again', async () => {
@@ -469,7 +497,7 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     expect(scroll.messagesEl.value!.scrollTop).toBe(conv.messages.value.findIndex(m => m.id === 247) * 100)
     expect(outline.highlight.value).toBeNull()
     expect(announced).toEqual(['', 'That prompt is no longer in this conversation'])
-    expect(server.outlineCalls).toBe(2)
+    expect(server.outlineCalls).toBe(OPENED + 1)
     expect(outline.prompts.value.map(p => p.id).filter(id => id >= 149 && id <= 155)).toEqual([149, 153, 155])
   })
 
@@ -488,7 +516,7 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     expect(scroll.messagesEl.value!.scrollTop).toBe(top)
     expect(outline.highlight.value).toBeNull()
     expect(announced).toEqual([])
-    expect(server.outlineCalls).toBe(1)
+    expect(server.outlineCalls).toBe(OPENED)
   })
 
   it('puts a target a screen clear of the older-row band, so the scroll its reveal fires loads nothing under it', async () => {
@@ -681,4 +709,144 @@ describe('useChatOutline: a jump cut short by another conversation', () => {
       })
     }
   }
+})
+
+/** A topic over rows `from` to `to`, whose message ids are their row numbers here. */
+const topic = (id: number, heading: string, from: number, to: number): OutlineTopic => ({ id, heading, from, to, firstId: from, lastId: to })
+
+describe('useChatOutline: topic headings (JF-691)', () => {
+  it('asks for headings once the outline shows, and from the first load of one that showed before', async () => {
+    server.rows = exchanges(20)
+    await mountChat()
+    expect(server.asked).toEqual([false, true])
+
+    server.asked = []
+    await mountChat()
+    expect(server.asked).toEqual([true])
+  })
+
+  it('never asks for headings for a conversation whose outline does not show', async () => {
+    layout.rowPx = 10
+    server.rows = exchanges(19)
+    const { outline } = await mountChat()
+    expect(outline.shown.value).toBe(false)
+    expect(server.asked).toEqual([false])
+  })
+
+  it('fetches the outline again when a summary starts or ends in the open conversation, and not in another', async () => {
+    server.rows = exchanges(20)
+    const { outline } = await mountChat()
+    server.topics = [topic(3, 'Webhook 404s', 1, 10)]
+
+    emitBus('conversation.outline', { conversationId: SHORT, summarizing: true })
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED)
+
+    emitBus('conversation.outline', { conversationId: ID, summarizing: false })
+    await settle()
+    expect(server.outlineCalls).toBe(OPENED + 1)
+    expect(outline.outline.value!.topics).toEqual([topic(3, 'Webhook 404s', 1, 10)])
+  })
+
+  it('places the reader in the topic holding the row in view, its last row included, and in Latest past the last topic', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'One', 1, 250), topic(4, 'Two', 251, 300)]
+    const { scroll, outline } = await mountChat()
+
+    // The window opens at 247, so row i of the scroller is message 247 + i, and the reading line is 96 px down.
+    await scrollTo(scroll, 0)
+    expect(outline.currentGroup.value).toBe('t-3')
+    await scrollTo(scroll, 300)
+    expect([outline.currentId.value, outline.currentGroup.value]).toEqual([249, 't-3'])
+    await scrollTo(scroll, 400)
+    expect([outline.currentId.value, outline.currentGroup.value]).toEqual([251, 't-4'])
+    await scrollTo(scroll, 5300)
+    expect(outline.currentGroup.value).toBe('t-4')
+    await scrollTo(scroll, 5400)
+    expect([outline.currentId.value, outline.currentGroup.value]).toEqual([301, 'latest'])
+  })
+
+  it('remembers each conversation\'s folds in this browser, and forgets the oldest conversation past 200 (D42)', async () => {
+    server.rows = exchanges(20)
+    server.topics = [topic(3, 'One', 1, 20)]
+    localStorage.setItem(OUTLINE_FOLDED_KEY, JSON.stringify(Array.from({ length: 200 }, (_, i) => [5000 + i, ['latest']])))
+    const first = await mountChat()
+    expect(first.outline.folded.value).toEqual([])
+
+    first.outline.setFolded('t-3', true)
+    first.outline.setFolded('latest', true)
+    first.outline.setFolded('t-3', false)
+    expect(first.outline.folded.value).toEqual(['latest'])
+    const kept = JSON.parse(localStorage.getItem(OUTLINE_FOLDED_KEY)!) as Array<[number, string[]]>
+    expect([kept.length, kept[0], kept.at(-1)]).toEqual([200, [5001, ['latest']], [ID, ['latest']]])
+
+    const again = await mountChat()
+    expect(again.outline.folded.value).toEqual(['latest'])
+    await openConversation(again.conv, SHORT)
+    expect(again.outline.folded.value).toEqual([])
+  })
+
+  it('keeps no entry for a conversation once nothing in it is folded', async () => {
+    server.rows = exchanges(20)
+    const { outline } = await mountChat()
+
+    outline.setFolded('latest', true)
+    expect(JSON.parse(localStorage.getItem(OUTLINE_FOLDED_KEY)!)).toEqual([[ID, ['latest']]])
+    outline.setFolded('latest', false)
+    expect(JSON.parse(localStorage.getItem(OUTLINE_FOLDED_KEY)!)).toEqual([])
+  })
+
+  it('jumps to a topic\'s first row, loading the older pages up to it, and says its heading', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'Telegram webhook 404s', 1, 150), topic(4, 'Rotating the bot token', 151, 300)]
+    const { conv, scroll, outline, announced } = await mountChat()
+
+    await outline.jumpToGroup('t-4')
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(47)
+    const at = (151 - 47) * 100
+    expect(scroll.messagesEl.value!.scrollTop).toBe(at - 24)
+    expect(scroll.scrolledAway.value).toBe(true)
+    expect(outline.highlight.value).toEqual({ top: at - 8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: Rotating the bot token'])
+  })
+
+  it('jumps to the first topic with every page loaded, and to Latest\'s first prompt once topics have come', async () => {
+    layout.header = 40
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'Telegram webhook 404s', 1, 150), topic(4, 'Rotating the bot token', 151, 300)]
+    const { conv, scroll, outline, announced } = await mountChat()
+
+    await outline.jumpToGroup('t-3')
+    await settle()
+    expect(conv.messages.value[0]!.id).toBe(1)
+    expect(conv.hasOlderMessages.value).toBe(false)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(40 - 24)
+    expect(announced).toEqual(['', 'Showing: Telegram webhook 404s'])
+
+    await outline.jumpToGroup('latest')
+    await settle()
+    expect(scroll.messagesEl.value!.scrollTop).toBe(40 + 300 * 100 - 24)
+    expect(outline.currentId.value).toBe(301)
+    expect(announced.slice(2)).toEqual(['', 'Showing: Prompt 301 about the webhook, 5 Dec 2024'])
+  })
+
+  it('fetches the outline again, moving nothing, for a topic whose first row was deleted since it loaded', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'One', 1, 150), topic(4, 'Two', 151, 300)]
+    const { conv, scroll, outline, announced } = await mountChat()
+    server.rows = server.rows.filter(r => r.id !== 151)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(0)
+
+    await outline.jumpToGroup('t-4')
+    await settle()
+
+    // One older page reaches past row 151, so no page older than it loads, and the view stays on row 247.
+    expect(conv.messages.value[0]!.id).toBe(145)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(conv.messages.value.findIndex(m => m.id === 247) * 100)
+    expect(outline.highlight.value).toBeNull()
+    expect(announced).toEqual([])
+    expect(server.outlineCalls).toBe(OPENED + 1)
+  })
 })

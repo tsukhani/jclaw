@@ -492,6 +492,25 @@ export interface OutlinePrompt {
   attachments: string[]
 }
 
+/** A topic a summary model named over a stretch of the conversation (ConversationOutline.Topic, JF-691). */
+export interface OutlineTopic {
+  id: number
+  heading: string
+  /** The 1-based row its first remaining row is at; topics run on from one another, the first from row 1. */
+  from: number
+  to: number
+  /** Its first remaining row's message id, the heading's jump target. */
+  firstId: number
+  /** Its last remaining row's message id. */
+  lastId: number
+}
+
+/**
+ * Why no topic headings come (M1-47): the model that failed, the agent's Compaction model, the router's summarize
+ * class or the agent's own model, or `none` when the agent has no model to ask.
+ */
+export type OutlineUnavailable = 'compaction' | 'router' | 'agent' | 'none'
+
 /** `GET /api/conversations/{id}/outline` (ConversationOutline.Outline). */
 export interface ConversationOutline {
   /** Every row of the conversation. */
@@ -499,6 +518,11 @@ export interface ConversationOutline {
   /** The zone Settings shows times in. */
   timezone: string
   prompts: OutlinePrompt[]
+  /** In order; every prompt after the last one's rows is under Latest. */
+  topics: OutlineTopic[]
+  /** A summary model is reading the next part now (M1-50). */
+  summarizing: boolean
+  unavailable: OutlineUnavailable | null
 }
 
 /** A single message within a conversation. */

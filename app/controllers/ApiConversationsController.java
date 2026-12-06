@@ -30,6 +30,7 @@ import services.AttachmentService;
 import services.ConversationOutline;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTopics;
 import services.ConversationTurnStream;
 import services.EventLogger;
 import services.ModelOverrideResolver;
@@ -692,14 +693,19 @@ public class ApiConversationsController extends Controller {
         renderJSON(gson.toJson(rows.stream().map(s -> compactionView(s, conversation)).toList()));
     }
 
-    /** GET /api/conversations/{id}/outline — the operator's prompts, for the chat's outline beside the conversation. */
+    /**
+     * GET /api/conversations/{id}/outline — the operator's prompts and the topics they fall under, for the chat's outline
+     * beside the conversation. {@code shown} says the chat shows the outline, which starts summarizing any part due
+     * (JF-691), so the answer can already say a summary runs.
+     */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConversationOutline.Outline.class)))
-    @Operation(summary = "Outline a conversation: how many rows it holds, and each of the operator's prompts with its "
-            + "row, when it was sent and its first line")
+    @Operation(summary = "Outline a conversation: how many rows it holds, each of the operator's prompts with its row, "
+            + "when it was sent and its first line, and the topics a summary model named over them")
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "the chat's outline beside the conversation; an agent reads the rows themselves from /messages")
-    public static void getOutline(Long id) {
+    public static void getOutline(Long id, boolean shown) {
         Conversation conversation = requireConversation(id);
+        ConversationTopics.nudge(conversation.id, shown);
         renderJSON(gson.toJson(ConversationOutline.of(conversation)));
     }
 

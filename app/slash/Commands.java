@@ -11,7 +11,6 @@ import channels.QuotedReply;
 import channels.TelegramModelSelector;
 import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
-import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
@@ -846,7 +845,7 @@ public final class Commands {
 
         // No inbound chat channel here, so dispatcher_wait for the summary call records under "unknown".
         var configured = ModelOverrideResolver.configured(current, agent);
-        var summary = SummaryModels.resolve(agent, current, () -> ownModel(agent, configured), null);
+        var summary = SummaryModels.resolve(agent, current, () -> SummaryModels.ownModel(agent, configured), null);
         if (summary.isEmpty()) {
             var providerName = configured.provider();
             var msg = "> Compaction failed\n\nNo LLM provider is configured for this agent"
@@ -864,7 +863,7 @@ public final class Commands {
             return new Result(null, "Nothing to compact: this conversation was deleted.", Command.COMPACT);
         }
         // Counted as the meter counts the conversation, on the model its turns run on, not the summary's.
-        var own = ownModel(agent, configured);
+        var own = SummaryModels.ownModel(agent, configured);
         var counted = own != null ? own : summary.first();
         var providerName = counted.provider().config().name();
         var modelId = counted.modelId();
@@ -900,14 +899,6 @@ public final class Commands {
     }
 
     /** The conversation's override, else the agent's default, else the agent's own fallback, as a turn resolves it. */
-    private static SummaryModels.@Nullable Choice ownModel(Agent agent, ModelOverrideResolver.Resolved configured) {
-        var provider = ProviderRegistry.get(configured.provider());
-        var modelId = configured.modelId();
-        if (provider != null && modelId != null) return new SummaryModels.Choice(provider, modelId);
-        var fallback = LlmProvider.Fallback.forAgent(agent);
-        return fallback != null ? new SummaryModels.Choice(fallback.provider(), fallback.modelId()) : null;
-    }
-
     /**
      * Format the canned ack for {@link #executeCompact} — Telegram and
      * web both render the leading {@code >} as a blockquote for a clear
