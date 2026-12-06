@@ -66,6 +66,9 @@ public final class StreamedMediaRetry {
         for (var refusal = acc.error(); refusal != null && !acc.deltaSent(); refusal = acc.error()) {
             var rewritten = downgrade(agent, conversation, provider, sent, refusal);
             if (rewritten == null) break;
+            // After the rewrite, as the sync loop's resent round begins: a kill while it waited for a transcript
+            // (at most a minute per voice note) or a caption sends nothing more.
+            AgentRunner.checkSubagentCancel(conversation);
             var retry = resend.send(rewritten);
             if (retry == null) return null;
             acc = retry;
@@ -87,34 +90,35 @@ public final class StreamedMediaRetry {
     }
 
     /**
-     * {@code sent} with the medium {@code refusal} names downgraded, at the round's subagent checkpoint as the sync loop
-     * resends it; null when the refusal allows no downgrade, so it stands.
+     * {@code sent} with the medium {@code refusal} names downgraded; null when the refusal allows no downgrade, so it
+     * stands.
      */
     private @Nullable List<ChatMessage> downgrade(Agent agent, Conversation conversation, LlmProvider provider,
                                                   List<ChatMessage> sent, Exception refusal) {
         if (!audioDowngraded && audioNative && !audioBearers.isEmpty()
                 && AudioRetryStrategy.isAudioFormatRejection(refusal)) {
             audioDowngraded = true;
+            // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
+            // refusal usually comes back ahead of (JCLAW-165).
+            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(sent, audioBearers, false);
             if (!AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
                 transcriptMissing = true;
                 AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, OUTCOME_ERROR,
                         "no_transcript_after_rejection", true);
                 return null;
             }
-            AgentRunner.checkSubagentCancel(conversation);
             EventLogger.warn("llm", agent.name, conversation.channelType,
                     "Provider %s rejected the audio format; retrying with a Whisper transcript"
                             .formatted(provider.config().name()));
-            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(sent, audioBearers, false);
-            // The transcript rebuild puts each image part back, so a message whose image was refused keeps its caption.
-            return imagesDowngraded
+            // The transcript rebuild puts each image part back, so an image the model was sent as a caption, or whose
+            // format it refused, goes back to its caption.
+            return imagesDowngraded || !imagesNative
                     ? VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false)
                     : rewritten;
         }
         if (!imagesDowngraded && imagesNative && !imageBearers.isEmpty()
                 && ImageRetryStrategy.isImageFormatRejection(refusal)) {
             imagesDowngraded = true;
-            AgentRunner.checkSubagentCancel(conversation);
             EventLogger.warn("llm", agent.name, conversation.channelType,
                     "Provider %s rejected the image format; retrying with captions".formatted(provider.config().name()));
             return VisionAudioAssembler.applyCaptionsForCapability(sent, imageBearers, false,

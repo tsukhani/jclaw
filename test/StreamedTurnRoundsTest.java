@@ -3,7 +3,6 @@ import agents.RunCancelledException;
 import agents.ToolRegistry;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
-import agents.VisionAudioAssembler;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
@@ -32,6 +31,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
+import services.transcription.PendingTranscripts;
 import utils.CircuitBreakers;
 
 import java.io.IOException;
@@ -64,10 +64,12 @@ class StreamedTurnRoundsTest extends UnitTest {
     private static final String ASK = "Look again, then answer.";
     private static final String PICTURE_QUESTION = "What is in this picture?";
     private static final String CAPTION = "A red bicycle leaning on a brick wall";
-    private static final String TRANSCRIPT = "Meet me at the harbour at noon.";
+    private static final String TRANSCRIPT = "Meet me at the harbor at noon.";
     private static final String IMAGE_REFUSAL = "Invalid image: the image could not be decoded";
     private static final String AUDIO_REFUSAL = "invalid audio format, only mp3/flac/m4a/wav/ogg are supported";
     private static final String MEDIA_MODEL_CAPS = ",\"supportsVision\":true,\"supportsAudio\":true";
+    /** How long the stub's Whisper job runs on after the refusal, well past the turn's reading of it. */
+    private static final long WHISPER_LAG_MS = 300;
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -146,9 +148,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "round 2 first sent the image");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the resend carries no image");
-        assertEquals(rendered(picture, true, false), mediaText(bodies.get(2)));
-        assertTrue(mediaText(bodies.get(2)).contains("[Image description: " + CAPTION),
-                "the caption stands in for the image: " + mediaText(bodies.get(2)));
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
         assertEquals(List.of("Provider %s rejected the image format; retrying with captions".formatted(provider)),
                 messagesStartingWith(events, "Provider "));
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: A red bicycle."),
@@ -168,7 +168,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(2, bodies.size());
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(0)));
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
-        assertEquals(rendered(picture, true, false), mediaText(bodies.get(1)));
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(1)));
         assertEquals(List.of("user: " + ASK, "assistant: A red bicycle."), rowsAfterTheSeededExchange(convo.id));
     }
 
@@ -184,7 +184,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertFailed(outcome, convo.id, IMAGE_REFUSAL);
         assertEquals(3, bodies.size(), "the second refusal is not sent again");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "a later round keeps the captions");
-        assertEquals(rendered(picture, true, false), mediaText(bodies.get(2)));
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok"), rowsAfterTheSeededExchange(convo.id));
     }
 
@@ -243,9 +243,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(3, bodies.size());
         assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(1)), "round 2 first sent the audio");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the resend carries no audio");
-        assertEquals(rendered(voiceNote, false, true), mediaText(bodies.get(2)));
-        assertTrue(mediaText(bodies.get(2)).contains("[Voice note transcription: " + TRANSCRIPT),
-                "the transcript stands in for the audio: " + mediaText(bodies.get(2)));
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(2)));
         assertEquals(List.of("Provider %s rejected the audio format; retrying with a Whisper transcript"
                 .formatted(provider)), messagesStartingWith(events, "Provider "));
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: At noon."),
@@ -287,7 +285,77 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(1)));
         assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(2)), "the image went first");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(3)), "the transcript did not bring the image back");
-        assertEquals(rendered(both, false, false), mediaText(bodies.get(3)));
+        assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(3)));
+    }
+
+    @Test
+    void aVoiceNoteRefusedBeforeItsTranscriptIsReadyIsResentWithItOnceWhisperFinishes() {
+        var convo = seedConversation(provider);
+        var voiceNote = seedVoiceNote(convo, null);
+        var whisper = pendingTranscript(voiceNote);
+        try {
+            script.addAll(List.of(refusedWhileWhisperRuns(voiceNote, whisper, () -> { }), json(reply("At noon."))));
+
+            var outcome = runOnCallerThread(convo, true);
+
+            assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "At noon.", false, List.of(), null,
+                    false), outcome);
+            assertEquals(2, bodies.size());
+            assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
+            assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
+            assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
+        } finally {
+            PendingTranscripts.consume(audioAttachmentOf(voiceNote));
+        }
+    }
+
+    @Test
+    void anAudioFormatRefusedAgainWhenResentWithItsTranscriptEndsTheTurnWithTheRefusal() {
+        script.addAll(List.of(json(toolCall()), status(400, AUDIO_REFUSAL), status(400, AUDIO_REFUSAL),
+                json(reply("Never sent."))));
+        var convo = seedConversation(provider);
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var outcome = runOnCallerThread(convo, true);
+
+        assertFailed(outcome, convo.id, AUDIO_REFUSAL);
+        assertEquals(3, bodies.size(), "the second refusal is not sent again");
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)));
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(2)));
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok"), rowsAfterTheSeededExchange(convo.id));
+    }
+
+    @Test
+    void aTurnResendsItsVoiceNotesAsTranscriptsOnlyOnce() {
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), json(toolCall()), status(400, AUDIO_REFUSAL),
+                json(reply("Never sent."))));
+        var convo = seedConversation(provider);
+        var voiceNote = seedVoiceNote(convo, TRANSCRIPT);
+
+        var outcome = runOnCallerThread(convo, true);
+
+        assertFailed(outcome, convo.id, AUDIO_REFUSAL);
+        assertEquals(3, bodies.size(), "the second refusal is not sent again");
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "a later round keeps the transcript");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(2)));
+    }
+
+    @Test
+    void aVoiceNoteResentToAModelWithoutVisionKeepsItsPictureACaption() {
+        var noVision = provider + "-novision";
+        register(noVision, MODEL, ",\"supportsAudio\":true");
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), json(reply("Both understood."))));
+        var convo = seedConversation(noVision);
+        var both = seedPictureAndVoiceNote(convo);
+
+        var outcome = runOnCallerThread(convo, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Both understood.", false, List.of(), null,
+                false), outcome);
+        assertEquals(2, bodies.size());
+        assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)), "the picture went as its caption");
+        assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)), "the transcript did not bring the image back");
+        assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(1)));
     }
 
     // --- the checkpoint at the top of each round ---
@@ -409,6 +477,27 @@ class StreamedTurnRoundsTest extends UnitTest {
     }
 
     @Test
+    void aChildRunKilledWhileItsRefusedVoiceNoteWaitsForItsTranscriptIsNotSentAgain() {
+        var convo = seedConversation(provider);
+        var voiceNote = seedVoiceNote(convo, null);
+        var whisper = pendingTranscript(voiceNote);
+        var runId = seedRunningRunIn(convo);
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        try {
+            Runnable kill = () -> SubagentRegistry.requestStop(runId);
+            script.addAll(List.of(refusedWhileWhisperRuns(voiceNote, whisper, kill), json(reply("Never sent."))));
+
+            var outcome = SubagentRegistry.callAsRun(runId, () -> runOnCallerThread(convo, false));
+
+            assertKilled(outcome, convo.id, runId);
+            assertEquals(1, bodies.size());
+        } finally {
+            SubagentRegistry.unregister(runId);
+            PendingTranscripts.consume(audioAttachmentOf(voiceNote));
+        }
+    }
+
+    @Test
     void anImageTheRoutersNextModelRefusesIsResentToItWithItsCaption() {
         routeEveryTaskClassToTheModelThenTheFallback();
         script.addAll(List.of(status(400, "refused"), status(400, IMAGE_REFUSAL), json(reply("A red bicycle."))));
@@ -422,7 +511,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(3, bodies.size());
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the next model gets the image");
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)));
-        assertEquals(rendered(picture, true, false), mediaText(bodies.get(2)));
+        assertEquals(PICTURE_QUESTION + captionBlock(picture), mediaText(bodies.get(2)));
         assertEquals(List.of("user: " + ASK, "assistant: A red bicycle."), rowsAfterTheSeededExchange(convo.id));
     }
 
@@ -595,12 +684,67 @@ class StreamedTurnRoundsTest extends UnitTest {
         });
     }
 
-    /** The text the seeded question is sent as, with its audio and images native or not. */
-    private static String rendered(Long questionId, boolean audioNative, boolean imagesNative) {
-        var message = Tx.run(() -> VisionAudioAssembler.userMessageFor((Message) Message.findById(questionId), audioNative,
-                imagesNative));
-        var parts = (List<?>) message.content();
-        return (String) ((Map<?, ?>) parts.getFirst()).get("text");
+    /** The text that stands in for the seeded question's voice note. */
+    private static String transcriptBlock(Long questionId) {
+        return "\n\n[Voice note transcription: " + TRANSCRIPT + " (the audio file \"media.mp3\" is in your workspace "
+                + "at \"" + workspacePath(questionId, MessageAttachment.KIND_AUDIO) + "\" — manage it with the "
+                + "documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]";
+    }
+
+    /** The text that stands in for the seeded question's picture. */
+    private static String captionBlock(Long questionId) {
+        return "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image contents directly, "
+                + "so treat this description as your own observation of the image and answer from it; do not tell the "
+                + "user you cannot see images. The file is in your workspace at \""
+                + workspacePath(questionId, MessageAttachment.KIND_IMAGE)
+                + "\", which you can move/copy/send with the documents or filesystem tools)]";
+    }
+
+    /** Where the seeded question's attachment of {@code kind} sits in its agent's workspace. */
+    private static String workspacePath(Long questionId, String kind) {
+        var stored = Tx.run(() -> attachmentOf(questionId, kind).storagePath);
+        return stored.substring(stored.indexOf('/') + 1);
+    }
+
+    private static Long audioAttachmentOf(Long questionId) {
+        return Tx.run(() -> attachmentOf(questionId, MessageAttachment.KIND_AUDIO).id);
+    }
+
+    private static MessageAttachment attachmentOf(Long questionId, String kind) {
+        return MessageAttachment.find("message.id = ?1 AND kind = ?2", questionId, kind).first();
+    }
+
+    /** The voice note's Whisper job, still running, as the dispatcher registers it when the note is uploaded. */
+    private static CompletableFuture<String> pendingTranscript(Long questionId) {
+        var whisper = new CompletableFuture<String>();
+        PendingTranscripts.register(audioAttachmentOf(questionId), whisper);
+        return whisper;
+    }
+
+    /**
+     * The audio refusal, sent while the voice note's Whisper job still runs; the job then finishes as the dispatcher's
+     * does, saving the transcript before it completes, after {@code meanwhile}.
+     */
+    private Responder refusedWhileWhisperRuns(Long questionId, CompletableFuture<String> whisper, Runnable meanwhile) {
+        var attachmentId = audioAttachmentOf(questionId);
+        return exchange -> {
+            status(400, AUDIO_REFUSAL).respond(exchange);
+            serverThreads.execute(() -> {
+                try {
+                    Thread.sleep(WHISPER_LAG_MS);
+                    meanwhile.run();
+                    Tx.run(() -> {
+                        MessageAttachment att = MessageAttachment.findById(attachmentId);
+                        att.transcript = TRANSCRIPT;
+                        att.save();
+                    });
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    whisper.complete(TRANSCRIPT);
+                }
+            });
+        };
     }
 
     /** The first user message a request sent: the seeded question, which carries the media. */
