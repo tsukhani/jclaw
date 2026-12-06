@@ -4,6 +4,7 @@ import llm.LlmFailureClassifier.CallSite;
 import llm.LlmTypes.ChatCompletionChunk;
 import llm.LlmTypes.ChatRequest;
 import llm.LlmTypes.ChatResponse;
+import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
@@ -36,12 +37,12 @@ public interface ChatWire {
     ChatResponse parseResponse(String body, @Nullable String channel);
 
     /**
-     * One streaming attempt, complete or failed by the time it returns. Every event reaches
-     * {@code onChunk} as an OpenAI-shaped chunk; {@code publishCancel} receives the abort for
-     * the in-flight call as soon as there is one (JCLAW-1183).
+     * One streaming attempt over {@code client}, complete or failed by the time it returns. Every
+     * event reaches {@code onChunk} as an OpenAI-shaped chunk; {@code publishCancel} receives the
+     * abort for the in-flight call as soon as there is one (JCLAW-1183).
      */
-    @SuppressWarnings("java:S107") // the streaming callback surface, the cancel handle and the call's identity
-    void stream(String json, CallSite site,
+    @SuppressWarnings("java:S107") // the client, the streaming callback surface, the cancel handle and the call's identity
+    void stream(OkHttpClient client, String json, CallSite site,
                 Consumer<ChatCompletionChunk> onChunk, Runnable onComplete, Consumer<Throwable> onError,
                 Consumer<Runnable> publishCancel, @Nullable String channel);
 

@@ -29,9 +29,11 @@ import llm.ToolCallChunkMerger.ToolCallBuilder;
 import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.MessageRole;
+import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 import services.telemetry.GenAiSpans;
+import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.LatencyTrace;
 import utils.LlmErrorTemplates;
@@ -485,10 +487,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
 
         @Override
-        public void stream(String json, CallSite site,
+        public void stream(OkHttpClient client, String json, CallSite site,
                            Consumer<ChatCompletionChunk> onChunk, Runnable onComplete, Consumer<Throwable> onError,
                            Consumer<Runnable> publishCancel, @Nullable String channel) {
-            OkHttpLlmHttpDriver.streamSse(uri(), HttpKeys.BEARER_PREFIX + config.apiKey(), json, site,
+            OkHttpLlmHttpDriver.streamSse(client, uri(), HttpKeys.BEARER_PREFIX + config.apiKey(), json, site,
                     data -> {
                         // The server closes the stream right after the [DONE]
                         // sentinel, so we skip parsing it here.
@@ -779,8 +781,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         // wrap carries the span so the HTTP client span nests under it.
         var request = new ChatRequest(model, messages, tools, true, maxTokens, thinkingMode);
         var wire = wireFor(request);
+        // Resolved before the hop, which an HttpFactories.runWith binding on this thread does not cross.
+        var client = HttpFactories.llmStreamingGuarded();
         Thread.ofVirtual().name("llm-stream").start(call.context().wrap(() ->
-                streamOnce(wire, request, observedChunk, observedComplete, observedError,
+                streamOnce(wire, client, request, observedChunk, observedComplete, observedError,
                         publishTransport, channel, true)));
     }
 
@@ -790,8 +794,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * endpoint turns out absent hands the request to the OpenAI-compatible wire, once and only
      * while nothing has streamed (JCLAW-1158).
      */
-    @SuppressWarnings("java:S107") // same shape as chatStream, plus the wire, the cancel handle and the retry latch
-    private void streamOnce(ChatWire wire, ChatRequest request,
+    @SuppressWarnings("java:S107") // same shape as chatStream, plus the wire, its client, the cancel handle and the retry latch
+    private void streamOnce(ChatWire wire, OkHttpClient client, ChatRequest request,
                             Consumer<ChatCompletionChunk> onChunk,
                             Runnable onComplete, Consumer<Exception> onError,
                             Consumer<Runnable> publishCancel,
@@ -808,20 +812,20 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     && ToolCapabilityMemo.isToolsUnsupported(t);
             if (retryable) {
                 ToolCapabilityMemo.record(config.name(), request.model());
-                streamOnce(wire, withoutTools(request), onChunk, onComplete, onError,
+                streamOnce(wire, client, withoutTools(request), onChunk, onComplete, onError,
                         publishCancel, channel, false);
                 return;
             }
             if (wire != openAiWire && !emitted.get() && wire.endpointAbsent(t)) {
                 noteEndpointAbsent(wire, t);
-                streamOnce(openAiWire, request, onChunk, onComplete, onError,
+                streamOnce(openAiWire, client, request, onChunk, onComplete, onError,
                         publishCancel, channel, mayRetryWithoutTools);
                 return;
             }
             onError.accept(t instanceof Exception ex ? ex : new LlmException("Stream error", t));
         };
         try {
-            wire.stream(wire.serialize(request), callSite(request.model()),
+            wire.stream(client, wire.serialize(request), callSite(request.model()),
                     chunk -> {
                         emitted.set(true);
                         onChunk.accept(chunk);

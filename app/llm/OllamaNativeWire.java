@@ -21,6 +21,7 @@ import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolCallChunk;
 import llm.LlmTypes.Usage;
 import models.MessageRole;
+import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.discovery.ModelCatalogParser;
 import utils.HttpKeys;
@@ -303,14 +304,14 @@ public final class OllamaNativeWire implements ChatWire {
     // ─── Streaming ───────────────────────────────────────────────────────
 
     @Override
-    public void stream(String json, CallSite site,
+    public void stream(OkHttpClient client, String json, CallSite site,
                        Consumer<ChatCompletionChunk> onChunk, Runnable onComplete, Consumer<Throwable> onError,
                        Consumer<Runnable> publishCancel, @Nullable String channel) {
         // The daemon emits each tool call whole and once, so a running count gives every call its
         // own slot in ToolCallChunkMerger — the per-call index the OpenAI shape promises.
         var nextToolCallIndex = new AtomicInteger();
         var sawToolCalls = new AtomicBoolean();
-        OkHttpLlmHttpDriver.streamNdjson(uri(), HttpKeys.BEARER_PREFIX + provider.config().apiKey(), json, site,
+        OkHttpLlmHttpDriver.streamNdjson(client, uri(), HttpKeys.BEARER_PREFIX + provider.config().apiKey(), json, site,
                 line -> {
                     ChatCompletionChunk chunk;
                     try {

@@ -1,4 +1,5 @@
 import llm.LlmProvider;
+import llm.LlmResilience;
 import llm.LlmTypes.ChatResponse;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
@@ -6,15 +7,24 @@ import llm.OpenAiProvider;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.SocketEffect;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.test.UnitTest;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 
 import java.net.SocketTimeoutException;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -46,8 +56,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * subclasses), so the stub pattern is "real OpenAiProvider pointed at
  * a MockWebServer" — same pattern
  * {@code ToolCallLoopRunnerStreamingTest} uses.
+ *
+ * <p>A streamed call's timeout rule is pinned in both engines ({@link Engine}): a stub server that
+ * answers too slowly, and a transport bound around the call whose reads from it time out after
+ * {@link #READ_TIMEOUT}, stand in for a provider silent past the streaming tier's 180 s.
  */
 class LlmProviderFailoverTest extends UnitTest {
+
+    /** How long a read from the stalled server waits, standing in for the streaming tier's 180 s. */
+    private static final Duration READ_TIMEOUT = Duration.ofMillis(300);
 
     private MockWebServer primaryServer;
     private MockWebServer secondaryServer;
@@ -179,8 +196,7 @@ class LlmProviderFailoverTest extends UnitTest {
             assertEquals("from-secondary", result.id());
             assertEquals(1, attempts.get(), "a timeout is not retried on a provider a fallback covers");
         } finally {
-            CircuitBreakers.remove(primaryName);
-            CircuitBreakers.remove(secondaryName);
+            forgetBreakers(primaryName, secondaryName);
         }
     }
 
@@ -197,7 +213,7 @@ class LlmProviderFailoverTest extends UnitTest {
                     () -> LlmProvider.chatWithFailover(primary, null, "test-model", List.of(), List.of(), null, null, "web")));
             assertEquals(4, attempts.get(), "with nowhere to fail over to, the retries are the only recourse");
         } finally {
-            CircuitBreakers.remove(primaryName);
+            forgetBreakers(primaryName);
         }
     }
 
@@ -219,7 +235,7 @@ class LlmProviderFailoverTest extends UnitTest {
             assertNull(choice.message().content(), "a tool-call reply without text carries no content, as a sync one does");
             assertEquals("datetime", choice.message().toolCalls().getFirst().function().name());
         } finally {
-            CircuitBreakers.remove(name);
+            forgetBreakers(name);
         }
     }
 
@@ -237,13 +253,12 @@ class LlmProviderFailoverTest extends UnitTest {
             assertEquals("answered", result.choices().getFirst().message().content());
             assertEquals(2, primaryServer.getRequestCount());
         } finally {
-            CircuitBreakers.remove(name);
+            forgetBreakers(name);
         }
     }
 
     @Test
     void aBrokenStreamIsRetriedAndThenFailsOver() throws Exception {
-        // A canned transport cannot reach the stream's own thread, so the primary's server breaks the stream itself.
         primaryServer = new MockWebServer();
         primaryServer.start();
         for (var i = 0; i < 4; i++) {
@@ -267,8 +282,7 @@ class LlmProviderFailoverTest extends UnitTest {
             assertEquals("fallback answer", result.choices().getFirst().message().content());
             assertEquals(4, primaryServer.getRequestCount(), "a broken stream is retried like a failed sync call");
         } finally {
-            CircuitBreakers.remove(primaryName);
-            CircuitBreakers.remove(secondaryName);
+            forgetBreakers(primaryName, secondaryName);
         }
     }
 
@@ -284,7 +298,140 @@ class LlmProviderFailoverTest extends UnitTest {
 
             assertTrue(result.choices().isEmpty(), "the sync loop reports this as no response: " + result);
         } finally {
-            CircuitBreakers.remove(name);
+            forgetBreakers(name);
+        }
+    }
+
+    @Test
+    void aBoundTransportAnswersTheRequestAStreamedCallMakesOnItsOwnThread() {
+        var name = "streamed-bound-" + System.nanoTime();
+        var canned = new OkHttpClient.Builder().addInterceptor(chain -> new Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("canned")
+                .body(ResponseBody.create(LlmReplyFixture.sse(completionBody("canned", "From the bound transport.")),
+                        MediaType.get("text/event-stream")))
+                .build()).build();
+        try {
+            // A host that never resolves, so an attempt the binding missed fails rather than reaching anything.
+            var provider = new OpenAiProvider(new ProviderConfig(name, "http://streamed-transport.invalid/v1", "sk-test",
+                    List.of(new ModelInfo("test-model", "Test", 100000, 4096, false))));
+
+            assertEquals("From the bound transport.", HttpFactories.callWith(canned,
+                    () -> Engine.SYNC.ask(provider, null)));
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
+    // === A streamed call's timeout rule, in both engines ===
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(Engine.class)
+    void aTimedOutAttemptFailsOverAtOnceWhenAFallbackCoversThePrimary(Engine engine) throws Exception {
+        primaryServer = started(tooSlow());
+        secondaryServer = started(sseResponse(LlmReplyFixture.sse(completionBody("from-secondary", "From the fallback."))));
+        var primaryName = "streamed-timeout-primary-" + System.nanoTime();
+        var secondaryName = "streamed-timeout-secondary-" + System.nanoTime();
+        var attempts = new AtomicInteger();
+        try {
+            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+                    () -> engine.ask(openAiPointingAt(primaryServer, primaryName),
+                            new LlmProvider.Fallback(openAiPointingAt(secondaryServer, secondaryName), "fallback-model")));
+
+            assertEquals("From the fallback.", answer);
+            assertEquals(1, attempts.get(), "a timeout is not retried on a provider a fallback covers");
+            assertEquals(1, secondaryServer.getRequestCount());
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(Engine.class)
+    void aTimedOutAttemptWithNoFallbackIsRetriedAndTheFourthAttemptAnswers(Engine engine) throws Exception {
+        primaryServer = started(tooSlow(), tooSlow(), tooSlow(),
+                sseResponse(LlmReplyFixture.sse(completionBody("fourth", "Answered on the fourth attempt."))));
+        var name = "streamed-timeout-alone-" + System.nanoTime();
+        var attempts = new AtomicInteger();
+        try {
+            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+                    () -> engine.ask(openAiPointingAt(primaryServer, name), null));
+
+            assertEquals("Answered on the fourth attempt.", answer);
+            assertEquals(4, attempts.get(), "with nowhere to fail over to, a timeout is retried as a 5xx is");
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(Engine.class)
+    void aCallWhoseEveryAttemptTimesOutWithNoFallbackFailsAfterTheFourth(Engine engine) throws Exception {
+        primaryServer = started(tooSlow(), tooSlow(), tooSlow(), tooSlow(),
+                sseResponse(LlmReplyFixture.sse(completionBody("fifth", "Never asked for."))));
+        var name = "streamed-timeout-exhausted-" + System.nanoTime();
+        var attempts = new AtomicInteger();
+        try {
+            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+                    () -> engine.ask(openAiPointingAt(primaryServer, name), null));
+
+            assertEquals("Transport: All retries exhausted for " + name, answer);
+            assertEquals(4, attempts.get());
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(Engine.class)
+    void aTimedOutAttemptIsRetriedWhenTheFallbackIsThePrimaryItself(Engine engine) throws Exception {
+        primaryServer = started(tooSlow(), tooSlow(), tooSlow(),
+                sseResponse(LlmReplyFixture.sse(completionBody("fourth", "Answered on the fourth attempt."))));
+        var name = "streamed-timeout-self-" + System.nanoTime();
+        var attempts = new AtomicInteger();
+        try {
+            // A conversation-level provider override can make the agent's fallback the effective primary.
+            var self = new LlmProvider.Fallback(openAiPointingAt(primaryServer, name), "other-model");
+            var answer = HttpFactories.callWith(readsTimingOutFrom(primaryServer.getPort(), attempts),
+                    () -> engine.ask(openAiPointingAt(primaryServer, name), self));
+
+            assertEquals("Answered on the fourth attempt.", answer);
+            assertEquals(4, attempts.get(), "a fallback that is the primary cannot take the call, so the retries stay");
+        } finally {
+            forgetBreakers(name);
+        }
+    }
+
+    /** The streamed call each engine makes: a sync turn's, and a streamed turn's with no reader attached (JF-203). */
+    enum Engine {
+        SYNC {
+            @Override
+            String ask(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
+                try {
+                    return String.valueOf(LlmProvider.chatStreamedWithFailover(primary, fallback, "test-model",
+                            List.of(), List.of(), null, null, "web").choices().getFirst().message().content());
+                } catch (LlmProvider.LlmException e) {
+                    return failure(e);
+                }
+            }
+        },
+        NO_READER {
+            @Override
+            String ask(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
+                var call = LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(),
+                        List.of(), _ -> { }, _ -> { }, null, null, "web", true, new LlmProvider.CallStop());
+                var error = call.error();
+                return error == null ? call.content() : failure(error);
+            }
+        };
+
+        /** The reply's text, or the call's failure as its class and message. */
+        abstract String ask(LlmProvider primary, LlmProvider.@Nullable Fallback fallback);
+
+        private static String failure(Exception e) {
+            return e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
 
@@ -305,6 +452,42 @@ class LlmProviderFailoverTest extends UnitTest {
             attempts.incrementAndGet();
             throw new SocketTimeoutException("timeout");
         }).build();
+    }
+
+    /**
+     * The streaming tier with each read from {@code port} timing out after {@link #READ_TIMEOUT}, counting each attempt
+     * on it; reads from other ports keep the tier's timeout.
+     */
+    private static OkHttpClient readsTimingOutFrom(int port, AtomicInteger attempts) {
+        return HttpFactories.llmStreamingGuarded().newBuilder().addInterceptor(chain -> {
+            if (chain.request().url().port() != port) return chain.proceed(chain.request());
+            attempts.incrementAndGet();
+            return chain.withReadTimeout((int) READ_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).proceed(chain.request());
+        }).build();
+    }
+
+    /**
+     * A reply that sends nothing for far longer than {@link #READ_TIMEOUT}. An attempt still waiting when it comes, as
+     * one on the tier's own timeout would be, reads "Too late." rather than holding the test for 180 s.
+     */
+    private static MockResponse tooSlow() {
+        return new MockResponse.Builder()
+                .code(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .body(LlmReplyFixture.sse(completionBody("too-late", "Too late.")))
+                .headersDelay(10, TimeUnit.SECONDS)
+                .build();
+    }
+
+    private static MockWebServer started(MockResponse... replies) throws Exception {
+        var server = new MockWebServer();
+        server.start();
+        for (var reply : replies) server.enqueue(reply);
+        return server;
+    }
+
+    private static void forgetBreakers(String... providers) {
+        for (var provider : providers) CircuitBreakers.remove(LlmResilience.breakerName(provider));
     }
 
     private static MockResponse sseResponse(String body) {

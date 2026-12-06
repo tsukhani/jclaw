@@ -19,9 +19,8 @@ class GuardedTierCallersTest extends UnitTest {
 
     /** Each dials an address an operator or an agent chose: a provider, an MCP server, a decision server. */
     private static final Set<String> GUARDED_CALLERS = Set.of(
+            "llm.LlmProvider.dispatchStream",
             "llm.OkHttpLlmHttpDriver.send",
-            "llm.OkHttpLlmHttpDriver.streamSse",
-            "llm.OkHttpLlmHttpDriver.streamNdjson",
             "mcp.transport.McpStreamableHttpTransport.send",
             "mcp.transport.McpStreamableHttpTransport.listenClient",
             "services.BflModelCatalog.<init>",

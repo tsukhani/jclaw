@@ -45,8 +45,8 @@ import java.util.function.Function;
  * 2026-09-18 (dolphin3:8b for the plain turn, qwen3.5:9b-mlx for the thinking + tool-call
  * stream), so the parser is pinned to the real wire shape rather than to the documentation's.
  * The single-shot and synchronous-wire tests ride the canned {@code HttpFactories} transport;
- * the two that need the provider's own stream thread use a loopback {@code HttpServer}, since a
- * {@code ScopedValue} binding does not follow {@code Thread.start()}.
+ * the two that stream through the provider's own stream thread use a loopback {@code HttpServer},
+ * which serves each wire's body under the content type that wire reads.
  */
 class OllamaNativeWireTest extends TransactionalUnitTest {
 
@@ -305,9 +305,8 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         var chunks = new ArrayList<ChatCompletionChunk>();
         var errors = new ArrayList<Throwable>();
         var completed = new boolean[1];
-        HttpFactories.runWith(canned(_ -> reply(200, ndjson)), () ->
-                wire.stream("{}", new CallSite(provider.config().name(), "m", null),
-                        chunks::add, () -> completed[0] = true, errors::add, _ -> { }, null));
+        wire.stream(canned(_ -> reply(200, ndjson)), "{}", new CallSite(provider.config().name(), "m", null),
+                chunks::add, () -> completed[0] = true, errors::add, _ -> { }, null);
         assertTrue(errors.isEmpty(), () -> "stream failed: " + errors);
         assertTrue(completed[0], "a body that ends cleanly completes the stream");
         return chunks;

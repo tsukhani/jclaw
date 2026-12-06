@@ -3,12 +3,14 @@ import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
+import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
+import utils.HttpFactories;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -200,7 +202,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
                                   AtomicReference<Runnable> publishCancel) {
         try {
             var cls = Class.forName("llm.OkHttpLlmHttpDriver");
-            var m = cls.getDeclaredMethod("streamSse", URI.class, String.class, String.class,
+            var m = cls.getDeclaredMethod("streamSse", OkHttpClient.class, URI.class, String.class, String.class,
                     LlmFailureClassifier.CallSite.class, Consumer.class, Runnable.class,
                     Consumer.class, Consumer.class, String.class);
             m.setAccessible(true);
@@ -208,7 +210,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
             Runnable onComplete = () -> completed.set(true);
             Consumer<Throwable> onError = error::set;
             Consumer<Runnable> onCancel = publishCancel::set;
-            m.invoke(null, URI.create(url), "Bearer sk-test", "{}",
+            m.invoke(null, HttpFactories.llmStreamingGuarded(), URI.create(url), "Bearer sk-test", "{}",
                     new LlmFailureClassifier.CallSite("stream-release", "m", null),
                     onEvent, onComplete, onError, onCancel, null);
         } catch (ReflectiveOperationException e) {

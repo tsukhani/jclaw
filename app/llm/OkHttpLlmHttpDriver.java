@@ -2,6 +2,7 @@ package llm;
 
 import llm.LlmFailureClassifier.CallSite;
 import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -26,7 +27,8 @@ import java.util.function.Consumer;
  * OkHttp 5.x-backed LLM transport. The only HTTP path for outbound LLM
  * traffic since JCLAW-187 deleted the JDK alternative; static utility
  * methods because the class has no per-instance state — clients are
- * sourced via {@link utils.HttpFactories#llmStreamingGuarded()} and
+ * sourced via {@link utils.HttpFactories#llmStreamingGuarded()}, which a
+ * stream's caller resolves and passes in, and
  * {@link utils.HttpFactories#llmSingleShotGuarded()}.
  *
  * <p>The guarded tiers, not the plain ones (JCLAW-1229): a base URL screened
@@ -83,12 +85,13 @@ final class OkHttpLlmHttpDriver {
      * <p>The {@code [DONE]} sentinel is NOT filtered out here — LlmProvider's
      * OpenAI wire skips it before parsing.
      *
-     * <p>Per-call timeout is intentionally absent: the streaming client uses
-     * {@code callTimeout(0)} + a 180s {@code readTimeout} (see {@link utils.HttpFactories#llmStreaming()})
-     * which is what every caller wants — bound individual stalls, not the
+     * <p>Per-call timeout is intentionally absent: {@code client} is the streaming tier, whose
+     * {@code callTimeout(0)} + 180s {@code readTimeout} (see {@link utils.HttpFactories#llmStreaming()})
+     * is what every caller wants — bound individual stalls, not the
      * overall stream. The {@link okhttp3.Call#timeout()} per-call override
      * doesn't compose with EventSource the way it does with single-shot
-     * {@code execute()}.
+     * {@code execute()}. The caller resolves {@code client} on its own thread: a
+     * {@link utils.HttpFactories#runWith} binding made there does not reach this one.
      *
      * <p>{@code publishCancel} receives the abort for the in-flight call as soon as there is one
      * (JCLAW-1183). It is what lets a watcher on another thread release this one, which is
@@ -96,8 +99,8 @@ final class OkHttpLlmHttpDriver {
      * writes to H2 and the JDK closes a file database's channel on interrupt. Canceling surfaces
      * as {@code onFailure}, so the await below unwinds through the ordinary path.
      */
-    @SuppressWarnings("java:S107") // the SSE callback surface, the cancel handle, and the call's identity
-    static void streamSse(URI uri, String authHeader, String jsonBody, CallSite site,
+    @SuppressWarnings("java:S107") // the client, the SSE callback surface, the cancel handle, and the call's identity
+    static void streamSse(OkHttpClient client, URI uri, String authHeader, String jsonBody, CallSite site,
                           Consumer<String> onEvent, Runnable onComplete, Consumer<Throwable> onError,
                           Consumer<Runnable> publishCancel, @Nullable String channel) {
         var builder = new Request.Builder()
@@ -136,7 +139,7 @@ final class OkHttpLlmHttpDriver {
             }
         };
 
-        var eventSource = EventSources.createFactory(OtelRuntime.traced(HttpFactories.llmStreamingGuarded()))
+        var eventSource = EventSources.createFactory(OtelRuntime.traced(client))
                 .newEventSource(req, listener);
         publishCancel.accept(eventSource::cancel);
         try {
@@ -156,12 +159,12 @@ final class OkHttpLlmHttpDriver {
      * Streaming POST consuming newline-delimited JSON (JCLAW-1158): Ollama's native
      * {@code /api/chat} answers one JSON object per line rather than SSE frames. Every non-blank
      * line reaches {@code onLine}; {@code onComplete} runs when the body ends cleanly;
-     * {@code onError} on transport failure or a non-200 status. Same client and the same cancel
-     * contract as {@link #streamSse}: {@code publishCancel} gets the call's abort, which closes
+     * {@code onError} on transport failure or a non-200 status. The same {@code client} and the same
+     * cancel contract as {@link #streamSse}: {@code publishCancel} gets the call's abort, which closes
      * the socket and unwinds the blocked read below as an {@link IOException}.
      */
-    @SuppressWarnings("java:S107") // the streaming callback surface, the cancel handle, and the call's identity
-    static void streamNdjson(URI uri, String authHeader, String jsonBody, CallSite site,
+    @SuppressWarnings("java:S107") // the client, the streaming callback surface, the cancel handle, and the call's identity
+    static void streamNdjson(OkHttpClient client, URI uri, String authHeader, String jsonBody, CallSite site,
                              Consumer<String> onLine, Runnable onComplete, Consumer<Throwable> onError,
                              Consumer<Runnable> publishCancel, @Nullable String channel) {
         var builder = new Request.Builder()
@@ -169,7 +172,7 @@ final class OkHttpLlmHttpDriver {
                 .header(HttpKeys.AUTHORIZATION, authHeader)
                 .post(RequestBody.create(jsonBody, JSON));
         if (channel != null) builder.tag(String.class, channel);
-        var call = OtelRuntime.traced(HttpFactories.llmStreamingGuarded()).newCall(builder.build());
+        var call = OtelRuntime.traced(client).newCall(builder.build());
         publishCancel.accept(call::cancel);
         try (var resp = call.execute()) {
             if (resp.code() != 200) {
