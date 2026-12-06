@@ -66,9 +66,10 @@ class ChannelTurnBroadcastTest extends UnitTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws ReflectiveOperationException {
         gates.forEach(CountDownLatch::countDown);
         model.close();
+        ChannelTurnStopTest.RecordingOverlay.closeAll();
     }
 
     @ParameterizedTest

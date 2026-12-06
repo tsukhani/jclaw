@@ -29,9 +29,11 @@ import services.tts.TtsEngine;
 import services.tts.TtsException;
 import services.tts.TtsRouter;
 import services.tts.TtsSidecarManager;
+import services.voice.SpeakingFloor;
 import services.voice.SpeechEngines;
 import services.voice.TextTurnConfirmer;
 import services.voice.TurnEndpointer;
+import services.voice.VoiceOverlays;
 import services.voice.VoiceSession;
 import services.voice.VoiceSettings;
 import services.voice.VoiceTurnMetrics;
@@ -74,9 +76,11 @@ import static controllers.AgentAccess.Level.OPEN;
  * The stop frees the conversation at once, so the new utterance runs as its own
  * turn instead of queueing behind the one it interrupted, and the barged turn's
  * later writes are refused. An utterance that queues behind a turn the overlay did
- * not start is spoken once it runs, as its own turn's reply. Every frame carries a
- * monotonic {@code turn} id so the client discards straggler audio from a
- * superseded turn.
+ * not start is spoken once it runs, as its own turn's reply. A reply none of the
+ * overlay's utterances asked for, such as the agent's once a subagent it yielded on
+ * ends, is spoken as a turn of its own, after any turn the overlay is speaking.
+ * Every frame carries a monotonic {@code turn} id so the client discards straggler
+ * audio from a superseded turn.
  *
  * <p>The cascade keeps the Java agent (tools, memory, orchestration) in the
  * loop. When the model can't hear audio, voice STT deliberately uses the LOCAL
@@ -182,7 +186,7 @@ public class VoiceController extends WebSocketController {
         // JCLAW-864: the session's conversation, so the finally below can discard
         // it however the socket ends — bye, close, or an exception unwinding the
         // inbound loop.
-        var bindingRef = new AtomicReference<VoiceBinding>();
+        var overlayRef = new AtomicReference<Overlay>();
 
         try {
             for (Http.WebSocketEvent event : inbound) {
@@ -193,10 +197,10 @@ public class VoiceController extends WebSocketController {
                             var type = msg.has("type") ? msg.get("type").getAsString() : "";
                             switch (type) {
                                 case "init" -> initSession(msg, username, asr, out, writeLock,
-                                        current, turnSeq, sessionRef, bindingRef);
+                                        current, turnSeq, sessionRef, overlayRef);
                                 case "cancel" -> {  // client-initiated stop
-                                    var binding = bindingRef.get();
-                                    abandonTurn(current, binding == null ? null : binding.conversationId());
+                                    var overlay = overlayRef.get();
+                                    if (overlay != null) abandonTurn(overlay);
                                 }
                                 case "bye" -> {
                                     cancelCurrent(current);
@@ -225,10 +229,12 @@ public class VoiceController extends WebSocketController {
                 }
             }
         } finally {
+            var overlay = overlayRef.getAndSet(null);
+            closeOverlay(overlay);
             cancelCurrent(current);
             var s = sessionRef.getAndSet(null);
             if (s != null) s.close();  // release the native VAD
-            discardSessionConversation(bindingRef.getAndSet(null));
+            discardSessionConversation(overlay == null ? null : overlay.binding);
         }
     }
 
@@ -251,7 +257,7 @@ public class VoiceController extends WebSocketController {
      * {@link jobs.VoiceConversationSweepJob} is the backstop for anything left behind,
      * including a hard kill that skips this path entirely.
      */
-    private static void discardSessionConversation(VoiceBinding binding) {
+    private static void discardSessionConversation(@Nullable VoiceBinding binding) {
         if (binding == null || binding.conversationId() == null) return;
         try {
             Thread.sleep(CANCEL_SETTLE_MS);
@@ -281,7 +287,7 @@ public class VoiceController extends WebSocketController {
                                     Http.Outbound out, Object writeLock,
                                     AtomicReference<AtomicBoolean> current, AtomicInteger turnSeq,
                                     AtomicReference<VoiceSession> sessionRef,
-                                    AtomicReference<VoiceBinding> bindingRef) {
+                                    AtomicReference<Overlay> overlayRef) {
         var agent = resolveAgent(msg);
         if (agent == null) {
             send(out, writeLock, Map.of("type", TYPE_ERROR, KEY_MESSAGE, "unknown or missing agentId"));
@@ -329,9 +335,12 @@ public class VoiceController extends WebSocketController {
                 TtsSidecarManager.prewarmModelAsync();
             }
             var binding = newSessionBinding(boundAgent, username);
+            var overlay = openOverlay(binding, out, writeLock, current, turnSeq);
             // A re-init on the same socket replaces the binding; discard the
             // superseded conversation rather than orphaning it.
-            discardSessionConversation(bindingRef.getAndSet(binding));
+            var superseded = overlayRef.getAndSet(overlay);
+            closeOverlay(superseded);
+            discardSessionConversation(superseded == null ? null : superseded.binding);
             boolean modelHearsAudio = modelHearsAudioAtInit(binding);
             if (!modelHearsAudio) prewarmAsr(asr);
             boolean partialsOn = !"false".equalsIgnoreCase(String.valueOf(ConfigService.get(VoiceSettings.PARTIALS_ENABLED)))
@@ -359,7 +368,7 @@ public class VoiceController extends WebSocketController {
                     // Fresh utterance: drop any stale partial so the confirmer decides
                     // this turn's endpoint on this turn's transcript, not the last one's.
                     latestPartial.set(null);
-                    bargeIn(current, binding.conversationId(), out, writeLock);
+                    bargeIn(overlay);
                     send(out, writeLock, Map.of("type", "state", "value", "capturing"));
                 }
 
@@ -371,7 +380,7 @@ public class VoiceController extends WebSocketController {
                     int turnId = turnSeq.incrementAndGet();
                     send(out, writeLock, THINKING);
                     Thread.ofVirtual().name("voice-turn-" + turnId).start(() ->
-                            runTurn(binding, asr, wav, cancel, current, turnId, out, writeLock));
+                            runTurn(overlay, asr, wav, cancel, turnId));
                 }
             }, partialSink, ConfigService.getInt(VoiceSettings.PARTIALS_INTERVAL_MS,
                     VoiceSettings.DEFAULT_PARTIALS_INTERVAL_MS));
@@ -391,10 +400,25 @@ public class VoiceController extends WebSocketController {
         }
     }
 
-    /** Server-side barge-in: {@link #abandonTurn abandon} the overlay's in-flight turn and flush the client's playback. */
-    private static void bargeIn(AtomicReference<AtomicBoolean> current, Long conversationId, Http.Outbound out,
-                                Object lock) {
-        if (abandonTurn(current, conversationId)) send(out, lock, Map.of("type", "flush"));
+    /** Server-side barge-in: {@link #abandonTurn(Overlay) abandon} what the overlay has in flight and flush its playback. */
+    private static void bargeIn(Overlay overlay) {
+        if (abandonTurn(overlay)) send(overlay.out, overlay.lock, Map.of("type", "flush"));
+    }
+
+    /**
+     * {@link #abandonTurn(AtomicReference, Long) Abandon} the overlay's in-flight turn, and cut short a reply none of
+     * its utterances asked for that it speaks. That reply's turn is only sending it, so a cancel ends the speech and
+     * the turn then releases its conversation by itself; stopped through the queue, it would drop what waits there,
+     * another subagent's completion included.
+     *
+     * @return whether the overlay had a turn in flight or such a reply playing
+     */
+    private static boolean abandonTurn(Overlay overlay) {
+        // Cleared before the cancel, as the turn is: Overlay.speak ends a reply still unasked with its own frames.
+        var speech = overlay.unasked.getAndSet(null);
+        boolean turn = abandonTurn(overlay.current, overlay.binding.conversationId());
+        if (speech != null) TurnCancellation.cancel(speech);
+        return turn || speech != null;
     }
 
     /**
@@ -407,17 +431,34 @@ public class VoiceController extends WebSocketController {
      *
      * @return whether the overlay had a turn in flight
      */
-    private static boolean abandonTurn(AtomicReference<AtomicBoolean> current, @Nullable Long conversationId) {
+    private static boolean abandonTurn(AtomicReference<AtomicBoolean> current, Long conversationId) {
         // Cleared before the cancel: VoiceTurnSpeaker.endOnStop ends a turn that is still current with its own frames.
         var turn = current.getAndSet(null);
         if (turn == null) return false;
         // The drop first: an utterance leaves the queue only to run as the owner, where ownerTurnOf then finds it.
-        if (conversationId != null && !ConversationQueue.dropWaiting(conversationId, turn)) {
+        if (!ConversationQueue.dropWaiting(conversationId, turn)) {
             var owner = ConversationQueue.ownerTurnOf(conversationId, turn);
             if (owner != null) ConversationQueue.stopOperatorTurn(conversationId, VOICE_CHANNEL, false, owner);
         }
         TurnCancellation.cancel(turn);
         return true;
+    }
+
+    /** Open an overlay on {@code binding}'s conversation, where a reply none of its utterances asked for is spoken. */
+    private static Overlay openOverlay(VoiceBinding binding, Http.Outbound out, Object lock,
+                                       AtomicReference<AtomicBoolean> current, AtomicInteger turnSeq) {
+        var overlay = new Overlay(binding, out, lock, current, turnSeq,
+                SpeechEngines.ttsOrStub(TtsRouter::synthesizeForVoice));
+        VoiceOverlays.open(binding.conversationId(), overlay);
+        return overlay;
+    }
+
+    /** Withdraw {@code overlay} from its conversation, and cut short the unasked reply it speaks, if any. */
+    private static void closeOverlay(@Nullable Overlay overlay) {
+        if (overlay == null) return;
+        VoiceOverlays.close(overlay.binding.conversationId(), overlay);
+        var speech = overlay.unasked.getAndSet(null);
+        if (speech != null) TurnCancellation.cancel(speech);
     }
 
     /** Trip the in-flight turn's cancel flag (if any) and clear the slot. */
@@ -437,15 +478,17 @@ public class VoiceController extends WebSocketController {
     /** One voice turn: STT → agent → sentence-chunked streaming TTS. Bails at each
      *  step if superseded (barge-in), and never emits {@code turn_complete} for a
      *  canceled turn; an operator stop's {@link VoiceTurnSpeaker#endOnStop} sends it instead. */
-    @SuppressWarnings("java:S107") // the utterance, its turn's flag and id, the overlay's current turn, and its socket
-    private static void runTurn(VoiceBinding binding, AsrSidecarClient asr, byte[] wav, AtomicBoolean cancel,
-                                AtomicReference<AtomicBoolean> current, int turnId, Http.Outbound out, Object lock) {
+    private static void runTurn(Overlay overlay, AsrSidecarClient asr, byte[] wav, AtomicBoolean cancel, int turnId) {
+        var binding = overlay.binding;
         var agent = binding.agent();
         var username = binding.username();
+        var out = overlay.out;
+        var lock = overlay.lock;
         var sink = sinkFor(out, lock);
         var engines = SpeechEngines.orStubs(
                 new SpeechEngines(utterance -> transcribe(asr, utterance), TtsRouter::synthesizeForVoice));
-        try (var _ = VoiceTurnSpeaker.endOnStop(current, cancel, turnId, sink)) {
+        try (var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink);
+             var floor = overlay.floor.turn()) {
             long t0 = System.nanoTime(); // ≈ endpoint: the utterance is now in hand
             // Per-stage voice latency (JCLAW-800): STT, first-chunk TTS synth, and the
             // two voice-to-voice numbers, recorded under channel "voice" alongside the
@@ -494,13 +537,15 @@ public class VoiceController extends WebSocketController {
             // Consumer: speak each sentence as it arrives. The loop and its
             // degradation rules live in VoiceTurnSpeaker (JCLAW-869), where they are
             // reachable by a test — they encode four separate bug fixes.
-            var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts());
+            var speaker = new VoiceTurnSpeaker(sink, turnId, cancel, engines.tts(), floor::take);
             boolean ended;
             // A queued utterance has no stream whose cancel would wake the speaker, and sends the overlay no frame
-            // until its reply, so it beats to keep the overlay's stall watchdog from canceling it.
+            // until its reply, so it beats to keep the overlay's stall watchdog from canceling it. Not while a reply
+            // it did not ask for plays: that reply's frames feed the watchdog, and a beat among them would put the
+            // overlay back to thinking under its audio.
             try (var _ = TurnCancellation.register(cancel, () -> sentences.offer(VoiceTurnSpeaker.END_OF_TURN));
-                 var _ = WaitingBeat.every(lock, () -> waiter.queued() && !answered.get() && !cancel.get(),
-                         () -> send(out, lock, THINKING))) {
+                 var _ = WaitingBeat.every(lock, () -> waiter.queued() && !answered.get() && !cancel.get()
+                                 && !overlay.floor.heldAlone(), () -> send(out, lock, THINKING))) {
                 ended = speaker.speakAll(sentences, synthMs -> {
                     // First audio out — the voice-to-voice metric that matters most.
                     metrics.ttsSynth(synthMs);
@@ -724,6 +769,73 @@ public class VoiceController extends WebSocketController {
      * threading the conversation through doesn't push that signature to nine.
      */
     private record VoiceBinding(Agent agent, String username, Long conversationId) {}
+
+    /**
+     * One open overlay: the socket, its session's conversation and its turns. It speaks a reply none of its utterances
+     * asked for, such as the agent's once a subagent it yielded on ends, as a turn of its own (JF-704): no channel
+     * carries a voice reply.
+     */
+    private static final class Overlay implements VoiceOverlays.Speaker {
+        final VoiceBinding binding;
+        final Http.Outbound out;
+        final Object lock;
+        /** The in-flight utterance's cancel flag. */
+        final AtomicReference<AtomicBoolean> current;
+        final AtomicInteger turnSeq;
+        final SpeakingFloor floor = new SpeakingFloor();
+        /** The flag of the turn whose unasked reply the overlay speaks, while it does. */
+        final AtomicReference<AtomicBoolean> unasked = new AtomicReference<>();
+        private final VoiceTurnSpeaker.Synthesizer tts;
+
+        Overlay(VoiceBinding binding, Http.Outbound out, Object lock, AtomicReference<AtomicBoolean> current,
+                AtomicInteger turnSeq, VoiceTurnSpeaker.Synthesizer tts) {
+            this.binding = binding;
+            this.out = out;
+            this.lock = lock;
+            this.current = current;
+            this.turnSeq = turnSeq;
+            this.tts = tts;
+        }
+
+        /**
+         * Once no turn of the overlay is speaking, speak {@code reply} as the next turn: {@code thinking}, so the
+         * overlay plays it as it plays an answer, then the reply's frames and {@code turn_complete}. A barge-in, the
+         * overlay's {@code cancel} or its close cuts it short as they do a turn, with no frame of its own; a stop of
+         * the turn that wrote it, from Chat, flushes and ends it.
+         */
+        @Override
+        public void speak(String reply, AtomicBoolean turnCancel) {
+            floor.alone(() -> {
+                if (turnCancel.get() || !out.isOpen()) return;
+                int turnId = turnSeq.incrementAndGet();
+                var sink = sinkFor(out, lock);
+                unasked.set(turnCancel);
+                try (var _ = VoiceTurnSpeaker.endOnStop(unasked, turnCancel, turnId, sink)) {
+                    var sentences = new LinkedBlockingQueue<String>();
+                    offerReply(reply, sentences,
+                            ConfigService.getInt(VoiceSettings.MAX_RUN_ON_CHARS, VoiceSettings.DEFAULT_MAX_RUN_ON_CHARS));
+                    sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
+                    sink.send(THINKING);
+                    var speaker = new VoiceTurnSpeaker(sink, turnId, turnCancel, tts);
+                    if (!speaker.speakAll(sentences, _ -> { }) || turnCancel.get()) return;
+                    sink.send(Map.of("type", "turn_complete", "turn", turnId));
+                    Logger.info("voice: turn %d — spoke a reply no utterance asked for, %d chunk(s)",
+                            turnId, speaker.chunksSent());
+                    // The overlay listens again at turn_complete, though an utterance of its own still waits on the
+                    // conversation this reply held.
+                    var waiting = current.get();
+                    if (waiting != null && ConversationQueue.isWaiting(binding.conversationId(), waiting)) {
+                        sink.send(THINKING);
+                    }
+                } catch (RuntimeException e) {
+                    Logger.warn("voice: turn %d — could not speak a reply no utterance asked for: %s",
+                            turnId, e.getMessage());
+                } finally {
+                    unasked.compareAndSet(turnCancel, null);
+                }
+            });
+        }
+    }
 
     /** Per-turn plan: the session conversation id + whether the active model
      *  accepts audio natively (drives native-audio vs Whisper input). */

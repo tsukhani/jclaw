@@ -82,6 +82,7 @@ public final class VoiceTurnSpeaker {
     private final int turnId;
     private final AtomicBoolean cancel;
     private final Synthesizer synthesizer;
+    private final Runnable beforeFirstSentence;
 
     private final Base64.Encoder enc = Base64.getEncoder();
     private final StringBuilder spoken = new StringBuilder();
@@ -90,12 +91,23 @@ public final class VoiceTurnSpeaker {
      *  buries the one line that matters. */
     private boolean audioDegraded;
     private int chunks;
+    private boolean started;
 
     public VoiceTurnSpeaker(Sink sink, int turnId, AtomicBoolean cancel, Synthesizer synthesizer) {
+        this(sink, turnId, cancel, synthesizer, () -> { });
+    }
+
+    /**
+     * @param beforeFirstSentence run once, before the first frame of the first sentence with something to speak, and
+     *                            may wait: a {@link SpeakingFloor.Turn#take}
+     */
+    public VoiceTurnSpeaker(Sink sink, int turnId, AtomicBoolean cancel, Synthesizer synthesizer,
+                            Runnable beforeFirstSentence) {
         this.sink = sink;
         this.turnId = turnId;
         this.cancel = cancel;
         this.synthesizer = synthesizer;
+        this.beforeFirstSentence = beforeFirstSentence;
     }
 
     /**
@@ -152,6 +164,10 @@ public final class VoiceTurnSpeaker {
     private boolean speak(String sentence, LongConsumer onFirstAudio) {
         var speakable = TtsText.toSpeakable(sentence);
         if (speakable.isBlank()) return true; // whitespace-only chunk (e.g. stripped emoji)
+        if (!started) {
+            started = true;
+            beforeFirstSentence.run();
+        }
         if (cancel.get() || !sink.isOpen()) return false;
 
         // JCLAW-860: text first, and independent of audio. The reply exists whether

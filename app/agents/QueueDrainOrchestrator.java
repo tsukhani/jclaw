@@ -83,7 +83,9 @@ public final class QueueDrainOrchestrator {
      * unless the turn yielded or was stopped before its reply; an operator
      * stop sends {@link AgentRunner#STOP_NOTICE} in its place (JF-197b).
      * For web, the response is persisted to the DB, and an open chat page
-     * fetches it once it commits.
+     * fetches it once it commits. On voice, an utterance's reply goes to the
+     * overlay that waits on it (JF-702), and any other reply, such as a
+     * yield-resume's, to the overlay open on the conversation (JF-704).
      *
      * <p>Called from the {@code finally} block of both
      * {@link AgentRunner#run} and {@link AgentRunner#runStreaming} (via
@@ -157,7 +159,8 @@ public final class QueueDrainOrchestrator {
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
             var result = AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
-                    attachments, skipUserAppend, generation, pendingIds, ConversationQueue.replyTarget(msg));
+                    attachments, skipUserAppend, generation, pendingIds, ConversationQueue.replyTarget(conversationId,
+                            msg, ConversationQueue.ownerCancel(conversationId, generation)));
             // Stopped before its USER row consumed them, the rows would run the message again after a restart.
             if (result.stopped()) ConversationQueue.discardPending(pendingIds);
         } catch (Exception e) {

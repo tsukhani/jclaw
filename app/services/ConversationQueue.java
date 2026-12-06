@@ -12,6 +12,7 @@ import models.Conversation;
 import models.PendingInbound;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
+import services.voice.VoiceOverlays;
 import utils.AppClock;
 import utils.GsonHolder;
 
@@ -779,6 +780,19 @@ public class ConversationQueue {
     }
 
     /**
+     * Where the reply of {@code message}'s turn, running on {@code turnCancel} in {@code conversationId}, goes:
+     * {@link #replyTarget(QueuedMessage)}, but on a voice conversation one no utterance waits on, such as the agent's
+     * once a subagent it yielded on ends, goes to the overlay open there, which speaks it on that flag (JF-704).
+     */
+    public static @Nullable Consumer<String> replyTarget(Long conversationId, QueuedMessage message,
+                                                         AtomicBoolean turnCancel) {
+        if (message.waiter() == null && ChannelType.VOICE.value.equals(message.channelType())) {
+            return text -> VoiceOverlays.speak(conversationId, text, turnCancel);
+        }
+        return replyTarget(message);
+    }
+
+    /**
      * The owner at {@code generation} is about to write its message's USER row; its caller must not hold a lock a stop's
      * marker write waits on. False, and it writes none, once a stop has taken the conversation from it: the row would
      * land after the next message's, with no marker. Else, until {@link #endRequestWrite}, a stop owes the row a marker
@@ -1294,6 +1308,15 @@ public class ConversationQueue {
         // Something was queued, so a turn still holds the conversation; every tab open on it reads the queue again.
         announceBusy(conversationId, true);
         return dropped;
+    }
+
+    /** Whether the message whose {@link Waiter} runs on {@code flag} still waits in {@code conversationId}'s queue. */
+    public static boolean isWaiting(Long conversationId, AtomicBoolean flag) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        synchronized (state) {
+            return state.pending.stream().anyMatch(m -> waitsOn(m, flag));
+        }
     }
 
     private static boolean waitsOn(QueuedMessage message, AtomicBoolean flag) {

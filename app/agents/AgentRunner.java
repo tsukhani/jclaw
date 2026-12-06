@@ -487,33 +487,32 @@ public class AgentRunner {
      * conversation queue is currently owned by another turn
      */
     public static RunResult runYieldResume(Agent agent, Conversation conversation) {
-        return runYieldResume(agent, conversation, null);
+        return runYieldResume(agent, conversation, false);
     }
 
-    /** {@link #runYieldResume(Agent, Conversation)} whose {@link RunResult#channelText} goes to {@code reply}. */
-    private static RunResult runYieldResume(Agent agent, Conversation conversation, @Nullable Consumer<String> reply) {
+    /** {@link #runYieldResume(Agent, Conversation)}, sending its {@link RunResult#channelText} on when {@code delivers}. */
+    private static RunResult runYieldResume(Agent agent, Conversation conversation, boolean delivers) {
         // Empty text + skipUserAppend=true: the child's reply is already the persisted announce row.
         var queueMsg = new ConversationQueue.QueuedMessage(
                 "", conversation.channelType, conversation.peerId, agent, true);
         var turnCancel = new AtomicBoolean(false);
-        // The resumed reply goes out on the conversation's channel (resumeAndDeliver), and so does a stop's notice.
+        // A stop's notice goes out on the conversation's channel, as the resumed reply does (resumeAndDeliver).
         long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, turnCancel,
                 ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId));
         if (generation == ConversationQueue.NOT_ACQUIRED) {
             return new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
         }
         return runAfterAcquire(agent, conversation, "", null, true, generation, true, true, List.of(), turnCancel,
-                reply);
+                delivers ? ConversationQueue.replyTarget(conversation.id, queueMsg, turnCancel) : null);
     }
 
     /**
-     * {@link #runYieldResume}, sending the reply out on the conversation's channel (JCLAW-1272).
-     * Web chat reads the persisted reply instead; a conversation busy with another turn queues this
-     * one, and the queue's drain sends the reply when it runs.
+     * {@link #runYieldResume}, sending the reply out on the conversation's channel (JCLAW-1272), or, on a voice
+     * conversation, to the overlay open on it, which speaks it (JF-704). Web chat reads the persisted reply instead; a
+     * conversation busy with another turn queues this one, and the queue's drain sends the reply when it runs.
      */
     public static void resumeAndDeliver(Agent agent, Conversation conversation) {
-        runYieldResume(agent, conversation,
-                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId));
+        runYieldResume(agent, conversation, true);
     }
 
     /**
