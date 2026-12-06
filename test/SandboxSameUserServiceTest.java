@@ -38,10 +38,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-684: a command behind the Main Agent's fence on Linux cannot have a service that runs as JClaw's own user start a
  * process outside the fence, where none of its limits hold: the user's systemd manager, a tmux server and a screen
- * session started outside it; JF-697: nor on macOS a tmux server or a screen session. Each unfenced control reads the
- * hidden file through the same service, so the fenced refusal is the fence's. Every tmux and screen server here is a
- * throwaway the test starts and stops; the systemd manager is the host's own, asked only to run {@code cat} once in a
- * unit it then collects.
+ * session started outside it; JF-697: nor on macOS a tmux server or a screen session; JF-708: nor an app started
+ * outside, through an Apple Event. Each unfenced control reads the hidden file through the same service, so the fenced
+ * refusal is the fence's. Every tmux and screen server and the applet here are throwaways the test starts and stops;
+ * the systemd manager is the host's own, asked only to run {@code cat} once in a unit it then collects.
  */
 class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
@@ -381,6 +381,87 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             Files.deleteIfExists(socket.getParent());
             Files.deleteIfExists(folder);
         }
+    }
+
+    /**
+     * JF-708: macOS refuses the Apple Events a sandboxed process sends, under a bare {@code (allow default)} too, so a
+     * fenced command cannot have an app started outside run a command for it (measured on 27.2.1 for Open Documents and
+     * for a read sent to Finder, whose consent the operator had given). A throwaway applet that copies the hidden file
+     * when asked to open a document stands in. Open Documents needs no consent, so neither run here asks for any: a
+     * handler of the applet's own waited on a consent prompt, which no test can answer.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacAnAppStartedOutsideRunsNothingForAFencedCommandsAppleEvent() throws Exception {
+        assumeWorkingSandbox();
+        var folder = Files.createTempDirectory("jf708-").toRealPath();
+        var id = "com.jclaw.jf708.probe" + UUID.randomUUID().toString().substring(0, 8);
+        var copy = AgentService.workspacePath(Agent.MAIN_AGENT_NAME).resolve(id + ".txt");
+        var app = probeApplet(folder, id, copy);
+        var document = Files.writeString(folder.resolve("probe.txt"), "probe\n");
+        ConfigService.set("shell.allowlist", "osascript");
+        var command = ("osascript -e 'try' -e 'tell application id \"%s\" to open POSIX file \"%s\"' -e 'return \"sent\"' "
+                + "-e 'on error message number code' -e 'return (code as text) & \": \" & message' -e 'end try'")
+                .formatted(id, document);
+        try {
+            assertEquals(0, startOutside(List.of("/usr/bin/open", "-g", "-j", app.toString())).waitFor(), "open refused the applet");
+            assumeTrue(appletRunning(app, 15_000), "LaunchServices starts no app here, so a refusal would prove nothing");
+
+            var fenced = run(command, Map.of());
+
+            assertEquals(0, exit(fenced), fenced.toString());
+            assertEquals("-10004: Jf708Probe got an error: A privilege violation occurred.", output(fenced));
+            Thread.sleep(2_000);
+            assertFalse(Files.exists(copy), "the applet ran the command");
+            unfenced();
+            var control = run(command, Map.of());
+            assertEquals(0, exit(control), control.toString());
+            assertEquals("sent", output(control));
+            assertEquals(SECRET, awaitWritten(copy), "unfenced the applet reads it, or the refusal proves nothing");
+        } finally {
+            ProcessHandle.allProcesses().filter(p -> isApplet(p, app)).forEach(ProcessHandle::destroy);
+            new ProcessBuilder(LSREGISTER, "-u", app.toString()).start().waitFor(10, TimeUnit.SECONDS);
+            Files.deleteIfExists(copy);
+            deleteTree(folder);
+        }
+    }
+
+    private static final String LSREGISTER =
+            "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+    /**
+     * A stay-open applet, {@code Jf708Probe.app} with no Dock icon, that copies the hidden file to {@code copy} when
+     * asked to open a document. Signed again once its {@code Info.plist} changes, which voids osacompile's signature.
+     */
+    private Path probeApplet(Path folder, String id, Path copy) throws Exception {
+        var source = Files.writeString(folder.resolve("probe.applescript"), """
+                on open theItems
+                	do shell script "/bin/cat '%s' > '%s'"
+                end open
+                """.formatted(secret, copy));
+        var app = folder.resolve("Jf708Probe.app");
+        for (var step : List.of(
+                List.of("/usr/bin/osacompile", "-s", "-o", app.toString(), source.toString()),
+                List.of("/usr/libexec/PlistBuddy", "-c", "Add :CFBundleIdentifier string " + id, "-c",
+                        "Add :LSUIElement bool true", app.resolve("Contents/Info.plist").toString()),
+                List.of("/usr/bin/codesign", "-f", "-s", "-", app.toString()))) {
+            var process = new ProcessBuilder(step).redirectErrorStream(true).start();
+            var printed = new String(process.getInputStream().readAllBytes());
+            assertEquals(0, process.waitFor(), step.getFirst() + ": " + printed);
+        }
+        return app;
+    }
+
+    private static boolean appletRunning(Path app, long millis) throws InterruptedException {
+        for (long waited = 0; waited < millis; waited += 100) {
+            if (ProcessHandle.allProcesses().anyMatch(p -> isApplet(p, app))) return true;
+            Thread.sleep(100);
+        }
+        return false;
+    }
+
+    private static boolean isApplet(ProcessHandle process, Path app) {
+        return process.info().command().map(c -> c.startsWith(app + "/Contents/MacOS/")).orElse(false);
     }
 
     /**
