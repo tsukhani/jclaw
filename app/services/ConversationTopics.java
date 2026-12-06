@@ -40,9 +40,9 @@ import java.util.regex.Pattern;
 /**
  * The topic headings of a conversation's outline (JF-691): a summary model reads each closed part of the conversation,
  * a few exchanges cut down, and either names a new topic or extends the last one (M1 D30 to D33). Each part is read
- * once, so a conversation's cost grows with its new exchanges only. The model is {@link SummaryModels#resolve}'s, the
- * one compaction uses, so a conversation never reaches a provider its agent was not set up to use; nothing it writes
- * goes into the conversation or its prompt.
+ * once, so a conversation's cost grows with its new exchanges only. The model is the one {@link SummaryModels#resolve}
+ * picks for the agent, as compaction's, so a conversation never reaches a provider its agent was not set up to use;
+ * nothing it writes goes into the conversation or its prompt.
  */
 public final class ConversationTopics {
 
@@ -109,7 +109,13 @@ public final class ConversationTopics {
             Thread.ofPlatform().name("outline-quiet").daemon().factory());
     private static final AtomicBoolean INSTALLED = new AtomicBoolean();
 
-    private static final Pattern MARKUP = Pattern.compile("[*_`#>]+");
+    /** Markdown a model may wrap a heading in, and only that: a heading's own words keep their #, >, _ and *. */
+    private static final Pattern LEAD = Pattern.compile("^(?:[#>]+\\s*)+");
+    private static final Pattern EMPHASIS = Pattern.compile("(\\*{1,3}|`+)(?=\\S)(.+?)(?<=\\S)\\1");
+    // Markdown reads an underscore as emphasis only outside a word, so web_search and snake_case keep theirs.
+    private static final Pattern UNDERSCORES = Pattern.compile(
+            "(?<![\\p{L}\\p{N}_])(_{1,3})(?=\\S)(.+?)(?<=\\S)\\1(?![\\p{L}\\p{N}_])");
+    private static final Pattern EDGES = Pattern.compile("^[*`]+|[*`]+$");
     private static final Pattern SPACE = Pattern.compile("\\s+");
     private static final Pattern LABEL = Pattern.compile("^(?i:heading|topic|title)\\s*:\\s*");
 
@@ -154,9 +160,10 @@ public final class ConversationTopics {
                     } catch (RuntimeException e) {
                         // Not the model's failure, so no reason shows, but the next part still waits: each run's end
                         // reloads an open chat's outline, whose nudge would otherwise run a lasting fault again at once.
-                        FAILED.put(conversationId, new Failure(null, started.now()));
-                        EventLogger.warn(CATEGORY, null, null, "Outlining conversation %d failed: %s"
-                                .formatted(conversationId, e.getMessage()));
+                        if (recordFailure(conversationId, new Failure(null, started.now()))) {
+                            EventLogger.warn(CATEGORY, null, null, "Outlining conversation %d failed: %s"
+                                    .formatted(conversationId, e.getMessage()));
+                        }
                     } finally {
                         RUNNING.remove(conversationId, mine);
                         mine.complete(null);
@@ -263,7 +270,9 @@ public final class ConversationTopics {
 
     /**
      * {@code conversationId}'s plan at {@code now}; null when the conversation is gone. It only reads, so it can run in a
-     * request's transaction. A failure is forgotten once no part is due, as after deleting the rows it failed on.
+     * request's transaction. A failure is forgotten once its ended exchanges no longer make a part, as after deleting the
+     * rows it failed on, but not while a reply runs: that leaves them a part, which the reply's end must not ask the
+     * model for before its retry is due.
      */
     static @Nullable Plan plan(Long conversationId, Instant now) {
         var em = JPA.em();
@@ -287,7 +296,7 @@ public final class ConversationTopics {
         if (ended.size() >= PART_EXCHANGES) due = ended.subList(0, PART_EXCHANGES);
         else if (ended.size() >= QUIET_EXCHANGES && quiet(conversationId, ended, now)) due = ended;
         var failure = FAILED.get(conversationId);
-        if (due == null && failure != null) FAILED.remove(conversationId, failure);
+        if (ended.size() < QUIET_EXCHANGES && failure != null) FAILED.remove(conversationId, failure);
         boolean retryWaits = failure != null && now.isBefore(failure.at().plus(RETRY_AFTER));
         return new Plan(last, through, ended, retryWaits ? null : due);
     }
@@ -357,8 +366,10 @@ public final class ConversationTopics {
             Conversation conversation = Conversation.findById(conversationId);
             if (conversation == null) return null;
             var agent = conversation.agent;
-            var configured = ModelOverrideResolver.configured(conversation, agent);
-            var models = SummaryModels.resolve(agent, conversation, () -> SummaryModels.ownModel(agent, configured),
+            // D30's last fallback is the agent's own model: a chat's model override, often a costlier one, is never
+            // asked for a heading.
+            var agentsOwn = ModelOverrideResolver.configured(null, agent);
+            var models = SummaryModels.resolve(agent, null, () -> SummaryModels.ownModel(agent, agentsOwn),
                     conversation.channelType);
             var transcript = transcript(conversationId, plan.through(), lastId);
             var lastHeading = plan.last() != null ? Objects.requireNonNull(plan.last()).heading() : null;
@@ -388,7 +399,10 @@ public final class ConversationTopics {
             return false;
         }
         var label = Objects.requireNonNullElse(request.models().answeredBy(), request.models().first().label());
-        boolean extended = Boolean.TRUE.equals(Tx.run(() -> store(conversationId, plan.last(), parsed, lastId, label)));
+        var stored = Tx.run(() -> store(conversationId, plan.last(), parsed, lastId, label));
+        // Deleted while its model answered: nothing was stored, and its delete already forgot it.
+        if (stored == null) return false;
+        boolean extended = stored;
         FAILED.remove(conversationId);
         EventLogger.info(CATEGORY, Agent.nameOf(request.agent()), request.channel(),
                 "Outlined %d exchange%s of conversation %d as %s via %s in %d ms (%d prompt and %d completion tokens)"
@@ -409,9 +423,26 @@ public final class ConversationTopics {
 
     private static void fail(Long conversationId, Request request, @Nullable Unavailable why, @Nullable String reason,
                              Started started) {
-        FAILED.put(conversationId, new Failure(why, started.now()));
+        if (!recordFailure(conversationId, new Failure(why, started.now()))) return;
         EventLogger.warn(CATEGORY, Agent.nameOf(request.agent()), request.channel(),
                 "Outlining conversation %d stopped: %s; its prompts stay under Latest".formatted(conversationId, reason));
+    }
+
+    /**
+     * Keeps {@code failure} for a conversation that still exists; false when it is gone. Its delete's {@link #forget}
+     * runs once the delete commits, so a failure put before this reads the conversation is forgotten by one or the other.
+     */
+    private static boolean recordFailure(Long conversationId, Failure failure) {
+        FAILED.put(conversationId, failure);
+        boolean exists;
+        try {
+            exists = Boolean.TRUE.equals(Tx.run(() -> JPA.em().find(Conversation.class, conversationId) != null));
+        } catch (RuntimeException _) {
+            // The database could not say: keep the failure, so the part waits its retry.
+            return true;
+        }
+        if (!exists) FAILED.remove(conversationId, failure);
+        return exists;
     }
 
     /** The model's answer: whether the part continues the last topic, and its heading. */
@@ -449,7 +480,9 @@ public final class ConversationTopics {
 
     /** A heading as plain words: no Markdown, label, quotes or final period, on one line, cut at a word. */
     public static String clean(String raw) {
-        var s = SPACE.matcher(MARKUP.matcher(raw).replaceAll("")).replaceAll(" ").strip();
+        var s = LEAD.matcher(SPACE.matcher(raw).replaceAll(" ").strip()).replaceFirst("");
+        s = UNDERSCORES.matcher(EMPHASIS.matcher(s).replaceAll("$2")).replaceAll("$2");
+        s = EDGES.matcher(s).replaceAll("").strip();
         s = LABEL.matcher(s).replaceFirst("");
         s = s.replaceAll("^[\"'“‘]+|[\"'”’]+$", "").strip();
         while (s.endsWith(".")) s = s.substring(0, s.length() - 1).stripTrailing();

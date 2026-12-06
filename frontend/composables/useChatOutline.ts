@@ -5,7 +5,7 @@ import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
 import type { ConversationOutline, Message, OutlinePrompt } from '~/types/api'
 import { groupOf, outlineGroups } from '~/utils/outline-groups'
-import { firstWords, sentAt } from '~/utils/outline-prompt'
+import { firstWords, LATEST_LABEL, sentAt } from '~/utils/outline-prompt'
 import { compactTime } from '~/utils/outline-time'
 
 /** M1 D41: the outline shows once a conversation holds this many of the operator's prompts... */
@@ -201,9 +201,15 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (loaded.value && (added || removed)) void load()
   })
   // A summary started or ended (JF-691): Latest's Summarizing mark, or the topic it wrote.
-  useEventBus().onEvent('conversation.outline', (data) => {
+  const bus = useEventBus()
+  bus.onEvent('conversation.outline', (data) => {
     const id = (data as { conversationId?: unknown } | null)?.conversationId
     if (id != null && id === conversationId.value && loaded.value) void load()
+  })
+  // A summary's end missed while the stream was down, or cut short by a restart, would leave Summarizing… up and its
+  // topic hidden until the next row.
+  bus.onOpen(() => {
+    if (loaded.value) void load()
   })
   // D41's three screens, of the rows the page holds: older rows not yet loaded only add to it.
   function measure() {
@@ -443,15 +449,40 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     say(BEGINNING)
   }
 
-  /** A topic's heading (JF-691): its first row, announced by its heading. Latest jumps as {@link jumpToHeading} does. */
+  /**
+   * Latest with no prompt past the topics, kept for a running reply or summary: its first row, the first after the last
+   * topic, else the newest row while none has been saved yet.
+   */
+  async function jumpPastTopics(lastId: number) {
+    const token = ++jumps
+    const current = () => token === jumps
+    const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= lastId)
+    await loadOlderUntil(reached, current)
+    if (!current()) return
+    // A page that failed to load leaves the row after the last topic unknown.
+    if (!reached() && deps.hasOlderMessages.value) return
+    const row = [...messagesEl.value?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
+      .find(r => Number(r.dataset.messageId) > lastId && r.getBoundingClientRect().height > 0)
+    if (!row) {
+      jumpToEnd()
+      return
+    }
+    if (await revealRow(Number(row.dataset.messageId), current)) say(`Showing: ${LATEST_LABEL}`)
+  }
+
+  /**
+   * A topic's heading (JF-691): its first row, announced by its heading. Latest jumps as {@link jumpToHeading} does while
+   * no topic has come, then to its first prompt, or past the last topic while it holds none.
+   */
   async function jumpToGroup(key: string) {
     const group = groups.value.find(g => g.key === key)
     if (!group) return
     const topic = group.topic
     if (!topic) {
       const first = group.prompts[0]
-      if (group.from === 1 || !first) return jumpToHeading()
-      return jump(first)
+      const lastTopic = outline.value?.topics.at(-1)
+      if (group.from === 1 || !lastTopic) return jumpToHeading()
+      return first ? jump(first) : jumpPastTopics(lastTopic.lastId)
     }
     const token = ++jumps
     const current = () => token === jumps

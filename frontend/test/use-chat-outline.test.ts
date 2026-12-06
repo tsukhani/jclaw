@@ -10,7 +10,7 @@ import { createChatShell, type ChatShellFrame } from '~/composables/useChatShell
 import type { Agent, ConversationOutline, Message, OutlineTopic } from '~/types/api'
 
 // The SSE bus is mocked so a test can deliver the server's events.
-const bus = vi.hoisted(() => ({ handlers: [] as Array<{ type: string, handler: (data: unknown) => void }> }))
+const bus = vi.hoisted(() => ({ handlers: [] as Array<{ type: string, handler: (data: unknown) => void }>, openHandlers: [] as Array<() => void> }))
 vi.mock('~/composables/useEventBus', () => ({
   useEventBus: () => ({
     on: () => {},
@@ -18,7 +18,9 @@ vi.mock('~/composables/useEventBus', () => ({
     onEvent: (type: string, handler: (data: unknown) => void) => {
       bus.handlers.push({ type, handler })
     },
-    onOpen: () => {},
+    onOpen: (handler: () => void) => {
+      bus.openHandlers.push(handler)
+    },
   }),
 }))
 function emitBus(type: string, data: unknown) {
@@ -110,6 +112,7 @@ beforeEach(() => {
   server = { rows: [], outlineCalls: 0, outlineStatus: 200, gate: null, olderDown: false, olderGate: null, topics: [], asked: [] }
   running.value = false
   bus.handlers.length = 0
+  bus.openHandlers.length = 0
   layout = { rowPx: 100, client: 400, header: 0 }
   registerEndpoint(`/api/conversations/${ID}/messages`, async (event) => {
     const q = getQuery(event)
@@ -752,6 +755,18 @@ describe('useChatOutline: topic headings (JF-691)', () => {
     expect(outline.outline.value!.topics).toEqual([topic(3, 'Webhook 404s', 1, 10)])
   })
 
+  it('fetches the outline again each time the event stream reconnects, for a summary\'s end it missed', async () => {
+    server.rows = exchanges(20)
+    const { outline } = await mountChat()
+    server.topics = [topic(3, 'Webhook 404s', 1, 10)]
+
+    for (const handler of bus.openHandlers) handler()
+    await settle()
+
+    expect(server.outlineCalls).toBe(OPENED + 1)
+    expect(outline.outline.value!.topics).toEqual([topic(3, 'Webhook 404s', 1, 10)])
+  })
+
   it('places the reader in the topic holding the row in view, its last row included, and in Latest past the last topic', async () => {
     server.rows = exchanges(172)
     server.topics = [topic(3, 'One', 1, 250), topic(4, 'Two', 251, 300)]
@@ -847,6 +862,46 @@ describe('useChatOutline: topic headings (JF-691)', () => {
     running.value = true
     await nextTick()
     expect(outline.currentGroup.value).toBe('latest')
+  })
+
+  it('goes from a Latest holding no prompt to the first row past the last topic, loading no older page', async () => {
+    server.rows = [...exchanges(172), { id: 345, role: 'assistant', content: 'A background result, read', createdAt: '2024-12-06T01:00:00Z' }]
+    server.topics = [topic(3, 'One', 1, 250), topic(4, 'Two', 251, 344)]
+    const { conv, scroll, outline, announced } = await mountChat()
+    running.value = true
+    await nextTick()
+    const first = conv.messages.value[0]!.id
+
+    await outline.jumpToGroup('latest')
+    await settle()
+
+    // Row 345 is the last: the view goes as far down as it can, and the highlight wraps the row.
+    expect(conv.messages.value[0]!.id).toBe(first)
+    const at = conv.messages.value.findIndex(m => m.id === 345) * 100
+    const el = scroll.messagesEl.value!
+    expect(el.scrollTop).toBe(el.scrollHeight - 400)
+    expect(outline.highlight.value).toEqual({ top: at - 8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: Latest (not yet summarized)'])
+  })
+
+  it('goes from a Latest holding no prompt and no row yet to the newest row, following again', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'One', 1, 250), topic(4, 'Two', 251, 344)]
+    const { conv, scroll, outline, announced } = await mountChat()
+    running.value = true
+    await nextTick()
+    const first = conv.messages.value[0]!.id
+    await scrollTo(scroll, 0)
+
+    await outline.jumpToGroup('latest')
+    flushRaf()
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(first)
+    const el = scroll.messagesEl.value!
+    expect(el.scrollTop).toBe(el.scrollHeight - 400)
+    expect(scroll.scrolledAway.value).toBe(false)
+    expect(announced).toEqual(['', 'Showing: the latest message'])
   })
 
   it('fetches the outline again, moving nothing and saying the topic changed, for a topic whose first row was deleted since it loaded', async () => {

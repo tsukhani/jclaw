@@ -170,8 +170,16 @@ function keepInView(key: string) {
   // A sticky Latest covers the column's top, so a prompt is in sight only below it.
   const head = key !== LATEST_KEY && !hasTopics.value ? document.getElementById(idFor(LATEST_KEY)) : null
   const ceiling = head?.getBoundingClientRect().bottom ?? outer.top
-  const { top, bottom } = item.getBoundingClientRect()
-  if (top < ceiling) box.scrollTop -= ceiling - top + 4
+  const rect = item.getBoundingClientRect()
+  const bottom = rect.bottom
+  let top = rect.top
+  // A prompt brings its group's heading into sight with it where both fit, so the column never cuts that heading. The
+  // heading goes flush to the top: the margin a prompt keeps would show a sliver of the row above it.
+  const parent = hasTopics.value ? rows.value.find(r => r.key === key)?.parent : null
+  const heading = parent ? document.getElementById(idFor(parent))?.getBoundingClientRect().top : undefined
+  const along = heading != null && heading < top && bottom - heading + 4 <= outer.bottom - ceiling
+  if (along) top = heading
+  if (top < ceiling) box.scrollTop -= ceiling - top + (along ? 0 : 4)
   else if (bottom > outer.bottom) box.scrollTop += bottom - outer.bottom + 4
 }
 
@@ -369,12 +377,16 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
 
       <!-- A flat tree: every treeitem holds only its own row and levels come from aria-level, so each item's name is its
            visible text (WCAG 2.5.3), never its children's. -->
+      <!-- reka closes a hovered tooltip whose pointer is over another row's trigger, which the tooltip or the way to it
+           covers, so the pointer could not reach it (WCAG 1.4.13): while one is hovered, the other rows' triggers take no
+           pointer, and the row under it still takes a click. -->
       <!-- eslint-disable-next-line vuejs-accessibility/interactive-supports-focus -- APG roving tabindex: the items take focus, not the tree -->
       <ul
         v-else
         role="tree"
         aria-label="Topics and prompts"
-        class="relative"
+        class="relative [&[data-hover-tip]_[data-grace-area-trigger][data-state=closed]]:pointer-events-none"
+        :data-hover-tip="hovered != null ? '' : undefined"
         @keydown="onKey"
       >
         <!-- M1-42: decorative; the tree roles and the indent carry the structure. -->
@@ -457,18 +469,18 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                   </span>
                   <span class="ml-1 flex-1 min-w-0">
                     <!-- Wrapped to every line it needs: a two-line clamp hid a heading's last words under WCAG 1.4.12's
-                         text spacing, and nothing else shows them. -->
+                         text spacing, and nothing else shows them. A block, so its own 20 px leading spaces its lines,
+                         not the row's 24 px. M1-49's running dot ends it, still under reduced motion, where the words
+                         carry it. -->
                     <span
                       data-testid="chat-outline-heading"
-                      class="text-[13px] leading-5 font-medium break-words"
+                      class="block text-[13px] leading-5 font-medium break-words"
                       :class="isCurrentGroup(r.group) ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong'"
-                    >{{ r.group.heading }}</span>
-                    <!-- M1-49: still under reduced motion, where the words carry it. -->
-                    <span
+                    >{{ r.group.heading }}<span
                       v-if="!r.group.topic && running"
                       aria-hidden="true"
                       class="ml-1.5 inline-block align-middle w-1.5 h-1.5 -mt-0.5 rounded-full bg-info motion-safe:animate-pulse"
-                    />
+                    /></span>
                     <!-- On the tinted row the meta line steps up to fg-primary: fg-muted measured 4.27:1 on the dark tint. -->
                     <span
                       :data-testid="r.group.topic ? 'chat-outline-topic-meta' : 'chat-outline-latest-meta'"

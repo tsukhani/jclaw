@@ -356,6 +356,23 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void aConversationsOwnModelOverrideIsAskedForNoHeading() {
+        var seeded = seed(a -> {}, recent(), 5);
+        Tx.run(() -> {
+            Conversation conversation = Conversation.findById(seeded.conversationId());
+            conversation.modelProviderOverride = stub.compaction;
+            conversation.modelIdOverride = stub.model(stub.compaction);
+            conversation.save();
+        });
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(0, stub.requests(stub.compaction).size(), "the chat's model is sent nothing");
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.own)), topics(seeded.conversationId()));
+    }
+
+    @Test
     void aRouterAgentsPartGoesToTheRoutersSummarizerAndItsFailureIsTheRouters() {
         var chatKey = RouterPolicy.modelsKey(TaskClass.CHAT);
         var summarizeKey = RouterPolicy.modelsKey(TaskClass.SUMMARIZE);
@@ -480,7 +497,7 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
-    void aFailureIsForgottenOnceNoPartIsDue() {
+    void aFailureIsForgottenOnceItsExchangesNoLongerMakeAPart() {
         var seeded = seed(withCompactionModel(), recent(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
@@ -488,10 +505,57 @@ class ConversationTopicsTest extends UnitTest {
         awaitSummary(seeded.conversationId());
         assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
 
-        Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(3)));
+        Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(2)));
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "two exchanges a minute old are not due yet");
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()),
+                "two are still a part once quiet");
 
-        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "three exchanges a minute old are no part");
-        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
+        Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(1)));
+        assertFalse(ConversationTopics.nudge(seeded.conversationId(), true));
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()), "one exchange is no part");
+    }
+
+    @Test
+    void aQuietPartsFailureOutlastsTheNextReplyWhoseEndWaitsForTheRetry() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 4);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        var failedAt = start.plus(ConversationTopics.QUIET).plusSeconds(60);
+        long before = System.nanoTime();
+        AppClock.runWith(Clock.fixed(failedAt, ZoneOffset.UTC), () -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+        var took = Duration.ofNanos(System.nanoTime() - before);
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        stub.recover(stub.compaction);
+        stub.recover(stub.own);
+
+        // A minute later the operator's fifth prompt runs.
+        Tx.run(() -> save(Conversation.findById(seeded.conversationId()), user("Prompt 5"), failedAt.plusSeconds(60)));
+        var agent = Tx.run(() -> (Agent) Agent.findById(seeded.agentId()));
+        assertTrue(ConversationQueue.tryAcquire(seeded.conversationId(),
+                new ConversationQueue.QueuedMessage("Prompt 5", "web", "outline", agent)));
+        assertFalse(AppClock.callWith(Clock.fixed(failedAt.plusSeconds(61), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()),
+                "the four that failed are still a part while the reply runs");
+
+        // Its reply ends a minute after that, five exchanges in all, inside the five minutes the failure waits.
+        long reply = Tx.run(() -> save(Conversation.findById(seeded.conversationId()), assistant("Reply 5"),
+                failedAt.plusSeconds(120)));
+        ConversationQueue.forgetForTest(seeded.conversationId());
+        assertFalse(AppClock.callWith(Clock.fixed(failedAt.plusSeconds(120), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        assertEquals(1, stub.requests(stub.compaction).size());
+
+        assertTrue(AppClock.callWith(Clock.fixed(failedAt.plus(ConversationTopics.RETRY_AFTER).plus(took), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        awaitSummary(seeded.conversationId());
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 4), NO_LAST_TOPIC + exchanges(1, 5)),
+                stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", reply, stub.compaction)), topics(seeded.conversationId()));
     }
 
     @Test
@@ -545,6 +609,42 @@ class ConversationTopicsTest extends UnitTest {
         assertNull(ConversationTopics.unavailable(seeded.conversationId()));
     }
 
+    @Test
+    void deletingTheAgentForgetsWhyItsConversationsHeadingsStopped() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+
+        Tx.run(() -> AgentService.delete(Agent.findById(seeded.agentId())));
+
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
+    }
+
+    @Test
+    void aConversationDeletedWhileItsModelAnswersStoresNoTopicAndLogsNone() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+
+        var logged = deletedMidCall(seeded);
+
+        assertEquals(0L, (long) Tx.run(() -> ConversationTopic.count("conversation.id = ?1", seeded.conversationId())));
+        assertEquals(List.of(), logged);
+    }
+
+    @Test
+    void aConversationDeletedWhileItsModelFailsKeepsNoFailure() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+
+        var logged = deletedMidCall(seeded);
+
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(List.of(), logged);
+    }
+
     // ─── Reading the answer ─────────────────────────────────────────────
 
     @Test
@@ -556,6 +656,25 @@ class ConversationTopicsTest extends UnitTest {
         assertEquals(new Heading(false, "Scraping Penang hotel prices"),
                 ConversationTopics.parse("\nHeading: \"Scraping Penang hotel prices.\"\nIt is a new topic."));
         assertEquals(new Heading(false, "A heading with no verdict"), ConversationTopics.parse("{\"heading\": \"A heading with no verdict\"}"));
+    }
+
+    @Test
+    void aHeadingLosesTheMarkdownAroundItsWords() {
+        assertEquals("Rotating the bot token", ConversationTopics.clean("## Rotating the bot token"));
+        assertEquals("Rotating the bot token", ConversationTopics.clean("> *Rotating the bot token*"));
+        assertEquals("web_search results", ConversationTopics.clean("`web_search` results"));
+        assertEquals("Retrying the scrape", ConversationTopics.clean("__Retrying the scrape__"));
+        assertEquals("Rotating the bot token", ConversationTopics.clean("**Heading:** Rotating the bot token"));
+        assertEquals("Rotating the bot token", ConversationTopics.clean("**Rotating the bot token"));
+    }
+
+    @Test
+    void aHeadingKeepsTheSymbolsItsOwnWordsUse() {
+        assertEquals("Debugging the web_search tool", ConversationTopics.clean("Debugging the web_search tool"));
+        assertEquals("C# migration of the snake_case keys", ConversationTopics.clean("C# migration of the snake_case keys"));
+        assertEquals("Moving prices from A > B", ConversationTopics.clean("Moving prices from A > B"));
+        assertEquals("Sizing 2 * 3 * 4 rooms", ConversationTopics.clean("Sizing 2 * 3 * 4 rooms"));
+        assertEquals("C# migration", ConversationTopics.clean("# C# migration"));
     }
 
     @Test
@@ -739,6 +858,25 @@ class ConversationTopicsTest extends UnitTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
+        }
+    }
+
+    /** Deletes the conversation while its part's model call is held, then lets the call answer; what it logged. */
+    private List<String> deletedMidCall(Seeded seeded) {
+        stub.hold();
+        try {
+            return EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
+                    && seeded.agentName().equals(e.agentId()), _ -> {
+                assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (stub.requests(stub.compaction).isEmpty() && System.nanoTime() < deadline) sleep(20);
+                assertEquals(1, stub.requests(stub.compaction).size(), "the part's call reached its model");
+                assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(seeded.conversationId()))));
+                stub.release();
+                awaitSummary(seeded.conversationId());
+            }).stream().map(e -> e.level() + " " + e.message()).toList();
+        } finally {
+            stub.release();
         }
     }
 }

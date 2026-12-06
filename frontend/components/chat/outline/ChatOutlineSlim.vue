@@ -45,6 +45,22 @@ const focused = ref<string | null>(null)
 watch(current, () => {
   if (!focused.value) active.value = null
 })
+// A mark whose group goes takes its focus out of the document with it, as Latest's does when a summary moves its last
+// prompts under a new topic and no reply runs. The focus goes to the mark of the group those prompts moved under, else
+// the last mark, as the full tree's does.
+let lost: { key: string, prompts: number[] } | null = null
+watch(marks, (_, before) => {
+  const key = focused.value
+  const held = key != null && document.activeElement === document.getElementById(markId(key))
+  lost = held ? { key, prompts: before?.find(m => m.key === key)?.prompts.map(p => p.id) ?? [] } : null
+}, { flush: 'pre' })
+watch(marks, (list) => {
+  const was = lost
+  lost = null
+  if (!was || (document.activeElement && document.activeElement !== document.body)) return
+  const to = list.find(m => m.key === was.key) ?? list.find(m => m.prompts.some(p => was.prompts.includes(p.id))) ?? list.at(-1)
+  if (to) move(list.indexOf(to))
+}, { flush: 'post' })
 
 // reka opens a mark's preview on hover and keyboard focus, keeps it while the pointer crosses onto it, and closes it on
 // blur, a press and Escape. One shows at a time.

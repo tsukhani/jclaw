@@ -60,10 +60,12 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
     }
 
     /**
-     * @param own     the caller's own model, asked for only when the router does not decide; null when there is none
-     * @param channel the chat channel the summary call is recorded under, or null outside one
+     * @param conversation the conversation whose model override puts it on the router, or null to go by the agent's own
+     *                     model alone
+     * @param own          the caller's own model, asked for only when the router does not decide; null when there is none
+     * @param channel      the chat channel the summary call is recorded under, or null outside one
      */
-    public static SummaryModels resolve(Agent agent, Conversation conversation, Supplier<@Nullable Choice> own,
+    public static SummaryModels resolve(Agent agent, @Nullable Conversation conversation, Supplier<@Nullable Choice> own,
                                         @Nullable String channel) {
         var chosen = compactionModelOf(agent);
         if (chosen != null) {

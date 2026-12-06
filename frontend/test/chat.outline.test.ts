@@ -357,6 +357,49 @@ describe('Chat page — topic headings (JF-691)', () => {
     expect(topicRow(component, 32).attributes('aria-current')).toBe('location')
   })
 
+  // Every prompt under a topic, the last topic ending a row short of the conversation's last, and a summary running,
+  // which keeps Latest listed with no prompt.
+  const COVERED = [LONG_TOPICS[0]!, { id: 33, heading: 'Long topic three', from: 101, to: 219, firstId: 1101, lastId: 1219 }]
+  const summarizingPastTopics = () => registerEndpoint(`/api/conversations/${LONG}/outline`,
+    () => ({ ...outlineOf(LONG_ROWS), topics: COVERED, summarizing: true }))
+
+  it('jumps from a Latest holding no prompt to the row after the last topic on a click, loading no older page', async () => {
+    summarizingPastTopics()
+    const component = await openConversation(LONG)
+    const latest = component.get('#chat-outline-panel [data-testid="chat-outline-latest"]')
+    expect(latest.text()).toContain('Summarizing…')
+    const before = shownRows(component)
+
+    await latest.trigger('click')
+    await settle()
+
+    expect(shownRows(component)).toEqual(before)
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight - VIEW_PX)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect(highlight.style.top).toBe(`${before.indexOf(1220) * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Latest (not yet summarized)')
+  })
+
+  it('jumps from a Latest holding no prompt to the row after the last topic on Enter on its slim mark', async () => {
+    summarizingPastTopics()
+    longChecklist = [{ content: 'Run tests', status: 'in_progress', activeForm: 'Running tests' }]
+    const component = await openConversation(LONG, 968)
+    const mark = component.get('nav#chat-outline-panel [data-testid="chat-outline-slim-mark"][data-mark="latest"]')
+    const before = shownRows(component)
+
+    ;(mark.element as HTMLElement).focus()
+    await mark.trigger('keydown', { key: 'Enter' })
+    await settle()
+
+    expect(shownRows(component)).toEqual(before)
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight - VIEW_PX)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect(highlight.style.top).toBe(`${before.indexOf(1220) * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Latest (not yet summarized)')
+  })
+
   it('keeps a topic folded when its conversation opens again (D42)', async () => {
     const component = await openConversation(LONG)
 
