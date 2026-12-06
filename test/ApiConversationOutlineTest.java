@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
+import services.ConfigService;
 import services.ConversationService;
 import services.TimezoneResolver;
 import services.Tx;
@@ -90,6 +91,21 @@ class ApiConversationOutlineTest extends FunctionalTest {
                 prompt(ids.get(3), 4, 3, "Then rotate the token", "Then rotate the token", List.of()),
                 prompt(ids.get(6), 7, 6, "", "", List.of("incident-timeline.png", "guest-faq-notes.md"))),
                 objects(outline.getAsJsonArray("prompts")));
+    }
+
+    @Test
+    void outlineNamesTheZoneSetInSettings() {
+        var before = Tx.run(() -> ConfigService.get(TimezoneResolver.APP_CONFIG_KEY));
+        // Neither UTC nor +08, the zones the suite runs in, so the JVM's own zone cannot answer for it.
+        ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, "Pacific/Chatham");
+        try {
+            var seeded = seed(user("What time is it there?"));
+
+            assertEquals("Pacific/Chatham", outline(seeded.conversationId()).get("timezone").getAsString());
+        } finally {
+            if (before == null) ConfigService.delete(TimezoneResolver.APP_CONFIG_KEY);
+            else ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, before);
+        }
     }
 
     @Test

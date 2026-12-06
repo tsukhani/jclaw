@@ -3,14 +3,14 @@
 // End move, → on Latest enters its prompts, ← on a prompt goes back to Latest, Enter or Space jumps. Every prompt sits
 // under Latest until topic headings come (JF-691). A prompt's preview is a reka tooltip on hover and keyboard focus, and
 // its full text and time are also its accessible description.
-import { computed, inject, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ArrowDownIcon, ArrowUpIcon, PaperClipIcon } from '@heroicons/vue/24/outline'
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka-ui'
 import ChatOutlineLatestNode from '~/components/chat/outline/ChatOutlineLatestNode.vue'
 import { CHAT_SHELL, OVERLAY_ONLY_BELOW } from '~/composables/useChatShell'
 import type { ConversationOutline, OutlinePrompt } from '~/types/api'
 import { LATEST_LABEL, attachmentsLabel, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
-import { dayClock, dayRange, fullTime, isoWithOffset, promptTime } from '~/utils/outline-time'
+import { dayClock, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
 
 const props = withDefaults(defineProps<{
   mode?: 'docked' | 'overlay'
@@ -29,11 +29,17 @@ const scroller = ref<HTMLElement | null>(null)
 
 const zone = computed(() => props.outline?.timezone ?? 'UTC')
 const prompts = computed(() => props.outline?.prompts ?? [])
-// Read again with each new outline, so "today" moves on with the conversation.
-const now = computed(() => {
-  void props.outline
-  return new Date()
+// "Today" moves on at the zone's midnight though no new outline arrives, as in a tab left open overnight; it changes only
+// with the day, so the minute's check redraws nothing.
+const now = shallowRef(new Date())
+let dayCheck: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  dayCheck = setInterval(() => {
+    const at = new Date()
+    if (!sameDay(at.toISOString(), now.value.toISOString(), zone.value)) now.value = at
+  }, 60_000)
 })
+onBeforeUnmount(() => clearInterval(dayCheck))
 const groupStart = computed(() => {
   const first = prompts.value[0]
   return first ? sentAt(first) : ''
@@ -119,11 +125,14 @@ watch(() => props.currentId, () => {
 function keepInView(key: string) {
   const box = scroller.value
   const item = document.getElementById(idFor(key))
-  if (!box || !item) return
+  // The first prompt brings Latest into view with it, so the column never shows it with its group's heading cut off above.
+  const head = key === rows.value[1]?.key ? document.getElementById(idFor('latest')) : item
+  if (!box || !item || !head) return
   const outer = box.getBoundingClientRect()
-  const inner = item.getBoundingClientRect()
-  if (inner.top < outer.top) box.scrollTop -= outer.top - inner.top + 4
-  else if (inner.bottom > outer.bottom) box.scrollTop += inner.bottom - outer.bottom + 4
+  const top = head.getBoundingClientRect().top
+  const bottom = item.getBoundingClientRect().bottom
+  if (top < outer.top) box.scrollTop -= outer.top - top + 4
+  else if (bottom > outer.bottom) box.scrollTop += bottom - outer.bottom + 4
 }
 
 // F17. A drawer on a phone leaves no room beside it: below the row. Docked, the outline runs the page's full height

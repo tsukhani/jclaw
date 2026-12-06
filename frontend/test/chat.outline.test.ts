@@ -46,11 +46,16 @@ const ROWS: Array<Message & { id: number }> = Array.from({ length: 40 }, (_, i) 
     ? { id, role: 'user', content: `Prompt ${id} about the webhook`, createdAt }
     : { id, role: 'assistant', content: `Answer ${id}`, createdAt }
 })
+/**
+ * The zone set in Settings, which the outline endpoint names. Its evening of 4 Dec is 5 Dec in UTC and at +08, the zones
+ * the suite runs in, so a time read in the browser's zone instead shows the wrong day.
+ */
+const ZONE = 'America/New_York'
 /** The outline the server answers for `rows`: each prompt with its 1-based row among them. */
 function outlineOf(rows: Array<Message & { id: number }>): ConversationOutline {
   return {
     rows: rows.length,
-    timezone: 'UTC',
+    timezone: ZONE,
     prompts: rows.filter(r => r.role === 'user').map(r => ({
       id: r.id, row: rows.indexOf(r) + 1, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!,
       attachments: (r.attachments ?? []).map(a => a.originalFilename),
@@ -176,6 +181,17 @@ describe('Chat page — the outline (JF-232)', () => {
     expect(lines).toEqual(OUTLINE.prompts.map(p => (p.id === FILES_ONLY ? '1 attachment' : p.line)))
   })
 
+  it('gives each prompt\'s time in the zone set in Settings, on its line and in its full date and time', async () => {
+    const component = await openConversation()
+
+    // Prompt 21 was sent at 01:21 UTC on 5 Dec 2024: 8:21 pm the evening before in New York.
+    const item = component.get('#chat-outline-panel [data-testid="chat-outline-prompt"][data-prompt-id="21"]')
+    expect(item.get('[data-testid="chat-outline-prompt-time"] .pointer-coarse\\:hidden').text()).toBe('8:21 pm')
+    expect(item.get('[data-testid="chat-outline-prompt-time"] .pointer-coarse\\:inline').text()).toBe('4 Dec 2024')
+    expect(document.getElementById(item.attributes('aria-describedby')!)!.textContent).toBe('Wed 4 Dec 2024 · 8:21 pm')
+    expect(component.get('#chat-outline-panel [data-testid="chat-outline-latest-meta"] > span').text()).toBe('4 Dec 2024 ·')
+  })
+
   it('jumps to a prompt\'s row on a click, wraps that row in the highlight and says where it went', async () => {
     const component = await openConversation()
 
@@ -190,7 +206,7 @@ describe('Chat page — the outline (JF-232)', () => {
     expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
       .toEqual([`${20 * ROW_PX - 8}px`, '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
     expect(highlight.getAttribute('aria-hidden')).toBe('true')
-    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 5 Dec 2024')
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Prompt 21 about the webhook, 4 Dec 2024')
     expect(component.get('#chat-outline-panel [data-prompt-id="21"]').attributes('aria-current')).toBe('location')
   })
 
@@ -206,7 +222,7 @@ describe('Chat page — the outline (JF-232)', () => {
     const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
     expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
       .toEqual([`${10 * ROW_PX - 8}px`, '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
-    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: 1 attachment, 5 Dec 2024')
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: 1 attachment, 4 Dec 2024')
     expect(component.get(`#chat-outline-panel [data-prompt-id="${FILES_ONLY}"]`).attributes('aria-current')).toBe('location')
   })
 
@@ -224,7 +240,7 @@ describe('Chat page — the outline (JF-232)', () => {
     const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
     expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
       .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
-    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 5 Dec 2024')
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 4 Dec 2024')
     expect(component.get('#chat-outline-panel [data-prompt-id="1001"]').attributes('aria-current')).toBe('location')
     expect(component.get('#chat-outline-panel [data-testid="chat-outline-latest"]').attributes('aria-current')).toBe('location')
   })
@@ -245,7 +261,7 @@ describe('Chat page — the outline (JF-232)', () => {
     const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
     expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
       .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
-    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 5 Dec 2024')
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 4 Dec 2024')
     expect(mark.attributes('aria-current')).toBe('location')
   })
 

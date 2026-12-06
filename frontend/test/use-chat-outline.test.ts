@@ -191,6 +191,15 @@ async function settle() {
   }
 }
 
+/**
+ * Fakes the timers M1-52's highlight runs on, on a clock that moves only when a test advances it: a clock that also
+ * followed wall time would move on during a slow settle(), and a step to one millisecond short of a boundary would cross
+ * it. settle() goes through flushPromises, whose setImmediate stays real.
+ */
+function stillClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+}
+
 async function scrollTo(scroll: UseChatScroll, top: number) {
   const el = scroll.messagesEl.value!
   el.scrollTop = top
@@ -483,7 +492,7 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
   it('holds the highlight, fades it, then takes it away', async () => {
     server.rows = exchanges(172)
     const { outline } = await mountChat()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    stillClock()
     await outline.jump(outline.prompts.value.at(-2)!)
     await settle()
     expect(outline.highlight.value?.fading).toBe(false)
@@ -500,7 +509,7 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
     server.rows = exchanges(172)
     const { outline } = await mountChat()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    stillClock()
     await outline.jump(outline.prompts.value.at(-2)!)
     await settle()
 

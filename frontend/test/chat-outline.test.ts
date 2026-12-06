@@ -8,16 +8,18 @@ import ChatOutlineSlim from '~/components/chat/outline/ChatOutlineSlim.vue'
 import { CHAT_SHELL, createChatShell, type ChatShellFrame } from '~/composables/useChatShell'
 import type { ConversationOutline, OutlinePrompt } from '~/types/api'
 
-// Noon on Sat 5 Dec 2026, UTC: the outline's "today".
-const NOW = new Date('2026-12-05T12:00:00Z')
+// The outline's zone is Settings' (AC2). +05:30 is neither UTC nor +08, the zones the suite runs in, so a time read in
+// the browser's zone instead fails. Noon on Sat 5 Dec 2026 there is "today", and each instant reads as the clock below.
+const ZONE = 'Asia/Kolkata'
+const NOW = new Date('2026-12-05T06:30:00Z')
 
 const PROMPTS: OutlinePrompt[] = [
-  { id: 1, row: 1, createdAt: '2026-12-04T09:12:00Z', receivedAt: null, line: 'Why does the Telegram webhook 404?', text: 'Why does the Telegram webhook 404?\nIt started after the renewal.', attachments: [] },
-  { id: 5, row: 5, createdAt: '2026-12-04T15:42:00.123456Z', receivedAt: null, line: 'ok', text: 'ok', attachments: [] },
-  { id: 9, row: 9, createdAt: '2026-12-05T09:46:00Z', receivedAt: '2026-12-05T09:44:00Z', line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
-  { id: 11, row: 11, createdAt: '2026-12-05T10:02:00Z', receivedAt: null, line: '', text: '', attachments: ['incident-timeline.png', 'guest-faq-notes.md'] },
+  { id: 1, row: 1, createdAt: '2026-12-04T03:42:00Z', receivedAt: null, line: 'Why does the Telegram webhook 404?', text: 'Why does the Telegram webhook 404?\nIt started after the renewal.', attachments: [] },
+  { id: 5, row: 5, createdAt: '2026-12-04T10:12:00.123456Z', receivedAt: null, line: 'ok', text: 'ok', attachments: [] },
+  { id: 9, row: 9, createdAt: '2026-12-05T04:16:00Z', receivedAt: '2026-12-05T04:14:00Z', line: 'Rotate the token', text: 'Rotate the token', attachments: [] },
+  { id: 11, row: 11, createdAt: '2026-12-05T04:32:00Z', receivedAt: null, line: '', text: '', attachments: ['incident-timeline.png', 'guest-faq-notes.md'] },
 ]
-const OUTLINE: ConversationOutline = { rows: 161, timezone: 'UTC', prompts: PROMPTS }
+const OUTLINE: ConversationOutline = { rows: 161, timezone: ZONE, prompts: PROMPTS }
 
 const mounted: Array<{ unmount: () => void }> = []
 
@@ -109,10 +111,10 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
       datetime: li.querySelector('time')!.getAttribute('datetime'),
     }))
     expect(rows).toEqual([
-      { line: 'Why does the Telegram webhook 404?', time: '9:12 am', touch: '4 Dec, 9:12 am', datetime: '2026-12-04T09:12:00+00:00' },
-      { line: 'ok', time: '3:42 pm', touch: '4 Dec, 3:42 pm', datetime: '2026-12-04T15:42:00.123+00:00' },
-      { line: 'Rotate the token', time: '5 Dec, 9:44 am', touch: '5 Dec, 9:44 am', datetime: '2026-12-05T09:44:00+00:00' },
-      { line: '2 attachments', time: '5 Dec, 10:02 am', touch: '5 Dec, 10:02 am', datetime: '2026-12-05T10:02:00+00:00' },
+      { line: 'Why does the Telegram webhook 404?', time: '9:12 am', touch: '4 Dec, 9:12 am', datetime: '2026-12-04T03:42:00+00:00' },
+      { line: 'ok', time: '3:42 pm', touch: '4 Dec, 3:42 pm', datetime: '2026-12-04T10:12:00.123+00:00' },
+      { line: 'Rotate the token', time: '5 Dec, 9:44 am', touch: '5 Dec, 9:44 am', datetime: '2026-12-05T04:14:00+00:00' },
+      { line: '2 attachments', time: '5 Dec, 10:02 am', touch: '5 Dec, 10:02 am', datetime: '2026-12-05T04:32:00+00:00' },
     ])
     expect(promptItem(11).querySelector('[data-testid="chat-outline-prompt-line"] svg')).not.toBeNull()
     expect(promptItem(1).querySelector('[data-testid="chat-outline-prompt-line"] svg')).toBeNull()
@@ -121,6 +123,21 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
   it('states no day on Latest when every prompt is today', async () => {
     await mountOutline({ outline: { ...OUTLINE, prompts: PROMPTS.slice(2) } })
     expect(shown(meta())).toBe('1–161')
+  })
+
+  it('moves "today" on at midnight in the outline\'s zone, with no new outline, a minute late at most', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    // 11:59 pm on 5 Dec in India.
+    vi.setSystemTime(new Date('2026-12-05T18:29:00Z'))
+    await mountOutline({ outline: { ...OUTLINE, prompts: PROMPTS.slice(2) } })
+    expect(shown(meta())).toBe('1–161')
+
+    vi.advanceTimersByTime(59_999)
+    await nextTick()
+    expect(shown(meta())).toBe('1–161')
+    vi.advanceTimersByTime(1)
+    await nextTick()
+    expect(shown(meta())).toBe('5 Dec · 1–161')
   })
 
   it('makes a flat tree: Latest at level 1, the prompts at level 2 with their places, the one in view current', async () => {
@@ -179,6 +196,54 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
     props.value = { outline: OUTLINE, running: false }
     await nextTick()
     expect(lines()).toEqual(['4–5 Dec · rows 1 to 161'])
+  })
+})
+
+describe('ChatOutline: its column follows the prompt in view (M1-40)', () => {
+  /** The tree's items 24 px each, Latest first, in a column 48 px tall scrolled `top` px down. */
+  function layColumn(top: number) {
+    const column = tree().parentElement!
+    let at = top
+    Object.defineProperty(column, 'scrollTop', { configurable: true, get: () => at, set: (v: number) => (at = Math.max(0, v)) })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const i = [...document.querySelectorAll('[role="treeitem"]')].indexOf(this)
+      const y = this === column ? 0 : i < 0 ? 0 : i * 24 - at
+      const height = this === column ? 48 : 24
+      return { top: y, bottom: y + height, left: 0, right: 256, width: 256, height, x: 0, y, toJSON: () => ({}) } as DOMRect
+    })
+    return column
+  }
+
+  it('scrolls up to a prompt scrolled out above, and for the first prompt up to Latest, which heads it', async () => {
+    const { props } = await mountOutline({ currentId: 11 })
+    const column = layColumn(72)
+
+    props.value = { ...props.value, currentId: 5 }
+    await flushPromises()
+    // Prompt 5, the third item, sits 4 px below the column's top.
+    expect(column.scrollTop).toBe(44)
+
+    props.value = { ...props.value, currentId: 1 }
+    await flushPromises()
+    expect(column.scrollTop).toBe(0)
+  })
+
+  it('scrolls down to a prompt below the column, and not at all for one in view', async () => {
+    const { props } = await mountOutline({ currentId: 1 })
+    const column = layColumn(0)
+
+    props.value = { ...props.value, currentId: 5 }
+    await flushPromises()
+    expect(column.scrollTop).toBe(28)
+
+    props.value = { ...props.value, currentId: 1 }
+    await flushPromises()
+    expect(column.scrollTop).toBe(0)
+    props.value = { ...props.value, currentId: 5 }
+    await flushPromises()
+    props.value = { ...props.value, currentId: 1 }
+    await flushPromises()
+    expect(column.scrollTop).toBe(0)
   })
 })
 
