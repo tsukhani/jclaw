@@ -115,6 +115,15 @@ public class McpServer extends TimestampedModel {
     public boolean runUnfenced = false;
 
     /**
+     * JF-718: on macOS this stdio server's fence leaves LaunchServices open, so it can open an app, a file or a link as
+     * {@code open} does; an app it opens runs outside the fence. Only the operator sets it, and while it is on only the
+     * operator changes how the server starts.
+     */
+    @Column(name = "may_open_apps", nullable = false)
+    @ColumnDefault("false")
+    public boolean mayOpenApps = false;
+
+    /**
      * JF-396: files inside JClaw's hidden folders this stdio server may read through the fence, one absolute path a
      * line, such as a service account's key file under {@code certs/}. Only the operator sets it, and while it holds
      * one only the operator changes how the server starts. A server deleted and added again starts with none.

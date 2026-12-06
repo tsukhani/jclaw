@@ -17,9 +17,10 @@ import java.util.Map;
 /**
  * Every stdio MCP server starts behind the Main Agent's fence (JF-396): JClaw's own folders hidden, its program files
  * read-only. The operator and the Main Agent both add servers, so an unfenced server would be the Main Agent's route
- * around its shell's fence (JF-325). Two operator-only settings loosen it for one server: {@link McpServer#runUnfenced},
+ * around its shell's fence (JF-325). Three operator-only settings loosen it for one server: {@link McpServer#runUnfenced},
  * for a server whose program cannot run inside a sandbox (on macOS, Chrome's own sandbox will not start inside
- * Seatbelt, measured on chrome-devtools), and {@link McpServer#fenceReadable}, the files in JClaw's folders it may read.
+ * Seatbelt, measured on chrome-devtools), {@link McpServer#fenceReadable}, the files in JClaw's folders it may read, and
+ * {@link McpServer#mayOpenApps}, LaunchServices on macOS for a server that opens an app or a sign-in page (JF-718).
  */
 public final class McpServerFence {
 
@@ -41,7 +42,8 @@ public final class McpServerFence {
         var whole = SubprocessEnv.filteredHostEnv();
         whole.putAll(env);
         try {
-            return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server), whole);
+            return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server),
+                    server.mayOpenApps, whole);
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"
@@ -63,29 +65,42 @@ public final class McpServerFence {
     }
 
     /**
-     * Why a request may not change {@code server}'s fence settings to {@code unfenced} and {@code readable}, or null
-     * when it may: only the operator loosens or tightens the fence, so an {@code agentOriginated} change is refused,
-     * the Main Agent's included. An unchanged echo, or a field left out (null), changes nothing.
+     * Why a request may not change {@code server}'s fence settings to {@code unfenced}, {@code readable} and
+     * {@code mayOpenApps}, or null when it may: only the operator loosens or tightens the fence, so an
+     * {@code agentOriginated} change is refused, the Main Agent's included. An unchanged echo, or a field left out
+     * (null), changes nothing.
      */
     public static @Nullable String changeRefusal(boolean agentOriginated, McpServer server, @Nullable Boolean unfenced,
-                                                 @Nullable List<String> readable) {
+                                                 @Nullable List<String> readable, @Nullable Boolean mayOpenApps) {
         boolean changes = unfenced != null && unfenced != server.runUnfenced
-                || readable != null && !readable.equals(server.fenceReadableFiles());
+                || readable != null && !readable.equals(server.fenceReadableFiles())
+                || mayOpenApps != null && mayOpenApps != server.mayOpenApps;
         if (!changes || !agentOriginated) return null;
-        return "runUnfenced and fenceReadable are operator-only: they loosen the fence every stdio server starts behind,"
-                + " the same fence the Main Agent's own commands run behind.";
+        return "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every stdio server"
+                + " starts behind, the same fence the Main Agent's own commands run behind.";
     }
 
     /**
      * Why a request may not change how {@code server} starts, its transport, command, arguments or environment, or null
      * when it may. While the server runs without the fence or may read files in JClaw's own folders, any of them could
-     * run code that copies those files out, and a Google service account's key acts as any user in its domain.
+     * run code that copies those files out, and a Google service account's key acts as any user in its domain. While
+     * it may open apps, any of them could have LaunchServices start a program, which runs outside the fence.
      */
     public static @Nullable String startChangeRefusal(boolean agentOriginated, McpServer server) {
-        if (!agentOriginated || !server.runUnfenced && server.fenceReadableFiles().isEmpty()) return null;
+        if (!agentOriginated) return null;
+        String loosened;
+        String reaches;
+        if (server.runUnfenced || !server.fenceReadableFiles().isEmpty()) {
+            loosened = server.runUnfenced ? "runs without the fence" : "may read files in JClaw's own folders";
+            reaches = "reads what the fence keeps from the Main Agent";
+        } else if (server.mayOpenApps) {
+            loosened = "may open apps";
+            reaches = "opens a program outside the fence";
+        } else {
+            return null;
+        }
         return ("MCP server '%s' %s, so only the operator may change its transport, command, arguments or environment:"
-                + " any of them could run code that reads what the fence keeps from the Main Agent.")
-                .formatted(server.name, server.runUnfenced ? "runs without the fence" : "may read files in JClaw's own folders");
+                + " any of them could run code that %s.").formatted(server.name, loosened, reaches);
     }
 
     /** {@code paths} as stored: stripped, blank ones left out, each once, in the order given. */

@@ -80,7 +80,9 @@ public class ApiMcpServersController extends Controller {
                                    /** JF-396, operator-only: start this STDIO server without the Main Agent's fence. */
                                    Boolean runUnfenced,
                                    /** JF-396, operator-only: files in JClaw's own folders this STDIO server may read. */
-                                   List<String> fenceReadable) {}
+                                   List<String> fenceReadable,
+                                   /** JF-718, operator-only: on macOS this STDIO server may open apps, files and links. */
+                                   Boolean mayOpenApps) {}
 
     public record ViewCallRequest(Long conversationId, String server, String tool, Map<String, Object> arguments) {}
 
@@ -106,6 +108,7 @@ public class ApiMcpServersController extends Controller {
     private static final String KEY_PROTOCOL = "protocol";
     private static final String KEY_RUN_UNFENCED = "runUnfenced";
     private static final String KEY_FENCE_READABLE = "fenceReadable";
+    private static final String KEY_MAY_OPEN_APPS = "mayOpenApps";
     /** The extra key on a 400 that names the form field it is about. */
     private static final String KEY_FIELD = "field";
 
@@ -132,8 +135,8 @@ public class ApiMcpServersController extends Controller {
     @Operation(summary = "Add an MCP server (STDIO or HTTP)")
     @AgentAccess(value = OPEN,
             reason = "the operator and main only (JF-285): a custom agent never adds a server to itself; "
-                    + "DangerousActionGate bounds the verb; offerViewToolsEverywhere, runUnfenced and fenceReadable "
-                    + "are operator-only")
+                    + "DangerousActionGate bounds the verb; offerViewToolsEverywhere, runUnfenced, fenceReadable and "
+                    + "mayOpenApps are operator-only")
     public static void create() {
         RequestPrincipal.requireOperatorOrMain(CHANGE_SERVERS);
         var body = JsonBodyReader.readJsonBody();
@@ -186,9 +189,9 @@ public class ApiMcpServersController extends Controller {
             + "only the keys sent (a null value removes one), a url on another scheme, host or port drops the "
             + "saved headers unless they are sent again, and it reconnects automatically")
     @AgentAccess(value = OPEN,
-            reason = "the operator and main only, as create (JF-285); offerViewToolsEverywhere, runUnfenced and "
-                    + "fenceReadable are operator-only, and only the operator changes how a server with a loosened "
-                    + "fence starts")
+            reason = "the operator and main only, as create (JF-285); offerViewToolsEverywhere, runUnfenced, "
+                    + "fenceReadable and mayOpenApps are operator-only, and only the operator changes how a server with "
+                    + "a loosened fence starts")
     public static void update(Long id) {
         RequestPrincipal.requireOperatorOrMain(CHANGE_SERVERS);
         var row = requireServer(id);
@@ -491,22 +494,25 @@ public class ApiMcpServersController extends Controller {
     }
 
     /**
-     * JF-396: the operator's two loosenings of the fence a stdio server starts behind. Each is the operator's alone to
-     * change, an unchanged echo being no change, applies to a stdio server only, and a listed file must be one the fence
-     * hides and never the key file.
+     * JF-396, JF-718: the operator's three loosenings of the fence a stdio server starts behind. Each is the operator's
+     * alone to change, an unchanged echo being no change, applies to a stdio server only, and a listed file must be one
+     * the fence hides and never the key file.
      */
     private static void applyFence(McpServer row, JsonObject body) {
-        var unfenced = readRunUnfenced(body);
+        var unfenced = readFenceSwitch(body, KEY_RUN_UNFENCED);
         var readable = readFenceReadable(body);
-        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), row, unfenced, readable);
+        var opensApps = readFenceSwitch(body, KEY_MAY_OPEN_APPS);
+        var refusal = McpServerFence.changeRefusal(RequestPrincipal.isAgentOriginated(), row, unfenced, readable, opensApps);
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
-        boolean loosens = Boolean.TRUE.equals(unfenced) || readable != null && !readable.isEmpty();
+        boolean loosens = Boolean.TRUE.equals(unfenced) || readable != null && !readable.isEmpty()
+                || Boolean.TRUE.equals(opensApps);
         if (loosens && row.transport != McpServer.Transport.STDIO) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ("%s and %s apply to a STDIO server only: JClaw starts"
-                    + " no process for an HTTP one.").formatted(KEY_RUN_UNFENCED, KEY_FENCE_READABLE));
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ("%s, %s and %s apply to a STDIO server only: JClaw"
+                    + " starts no process for an HTTP one.").formatted(KEY_RUN_UNFENCED, KEY_FENCE_READABLE, KEY_MAY_OPEN_APPS));
         }
         if (unfenced != null) row.runUnfenced = unfenced;
         if (readable != null) row.fenceReadable = readable.isEmpty() ? null : String.join("\n", readable);
+        if (opensApps != null) row.mayOpenApps = opensApps;
     }
 
     private static void requireOperatorWhileFenceLoosened(McpServer row) {
@@ -514,11 +520,11 @@ public class ApiMcpServersController extends Controller {
         if (refusal != null) ApiResponses.error(403, ApiResponses.OPERATOR_ONLY, refusal);
     }
 
-    private static @Nullable Boolean readRunUnfenced(JsonObject body) {
-        var el = body.get(KEY_RUN_UNFENCED);
+    private static @Nullable Boolean readFenceSwitch(JsonObject body, String key) {
+        var el = body.get(key);
         if (el == null || el.isJsonNull()) return null;
         if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, KEY_RUN_UNFENCED + " must be true or false");
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, key + " must be true or false");
         }
         return el.getAsBoolean();
     }

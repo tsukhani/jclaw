@@ -1360,6 +1360,8 @@ export interface McpServer {
   runUnfenced?: boolean
   /** JF-396: files in JClaw's own folders this STDIO server may read through the fence. */
   fenceReadable?: string[]
+  /** JF-718: on macOS the operator lets this STDIO server open apps, files and links through the fence. */
+  mayOpenApps?: boolean
   transport: 'STDIO' | 'HTTP'
   /** STDIO only: subprocess executable. Empty for HTTP rows. */
   command: string | null

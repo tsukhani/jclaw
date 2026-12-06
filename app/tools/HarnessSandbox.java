@@ -232,6 +232,9 @@ public final class HarnessSandbox {
      */
     private static final String MAC_DENY_LAUNCH_SERVICES = "(deny lsopen)\n";
 
+    /** What {@link #fenceTmuxName} hashes for a fence that leaves LaunchServices open: Seatbelt's name for it. */
+    private static final String LAUNCH_SERVICES_GRANT = "lsopen";
+
     /**
      * Where a script discards output: a shell's redirect and a Node child with {@code stdio: 'ignore'} open it for
      * writing and fail without this (JF-597). Data only, so the run changes nothing about the device itself.
@@ -656,8 +659,17 @@ public final class HarnessSandbox {
      *                 for it (JF-396)
      * @param jvmPid   JClaw's own process, whose memory holds what {@code hidden} keeps off disk: the fenced shell
      *                 attaches to any JVM but this one
+     * @param launchServices whether LaunchServices stays open on macOS, so the process can open an app, a file or a
+     *                 link, for a stdio MCP server the operator lets open apps (JF-718); an app it opens runs outside
+     *                 the fence
      */
-    public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid) {
+    public record MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid,
+                            boolean launchServices) {
+
+        /** The fence with LaunchServices closed, as for the Main Agent's commands. */
+        public MainFence(List<Path> readOnly, Path writable, List<Path> hidden, List<Path> readable, long jvmPid) {
+            this(readOnly, writable, hidden, readable, jvmPid, false);
+        }
 
         /** The fence for this install, around the workspaces under {@code workspaceRoot}. */
         public static MainFence current(File workspaceRoot) {
@@ -683,7 +695,11 @@ public final class HarnessSandbox {
             if (more.isEmpty()) return this;
             var all = new ArrayList<>(readable);
             all.addAll(more);
-            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid);
+            return new MainFence(readOnly, writable, hidden, List.copyOf(all), jvmPid, launchServices);
+        }
+
+        public MainFence withLaunchServices() {
+            return new MainFence(readOnly, writable, hidden, readable, jvmPid, true);
         }
     }
 
@@ -701,7 +717,7 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment) {
-        return wrapFenced(argv, workspaceRoot, List.of(), environment);
+        return wrapFenced(argv, workspaceRoot, List.of(), false, environment);
     }
 
     /**
@@ -716,22 +732,25 @@ public final class HarnessSandbox {
      * the files inside JClaw's hidden folders the operator lets this server read, canonical; they stay read-only. It
      * fails closed as {@link #wrapMainFence} does, and honors {@link #setCustomAgentOverrideForTest} the same way.
      *
+     * @param mayOpenApps whether the operator lets this server open apps: on macOS its fence leaves LaunchServices
+     *                    open ({@link MainFence#launchServices}), and on Linux, which has none, it changes nothing
      * @param environment the server's whole environment, as {@link #wrapMainFence} takes it
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
-                                            Map<String, String> environment) {
-        return wrapFenced(argv, workspaceRoot, readable, environment);
+                                            boolean mayOpenApps, Map<String, String> environment) {
+        return wrapFenced(argv, workspaceRoot, readable, mayOpenApps, environment);
     }
 
     private static FencedStart wrapFenced(List<String> argv, File workspaceRoot, List<Path> extraReadable,
-                                          Map<String, String> environment) {
+                                          boolean launchServices, Map<String, String> environment) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return new FencedStart(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var fence = MainFence.current(workspaceRoot).withReadable(extraReadable);
+        if (launchServices) fence = fence.withLaunchServices();
         if (ready.mechanism().equals(BWRAP)) {
             var bwrap = onJclawPath(BWRAP, System.getenv("PATH"));
             var filter = mainFenceSignalFilter();
@@ -740,14 +759,15 @@ public final class HarnessSandbox {
             var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
-                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid());
+                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid(),
+                    fence.launchServices());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
-        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable);
+        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices);
         // sandbox-exec is a platform binary: dyld loads no DYLD_ library into it and passes none on (measured, JF-707).
         return new FencedStart(mainFenceMacosArgv(argv, fence, tmux), Map.copyOf(environment));
     }
@@ -773,22 +793,23 @@ public final class HarnessSandbox {
      * server the command starts here runs behind the fence too. Named by {@link #fenceTmuxName}, and the fence refuses
      * every other such folder ({@link #macDenyOtherFenceFolders}), since a server one holds runs behind the rules of
      * the fence that started it: an earlier JClaw's, whose rule against an attach names that JClaw's pid, or one that
-     * may read more. The temp folder's links are resolved, as Seatbelt matches the folder. Anything at the name that
+     * may do more. The temp folder's links are resolved, as Seatbelt matches the folder. Anything at the name that
      * is not a folder is removed first, so the command's own tmux has a folder to use. That guarantees nothing, since
      * a fenced command can put a link back at any time: what keeps the refused folders out of reach is the profile's
      * deny rules, which hold wherever a link leads. Where the folder cannot be made tmux reports it and the command
      * still runs. Making the folder also removes those of JClaw processes no longer running
      * ({@link #removeStaleFenceTmuxFolders}).
      *
-     * @param readable the files the fence lets the command read beyond the Main Agent's ({@link #wrapMcpServer})
+     * @param readable       the files the fence lets the command read beyond the Main Agent's ({@link #wrapMcpServer})
+     * @param launchServices whether the fence leaves LaunchServices open ({@link MainFence#launchServices})
      * @return null where {@code tempDir} is not an absolute path: the command then gets no {@code TMUX_TMPDIR}, and its
      *         tmux meets the refused default folder
      */
-    public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid, List<Path> readable) {
+    public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid, List<Path> readable, boolean launchServices) {
         var lexical = SandboxHiddenRoots.lexical(tempDir);
         if (lexical == null || !lexical.isAbsolute()) return null;
         var temp = SandboxHiddenRoots.canonical(lexical);
-        var folder = temp.resolve(fenceTmuxName(jvmPid, readable));
+        var folder = temp.resolve(fenceTmuxName(jvmPid, readable, launchServices));
         try {
             if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
                 Files.deleteIfExists(folder);
@@ -803,13 +824,16 @@ public final class HarnessSandbox {
 
     /**
      * A {@link #fenceTmuxFolder}'s name, public so a test can pin it: {@code jclaw-fence-<jvmPid>}, and for a fence
-     * that may read {@code readable} beyond the Main Agent's, a suffix of the first 8 hex digits of the SHA-256 of
-     * those paths, sorted and joined by NUL, so the Main Agent's commands reach no tmux server such a fence started.
+     * that may do more than the Main Agent's, read {@code readable} or have LaunchServices open an app, a suffix of
+     * the first 8 hex digits of the SHA-256 of those paths, sorted, then for LaunchServices {@code lsopen}, which no
+     * absolute path is, joined by NUL, so the Main Agent's commands reach no tmux server such a fence started.
      */
-    public static String fenceTmuxName(long jvmPid, List<Path> readable) {
+    public static String fenceTmuxName(long jvmPid, List<Path> readable, boolean launchServices) {
         var name = FENCE_TMUX_PREFIX + jvmPid;
-        if (readable.isEmpty()) return name;
-        var joined = String.join("\0", readable.stream().map(Path::toString).sorted().toList());
+        if (readable.isEmpty() && !launchServices) return name;
+        var grants = new ArrayList<>(readable.stream().map(Path::toString).sorted().toList());
+        if (launchServices) grants.add(LAUNCH_SERVICES_GRANT);
+        var joined = String.join("\0", grants);
         try {
             var digest = MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8));
             return name + "-" + HexFormat.of().formatHex(digest, 0, 4);
@@ -995,7 +1019,8 @@ public final class HarnessSandbox {
      * <p>Then, after every grant so that none reopens them, the folders where a tmux server and a screen session
      * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), the tmux folders
      * of other fences ({@link #macDenyOtherFenceFolders}), and LaunchServices, which starts an app outside it for
-     * whoever asks ({@code open}; the operator's ruling, JF-697).
+     * whoever asks ({@code open}; the operator's ruling, JF-697), unless {@link MainFence#launchServices} leaves it
+     * open for a stdio MCP server the operator lets open apps (JF-718).
      *
      * <p>macOS runs no setuid program inside a sandbox (measured: {@code ps}, {@code top}, {@code sudo},
      * {@code crontab}, {@code su} and {@code traceroute} all fail with EPERM under a bare {@code (allow default)}), so
@@ -1014,7 +1039,8 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) sb.append(rule("allow", "file-read*", reopened.toString()));
         }
-        sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder)).append(MAC_DENY_LAUNCH_SERVICES);
+        sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
+        if (!fence.launchServices()) sb.append(MAC_DENY_LAUNCH_SERVICES);
         for (var viewer : MAC_SETUID_VIEWERS) {
             sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
         }

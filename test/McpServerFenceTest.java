@@ -27,8 +27,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-396: every stdio MCP server starts behind the Main Agent's fence. Only the operator lists the files in JClaw's
- * own folders a server may read, never the key file, or lets a server run without the fence, and while either holds
- * only the operator changes how that server starts. Where no sandbox starts, the server does not start.
+ * own folders a server may read, never the key file, lets a server run without the fence, or on macOS lets it open
+ * apps (JF-718), and while any holds only the operator changes how that server starts. Where no sandbox starts, the
+ * server does not start.
  */
 class McpServerFenceTest extends UnitTest {
 
@@ -59,6 +60,12 @@ class McpServerFenceTest extends UnitTest {
         row.transport = McpServer.Transport.STDIO;
         row.runUnfenced = unfenced;
         row.fenceReadable = readable.length == 0 ? null : String.join("\n", readable);
+        return row;
+    }
+
+    private static McpServer opensApps(String name) {
+        var row = server(name, false);
+        row.mayOpenApps = true;
         return row;
     }
 
@@ -113,18 +120,23 @@ class McpServerFenceTest extends UnitTest {
 
     @Test
     void onlyTheOperatorChangesAServersFenceSettings() {
-        var refused = "runUnfenced and fenceReadable are operator-only: they loosen the fence every stdio server starts"
-                + " behind, the same fence the Main Agent's own commands run behind.";
+        var refused = "runUnfenced, fenceReadable and mayOpenApps are operator-only: they loosen the fence every stdio"
+                + " server starts behind, the same fence the Main Agent's own commands run behind.";
         var plain = server("plain", false);
-        assertEquals(refused, McpServerFence.changeRefusal(true, plain, true, null), "the Main Agent switching it off");
-        assertEquals(refused, McpServerFence.changeRefusal(true, plain, null, List.of(hidden.toString())));
+        assertEquals(refused, McpServerFence.changeRefusal(true, plain, true, null, null), "the Main Agent switching it off");
+        assertEquals(refused, McpServerFence.changeRefusal(true, plain, null, List.of(hidden.toString()), null));
+        assertEquals(refused, McpServerFence.changeRefusal(true, plain, null, null, true), "the Main Agent letting it open apps");
         var loosened = server("loosened", true, hidden.toString());
-        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, false, null), "tightening is the operator's too");
-        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, null, List.of()));
+        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, false, null, null), "tightening is the operator's too");
+        assertEquals(refused, McpServerFence.changeRefusal(true, loosened, null, List.of(), null));
+        var opens = opensApps("peekaboo");
+        assertEquals(refused, McpServerFence.changeRefusal(true, opens, null, null, false), "taking it away is the operator's too");
 
-        assertNull(McpServerFence.changeRefusal(true, loosened, true, List.of(hidden.toString())), "an unchanged echo");
-        assertNull(McpServerFence.changeRefusal(true, plain, null, null), "a body without either field");
-        assertNull(McpServerFence.changeRefusal(false, plain, true, List.of(hidden.toString())), "the operator");
+        assertNull(McpServerFence.changeRefusal(true, loosened, true, List.of(hidden.toString()), false), "an unchanged echo");
+        assertNull(McpServerFence.changeRefusal(true, opens, false, List.of(), true), "an unchanged echo of an app opener");
+        assertNull(McpServerFence.changeRefusal(true, plain, null, null, null), "a body without any of the fields");
+        assertNull(McpServerFence.changeRefusal(false, plain, true, List.of(hidden.toString()), true), "the operator");
+        assertNull(McpServerFence.changeRefusal(false, opens, null, null, false), "the operator taking it away");
     }
 
     @Test
@@ -136,8 +148,12 @@ class McpServerFenceTest extends UnitTest {
                 + " transport, command, arguments or environment: any of them could run code that reads what the fence"
                 + " keeps from the Main Agent.",
                 McpServerFence.startChangeRefusal(true, server("workspace", false, hidden.toString())));
+        assertEquals("MCP server 'peekaboo' may open apps, so only the operator may change its transport, command,"
+                + " arguments or environment: any of them could run code that opens a program outside the fence.",
+                McpServerFence.startChangeRefusal(true, opensApps("peekaboo")), "the Main Agent's change");
         assertNull(McpServerFence.startChangeRefusal(true, server("plain", false)), "a fenced server with no list");
         assertNull(McpServerFence.startChangeRefusal(false, server("workspace", true, hidden.toString())), "the operator");
+        assertNull(McpServerFence.startChangeRefusal(false, opensApps("peekaboo")), "the operator, for an app opener");
     }
 
     // ===== how it starts =====
@@ -203,6 +219,34 @@ class McpServerFenceTest extends UnitTest {
                 Path.of("/private/var/t/jclaw-fence-4242-0123abcd")));
     }
 
+    /**
+     * JF-718: a server the operator lets open apps gets the same profile but for {@code (deny lsopen)}: the hidden
+     * folders, the tmux and screen folders and JClaw's attach socket stay refused.
+     */
+    @Test
+    void theMacProfileOfAServerTheOperatorLetsOpenAppsLeavesOutOnlyTheLaunchServicesRule() {
+        assertEquals("""
+                (version 1)
+                (allow default)
+                (deny file-write* (subpath "/srv/jclaw"))
+                (deny file-write* (subpath "/opt/play1"))
+                (deny file-write* (subpath "/home/op/.gradle"))
+                (allow file-write* (subpath "/srv/jclaw/workspace"))
+                (deny file-read* file-write* (subpath "/srv/jclaw/data"))
+                (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
+                (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
+                (allow file-read* (subpath "/srv/jclaw/data/backups"))
+                (allow file-read* (subpath "/srv/jclaw/certs/google.json"))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
+                (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242-89abcdef")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
+                (allow process-exec (literal "/bin/ps") (with no-sandbox))
+                (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
+                (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
+                """, HarnessSandbox.mainFenceMacosProfile(
+                sampleFence().withLaunchServices().withReadable(List.of(Path.of("/srv/jclaw/certs/google.json"))),
+                Path.of("/private/var/t/jclaw-fence-4242-89abcdef")));
+    }
+
     @Test
     void theLinuxArgvBindsAListedFileBackOverItsFoldersTmpfs() {
         var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("uvx", "workspace-mcp"),
@@ -222,8 +266,9 @@ class McpServerFenceTest extends UnitTest {
         assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
         assertEquals("refused", reads(hidden, List.of()));
         assertEquals("read", reads(hidden, McpServerFence.readableFor(server("listed", false, hidden.toString()))));
-        assertEquals("read", reads(hidden, List.of(), "control, with no fence at all", false));
+        assertEquals("read", reads(hidden, List.of(), "control, with no fence at all", false, false));
         assertEquals("refused", reads(keyFile(), McpServerFence.readableFor(server("keyed", false, keyFile().toString()))));
+        assertEquals("refused", reads(hidden, List.of(), "a server the operator lets open apps", true, true));
     }
 
     /**
@@ -266,12 +311,13 @@ class McpServerFenceTest extends UnitTest {
 
     /** Whether {@code file} reads under the fence with {@code readable} opened; its content is never printed. */
     private static String reads(Path file, List<Path> readable) throws Exception {
-        return reads(file, readable, "fenced", true);
+        return reads(file, readable, "fenced", true, false);
     }
 
-    private static String reads(Path file, List<Path> readable, String label, boolean fenced) throws Exception {
+    private static String reads(Path file, List<Path> readable, String label, boolean fenced, boolean opensApps)
+            throws Exception {
         var command = List.of("/bin/sh", "-c", "cat \"$0\" > /dev/null 2>&1 && echo read || echo refused", file.toString());
-        var start = fenced ? HarnessSandbox.wrapMcpServer(command, WorkspaceFiles.workspaceRoot().toFile(), readable,
+        var start = fenced ? HarnessSandbox.wrapMcpServer(command, WorkspaceFiles.workspaceRoot().toFile(), readable, opensApps,
                 SubprocessEnv.filteredHostEnv()) : new HarnessSandbox.FencedStart(command, SubprocessEnv.filteredHostEnv());
         var builder = new ProcessBuilder(new ArrayList<>(start.argv())).redirectErrorStream(true);
         builder.environment().clear();

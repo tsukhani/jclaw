@@ -1507,6 +1507,33 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     @Test
+    void theOperatorLetsAServerOpenAppsAndAServerAddedAgainCannot() {
+        login();
+        var made = created("{\"name\":\"peekaboo\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
+                + "\"mayOpenApps\":true}");
+        assertEquals("true false []", made.get("mayOpenApps") + " " + made.get("runUnfenced") + " " + made.get("fenceReadable"),
+                "only the switch sent changes");
+        var id = made.get("id").getAsLong();
+        awaitCommitted(() -> McpServer.<McpServer>findById(id).mayOpenApps, "the column never held it");
+        var listed = JsonParser.parseString(getContent(GET("/api/mcp-servers"))).getAsJsonArray().get(0).getAsJsonObject();
+        assertEquals("true", listed.get("mayOpenApps").toString(), "the list the edit form loads from carries it");
+
+        var renamed = JsonParser.parseString(getContent(PUT("/api/mcp-servers/" + id, "application/json",
+                "{\"name\":\"peekaboo-mcp\"}"))).getAsJsonObject();
+        assertEquals("true", renamed.get("mayOpenApps").toString(), "a PUT that omits it keeps it");
+        var off = JsonParser.parseString(getContent(PUT("/api/mcp-servers/" + id, "application/json",
+                "{\"mayOpenApps\":false}"))).getAsJsonObject();
+        assertEquals("false", off.get("mayOpenApps").toString());
+        var on = JsonParser.parseString(getContent(PUT("/api/mcp-servers/" + id, "application/json",
+                "{\"mayOpenApps\":true}"))).getAsJsonObject();
+        assertEquals("true", on.get("mayOpenApps").toString());
+
+        assertIsOk(DELETE("/api/mcp-servers/" + id));
+        var again = created("{\"name\":\"peekaboo-mcp\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\"}");
+        assertEquals("false", again.get("mayOpenApps").toString(), "the switch was the deleted server's, not its name's");
+    }
+
+    @Test
     void aReadListTheFenceCannotOpenAndAMistypedSettingAreRefused() {
         login();
         var id = created("{\"name\":\"fenced\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\"}")
@@ -1519,26 +1546,34 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         cases.put("{\"fenceReadable\":\"" + keyFile + "\"}", "fenceReadable must be a list of file paths");
         cases.put("{\"fenceReadable\":[1]}", "fenceReadable must be a list of file paths");
         cases.put("{\"runUnfenced\":\"yes\"}", "runUnfenced must be true or false");
+        cases.put("{\"mayOpenApps\":\"yes\"}", "mayOpenApps must be true or false");
+        cases.put("{\"mayOpenApps\":1}", "mayOpenApps must be true or false");
         cases.forEach((body, refused) -> {
             var response = PUT("/api/mcp-servers/" + id, "application/json", body);
             assertEquals(400, response.status.intValue(), body);
             assertEquals(refused, messageOf(response), body);
         });
         var stored = Tx.run(() -> McpServer.<McpServer>findById(id));
-        assertEquals("false null", stored.runUnfenced + " " + stored.fenceReadable, "nothing refused was stored");
+        assertEquals("false null false", stored.runUnfenced + " " + stored.fenceReadable + " " + stored.mayOpenApps,
+                "nothing refused was stored");
     }
 
     @Test
     void theFenceSettingsApplyToAStdioServerOnly() {
         login();
-        var refused = "runUnfenced and fenceReadable apply to a STDIO server only: JClaw starts no process for an HTTP one.";
-        var create = POST("/api/mcp-servers", "application/json",
-                "{\"name\":\"remote\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\",\"runUnfenced\":true}");
-        assertEquals(400, create.status.intValue());
-        assertEquals(refused, messageOf(create));
-        assertNull(Tx.run(() -> McpServer.findByName("remote")));
+        var refused = "runUnfenced, fenceReadable and mayOpenApps apply to a STDIO server only: JClaw starts no process"
+                + " for an HTTP one.";
+        for (var loosening : List.of("\"runUnfenced\":true", "\"mayOpenApps\":true")) {
+            var create = POST("/api/mcp-servers", "application/json",
+                    "{\"name\":\"remote\",\"enabled\":false,\"transport\":\"HTTP\",\"url\":\"http://127.0.0.1:1/mcp\","
+                            + loosening + "}");
+            assertEquals(400, create.status.intValue(), loosening);
+            assertEquals(refused, messageOf(create), loosening);
+            assertNull(Tx.run(() -> McpServer.findByName("remote")), loosening);
+        }
         var id = createHttpServer("remote", "http://127.0.0.1:1/mcp", false);
-        var update = PUT("/api/mcp-servers/" + id, "application/json", "{\"runUnfenced\":false,\"fenceReadable\":[]}");
+        var update = PUT("/api/mcp-servers/" + id, "application/json",
+                "{\"runUnfenced\":false,\"fenceReadable\":[],\"mayOpenApps\":false}");
         assertIsOk(update);
     }
 

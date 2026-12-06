@@ -18,9 +18,10 @@ interface FormState {
   name: string
   enabled: boolean
   offerViewToolsEverywhere: boolean
-  // JF-396: the operator's two loosenings of the fence a STDIO server starts behind.
+  // JF-396, JF-718: the operator's three loosenings of the fence a STDIO server starts behind.
   runUnfenced: boolean
   fenceReadableRaw: string
+  mayOpenApps: boolean
   transport: TransportKind
   command: string
   argsRaw: string
@@ -117,6 +118,7 @@ function blankForm(): FormState {
     offerViewToolsEverywhere: false,
     runUnfenced: false,
     fenceReadableRaw: '',
+    mayOpenApps: false,
     transport: 'STDIO',
     command: '',
     argsRaw: '',
@@ -151,6 +153,7 @@ function formFromServer(s: McpServerSummary): FormState {
     offerViewToolsEverywhere: s.offerViewToolsEverywhere ?? false,
     runUnfenced: s.runUnfenced ?? false,
     fenceReadableRaw: (s.fenceReadable ?? []).join('\n'),
+    mayOpenApps: s.mayOpenApps ?? false,
     transport: s.transport,
     command: s.command || '',
     argsRaw: (s.args || []).join('\n'),
@@ -210,6 +213,7 @@ function buildPayload(form: FormState) {
     base.env = rowsToMap(form.envRows, form.savedEnvKeys)
     base.runUnfenced = form.runUnfenced
     base.fenceReadable = form.fenceReadableRaw.split('\n').map(s => s.trim()).filter(s => s.length > 0)
+    base.mayOpenApps = form.mayOpenApps
   }
   else {
     base.url = form.url.trim()
@@ -580,6 +584,18 @@ function removeHeaderRow(i: number) {
               data-testid="mcp-fence-readable"
               class="w-full bg-surface border border-input text-sm text-fg-strong px-2 py-1 font-mono focus:outline-hidden"
             />
+          </label>
+          <label
+            :for="`${formId}-may-open-apps`"
+            class="flex items-center gap-2"
+          >
+            <input
+              :id="`${formId}-may-open-apps`"
+              v-model="editing.mayOpenApps"
+              type="checkbox"
+              data-testid="mcp-may-open-apps"
+            >
+            <span class="text-xs text-fg-muted">May open apps, files and links on a Mac, such as an app it starts or a sign-in page</span>
           </label>
           <label
             :for="`${formId}-run-unfenced`"
@@ -1161,6 +1177,18 @@ function removeHeaderRow(i: number) {
                         data-testid="mcp-fence-readable"
                         class="w-full bg-surface border border-input text-sm text-fg-strong px-2 py-1 font-mono focus:outline-hidden"
                       />
+                    </label>
+                    <label
+                      :for="`edit-${server.id}-may-open-apps`"
+                      class="flex items-center gap-2"
+                    >
+                      <input
+                        :id="`edit-${server.id}-may-open-apps`"
+                        v-model="editing.mayOpenApps"
+                        type="checkbox"
+                        data-testid="mcp-may-open-apps"
+                      >
+                      <span class="text-xs text-fg-muted">May open apps, files and links on a Mac, such as an app it starts or a sign-in page</span>
                     </label>
                     <label
                       :for="`edit-${server.id}-run-unfenced`"

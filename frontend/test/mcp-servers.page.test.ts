@@ -470,6 +470,48 @@ describe('MCP Servers page', () => {
     expect(putBody!.fenceReadable).toEqual([])
   })
 
+  it('sends a new STDIO server that may not open apps unless the operator switches it on, beside Run without the fence (JF-718)', async () => {
+    setupApi([])
+    const c = await mountSuspended(McpServers)
+    await flushPromises()
+    await clickText(c, 'Add server')
+
+    const opens = c.find('input[data-testid="mcp-may-open-apps"]')
+    const label = opens.element.closest('label')!
+    expect(label.textContent!.trim()).toBe('May open apps, files and links on a Mac, such as an app it starts or a sign-in page')
+    expect(label.nextElementSibling!.querySelector('[data-testid="mcp-run-unfenced"]')).not.toBeNull()
+    expect((opens.element as HTMLInputElement).checked).toBe(false)
+    await c.find('input[placeholder="github"]').setValue('searxng')
+    await c.find('input[placeholder="npx"]').setValue('npx')
+    await c.find('form').trigger('submit')
+    await vi.waitFor(() => expect(posted).toBeTruthy())
+    expect(posted!.mayOpenApps).toBe(false)
+
+    posted = null
+    await clickText(c, 'Add server')
+    await c.find('input[placeholder="github"]').setValue('peekaboo')
+    await c.find('input[placeholder="npx"]').setValue('npx')
+    await c.find('input[data-testid="mcp-may-open-apps"]').setValue(true)
+    await c.find('form').trigger('submit')
+    await vi.waitFor(() => expect(posted).toBeTruthy())
+    expect(posted!.mayOpenApps).toBe(true)
+    expect(posted!.runUnfenced).toBe(false)
+  })
+
+  it('shows a server\'s stored may-open-apps switch in its edit form and sends it changed (JF-718)', async () => {
+    setupApi([server({ mayOpenApps: true })])
+    const c = await mountSuspended(McpServers)
+    await flushPromises()
+    await clickText(c, 'Edit')
+
+    const box = c.find('#edit-1-may-open-apps')
+    expect((box.element as HTMLInputElement).checked).toBe(true)
+    await box.setValue(false)
+    await c.find('form').trigger('submit')
+    await vi.waitFor(() => expect(putBody).toBeTruthy())
+    expect(putBody!.mayOpenApps).toBe(false)
+  })
+
   it('flips a server\'s enabled flag without sending the rest of the form', async () => {
     setupApi([server()])
     const c = await mountSuspended(McpServers)

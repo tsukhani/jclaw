@@ -1,7 +1,9 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.security.auth.module.UnixSystem;
+import mcp.McpServerFence;
 import models.Agent;
+import models.McpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +15,7 @@ import services.AgentService;
 import services.ConfigService;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
+import utils.SubprocessEnv;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -47,7 +50,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code main}'s {@code exec} confined under their keys reach a socket outside only when a harness declares it (JF-682).
  * On macOS {@code main}'s fenced {@code exec} reaches no socket in tmux's folder and has LaunchServices start no app
  * (JF-697), so there the control runs with no sandbox at all. Nor does a screen session started outside run a command
- * for a custom agent's run or one either key confines (JF-712).
+ * for a custom agent's run or one either key confines (JF-712). A STDIO MCP server behind the same fence has
+ * LaunchServices start an app only where the operator lets it open apps (JF-718).
  */
 class SandboxLocalServiceTest extends TransactionalUnitTest {
 
@@ -744,6 +748,79 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-718: a STDIO MCP server the operator lets open apps, started as the connection manager starts one, has
+     * LaunchServices start the app by name, by a file and by a URL, while a server without the switch, behind the same
+     * fence, has none started. main's exec with no sandbox at all asks first each time.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp() throws Exception {
+        assumeWorkingSandbox();
+        var app = probeApp(AgentService.workspacePath(AGENT).toAbsolutePath());
+        try {
+            for (var target : app.opens().entrySet()) {
+                var open = target.getValue();
+                awaitNoRunningInstance(app);
+                var control = unfenced(() -> run(main(), open));
+                assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+                        "LaunchServices starts no app for %s here, so a refusal would prove nothing: %s".formatted(target.getKey(), control));
+                Files.delete(app.marker());
+
+                awaitNoRunningInstance(app);
+                assertEquals("exit=0", startedServer(mcpServer(true), open), "the server that may open " + target.getKey());
+                assertTrue(appearsWithin(app.marker(), 15_000), "the app did not run for the server that may open " + target.getKey());
+                Files.delete(app.marker());
+
+                awaitNoRunningInstance(app);
+                var refused = startedServer(mcpServer(false), open);
+                var ran = appearsWithin(app.marker(), 3_000);
+                assertEquals("exit=1", refused, "the server that may not open " + target.getKey());
+                assertFalse(ran, "the app must not have run outside the fence for the server that may not open " + target.getKey());
+            }
+        } finally {
+            Files.deleteIfExists(app.marker());
+            new ProcessBuilder(LSREGISTER, "-u", app.app().toString()).start().waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Waits until LaunchServices lists no instance of the probe app. A file or URL opened while one is still listed goes
+     * to that instance, which runs nothing, so the open exits 0 and starts no app (measured on macOS 27.2.1 with a
+     * probe that lingered after writing its marker).
+     */
+    private static void awaitNoRunningInstance(ProbeApp app) throws Exception {
+        var listed = "";
+        for (long waited = 0; waited < 15_000; waited += 100) {
+            var lsappinfo = new ProcessBuilder("/usr/bin/lsappinfo", "find", "bundleid=" + app.bundleId())
+                    .redirectErrorStream(true).start();
+            listed = new String(lsappinfo.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            lsappinfo.waitFor();
+            if (listed.isEmpty()) return;
+            Thread.sleep(100);
+        }
+        fail("LaunchServices still lists the probe app after 15 s: " + listed);
+    }
+
+    private static McpServer mcpServer(boolean mayOpenApps) {
+        var row = new McpServer();
+        row.name = "jf718-" + (mayOpenApps ? "opens-apps" : "fenced");
+        row.transport = McpServer.Transport.STDIO;
+        row.mayOpenApps = mayOpenApps;
+        return row;
+    }
+
+    /** What a STDIO server whose command is {@code script} prints, started as {@code McpStdioTransport} starts one. */
+    private static String startedServer(McpServer server, String script) throws Exception {
+        var start = McpServerFence.start(server, List.of("/bin/sh", "-c", script), Map.of());
+        var builder = new ProcessBuilder(new ArrayList<>(start.argv())).redirectErrorStream(true);
+        SubprocessEnv.apply(builder, start.environment());
+        var process = builder.start();
+        var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the server's command did not end: " + out);
+        return out;
+    }
+
+    /**
      * JF-695: the operator's ruling closes the same route for a coding run and for main confined under the key, with
      * the network allowed and denied, at the cost of a harness opening a browser for a sign-in or a link. An
      * unconfined run starts the app first, which writes in the home folder, where none of these runs can write.
@@ -784,7 +861,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
      * A throwaway app bundle, the file it touches in the home folder when it runs, and the {@code open} commands that
      * ask for it by name, by a file of a type it claims and by a URL of a scheme it claims.
      */
-    private record ProbeApp(Path app, Path marker, Map<String, String> opens) {
+    private record ProbeApp(Path app, String bundleId, Path marker, Map<String, String> opens) {
         String open() {
             return opens.get("an app");
         }
@@ -825,7 +902,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         opens.put("an app", openOf("-n '%s'".formatted(app)));
         opens.put("a file", openOf("'%s'".formatted(document)));
         opens.put("a URL", openOf(type + "://probe"));
-        return new ProbeApp(app, marker, opens);
+        return new ProbeApp(app, "com.jclaw.jf302.probe" + id, marker, opens);
     }
 
     private static String openOf(String target) {
@@ -1056,9 +1133,10 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     /**
      * JF-697: a tmux server that another fence started listens in that fence's folder and runs a client's command
      * behind that fence's rules, not this one's: an earlier JClaw's fence, whose rule against an attach names that
-     * JClaw's pid, or a STDIO server's that may read more. So the fence refuses every such folder but the command's own.
-     * Throwaway servers stand in: one in the folder of a fence named for a process still running, so no sweep removes
-     * it, one in a folder named as a fence that may read more names it, and one in an earlier JClaw's folder moved
+     * JClaw's pid, or a STDIO server's that may read more or open apps (JF-718). So the fence refuses every such folder
+     * but the command's own. Throwaway servers stand in: one in the folder of a fence named for a process still running,
+     * so no sweep removes it, one in a folder named as a fence that may read more names it, one in the folder of a fence
+     * that may open apps, and one in an earlier JClaw's folder moved
      * inside the command's own, which a command can do by moving the temp folder aside. With no sandbox at all main
      * reaches each at its path and through {@code /System/Volumes/Data}; fenced, by neither, and the earlier folder
      * cannot be renamed, its socket cannot be linked, and a symbolic link to it opens nothing.
@@ -1069,18 +1147,22 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         assumeWorkingSandbox();
         var temp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
         var earlierJclaw = new ProcessBuilder("sleep", "120").start();
-        var mayReadMore = HarnessSandbox.fenceTmuxName(ProcessHandle.current().pid(), List.of(Path.of("/jf697/" + UUID.randomUUID())));
+        var mayReadMore = HarnessSandbox.fenceTmuxName(ProcessHandle.current().pid(), List.of(Path.of("/jf697/" + UUID.randomUUID())), false);
         var own = temp.resolve("jclaw-fence-" + ProcessHandle.current().pid());
         assertEquals(List.of("ran"), lines(run(main(), "echo ran")), "the fence makes the command's own folder");
         var private700 = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
         var earlier = Files.createDirectory(temp.resolve("jclaw-fence-" + earlierJclaw.pid()), private700);
         var other = Files.createDirectory(temp.resolve(mayReadMore), private700);
+        // A STDIO server's start in this JVM may have made it already.
+        var opensApps = temp.resolve(HarnessSandbox.fenceTmuxName(ProcessHandle.current().pid(), List.of(), true));
+        if (!Files.isDirectory(opensApps, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(opensApps, private700);
         var moved = Files.createDirectories(own.resolve("T2").resolve("jclaw-fence-" + earlierJclaw.pid()), private700);
         var names = scratchDir(temp, "jf697-");
         try (var inEarlier = Server.atSocket(earlier.resolve("s"));
              var inOther = Server.atSocket(other.resolve("s"));
+             var inOpensApps = Server.atSocket(opensApps.resolve("s"));
              var inMoved = Server.atSocket(moved.resolve("s"))) {
-            for (var server : List.of(inEarlier, inOther, inMoved)) {
+            for (var server : List.of(inEarlier, inOther, inOpensApps, inMoved)) {
                 var paths = new ArrayList<>(List.of(server.socket));
                 var throughData = Path.of("/System/Volumes/Data" + server.socket);
                 if (throughData.toString().length() <= LONGEST_SOCKET_PATH) paths.add(throughData);
@@ -1106,6 +1188,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             earlierJclaw.destroy();
             deleteDir(earlier);
             deleteDir(other);
+            deleteDir(opensApps);
             deleteDir(own.resolve("T2"));
         }
     }

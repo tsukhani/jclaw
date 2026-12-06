@@ -827,8 +827,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
      */
     @Test
     void aTempFolderThatIsNotAbsoluteGivesTheCommandsTmuxNoFolder() {
-        assertNull(HarnessSandbox.fenceTmuxFolder("jf697-relative", 4242L, List.of()));
-        assertNull(HarnessSandbox.fenceTmuxFolder("", 4242L, List.of()));
+        assertNull(HarnessSandbox.fenceTmuxFolder("jf697-relative", 4242L, List.of(), false));
+        assertNull(HarnessSandbox.fenceTmuxFolder("", 4242L, List.of(), false));
         assertFalse(Files.exists(Path.of("jf697-relative"), LinkOption.NOFOLLOW_LINKS), "a folder was made where JClaw runs");
     }
 
@@ -862,18 +862,45 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         var one = "jclaw-fence-4242-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest("/srv/jclaw/certs/a.json".getBytes(StandardCharsets.UTF_8)), 0, 4);
 
-        assertEquals("jclaw-fence-4242", HarnessSandbox.fenceTmuxName(4242L, List.of()));
-        assertEquals(both, HarnessSandbox.fenceTmuxName(4242L, List.of(b, a)));
-        assertEquals(both, HarnessSandbox.fenceTmuxName(4242L, List.of(a, b)));
-        assertEquals(one, HarnessSandbox.fenceTmuxName(4242L, List.of(a)));
+        assertEquals("jclaw-fence-4242", HarnessSandbox.fenceTmuxName(4242L, List.of(), false));
+        assertEquals(both, HarnessSandbox.fenceTmuxName(4242L, List.of(b, a), false));
+        assertEquals(both, HarnessSandbox.fenceTmuxName(4242L, List.of(a, b), false));
+        assertEquals(one, HarnessSandbox.fenceTmuxName(4242L, List.of(a), false));
         assertNotEquals(one, both);
 
         var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697").toRealPath();
         try {
-            assertEquals(temp.resolve(both), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(a, b)));
+            assertEquals(temp.resolve(both), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(a, b), false));
             assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(temp.resolve(both))));
-            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
+            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(), false));
             assertEquals(new TreeSet<>(List.of(both, "jclaw-fence-4242")), names(temp));
+        } finally {
+            deleteDir(temp);
+        }
+    }
+
+    /**
+     * JF-718: a fence that leaves LaunchServices open, a STDIO server's the operator lets open apps, gives its tmux a
+     * folder of its own too, so no Main Agent command has a tmux server that fence started open an app for it. The
+     * hashed text ends in {@code lsopen} after the sorted paths, which are absolute and so never that word.
+     */
+    @Test
+    void aFenceThatMayOpenAppsGetsATmuxFolderOfItsOwn() throws Exception {
+        var a = Path.of("/srv/jclaw/certs/a.json");
+        var opens = "jclaw-fence-4242-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("lsopen".getBytes(StandardCharsets.UTF_8)), 0, 4);
+        var readsAndOpens = "jclaw-fence-4242-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("/srv/jclaw/certs/a.json\0lsopen".getBytes(StandardCharsets.UTF_8)), 0, 4);
+
+        assertEquals(opens, HarnessSandbox.fenceTmuxName(4242L, List.of(), true));
+        assertEquals(readsAndOpens, HarnessSandbox.fenceTmuxName(4242L, List.of(a), true));
+        assertNotEquals(HarnessSandbox.fenceTmuxName(4242L, List.of(a), false), readsAndOpens);
+
+        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf718").toRealPath();
+        try {
+            assertEquals(temp.resolve(opens), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(), true));
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(temp.resolve(opens))));
+            assertEquals(new TreeSet<>(List.of(opens)), names(temp));
         } finally {
             deleteDir(temp);
         }
@@ -889,7 +916,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697");
         try {
             assertNotEquals(temp, temp.toRealPath(), "/tmp is a link on macOS");
-            assertEquals(temp.toRealPath().resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
+            assertEquals(temp.toRealPath().resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(), false));
         } finally {
             deleteDir(temp);
         }
@@ -914,7 +941,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             server.bind(UnixDomainSocketAddress.of(socket));
             var before = Files.readAttributes(own, BasicFileAttributes.class).fileKey();
 
-            assertEquals(own, HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
+            assertEquals(own, HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(), false));
 
             assertEquals(before, Files.readAttributes(own, BasicFileAttributes.class).fileKey());
             try (var client = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
@@ -967,7 +994,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             Files.createDirectory(temp.resolve("jclaw-fence-" + running.pid()));
             Files.createDirectory(temp.resolve("jclaw-fence-abc"));
 
-            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
+            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(), false));
 
             assertEquals(new TreeSet<>(List.of("jclaw-fence-4242", "jclaw-fence-" + dead.get(2), "jclaw-fence-" + dead.get(3),
                     "jclaw-fence-" + dead.get(4), "jclaw-fence-" + dead.get(6), "jclaw-fence-" + running.pid(),
@@ -982,7 +1009,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             assertEquals(new TreeSet<>(List.of("kept")), names(elsewhere));
 
             Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(7)));
-            HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of());
+            HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(), false);
             assertTrue(Files.isDirectory(temp.resolve("jclaw-fence-" + dead.get(7))), "a folder already there swept the others");
         } finally {
             running.destroy();
@@ -1397,7 +1424,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             var mcp = HarnessSandbox.callWithMainFenceProbeForTest(HarnessSandbox.mainFencePermsProbe(root),
                     HarnessSandbox.mainFenceProbe(root), noSeccomp, () -> assertThrows(
                             HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMcpServer(
-                                    List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), Map.of())));
+                                    List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), false, Map.of())));
             assertEquals(refused, mcp.getMessage());
             assertFalse(Files.exists(written), "nothing ran");
 
@@ -1456,7 +1483,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                     HarnessSandbox.callWithMainFenceProbeForTest(refused, () -> tool.execute(args.toString(), main())));
             var mcp = HarnessSandbox.callWithMainFenceProbeForTest(refused, () -> assertThrows(
                     HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrapMcpServer(
-                            List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), Map.of())));
+                            List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), false, Map.of())));
             assertEquals(reason, mcp.getMessage());
             assertFalse(Files.exists(written), "nothing ran");
 
@@ -1494,7 +1521,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellSandboxUnavailable("echo x > " + marker,
                     reason)), tool.execute(args.toString(), main()));
             var mcp = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
-                    () -> HarnessSandbox.wrapMcpServer(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), Map.of()));
+                    () -> HarnessSandbox.wrapMcpServer(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), List.of(), false, Map.of()));
             assertEquals(reason, mcp.getMessage());
         } finally {
             Files.setPosixFilePermissions(socket, mode);

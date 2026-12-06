@@ -102,7 +102,9 @@ public final class McpServerService {
                        /** JF-396: the operator lets this stdio server start without the Main Agent's fence. */
                        boolean runUnfenced,
                        /** JF-396: the files in JClaw's own folders this stdio server may read through the fence. */
-                       List<String> fenceReadable) {
+                       List<String> fenceReadable,
+                       /** JF-718: on macOS the operator lets this stdio server open apps, files and links through the fence. */
+                       boolean mayOpenApps) {
 
         public static View of(McpServer row) {
             var cfg = explodeConfigJson(row.transport, row.configJson);
@@ -151,7 +153,8 @@ public final class McpServerService {
                     row.protocolSwitchedAt != null ? row.protocolSwitchedAt.toString() : null,
                     row.protocolSwitchReason,
                     row.runUnfenced,
-                    row.fenceReadableFiles());
+                    row.fenceReadableFiles(),
+                    row.mayOpenApps);
         }
 
         /** {@link #of} sees one row; only the caller holding the whole list can spot a twin. */
@@ -159,7 +162,7 @@ public final class McpServerService {
             return new View(id, name, enabled, requiresApproval, offerViewToolsEverywhere, transport, command, args, env,
                     url, headers, status, lastError, lastConnectedAt, lastDisconnectedAt,
                     toolCount, tools, createdAt, updatedAt, original, protocol, protocolVersion,
-                    protocolGeneration, protocolSwitchedAt, protocolSwitchReason, runUnfenced, fenceReadable);
+                    protocolGeneration, protocolSwitchedAt, protocolSwitchReason, runUnfenced, fenceReadable, mayOpenApps);
         }
     }
 
@@ -178,14 +181,14 @@ public final class McpServerService {
                           @Nullable String duplicateOf, String protocol,
                           @Nullable String protocolVersion, @Nullable Integer protocolGeneration,
                           @Nullable String protocolSwitchedAt, @Nullable String protocolSwitchReason,
-                          boolean runUnfenced, List<String> fenceReadable) {
+                          boolean runUnfenced, List<String> fenceReadable, boolean mayOpenApps) {
 
         static Summary of(View v) {
             return new Summary(v.id(), v.name(), v.enabled(), v.requiresApproval(), v.offerViewToolsEverywhere(),
                     v.transport(), v.command(), v.args(), v.env(), v.url(), v.headers(), v.status(), v.lastError(),
                     v.lastConnectedAt(), v.lastDisconnectedAt(), v.toolCount(), v.createdAt(), v.updatedAt(),
                     v.duplicateOf(), v.protocol(), v.protocolVersion(), v.protocolGeneration(), v.protocolSwitchedAt(),
-                    v.protocolSwitchReason(), v.runUnfenced(), v.fenceReadable());
+                    v.protocolSwitchReason(), v.runUnfenced(), v.fenceReadable(), v.mayOpenApps());
         }
     }
 
