@@ -1,3 +1,4 @@
+import channels.QuotedReply;
 import channels.WhatsAppInbound;
 import channels.WhatsAppInboundMessage;
 import models.Agent;
@@ -92,10 +93,11 @@ class WhatsAppInboundTest extends UnitTest {
     }
 
     @Test
-    void aQuoteOfADeliveredMessageCarriesItAheadOfTheReply() {
+    void aQuoteOfADeliveredMessageCarriesItAheadOfTheReplyAsOutsideText() {
         var id = delivered("Rain from 3pm");
 
-        assertEquals("[Replying to the result of task 'brief']\n> Rain from 3pm\n\nwill it clear?",
+        assertEquals(new QuotedReply.Turn("[Replying to the result of task 'brief']\n> Rain from 3pm\n\nwill it clear?",
+                        true),
                 WhatsAppInbound.turnText(quoting(id, WhatsAppInboundMessage.CHAT_DIRECT, "will it clear?")));
     }
 
@@ -103,14 +105,23 @@ class WhatsAppInboundTest extends UnitTest {
     void aGroupQuoteKeepsTheSenderOnTheReply() {
         var id = delivered("Rain from 3pm");
 
-        assertEquals("[Replying to the result of task 'brief']\n> Rain from 3pm\n\n[Ada]: umbrella?",
+        assertEquals(new QuotedReply.Turn("[Replying to the result of task 'brief']\n> Rain from 3pm\n\n[Ada]: umbrella?",
+                        true),
                 WhatsAppInbound.turnText(quoting(id, WhatsAppInboundMessage.CHAT_GROUP, "umbrella?")));
     }
 
     @Test
     void aQuoteOfAMessageJClawHasNoRecordOfIsTheReplyAlone() {
-        assertEquals("what did you mean?", WhatsAppInbound.turnText(
+        assertEquals(new QuotedReply.Turn("what did you mean?", false), WhatsAppInbound.turnText(
                 quoting("wamid.UNKNOWN" + System.nanoTime(), WhatsAppInboundMessage.CHAT_DIRECT, "what did you mean?")));
+    }
+
+    @Test
+    void aCommandQuotingADeliveredMessageQuotesNothing() {
+        var id = delivered("Rain from 3pm");
+
+        assertEquals(new QuotedReply.Turn("/new", false),
+                WhatsAppInbound.turnText(quoting(id, WhatsAppInboundMessage.CHAT_DIRECT, "/new")));
     }
 
     // ── JCLAW-1408: the WhatsApp-Web owner number and the Main Agent rule ──

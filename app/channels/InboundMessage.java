@@ -60,6 +60,11 @@ import java.util.List;
  *                        {@link TelegramInboundTurn} folds it ahead of the
  *                        text, so it is stored with the user turn
  *                        (JCLAW-1296).
+ * @param replyQuotesBot  whether {@code replyContext} quotes a message this
+ *                        bot sent other than a reminder: Telegram does not
+ *                        say whether that was a reply in this conversation or
+ *                        a task's or another agent's delivery, which can carry
+ *                        whatever its sender read (JF-717).
  */
 public record InboundMessage(String chatId, @Nullable String chatType, String text,
                              @Nullable String fromId, @Nullable String fromUsername,
@@ -67,11 +72,11 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                              List<PendingAttachment> attachments,
                              @Nullable String mediaGroupId,
                              @Nullable Integer messageId, @Nullable Integer messageThreadId,
-                             @Nullable String replyContext) {
+                             @Nullable String replyContext, boolean replyQuotesBot) {
     public InboundMessage(String chatId, @Nullable String chatType, String text,
                           @Nullable String fromId, @Nullable String fromUsername) {
         this(chatId, chatType, text, fromId, fromUsername, null, false,
-                List.of(), null, null, null, null);
+                List.of(), null, null, null, null, false);
     }
 
     /**
@@ -87,7 +92,7 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                           List<PendingAttachment> attachments,
                           @Nullable String mediaGroupId) {
         this(chatId, chatType, text, fromId, fromUsername, null, false,
-                attachments, mediaGroupId, null, null, null);
+                attachments, mediaGroupId, null, null, null, false);
     }
 
     /**
@@ -104,7 +109,20 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                           @Nullable Integer messageId, @Nullable Integer messageThreadId) {
         this(chatId, chatType, text, fromId, fromUsername, fromDisplayName,
                 botMentioned, attachments, mediaGroupId, messageId,
-                messageThreadId, null);
+                messageThreadId, null, false);
+    }
+
+    /** For callers whose reply context, if any, quotes no message of the bot's (JF-717). */
+    public InboundMessage(String chatId, @Nullable String chatType, String text,
+                          @Nullable String fromId, @Nullable String fromUsername,
+                          @Nullable String fromDisplayName, boolean botMentioned,
+                          List<PendingAttachment> attachments,
+                          @Nullable String mediaGroupId,
+                          @Nullable Integer messageId, @Nullable Integer messageThreadId,
+                          @Nullable String replyContext) {
+        this(chatId, chatType, text, fromId, fromUsername, fromDisplayName,
+                botMentioned, attachments, mediaGroupId, messageId,
+                messageThreadId, replyContext, false);
     }
 
     /**
@@ -130,6 +148,6 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
     public InboundMessage coalesced(String text, List<PendingAttachment> attachments) {
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, null,
-                messageId, messageThreadId, replyContext);
+                messageId, messageThreadId, replyContext, replyQuotesBot);
     }
 }

@@ -213,6 +213,8 @@ public final class TelegramInboundParser {
         // JCLAW-366: fold the replied-to / natively-quoted context into a
         // supplemental block carried alongside (not inside) text.
         String replyContext = buildReplyContext(msg, botUserId);
+        boolean replyQuotesBot = replyContext != null && isReplyToBot(msg, botUserId)
+                && !isReminder(msg.getReplyToMessage());
 
         // Fully empty updates (no text, no caption, no attachment, no
         // sticker/location/venue note) are nothing we can act on — drop as
@@ -222,7 +224,7 @@ public final class TelegramInboundParser {
 
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, mediaGroupId,
-                messageId, messageThreadId, replyContext);
+                messageId, messageThreadId, replyContext, replyQuotesBot);
     }
 
     /**
@@ -628,11 +630,15 @@ public final class TelegramInboundParser {
         var replyTo = msg.getReplyToMessage();
         if (replyTo == null) return "an earlier message";
         if (isReplyToBot(msg, botUserId)) {
-            return replyToText(replyTo).startsWith(ReminderDispatcher.TELEGRAM_FRAMING)
-                    ? "a reminder this bot sent" : "an earlier message from this bot";
+            return isReminder(replyTo) ? "a reminder this bot sent" : "an earlier message from this bot";
         }
         var name = replyTo.getFrom() != null ? displayNameOf(replyTo.getFrom()) : null;
         return name != null ? "a message from " + name : "an earlier message";
+    }
+
+    /** Whether the bot's {@code replyTo} is a reminder, whose text is the operator's own. */
+    private static boolean isReminder(@Nullable Message replyTo) {
+        return replyTo != null && replyToText(replyTo).startsWith(ReminderDispatcher.TELEGRAM_FRAMING);
     }
 
     /** Text/caption of the replied-to message, trimmed; "" when it carries neither. */

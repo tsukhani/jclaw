@@ -66,7 +66,7 @@ public final class OperatorAlerts {
     public static void onBreakerTransition(String name, String subject, CircuitBreaker.Transition transition) {
         if (destination() == null) return;
         var text = breakerAlert(name, subject, transition);
-        if (text != null) send(text);
+        if (text != null) send(text, false);
     }
 
     /**
@@ -111,7 +111,7 @@ public final class OperatorAlerts {
         var text = mcpProtocolSwitchAlert(serverName, reason);
         for (var listener : LISTENERS) listener.accept(text);
         if (destination() == null) return;
-        send(text);
+        send(text, true);
     }
 
     public static String mcpProtocolSwitchAlert(String serverName, String reason) {
@@ -150,7 +150,7 @@ public final class OperatorAlerts {
         if (hash.equals(PENDING_PERSONA_FILES.put(agentName + "/" + filename, hash))) return false;
         var text = pendingPersonaFileAlert(agentName, filename, rule);
         for (var listener : PERSONA_LISTENERS) listener.accept(text);
-        send(text);
+        send(text, false);
         return true;
     }
 
@@ -174,7 +174,7 @@ public final class OperatorAlerts {
     /** Called once a boot when stored credentials do not decrypt under this installation's secret (JCLAW-1455). */
     public static void onUnreadableCredentials(int count) {
         if (destination() == null) return;
-        send(unreadableCredentialsAlert(count));
+        send(unreadableCredentialsAlert(count), false);
     }
 
     public static String unreadableCredentialsAlert(int count) {
@@ -186,7 +186,8 @@ public final class OperatorAlerts {
     /** Called when an occurrence of a recurring task fails for good and the task moves on to {@code next}. */
     public static void onOccurrenceFailed(Task task, @Nullable String agentName, String reason, String error,
                                           Instant next) {
-        announceTask(occurrenceAlert(task.name, agentName, reason, error, next.atZone(TimezoneResolver.resolve(task))));
+        announceTask(occurrenceAlert(task.name, agentName, reason, error, next.atZone(TimezoneResolver.resolve(task))),
+                true);
     }
 
     public static String occurrenceAlert(String taskName, @Nullable String agentName, String reason, String error,
@@ -197,7 +198,7 @@ public final class OperatorAlerts {
 
     /** Called when a restart cut off a one-shot task's run, which then never runs again (JF-355). */
     public static void onTaskCutOff(Task task, @Nullable String agentName) {
-        announceTask(cutOffAlert(task.name, agentName));
+        announceTask(cutOffAlert(task.name, agentName), false);
     }
 
     public static String cutOffAlert(String taskName, @Nullable String agentName) {
@@ -209,7 +210,7 @@ public final class OperatorAlerts {
     /** Called when a restart cut off one run of a recurring task, which waits for its next occurrence (JF-355). */
     public static void onOccurrenceCutOff(Task task, @Nullable String agentName, @Nullable Instant next) {
         announceTask(occurrenceCutOffAlert(task.name, agentName,
-                next != null ? next.atZone(TimezoneResolver.resolve(task)) : null));
+                next != null ? next.atZone(TimezoneResolver.resolve(task)) : null), false);
     }
 
     public static String occurrenceCutOffAlert(String taskName, @Nullable String agentName,
@@ -222,7 +223,7 @@ public final class OperatorAlerts {
 
     /** Sent in place of {@link #onOccurrenceFailed} when the failed occurrence paused the task. */
     public static void onTaskPaused(Task task, @Nullable String agentName, int failedRuns, String reason, String error) {
-        announceTask(pauseAlert(task.name, agentName, failedRuns, reason, error));
+        announceTask(pauseAlert(task.name, agentName, failedRuns, reason, error), true);
     }
 
     public static String pauseAlert(String taskName, @Nullable String agentName, int failedRuns, String reason,
@@ -237,9 +238,9 @@ public final class OperatorAlerts {
         return capture(TASK_LISTENERS, body);
     }
 
-    private static void announceTask(String text) {
+    private static void announceTask(String text, boolean quotesError) {
         for (var listener : TASK_LISTENERS) listener.accept(text);
-        send(text);
+        send(text, quotesError);
     }
 
     private static String agentLabel(@Nullable String agentName) {
@@ -265,11 +266,17 @@ public final class OperatorAlerts {
     /**
      * Deliver {@code text} to {@code spec} through {@code via}'s bindings. A failure is logged and
      * returned, never thrown: an alert must not break the breaker, the task or the turn behind it.
+     *
+     * @param quotesError whether {@code text} quotes an error from outside JClaw, a task's failure or an MCP server's
+     *                    answer, which marks a web conversation it lands in as having read outside content (JF-717);
+     *                    an alert JClaw wrote from its own state alone marks nothing
      */
-    public static DeliveryDispatcher.DispatchResult deliver(Agent via, String spec, String text) {
+    public static DeliveryDispatcher.DispatchResult deliver(Agent via, String spec, String text, boolean quotesError) {
         DeliveryDispatcher.DispatchResult result;
         try {
-            result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(via, spec, text));
+            result = Tx.run(() -> quotesError
+                    ? DeliveryDispatcher.dispatchSpec(via, spec, text)
+                    : DeliveryDispatcher.dispatchOwnText(via, spec, text));
         } catch (RuntimeException e) {
             result = DeliveryDispatcher.DispatchResult.failedDelivery(String.valueOf(e.getMessage()));
         }
@@ -279,7 +286,7 @@ public final class OperatorAlerts {
         return result;
     }
 
-    private static void send(String text) {
+    private static void send(String text, boolean quotesError) {
         var spec = destination();
         if (spec == null) return;
         Thread.ofVirtual().name("operator-alert").inheritInheritableThreadLocals(false).start(() -> {
@@ -288,7 +295,7 @@ public final class OperatorAlerts {
                 EventLogger.warn(CATEGORY, "Operator alert not delivered: there is no main agent to send it through.");
                 return;
             }
-            deliver(main, spec, text);
+            deliver(main, spec, text, quotesError);
         });
     }
 

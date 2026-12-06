@@ -1,3 +1,4 @@
+import channels.QuotedReply;
 import channels.SlackChannel;
 import channels.SlackInbound;
 import models.DeliveredMessage;
@@ -55,9 +56,9 @@ class SlackThreadReplyTest extends UnitTest {
     void onlyTheThreadsFirstReplyCarriesThePost() {
         var parent = SlackInbound.deliveredParent(reply(deliveredPost("the briefing"), "1700.000100", OWNER, "x"));
 
-        assertEquals("[Replying to the result of task 'brief']\n> the briefing\n\nwhy?",
+        assertEquals(new QuotedReply.Turn("[Replying to the result of task 'brief']\n> the briefing\n\nwhy?", true),
                 SlackInbound.turnText("why?", parent));
-        assertEquals("and then?", SlackInbound.turnText("and then?", parent),
+        assertEquals(new QuotedReply.Turn("and then?", false), SlackInbound.turnText("and then?", parent),
                 "later replies find the post in the conversation already");
     }
 
@@ -65,12 +66,13 @@ class SlackThreadReplyTest extends UnitTest {
     void aCommandInTheThreadLeavesTheQuoteForTheNextReply() {
         var parent = SlackInbound.deliveredParent(reply(deliveredPost("the briefing"), "1700.000100", OWNER, "x"));
 
-        assertEquals("/model", SlackInbound.turnText("/model", parent));
-        assertTrue(SlackInbound.turnText("why?", parent).startsWith("[Replying to the result of task 'brief']"));
+        assertEquals(new QuotedReply.Turn("/model", false), SlackInbound.turnText("/model", parent));
+        assertEquals(new QuotedReply.Turn("[Replying to the result of task 'brief']\n> the briefing\n\nwhy?", true),
+                SlackInbound.turnText("why?", parent));
     }
 
     @Test
     void aMessageOutsideAThreadIsTheTextAlone() {
-        assertEquals("hello", SlackInbound.turnText("hello", null));
+        assertEquals(new QuotedReply.Turn("hello", false), SlackInbound.turnText("hello", null));
     }
 }

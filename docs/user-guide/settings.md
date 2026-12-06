@@ -127,6 +127,8 @@ Alerts are sent through the `main` agent's channel connections, so the channel y
 - **An agent's workspace file has a change that waits for your approval.** The agent, or something outside JClaw, changed `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md` or `AGENT.md`, and the change did not apply on its own. The message names the file and the agent, and the prompt-injection rule the change matches, if any. Approve or reject it on the agent's page. You are told once for each version of the file.
 - **Stored credentials do not decrypt at startup.** The message says how many. Put back the `certs/.env` they were saved under and restart, or enter them again in Settings.
 
+An alert sent to a `web` conversation becomes a message in it. An alert that quotes an error, from a task or an MCP server, counts as text from outside JClaw. After one arrives, a change an agent makes to its own workspace files from that conversation waits for your approval (see [Workspace file contents](/guide#agents-workspace-file-contents)). The other alerts do not.
+
 Isolating a provider yourself (tripping its breaker by hand) sends nothing. When you save a destination that is not `channel:target` with one of those four channels, JClaw refuses it. It does not check then that the channel is connected to `main` or that the conversation exists. An alert that cannot be delivered at the time is written to the event log under `OPERATOR_ALERT` instead.
 
 ## Database

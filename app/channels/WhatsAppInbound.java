@@ -139,13 +139,13 @@ public final class WhatsAppInbound {
 
             var attachments = WhatsAppMediaDownloader.downloadAll(binding, msg, agent.name);
             var peerId = conversationPeerId(msg);
-            var text = turnText(msg);
+            var turn = turnText(msg);
             // In a group the sender is what makes a queued message one member's (JF-237).
             DangerousActionGate.withSender(msg.from(), () -> {
                 AgentRunner.processInboundForAgentStreaming(
-                        agent, CHANNEL_WHATSAPP, peerId, text,
+                        agent, CHANNEL_WHATSAPP, peerId, turn.text(),
                         _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
-                        attachments, msg.chatType());
+                        attachments, msg.chatType(), turn.quotesOutsideText());
                 return null;
             });
         } catch (Exception e) {
@@ -174,14 +174,14 @@ public final class WhatsAppInbound {
      * The user turn {@code msg} becomes: sender-attributed in a group, with the delivered message it
      * quotes ahead of it when JClaw recorded one (JCLAW-1297). The Cloud API sends only the quoted id.
      */
-    public static String turnText(WhatsAppInboundMessage msg) {
+    public static QuotedReply.Turn turnText(WhatsAppInboundMessage msg) {
         // A caption-less media message carries no text; the pipeline expects "", as Telegram's parser sends (JCLAW-1161).
         var text = Objects.requireNonNullElse(senderAttributed(msg), "");
         var quotedId = msg.quotedMessageId();
-        if (quotedId == null) return text;
+        if (quotedId == null) return new QuotedReply.Turn(text, false);
         var delivered = Tx.run(() -> DeliveredMessage.findDelivered(CHANNEL_WHATSAPP, null, quotedId));
         return QuotedReply.fold(text,
-                delivered != null ? QuotedReply.block(delivered.source, delivered.text, false) : null);
+                delivered != null ? QuotedReply.block(delivered.source, delivered.text, false) : null, true);
     }
 
     /**

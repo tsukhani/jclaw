@@ -76,12 +76,23 @@ public final class QuotedReply {
     }
 
     /**
+     * A channel's user turn, and whether a block folded into it quotes text JClaw sent outside the conversation,
+     * such as a task's result, which can carry whatever its sender read (JF-717).
+     */
+    public record Turn(String text, boolean quotesOutsideText) {}
+
+    /**
      * {@code text} with {@code block} ahead of it, so the operator's words come last. A slash
      * command is returned unchanged: the dispatcher matches commands on the turn's first token.
      */
     public static String fold(String text, @Nullable String block) {
         if (block == null || isCommand(text)) return text;
         return text.isEmpty() ? block : block + "\n\n" + text;
+    }
+
+    /** {@link #fold}, as a {@link Turn} that quotes outside text when {@code block} went in and is such text. */
+    public static Turn fold(String text, @Nullable String block, boolean blockIsOutsideText) {
+        return new Turn(fold(text, block), blockIsOutsideText && block != null && !isCommand(text));
     }
 
     /** Whether {@code text} runs as a command, which {@link #fold} never quotes into. */

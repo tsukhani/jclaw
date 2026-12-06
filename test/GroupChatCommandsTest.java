@@ -1,4 +1,5 @@
 import agents.DangerousActionGate;
+import channels.QuotedReply;
 import channels.TelegramChannel;
 import channels.TelegramInboundTurn;
 import channels.WhatsAppInbound;
@@ -51,7 +52,7 @@ class GroupChatCommandsTest extends TransactionalUnitTest {
                 """;
         var message = TelegramChannel.parseUpdate(new ObjectMapper().readValue(update, Update.class), "jclaw_bot", 555L);
 
-        assertEquals("/queue clear", TelegramInboundTurn.turnText(message));
+        assertEquals(new QuotedReply.Turn("/queue clear", false), TelegramInboundTurn.turnText(message));
     }
 
     @Test
@@ -64,13 +65,13 @@ class GroupChatCommandsTest extends TransactionalUnitTest {
                 """;
         var message = TelegramChannel.parseUpdate(new ObjectMapper().readValue(update, Update.class), "jclaw_bot", 555L);
 
-        assertEquals("[Ada (id 42)]: please /stop that", TelegramInboundTurn.turnText(message));
+        assertEquals(new QuotedReply.Turn("[Ada (id 42)]: please /stop that", false), TelegramInboundTurn.turnText(message));
     }
 
     @Test
     void aWhatsAppGroupCommandReachesTheDispatcherWithoutTheSenderPrefix() {
-        assertEquals("/queue", WhatsAppInbound.turnText(whatsApp("/queue")));
-        assertEquals("[Ada]: hello", WhatsAppInbound.turnText(whatsApp("hello")));
+        assertEquals(new QuotedReply.Turn("/queue", false), WhatsAppInbound.turnText(whatsApp("/queue")));
+        assertEquals(new QuotedReply.Turn("[Ada]: hello", false), WhatsAppInbound.turnText(whatsApp("hello")));
     }
 
     private static WhatsAppInboundMessage whatsApp(String text) {

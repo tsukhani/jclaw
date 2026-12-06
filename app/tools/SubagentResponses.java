@@ -306,7 +306,7 @@ final class SubagentResponses {
                         : "");
 
         var metadata = GsonHolder.GSON.toJson(payload, Map.class);
-        // Committed with the reply, since the spawn call's own mark is written only once its tool round ends.
+        // The child's reply can carry whatever it read, so the chat it lands in is marked however the run started.
         ConversationService.markReadOutsideContent(parentConv.id);
         if (wakes) {
             var notice = BackgroundCompletion.post(parentConv, fallback, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE,

@@ -71,6 +71,24 @@ class QuotedReplyTest extends UnitTest {
     }
 
     @Test
+    void aFoldedBlockOfOutsideTextMakesTheTurnQuoteOutsideText() {
+        assertEquals(new QuotedReply.Turn("[Replying to x]\n> q\n\nmy reply", true),
+                QuotedReply.fold("my reply", "[Replying to x]\n> q", true));
+    }
+
+    @Test
+    void aFoldedBlockOfTheChatsOwnTextQuotesNoOutsideText() {
+        assertEquals(new QuotedReply.Turn("[Replying to x]\n> q\n\nmy reply", false),
+                QuotedReply.fold("my reply", "[Replying to x]\n> q", false));
+    }
+
+    @Test
+    void outsideTextThatWasNotFoldedInIsNotQuoted() {
+        assertEquals(new QuotedReply.Turn("my reply", false), QuotedReply.fold("my reply", null, true));
+        assertEquals(new QuotedReply.Turn("/model", false), QuotedReply.fold("/model", "[Replying to x]\n> q", true));
+    }
+
+    @Test
     void aReplyWithNoWordsOfItsOwnIsJustTheBlock() {
         assertEquals("[Replying to x]\n> q", QuotedReply.fold("", "[Replying to x]\n> q"));
     }

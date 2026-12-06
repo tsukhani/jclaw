@@ -25,6 +25,7 @@ import services.Tx;
 import utils.AppClock;
 
 import java.lang.reflect.Field;
+import java.util.List;
 
 /**
  * JCLAW-327 tests: the shared dispatch backbone for the {@code message}
@@ -195,13 +196,39 @@ class DeliveryDispatcherTest extends UnitTest {
         var agent = createAgent("ds-outside-by-id");
         var named = Tx.run(() -> ConversationService.create(agent, "web", "admin").id);
         var latest = Tx.run(() -> ConversationService.create(agent, "web", "admin").id);
+        var task = Tx.run(() -> {
+            var digest = new Task();
+            digest.agent = agent;
+            digest.name = "ds-outside-digest";
+            digest.description = "summarize the feed";
+            digest.type = Task.Type.SCHEDULED;
+            digest.status = Task.initialStatusFor(Task.Type.SCHEDULED);
+            digest.setDelivery("web:" + named, false);
+            digest.save();
+            return digest;
+        });
 
-        var result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "web:" + named, "the fire's output",
-                "the result of task 'digest'"));
+        var result = Tx.run(() -> DeliveryDispatcher.dispatchTaskDelivery(task, "the fire's output",
+                "the result of task 'ds-outside-digest'"));
 
         assertEquals(DispatchResult.delivered(), result);
+        assertEquals(List.of("the fire's output"), contents(named));
         assertTrue(storedReadOutsideContent(named));
         assertFalse(ConversationService.hasReadOutsideContent(latest), "the agent's latest chat received nothing");
+        assertFalse(storedReadOutsideContent(latest));
+    }
+
+    @Test
+    void textJClawWroteItselfLandsInTheConversationWithoutMarkingIt() {
+        var agent = createAgent("ds-own-text");
+        var chat = Tx.run(() -> ConversationService.create(agent, "web", "admin").id);
+
+        var result = Tx.run(() -> DeliveryDispatcher.dispatchOwnText(agent, "web:" + chat, "JClaw: provider recovered"));
+
+        assertEquals(DispatchResult.delivered(), result);
+        assertEquals(List.of("JClaw: provider recovered"), contents(chat));
+        assertFalse(ConversationService.hasReadOutsideContent(chat));
+        assertFalse(storedReadOutsideContent(chat));
     }
 
     @Test
@@ -527,6 +554,11 @@ class DeliveryDispatcherTest extends UnitTest {
 
     private Agent createAgent(String name) {
         return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));
+    }
+
+    private static List<String> contents(long conversationId) {
+        return Tx.run(() -> Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch()).stream()
+                .map(m -> ((Message) m).content).toList();
     }
 
     private static boolean storedReadOutsideContent(long conversationId) {

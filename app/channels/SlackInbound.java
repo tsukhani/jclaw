@@ -157,12 +157,12 @@ public final class SlackInbound {
      * {@code text} with the delivered parent quoted ahead of it on the thread's first reply only:
      * every later reply sits under the same parent and finds it in the conversation already.
      */
-    public static String turnText(String text, @Nullable DeliveredMessage parent) {
+    public static QuotedReply.Turn turnText(String text, @Nullable DeliveredMessage parent) {
         if (parent == null || QuotedReply.isCommand(text)
                 || !Boolean.TRUE.equals(Tx.run(() -> DeliveredMessage.markFirstQuote(parent.id)))) {
-            return text;
+            return new QuotedReply.Turn(text, false);
         }
-        return QuotedReply.fold(text, QuotedReply.block(parent.source, parent.text, false));
+        return QuotedReply.fold(text, QuotedReply.block(parent.source, parent.text, false), true);
     }
 
     /** Whether a conversation's peer (the Slack channel id) names a group: only a DM's id starts with {@code D}. */
@@ -194,17 +194,17 @@ public final class SlackInbound {
             // commands use a ! prefix in messages; rewrite !cmd → /cmd here so the
             // shared slash interception below handles it and the canned reply lands
             // in-thread via the sink.
-            var text = turnText(Commands.rewriteBangCommand(message.text()), parent);
+            var turn = turnText(Commands.rewriteBangCommand(message.text()), parent);
             // JCLAW-442: route through the shared higher-level entry (as Telegram does)
             // so slash commands + the conversation lifecycle are handled centrally. The
             // factory owns the per-binding bot token + channel/thread;
             // processInboundForAgentStreaming invokes startTypingHeartbeat before the
             // LLM. The sink streams natively in assistant threads, else posts a reply.
             AgentRunner.processInboundForAgentStreaming(
-                    agent, CHANNEL_SLACK, message.channelId(), text,
+                    agent, CHANNEL_SLACK, message.channelId(), turn.text(),
                     _ -> new SlackStreamingSink(message.channelId(), threadTs, message.userId(), botToken, teamId,
                             agent.name),
-                    attachments, null);
+                    attachments, null, turn.quotesOutsideText());
         } catch (Exception e) {
             EventLogger.error(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
                     "Error processing message: %s".formatted(e.getMessage()));
