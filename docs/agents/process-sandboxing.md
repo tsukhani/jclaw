@@ -23,8 +23,9 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   Allowances follow the write root as `--ro-bind-try`: readable here, but writable on macOS.
 
 A run either key below confines also signals nothing outside it and attaches to no JVM but the ones it starts. On macOS
-LaunchServices starts no app for it, and it reaches a Unix socket outside it only where its harness declares one and at
-name resolution's; on Linux the sockets under `/run` and `/var/run` are gone (JF-682, JF-695, below).
+LaunchServices starts no app for it, no screen session started outside runs a command for it (JF-712), and it reaches a
+Unix socket outside it only where its harness declares one and at name resolution's; on Linux the sockets under `/run`
+and `/var/run` are gone (JF-682, JF-695, below).
 
 **No variable the model sets changes how a sandbox's first process loads (JF-707).** bwrap runs outside the sandbox it
 builds, and one that is not setuid, as Ubuntu and Debian ship it, runs the dynamic loader there first: a library the
@@ -357,7 +358,8 @@ open (`SecureDirectoryStream`, `emptyFolder`) and never follows a link: a delete
 swap a folder for a link to JClaw's files between the two and have a file there deleted (a racing thread won in 8,831
 and in 10,152 tries, while against the open-folder sweep it won none of 200,000). A screen session cannot start inside
 any Seatbelt profile here, even a bare `(allow default)` (`screen -dmS` returns 0 and no session appears), so the
-command had none of its own to keep.
+command had none of its own to keep. A custom agent's run and one either key confines refuse screen's folders the same
+way (JF-712, below), but not tmux's, whose socket their socket rules already refuse.
 `SandboxSameUserServiceTest`'s `onMacAScreenSessionStartedOutsideRunsNothingForAFencedCommand`,
 `onMacATmuxServerStartedOutsideRunsNothingForAFencedCommand`,
 `onMacATmuxServerAnEarlierFenceStartedRunsNothingForAFencedCommand` and `onMacTheFencedCommandsOwnTmuxRunsInAFolderOfItsOwn`
@@ -640,7 +642,7 @@ root and as uid 1000, with throwaway servers in place of every real service.
 | A socket in a shared temp folder, moved under the workspace or the run's temp folder (macOS) | answered at its new path, for a throwaway server in `/private/tmp` and one in the user's temp folder | Refused: the socket and its folder stay where they are, at the cost described above. A Podman machine's API socket is in the user's temp folder (its documentation's path). The ssh-agent's is under `/var/run` here, where the run writes nothing; earlier macOS versions kept it in a folder under `/private/tmp` (an inference, not seen here). |
 | A socket file elsewhere on the root (Linux) | answered | Kept: bwrap decides what is mounted, not what is connected to, and hiding more of the root one folder at a time would be a list of known services. A throwaway server under `/var/lib`, `/srv` and `/opt` answered, with `--unshare-net` too, while the one at `/run/docker.sock` did not (measured in one container image, as root). LXD and Incus keep their control sockets under `/var/lib` or `/var/snap` (their documentation's paths, not installed here), and only a member of their group may connect. |
 | LaunchServices, `open` (macOS) | started a throwaway app outside the sandbox, which wrote where the sandbox cannot, whether asked for by name, by a file of its type or by a URL of its scheme | Closed with `(deny lsopen)`: `open` of each fails with error -54 and starts nothing (`onMacACustomAgentCannotHaveLaunchServicesStartAnApp`). A run either key confines carries the same rule (JF-695, below), and so does the Main Agent's fence (JF-697). |
-| A screen session started outside (macOS) | ran the command a client sent it, outside the sandbox: it wrote in the home folder, which the run cannot (measured on 27.2.1 against the custom agent's profile and against `keyConfinedMacosProfile`) | Open (JF-712): screen keeps its sessions' named pipes in `$TMPDIR/.screen`, a shared temp folder the run may write, and they are FIFOs, which the socket rules do not cover. The Main Agent's fence refuses that folder (JF-697). |
+| A screen session started outside (macOS) | ran the command a client sent it, outside the sandbox: it wrote in the home folder, which the run cannot (measured on 27.2.1 against the custom agent's profile and against `keyConfinedMacosProfile`) | Closed (JF-712): screen keeps its sessions' named pipes in `$TMPDIR/.screen`, a shared temp folder the run may write, and they are FIFOs, which the socket rules do not cover. So `customAgentMacosProfile` refuses screen's folders as the Main Agent's fence does (JF-697), with `HarnessSandbox.MAC_DENY_SCREEN_FOLDERS`, before `(deny lsopen)`: no read, write, link or connection in `/private/tmp/screens` nor in any folder named `.screen`. Its own `TMPDIR` is a folder of its own, so the command names the shared one (`env TMPDIR=… screen -S <name> -X screen …`); the client now gets `Cannot access $TMPDIR/.screen: Operation not permitted` and the session writes nothing, where with no sandbox it wrote in the home folder (`SandboxLocalServiceTest.onMacACustomAgentCannotHaveAScreenSessionStartedOutsideRunACommand`). Nothing is lost: a screen session cannot start inside any Seatbelt profile, so the run has none of its own there; a folder of the run's own named `.screen` is refused too. tmux's folder needs no rule here, since its server listens on a socket, which the socket rules refuse (an inference: tmux is not installed on the Mac measured, JF-708). |
 | launchd job submission, `launchctl submit`, `bootstrap`, `load` (macOS) | refused | Kept as it is, no rule: launchd refuses a sandboxed caller, under `(allow default)` alone too. Outside, all three ran a throwaway job; inside, none did (`Bootstrap failed: 5: Input/output error`), and `launchctl setenv` is `Not privileged`. |
 | Apple Events, `osascript` (macOS) | refused | Kept as it is, no rule: a `quit` sent to a throwaway applet outside came back `-10004` and the applet kept running, under `(allow default)` alone too; outside the sandbox it quit. Only that event was measured: another may ask the operator for consent on screen. |
 | The session D-Bus at `/run/user/<uid>/bus` (Linux) | a throwaway server at that path answered, and saw the operator's uid as its peer | Absent, with the rest of `/run`: the system bus and the systemd user instance go the same way. Measured with a stand-in, because neither image has a D-Bus daemon; that a real bus admits a peer by that uid is an inference. |
@@ -659,7 +661,8 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
 
 - **macOS** — `keyConfinedMacosProfile`: the base profile, then, unless the network is denied,
   `(deny network-outbound (remote unix-socket))` with allows for mDNSResponder's socket, for the attach sockets of the
-  JVMs the run starts (below) and for each socket the harness declares, then `(deny lsopen)`,
+  JVMs the run starts (below) and for each socket the harness declares, then screen's folders refused as a custom
+  agent's run refuses them (JF-712, the table above), `(deny lsopen)`,
   `(deny signal (require-not (target same-sandbox)))` and the attach deny keyed to JClaw's pid that the Main Agent's
   fence ends with, last so no grant outranks them. A declared socket is an allowance that is a Unix socket as the run
   starts (`HarnessSandbox.declaredSockets`), named by its real path. No adapter declares one today (Claude Code's
@@ -732,6 +735,13 @@ none. The diarization and audio ffmpeg runs go through the same wrap and get the
   folder, where none of those runs can write (`SandboxLocalServiceTest.onMacARunUnderEitherKeyCannotHaveLaunchServicesStartAnApp`).
   On the profile before, the coding run's `open` returned 0, and an app it started attached to JClaw for it (measured
   by a throwaway probe for JF-682 comment 17436).
+
+  screen (JF-712): a client's `screen -S <name> -X screen …` to a session started outside gets `Cannot access
+  $TMPDIR/.screen: Operation not permitted`, and the session writes nothing, from a coding run and from main under the
+  key with the network allowed and denied, where an unconfined run's same call had the session write in the home
+  folder, where none of those runs can write
+  (`SandboxLocalServiceTest.onMacARunUnderEitherKeyCannotHaveAScreenSessionStartedOutsideRunACommand`). On the
+  profile before, each client exited 0 and the session wrote the file.
 
   The costs: such a run cannot remove a socket file it made, wherever it lies (`rm` fails with `Operation not
   permitted`), and connects to no socket of its own but a JVM's, so a tool that talks to itself through a socket file

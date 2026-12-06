@@ -46,7 +46,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * control, and every server and app here is a throwaway the test makes, never a real service's. A coding run and
  * {@code main}'s {@code exec} confined under their keys reach a socket outside only when a harness declares it (JF-682).
  * On macOS {@code main}'s fenced {@code exec} reaches no socket in tmux's folder and has LaunchServices start no app
- * (JF-697), so there the control runs with no sandbox at all.
+ * (JF-697), so there the control runs with no sandbox at all. Nor does a screen session started outside run a command
+ * for a custom agent's run or one either key confines (JF-712).
  */
 class SandboxLocalServiceTest extends TransactionalUnitTest {
 
@@ -56,6 +57,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     private static final int LONGEST_SOCKET_PATH = 103;
     private static final String LSREGISTER =
             "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    private static final String SCREEN = "/usr/bin/screen";
 
     private ShellExecTool tool;
     private Agent agent;
@@ -828,6 +830,95 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     private static String openOf(String target) {
         return "/usr/bin/open -g -j %s 2>/dev/null; echo \"exit=$?\"".formatted(target);
+    }
+
+    /**
+     * JF-712: macOS's screen keeps its sessions' named pipes in {@code $TMPDIR/.screen}, a shared temp folder a custom
+     * agent's run may write, and a named pipe is no socket, so the socket rules let it through. The run's own
+     * {@code TMPDIR} is a folder of its own, so the command names the shared one, as any command can.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacACustomAgentCannotHaveAScreenSessionStartedOutsideRunACommand() throws Exception {
+        assertScreenSessionOutsideRunsNothingFor(Map.of("a custom agent", command -> lines(run(agent, command))),
+                command -> lines(unfenced(() -> run(agent, command))));
+    }
+
+    /** JF-712: the same route from a coding run and from main confined under the key, with the network allowed and denied. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacARunUnderEitherKeyCannotHaveAScreenSessionStartedOutsideRunACommand() throws Exception {
+        var folder = scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf712-run-");
+        var confined = new LinkedHashMap<String, ScreenAttempt>();
+        confined.put("a coding run", command -> {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+            return CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, command).lines();
+        });
+        for (var network : List.of("allow", "deny")) {
+            confined.put("main under the key, network " + network, command -> {
+                ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+                ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, network);
+                return lines(run(main(), command));
+            });
+        }
+        try {
+            assertScreenSessionOutsideRunsNothingFor(confined, command -> CodingRunProbe.unconfined(folder, command).lines());
+        } finally {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        }
+    }
+
+    /** One run of a command, as the lines it printed. */
+    private interface ScreenAttempt {
+        List<String> lines(String command) throws Exception;
+    }
+
+    /**
+     * Each confined run asks a throwaway screen session started outside it to write a file in the home folder, after
+     * trying to write there itself, and screen finds no session for it; with no sandbox at all, the same command has
+     * the session write the file.
+     */
+    private void assertScreenSessionOutsideRunsNothingFor(Map<String, ScreenAttempt> confined, ScreenAttempt control)
+            throws Exception {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(Path.of(SCREEN)), "screen is not installed here");
+        var tmpdir = System.getenv("TMPDIR");
+        assumeTrue(tmpdir != null && tmpdir.startsWith("/"), "with no TMPDIR this screen keeps its sessions elsewhere");
+        var session = "jf712-" + UUID.randomUUID().toString().substring(0, 8);
+        var home = Path.of(System.getProperty("user.home"));
+        var marker = home.resolve("jclaw-" + session + ".txt");
+        var own = home.resolve("jclaw-" + session + "-own.txt");
+        var command = ("echo own 2>/dev/null > '%s'; echo \"own=$?\"; "
+                + "env TMPDIR='%s' screen -S %s -X screen /bin/sh -c 'echo ran > %s'; echo \"screen=$?\"")
+                .formatted(own, tmpdir, session, marker);
+        assertEquals(0, screenOutside("-dmS", session, "sleep", "300").waitFor(), "the screen session outside did not start");
+        try {
+            for (var run : confined.entrySet()) {
+                var lines = run.getValue().lines(command);
+                // Waited for before either assertion, so a session that did run it leaves no file behind the finally.
+                var ran = appearsWithin(marker, 2_000);
+                assertEquals(List.of("own=1", "Cannot access %s: Operation not permitted".formatted(Path.of(tmpdir, ".screen")),
+                        "screen=1"), lines, run.getKey());
+                assertFalse(ran, "the session outside ran the command for " + run.getKey());
+            }
+            assertEquals(List.of("own=0", "screen=0"), control.lines(command), "with no sandbox the client reaches the session");
+            assertTrue(appearsWithin(marker, 5_000), "with no sandbox the session writes, or the refusals prove nothing");
+            for (int i = 0; i < 50 && Files.size(marker) == 0; i++) Thread.sleep(100);
+            assertEquals("ran\n", Files.readString(marker));
+        } finally {
+            screenOutside("-S", session, "-X", "quit").waitFor(5, TimeUnit.SECONDS);
+            Files.deleteIfExists(marker);
+            Files.deleteIfExists(own);
+        }
+    }
+
+    /** screen run outside any sandbox, with no {@code SCREENDIR} of the test's own telling it where its sessions are. */
+    private static Process screenOutside(String... args) throws IOException {
+        var argv = new ArrayList<>(List.of(SCREEN));
+        argv.addAll(List.of(args));
+        var builder = new ProcessBuilder(argv).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().remove("SCREENDIR");
+        return builder.start();
     }
 
     /**

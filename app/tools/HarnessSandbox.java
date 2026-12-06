@@ -252,9 +252,18 @@ public final class HarnessSandbox {
      */
     private static final String MAC_SERVICE_FOLDER_OPS = "file-read* file-write* file-link network-outbound";
 
+    private static final String MAC_SCREEN_FOLDERS = "(regex #\"^/private/tmp/screens(/|$)\") (regex #\"/\\.screen(/|$)\")";
+
     private static final String MAC_DENY_SAME_USER_SERVICES = "(deny " + MAC_SERVICE_FOLDER_OPS
-            + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") (regex #\"^/private/tmp/screens(/|$)\")"
-            + " (regex #\"/\\.screen(/|$)\"))\n";
+            + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") " + MAC_SCREEN_FOLDERS + ")\n";
+
+    /**
+     * screen's folders alone, for a custom agent's run and one either key confines (JF-712): screen's named pipes are
+     * files, which their socket rules miss, in a shared temp folder they may write, while tmux's server listens on a
+     * socket, which those rules already refuse. A screen session cannot start inside any Seatbelt profile, so no run
+     * has one of its own there to lose.
+     */
+    private static final String MAC_DENY_SCREEN_FOLDERS = "(deny " + MAC_SERVICE_FOLDER_OPS + " " + MAC_SCREEN_FOLDERS + ")\n";
 
     /** A path in any {@link #fenceTmuxFolder}, wherever a command has moved it, matched by name as {@code .screen} is. */
     private static final String MAC_ANY_FENCE_FOLDER = "(regex #\"/jclaw-fence-[^/]+(/|$)\")";
@@ -1899,8 +1908,9 @@ public final class HarnessSandbox {
     /**
      * The Seatbelt profile of a run {@link #ACP_SANDBOX_KEY} or {@link #SHELL_SANDBOX_KEY} confines, public so a test
      * can pin its text on any host: {@link #macosProfile(File, List, String, List, boolean)}, then the local services
-     * outside the sandbox refused, then, last so that no grant outranks them, LaunchServices, every signal to a process
-     * outside the run and JClaw's own attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An
+     * outside the sandbox refused, then, last so that no grant outranks them, screen's folders
+     * ({@link #MAC_DENY_SCREEN_FOLDERS}), LaunchServices, every signal to a process outside the run and JClaw's own
+     * attach socket, as for the Main Agent's fence ({@link #mainFenceMacosProfile}). An
      * attached client could read from JClaw's memory what the hidden folders hide, SIGQUIT is the first step of an
      * attach, and an app LaunchServices starts runs unconfined as the operator, so {@code open} is refused as for a
      * custom agent, which also keeps a harness from opening a browser (the operator's ruling, JF-695).
@@ -1952,8 +1962,8 @@ public final class HarnessSandbox {
                 sb.append("))\n");
             }
         }
-        return sb.append(MAC_DENY_LAUNCH_SERVICES).append(MAC_DENY_SIGNALS_OUTSIDE).append(macDenyOwnJvmAttach(jvmPid))
-                .toString();
+        return sb.append(MAC_DENY_SCREEN_FOLDERS).append(MAC_DENY_LAUNCH_SERVICES).append(MAC_DENY_SIGNALS_OUTSIDE)
+                .append(macDenyOwnJvmAttach(jvmPid)).toString();
     }
 
     /**
@@ -2032,7 +2042,8 @@ public final class HarnessSandbox {
      * A custom agent's Seatbelt profile, public so a test can pin its text on any host: {@code $HOME} hidden
      * except the write root and {@code homeReads} (the {@code $HOME} directories on JClaw's own PATH and in
      * {@link #HOME_READS_KEY}, {@link #homeReadReopens}), then the local services outside the sandbox refused, and
-     * last, where no grant outranks them, every signal to a process outside the run and the JVM attach socket.
+     * last, where no grant outranks them, screen's folders ({@link #MAC_DENY_SCREEN_FOLDERS}), LaunchServices, every
+     * signal to a process outside the run and the JVM attach socket.
      *
      * <p>A service that runs unconfined as the operator acts outside the sandbox for whoever connects: a
      * container runtime mounts any host folder. So with the network, a Unix socket takes the run's connection
@@ -2052,7 +2063,7 @@ public final class HarnessSandbox {
                 + socketAllow("path-literal", MAC_MDNS_SOCKET);
         return macosProfile(writeRoot, List.of(), home, hidden, denyNetwork, homeReads)
                 + sockets + sharedTempStaysInPlace(writeRoot.getAbsolutePath(), ownTemp) + builtInSkillsReadOnly(writeRoot)
-                + MAC_DENY_LAUNCH_SERVICES + MAC_DENY_SIGNALS_OUTSIDE + MAC_DENY_JVM_ATTACH;
+                + MAC_DENY_SCREEN_FOLDERS + MAC_DENY_LAUNCH_SERVICES + MAC_DENY_SIGNALS_OUTSIDE + MAC_DENY_JVM_ATTACH;
     }
 
     /**

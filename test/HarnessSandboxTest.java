@@ -654,11 +654,12 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * A custom agent's profile is the hidden-home profile, then the local services outside it refused, then two
-     * rules last so that no grant outranks them: a signal only to its own sandbox, and a JVM's attach socket
-     * neither connected to nor renamed, removed or linked. With the network it connects to no Unix socket but
-     * those in its workspace and its own temp folder, and mDNSResponder's, which resolves names. No socket and
-     * no folder of the shared temp folders is renamed into those two, and its own temp folder stays at its name.
+     * A custom agent's profile is the hidden-home profile, then the local services outside it refused, screen's
+     * folders and LaunchServices among them (JF-712), then two rules last so that no grant outranks them: a signal
+     * only to its own sandbox, and a JVM's attach socket neither connected to nor renamed, removed or linked. With the
+     * network it connects to no Unix socket but those in its workspace and its own temp folder, and mDNSResponder's,
+     * which resolves names. No socket and no folder of the shared temp folders is renamed into those two, and its own
+     * temp folder stays at its name.
      */
     @Test
     void macProfileForACustomAgentRefusesLocalServicesAndEndsWithTheSignalAndJvmAttachDenies() {
@@ -678,6 +679,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-write* file-link (subpath "/h/u/jc/workspace/a/skills/task-creator"))
                 (deny file-write-unlink (literal "/h/u/jc/workspace/a/skills"))
                 (deny file-write-unlink (literal "/h/u/jc/workspace/a"))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid[^/]*$"))
@@ -704,6 +706,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-write* file-link (subpath "/h/u/jc/workspace/a/skills/task-creator"))
                 (deny file-write-unlink (literal "/h/u/jc/workspace/a/skills"))
                 (deny file-write-unlink (literal "/h/u/jc/workspace/a"))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid[^/]*$"))
@@ -786,7 +789,8 @@ class HarnessSandboxTest extends UnitTest {
                     (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
                     (allow network-outbound (remote unix-socket (regex #"^%1$s/%2$s/\\.java_pid[0-9]+$")))
                     (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"^%1$s/%2$s/\\.java_pid[0-9]+(\\.tmp)?$"))))
-                    %3$s(deny lsopen)
+                    %3$s(deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
+                    (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid%4$d$"))
                     """.formatted(regexOf(folders.temp()), mainAttach, runFolders, pid) + trustRule, mainArgv.get(2));
@@ -800,6 +804,7 @@ class HarnessSandboxTest extends UnitTest {
                     (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"^%1$s/%2$s/\\.java_pid[0-9]+(\\.tmp)?$"))))
                     %3$s(allow network-outbound (remote unix-socket (path-literal "%4$s")))
                     (deny file-write-unlink (require-any%5$s))
+                    (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                     (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid%6$d$"))
@@ -809,7 +814,8 @@ class HarnessSandboxTest extends UnitTest {
             assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
                     SandboxHiddenRoots.current(), true) + """
                     (deny file-write-unlink file-link (vnode-type SOCKET))
-                    %1$s(deny lsopen)
+                    %1$s(deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
+                    (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid%2$d$"))
                     """.formatted(runFolders, pid) + trustRule, deniedArgv.get(2));
@@ -830,6 +836,7 @@ class HarnessSandboxTest extends UnitTest {
                     (deny file-write* file-link (subpath "%4$s/skills/task-creator"))
                     (deny file-write-unlink (literal "%4$s/skills"))
                     (deny file-write-unlink (literal "%4$s"))
+                    (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                     (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid[^/]*$"))
@@ -1146,10 +1153,11 @@ class HarnessSandboxTest extends UnitTest {
     /**
      * JF-682, JF-695: a key-confined run's profile is the base profile, then every Unix socket refused but
      * mDNSResponder's, the attach sockets in the run's own folder and each declared one; no other socket renamed or
-     * linked; no run's folders, declared socket or folder above either renamed or removed; then LaunchServices
-     * refused, a signal only inside the run and JClaw's own attach socket refused, by its pid. Under network deny the
-     * network rule already refuses every socket and the run has no folder of its own, so no socket may be renamed or
-     * linked at all: the temp folder it writes to is the one a run with the network connects in.
+     * linked; no run's folders, declared socket or folder above either renamed or removed; then screen's folders and
+     * LaunchServices refused (JF-712), a signal only inside the run and JClaw's own attach socket refused, by its pid.
+     * Under network deny the network rule already refuses every socket and the run has no folder of its own, so no
+     * socket may be renamed or linked at all: the temp folder it writes to is the one a run with the network connects
+     * in.
      */
     @Test
     void macKeyConfinedProfileRefusesSocketsLaunchServicesSignalsAndJclawsAttachSocketLast() {
@@ -1171,6 +1179,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-write-unlink (require-any (literal "/private/tmp/launchd-1/Listeners") (literal "/private/tmp/launchd-1") (literal "/private/tmp") (literal "/private")))
                 (allow network-outbound (remote unix-socket (path-literal "/h/u/.ssh/agent.sock")))
                 (deny file-write-unlink (require-any (literal "/h/u/.ssh/agent.sock") (literal "/h/u/.ssh") (literal "/h/u") (literal "/h")))
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
@@ -1178,6 +1187,7 @@ class HarnessSandboxTest extends UnitTest {
                 List.of(Path.of("/private/tmp/launchd-1/Listeners"), Path.of("/h/u/.ssh/agent.sock")), PROFILE_FOLDERS,
                 attach, 4242L));
         assertEquals(HarnessSandbox.macosProfile(root, List.of(), "/h/u", hidden, false) + socketsWithNetwork + runFolders + """
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid7$"))
@@ -1186,6 +1196,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(HarnessSandbox.macosProfile(root, allowances, "/h/u", hidden, true) + """
                 (deny file-write-unlink file-link (vnode-type SOCKET))
                 """ + runFolders + """
+                (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
