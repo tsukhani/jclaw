@@ -147,6 +147,43 @@ class SideQuestionTest extends UnitTest {
     }
 
     @Test
+    void aSideQuestionTheModelRefusesIsAnsweredByTheAgentsFallbackWhoseTokensAreSavedAgainstIt() throws IOException {
+        try (var fallback = HeldModel.replying(_ -> completion("Answered by the fallback."))) {
+            var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+            withFallback(convo, fallback.provider, HeldModel.OTHER_MODEL);
+            answer = _ -> null;
+
+            var result = btw(convo, ASK);
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + "Answered by the fallback.", result.responseText());
+            assertNull(result.sideFailure());
+            assertEquals(List.of(result.sideAnswer()), SideThreads.of(convo.id));
+            assertEquals(1, requests.size(), "the agent's model was asked once");
+            assertEquals(1, fallback.calls.get(), "then its fallback, once");
+            var recorded = JsonParser.parseString(usageRows(convo.id).getFirst()).getAsJsonObject();
+            assertEquals(1, usageRows(convo.id).size());
+            assertEquals(fallback.provider, recorded.get("modelProvider").getAsString());
+            assertEquals(HeldModel.OTHER_MODEL, recorded.get("modelId").getAsString());
+        }
+    }
+
+    @Test
+    void anAgentWhoseProviderIsGoneHasItsSideQuestionAnsweredByItsFallback() {
+        var convo = seedOn("no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), "web",
+                "Plan the migration.", "Step one backs up the database.");
+        withFallback(convo, model.provider, HeldModel.OTHER_MODEL);
+
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(result.sideAnswer()), SideThreads.of(convo.id));
+        assertEquals(List.of(HeldModel.OTHER_MODEL), requests.stream().map(r -> r.get("model").getAsString()).toList());
+        var recorded = JsonParser.parseString(usageRows(convo.id).getFirst()).getAsJsonObject();
+        assertEquals(model.provider, recorded.get("modelProvider").getAsString());
+        assertEquals(HeldModel.OTHER_MODEL, recorded.get("modelId").getAsString());
+    }
+
+    @Test
     void theNextSideQuestionSeesTheThreadsEarlierExchangesWhileTheConversationStillDoesNot() {
         var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
         var first = btw(convo, ASK).sideAnswer();
@@ -176,6 +213,53 @@ class SideQuestionTest extends UnitTest {
         var sent = wire(requests.get(1).getAsJsonArray("messages"));
         assertEquals(List.of("user " + SideQuestion.QUESTION_PREFIX + "When does it run?"),
                 sent.stream().filter(m -> m.contains(SideQuestion.QUESTION_PREFIX) || m.contains(SIDE)).toList());
+    }
+
+    @Test
+    void aResetWhileASideQuestionIsAnsweredKeepsItsAnswerOutOfTheFreshThread() throws Exception {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        var asked = new AtomicReference<Commands.Result>();
+
+        whileTheSideCallIsHeld(convo, asked,
+                () -> Commands.execute(Commands.Command.RESET, convo.agent, "web", convo.peerId, convo, null, true));
+
+        assertEquals(SideQuestion.RESET, asked.get().responseText());
+        assertNull(asked.get().sideAnswer());
+        assertEquals(List.of(), SideThreads.of(convo.id));
+        assertEquals(1, usageRows(convo.id).size(), "the call was made, so its tokens count");
+        answer = _ -> completion("Right after the backup.");
+        btw(convo, "When does it run?");
+        var sent = wire(requests.get(1).getAsJsonArray("messages"));
+        assertEquals(List.of("user " + SideQuestion.QUESTION_PREFIX + "When does it run?"),
+                sent.stream().filter(m -> m.contains(SideQuestion.QUESTION_PREFIX) || m.contains(SIDE)).toList());
+    }
+
+    @Test
+    void aDismissWhileASideQuestionIsAnsweredStillKeepsItsAnswer() throws Exception {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        var earlier = btw(convo, "Which step is first?").sideAnswer();
+        assertNotNull(earlier);
+        var asked = new AtomicReference<Commands.Result>();
+
+        whileTheSideCallIsHeld(convo, asked, () -> SideThreads.dismiss(convo.id));
+
+        var kept = asked.get().sideAnswer();
+        assertNotNull(kept);
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, asked.get().responseText());
+        assertEquals(List.of(kept), SideThreads.of(convo.id));
+    }
+
+    @Test
+    void aDeleteWhileASideQuestionIsAnsweredLeavesNoThreadAndSaysTheConversationIsGone() throws Exception {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        var asked = new AtomicReference<Commands.Result>();
+
+        whileTheSideCallIsHeld(convo, asked, () -> Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id))));
+
+        assertEquals(SideQuestion.GONE, asked.get().responseText());
+        assertNull(asked.get().sideAnswer());
+        assertEquals(List.of(), SideThreads.of(convo.id));
+        assertEquals(List.of(), usageRows(convo.id));
     }
 
     // --- an answer that reaches for a tool ---
@@ -296,6 +380,27 @@ class SideQuestionTest extends UnitTest {
         assertEquals(List.of(), SideThreads.of(convo.id));
         assertEquals(List.of(), usageRows(convo.id));
         assertEquals(List.of("user Plan the migration.", "assistant Step one backs up the database."), rows(convo.id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"telegram", "slack", "whatsapp"})
+    void aGuestWhoseFirstMessageIsASideQuestionIsRefusedWithoutTheTypingCueOrAConversation(String channelType)
+            throws Exception {
+        var agent = seed(channelType).agent;
+        var peer = channelType + "-guest-" + UUID.randomUUID().toString().substring(0, 8);
+        var sink = new CueRecordingSink();
+        var builtFor = new CopyOnWriteArrayList<@Nullable Long>();
+
+        onFreshThread(() -> AgentRunner.processInboundForAgentStreaming(agent, channelType, peer, "/btw " + ASK,
+                id -> {
+                    builtFor.add(id);
+                    return sink;
+                }));
+
+        assertEquals(List.of("seal " + NOT_OWNER), sink.events());
+        assertEquals(Collections.singletonList(null), builtFor);
+        assertNull(Tx.run(() -> ConversationService.find(agent, channelType, peer)), "no conversation was started");
+        assertEquals(List.of(), requests);
     }
 
     @Test
@@ -490,6 +595,48 @@ class SideQuestionTest extends UnitTest {
     }
 
     @Test
+    void aSideQuestionAskedBetweenATurnsToolRoundsSeesTheSavedRoundAndNotTheReplyStillBeingWritten() throws Exception {
+        var convo = seed("telegram", "Plan the migration.", "Step one backs up the database.");
+        ToolRegistryFixture.publishForTest(List.of(noop(NOOP)));
+        var secondCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var turnCalls = new AtomicInteger();
+        var turnReply = "Step two moves the data.";
+        // The turn's second call, sent once its tool round is saved, is held until the side question is answered.
+        answer = request -> {
+            if (isSideQuestion(request)) return completion(SIDE);
+            if (turnCalls.incrementAndGet() == 1) return toolCall(NOOP);
+            secondCall.countDown();
+            await(release);
+            return completion(turnReply);
+        };
+        var turnSink = new ChannelTurnStopTest.RecordingSink();
+        var turn = Thread.ofVirtual().start(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(
+                convo.agent, "telegram", convo.peerId, "What comes after step one?", _ -> turnSink)));
+        assertTrue(secondCall.await(30, TimeUnit.SECONDS), "the turn never sent its second call");
+
+        List<String> saved;
+        try {
+            saved = wire(nextTurnMessages(convo));
+            onFreshThread(() -> asOperator(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
+                    convo.peerId, "/btw " + ASK, _ -> new ChannelTurnStopTest.RecordingSink())));
+        } finally {
+            release.countDown();
+        }
+        turnSink.awaitEnd();
+        turn.join(30_000);
+
+        var side = requests.stream().filter(SideQuestionTest::isSideQuestion).toList();
+        assertEquals(1, side.size());
+        var expected = new ArrayList<>(saved);
+        expected.add("user " + SideQuestion.QUESTION_PREFIX + ASK);
+        assertEquals(expected, wire(side.getFirst().getAsJsonArray("messages")));
+        assertEquals(List.of("user What comes after step one?", "assistant ", "tool " + NOOP_RESULT),
+                saved.subList(saved.size() - 3, saved.size()), "the round's call and its result, and nothing after");
+        assertEquals("seal " + turnReply, turnSink.events().getLast());
+    }
+
+    @Test
     void theTurnAfterASideQuestionSendsTheModelExactlyWhatItWouldHaveWithoutIt() throws Exception {
         var convo = seed("telegram", "Plan the migration.", "Step one backs up the database.");
         var firstReply = "Next, the data moves.";
@@ -559,9 +706,9 @@ class SideQuestionTest extends UnitTest {
         for (int i = 0; i < 400 && !slack.calls().getLast().equals("status "); i++) Thread.sleep(25);
 
         assertEquals(List.of("status is typing...", "post " + Commands.SIDE_ANSWER_LABEL + SIDE), besideTheTurn);
-        var calls = slack.calls();
-        assertEquals("status ", calls.getLast(), "the turn clears its own status as it ends");
-        assertEquals(1, calls.stream().filter("status "::equals).count(), "and nothing cleared it before: " + calls);
+        // The turn's reply streams after the side answer, and only the turn's own end clears the status.
+        assertEquals(List.of("status is typing...", "post " + Commands.SIDE_ANSWER_LABEL + SIDE,
+                "start Step two moves the data.", "end stream", "status "), slack.calls());
     }
 
     // --- helpers ---
@@ -586,6 +733,49 @@ class SideQuestionTest extends UnitTest {
         });
         conversations.add(convo.id);
         return convo;
+    }
+
+    /** The agent of {@code convo}, saved and as the test holds it, falls back to {@code provider}/{@code modelId}. */
+    private static void withFallback(Conversation convo, String provider, String modelId) {
+        convo.agent.fallbackProvider = provider;
+        convo.agent.fallbackModelId = modelId;
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.fallbackProvider = provider;
+            agent.fallbackModelId = modelId;
+            agent.save();
+        });
+    }
+
+    /** Ask {@link #ASK} into {@code asked}, running {@code meanwhile} while the model holds its answer. */
+    private void whileTheSideCallIsHeld(Conversation convo, AtomicReference<Commands.Result> asked, Runnable meanwhile)
+            throws InterruptedException {
+        var called = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var before = answer;
+        answer = request -> {
+            called.countDown();
+            await(release);
+            return before.apply(request);
+        };
+        var failure = new AtomicReference<Throwable>();
+        var asking = Thread.ofVirtual().start(() -> {
+            try {
+                asked.set(btw(convo, ASK));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        try {
+            assertTrue(called.await(30, TimeUnit.SECONDS), "the side question never called the model");
+            meanwhile.run();
+        } finally {
+            release.countDown();
+        }
+        asking.join(30_000);
+        answer = before;
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        assertNotNull(asked.get(), "the side question never returned");
     }
 
     private static Commands.Result btw(Conversation convo, @Nullable String question) {
@@ -722,6 +912,39 @@ class SideQuestionTest extends UnitTest {
             latch.await(30, TimeUnit.SECONDS);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A channel's sink that records the typing cue too, which {@link ChannelTurnStopTest.RecordingSink} leaves out. */
+    private static final class CueRecordingSink implements ChannelStreamingSink {
+        private final List<String> events = new CopyOnWriteArrayList<>();
+
+        List<String> events() {
+            return List.copyOf(events);
+        }
+
+        @Override public void startTypingHeartbeat() {
+            events.add("typing");
+        }
+
+        @Override public void update(String token) {
+            events.add("update " + token);
+        }
+
+        @Override public void seal(String fullText) {
+            events.add("seal " + fullText);
+        }
+
+        @Override public void errorFallback(Exception e) {
+            events.add("error " + e.getMessage());
+        }
+
+        @Override public void cancel() {
+            events.add("cancel");
+        }
+
+        @Override public void stop(@Nullable String notice) {
+            events.add("stop " + notice);
         }
     }
 

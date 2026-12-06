@@ -7,17 +7,19 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Each conversation's {@code /btw} thread (JF-213): its side questions and their answers, newest last. Held in server
  * memory only, one store for every channel, so a page reload finds a thread and a restart forgets it; nothing here is
- * ever written to the database. A thread goes when its conversation is deleted, {@link #IDLE} after its last exchange
- * however often it is read, and, past {@link #MAX_THREADS}, least recently used first. Each change is published as
- * {@link NotificationBus#BUS_CONVERSATION_BTW}, so every open chat page shows the same thread.
+ * ever written to the database. A thread goes when its conversation is reset or deleted, {@link #IDLE} after its last
+ * exchange however often it is read, and, past {@link #MAX_THREADS}, least recently used first. Each change is published
+ * as {@link NotificationBus#BUS_CONVERSATION_BTW}, so every open chat page shows the same thread.
  */
 public final class SideThreads {
 
@@ -43,6 +45,19 @@ public final class SideThreads {
     /** {@code lastAskedNanos} is the ticker's reading when the newest exchange was added, which the day counts from. */
     private record Held(List<Exchange> exchanges, long lastAskedNanos) {}
 
+    /**
+     * A side question being answered, from {@link #asking} until {@link #add} or {@link #end}. A {@link #forget}
+     * meanwhile marks it, since its answer comes from the context the reset or delete just cleared.
+     */
+    public static final class Asking {
+        private final Long conversationId;
+        private boolean forgotten; // guarded by THREADS
+
+        private Asking(Long conversationId) {
+            this.conversationId = conversationId;
+        }
+    }
+
     private static final AtomicLong NEXT_ID = new AtomicLong();
 
     private static volatile Ticker ticker = Ticker.systemTicker();
@@ -54,6 +69,9 @@ public final class SideThreads {
             return size() > MAX_THREADS;
         }
     };
+
+    // Only the questions in flight, so it stays as small as the calls running.
+    private static final Set<Asking> ASKING = new HashSet<>(); // guarded by THREADS
 
     /** Install a clock the idle window reads, or the system's again with null. */
     public static void setTickerForTest(@Nullable Ticker t) {
@@ -81,24 +99,66 @@ public final class SideThreads {
         }
     }
 
-    /** Append an exchange asked at {@code askedAt}, dropping the oldest past {@link #limit()}. */
-    public static Exchange add(Long conversationId, String question, String answer, Instant askedAt) {
+    /** Start a side question on {@code conversationId}, for {@link #add} to keep its answer; {@link #end} it. */
+    public static Asking asking(Long conversationId) {
+        var asking = new Asking(conversationId);
+        synchronized (THREADS) {
+            ASKING.add(asking);
+        }
+        return asking;
+    }
+
+    /**
+     * Append the exchange {@code asking} asked at {@code askedAt}, dropping the oldest past {@link #limit()}, and end
+     * it; null, keeping nothing, when its conversation was forgotten meanwhile.
+     */
+    public static @Nullable Exchange add(Asking asking, String question, String answer, Instant askedAt) {
         var exchange = new Exchange(NEXT_ID.incrementAndGet(), question, answer, askedAt);
         int limit = limit();
         synchronized (THREADS) {
+            ASKING.remove(asking);
+            if (asking.forgotten) return null;
             THREADS.values().removeIf(SideThreads::expired);
-            var held = THREADS.get(conversationId);
+            var held = THREADS.get(asking.conversationId);
             var all = new ArrayList<Exchange>();
             if (held != null) all.addAll(held.exchanges());
             all.add(exchange);
-            THREADS.put(conversationId, new Held(newest(all, limit), ticker.read()));
+            THREADS.put(asking.conversationId, new Held(newest(all, limit), ticker.read()));
         }
-        changed(conversationId);
+        changed(asking.conversationId);
         return exchange;
     }
 
-    /** Drop the threads of {@code conversationIds}. */
+    /** End {@code asking} with no exchange; once {@link #add} ended it, nothing. */
+    public static void end(Asking asking) {
+        synchronized (THREADS) {
+            ASKING.remove(asking);
+        }
+    }
+
+    /**
+     * Drop the threads of {@code conversationIds}, which a reset or a delete cleared, and keep no answer to a question
+     * already being asked about one.
+     */
     public static void forget(Collection<Long> conversationIds) {
+        var ids = Set.copyOf(conversationIds);
+        synchronized (THREADS) {
+            for (var asking : ASKING) {
+                if (ids.contains(asking.conversationId)) asking.forgotten = true;
+            }
+        }
+        drop(conversationIds);
+    }
+
+    /**
+     * Drop the thread of {@code conversationId} at the operator's Dismiss. A question already being asked still keeps
+     * its answer: the conversation it was asked about is unchanged.
+     */
+    public static void dismiss(Long conversationId) {
+        drop(List.of(conversationId));
+    }
+
+    private static void drop(Collection<Long> conversationIds) {
         var dropped = new ArrayList<Long>();
         synchronized (THREADS) {
             for (var id : conversationIds) {

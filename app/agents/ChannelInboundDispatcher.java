@@ -184,17 +184,22 @@ final class ChannelInboundDispatcher {
         var slashCmd = Commands.parse(text);
         if (slashCmd.isPresent()) {
             var cmd = slashCmd.get();
-            Conversation current = cmd == Commands.Command.NEW
-                    ? null
-                    : Tx.run(() -> ConversationService.findOrCreate(agent, channelType, peerId, chatType));
+            var args = Commands.extractArgs(text);
+            boolean ownerInitiated = DangerousActionGate.ownerInitiated();
+            // A refusal is all a non-owner's owner-only command gets, so it starts no conversation and no typing cue.
+            boolean refused = Commands.refuses(cmd, args, channelType, peerId, ownerInitiated);
+            Conversation current = cmd == Commands.Command.NEW ? null : Tx.run(() -> refused
+                    ? ConversationService.find(agent, channelType, peerId)
+                    : ConversationService.findOrCreate(agent, channelType, peerId, chatType));
             // A /compact runs for as long as its summary calls take, so its sink shows the typing cue and the
             // compaction notice while it does, and delivers the ack afterwards.
-            var compactSink = cmd == Commands.Command.COMPACT && current != null ? sinkFactory.apply(current.id) : null;
+            var compactSink = cmd == Commands.Command.COMPACT && !refused && current != null
+                    ? sinkFactory.apply(current.id) : null;
             if (compactSink != null) compactSink.startTypingHeartbeat();
             // A /btw waits on a model call, so its sink shows the typing cue meanwhile. It is built with no
             // conversation id: a sink holding one clears that conversation's stream checkpoint when it seals,
             // and the checkpoint belongs to the turn /btw runs beside (JF-213).
-            var sideSink = cmd == Commands.Command.BTW ? sinkFactory.apply(null) : null;
+            var sideSink = cmd == Commands.Command.BTW && !refused ? sinkFactory.apply(null) : null;
             // Not beside a running turn, whose sink shows the cue already: Slack keeps one status line per thread,
             // and the side answer's seal would clear the turn's. Read once and per conversation, so a turn started
             // during the call loses its cue at this seal, and a /btw in another thread of a busy DM shows none; only
@@ -203,13 +208,11 @@ final class ChannelInboundDispatcher {
                 sideSink.startTypingHeartbeat();
             }
             var result = compactSink == null
-                    ? Commands.execute(cmd, agent, channelType, peerId, current,
-                            Commands.extractArgs(text), DangerousActionGate.ownerInitiated())
+                    ? Commands.execute(cmd, agent, channelType, peerId, current, args, ownerInitiated)
                     : ScopedValue.where(CompactionProgress.SINK, (Consumer<String>) status -> {
                         var notice = CompactionProgress.startNotice(status);
                         if (notice != null) compactSink.compacting(notice);
-                    }).call(() -> Commands.execute(cmd, agent, channelType, peerId, current,
-                            Commands.extractArgs(text), DangerousActionGate.ownerInitiated()));
+                    }).call(() -> Commands.execute(cmd, agent, channelType, peerId, current, args, ownerInitiated));
             var slashConvo = result.conversation();
             Long slashConvoId = slashConvo != null ? slashConvo.id : null;
             var heldSink = compactSink != null ? compactSink : sideSink;

@@ -57,7 +57,9 @@ class SideThreadsTest extends UnitTest {
     void anExchangeKeepsTheTimeItsQuestionWasAskedNotTheTimeItWasAdded() {
         var askedBeforeTheModelAnswered = Instant.parse("2026-12-05T07:30:00Z");
 
-        var exchange = SideThreads.add(conversation, "Which file?", "app/Foo.java", askedBeforeTheModelAnswered);
+        var exchange = SideThreads.add(SideThreads.asking(conversation), "Which file?", "app/Foo.java",
+                askedBeforeTheModelAnswered);
+        assertNotNull(exchange);
 
         assertEquals(askedBeforeTheModelAnswered, exchange.askedAt());
         assertEquals(List.of(exchange), SideThreads.of(conversation));
@@ -81,6 +83,63 @@ class SideThreadsTest extends UnitTest {
 
         assertEquals(List.of(), SideThreads.of(conversation));
         assertEquals(List.of(theirs), SideThreads.of(other));
+    }
+
+    @Test
+    void aQuestionAskedBeforeItsConversationWasForgottenKeepsNoAnswerAndTellsNoOne() {
+        var asking = SideThreads.asking(conversation);
+        SideThreads.forget(List.of(conversation));
+
+        var heard = listen(() -> assertNull(SideThreads.add(asking, "Still there?", "Yes.", ASKED)));
+
+        assertEquals(List.of(), SideThreads.of(conversation));
+        assertEquals(List.of(), heard);
+    }
+
+    @Test
+    void forgettingAnotherConversationLeavesAQuestionBeingAskedItsAnswer() {
+        var asking = SideThreads.asking(conversation);
+        SideThreads.forget(List.of(other));
+
+        var exchange = SideThreads.add(asking, "Still there?", "Yes.", ASKED);
+
+        assertNotNull(exchange);
+        assertEquals(List.of(exchange), SideThreads.of(conversation));
+    }
+
+    @Test
+    void aQuestionAskedAfterItsConversationWasForgottenKeepsItsAnswer() {
+        ask(conversation, "Before?", "Yes.");
+        SideThreads.forget(List.of(conversation));
+
+        var after = ask(conversation, "After?", "Also yes.");
+
+        assertEquals(List.of(after), SideThreads.of(conversation));
+    }
+
+    @Test
+    void aQuestionAskedBeforeADismissKeepsItsAnswerWhileTheDismissedOnesStayGone() {
+        ask(conversation, "Dismissed?", "Yes.");
+        var asking = SideThreads.asking(conversation);
+
+        var heard = listen(() -> SideThreads.dismiss(conversation));
+        var kept = SideThreads.add(asking, "Still there?", "Yes.", ASKED);
+
+        assertEquals(List.of(conversation), heard);
+        assertNotNull(kept);
+        assertEquals(List.of(kept), SideThreads.of(conversation));
+    }
+
+    @Test
+    void anEndedQuestionIsNoLongerOneAForgetMarks() {
+        var asking = SideThreads.asking(conversation);
+        SideThreads.end(asking);
+        SideThreads.forget(List.of(conversation));
+
+        var exchange = SideThreads.add(asking, "Late?", "Yes.", ASKED);
+
+        assertNotNull(exchange, "an ended question is out of the store's list, so a forget cannot reach it");
+        assertEquals(List.of(exchange), SideThreads.of(conversation));
     }
 
     @Test
@@ -224,7 +283,9 @@ class SideThreadsTest extends UnitTest {
     }
 
     private static SideThreads.Exchange ask(long conversationId, String question, String answer) {
-        return SideThreads.add(conversationId, question, answer, ASKED);
+        var exchange = SideThreads.add(SideThreads.asking(conversationId), question, answer, ASKED);
+        assertNotNull(exchange);
+        return exchange;
     }
 
     /** The conversations {@code action} told the chat pages about, in order; other classes' events are left out. */

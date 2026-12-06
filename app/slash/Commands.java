@@ -446,7 +446,7 @@ public final class Commands {
     public static Result execute(Command cmd, Agent agent, String channelType, String peerId,
                                   @Nullable Conversation current, @Nullable String args,
                                   boolean ownerInitiated, @Nullable Long stopTurn) {
-        if (!ownerInitiated && (ownerOnly(cmd, args) || ownerOnlyInTelegramOrWhatsAppGroup(cmd, channelType, peerId))) {
+        if (refuses(cmd, args, channelType, peerId, ownerInitiated)) {
             EventLogger.warn(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
                     "Refused %s from a non-owner turn on peer=%s".formatted(cmd.literal, peerId));
             // Not persisted: a guest's refused command must not write into the owner's transcript.
@@ -548,6 +548,15 @@ public final class Commands {
                 ? "Cleared the thinking level picked for this New conversation. " + agentDefault
                 : "This New conversation has no thinking level picked. " + agentDefault;
         return new Result(null, text, Command.THINK, false, Pick.thinking(null));
+    }
+
+    /**
+     * Whether {@link #execute} answers {@code cmd} with only {@link #NOT_OWNER_MSG}: an owner-only command on a turn the
+     * channel could not attribute to the owner.
+     */
+    public static boolean refuses(Command cmd, @Nullable String args, String channelType, String peerId,
+                                  boolean ownerInitiated) {
+        return !ownerInitiated && (ownerOnly(cmd, args) || ownerOnlyInTelegramOrWhatsAppGroup(cmd, channelType, peerId));
     }
 
     /** {@code /subagent} reaches every run on the instance, {@code /prompt} returns the

@@ -25,7 +25,6 @@ import utils.ErrorTemplate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
@@ -50,6 +49,8 @@ public final class SideQuestion {
             + "answered. Add one in Settings.";
     public static final String GONE = "This conversation was deleted, so the side question was not answered.";
     public static final String EMPTY = "The model returned no answer to the side question. Try asking again.";
+    public static final String RESET = "The conversation was reset before the side answer came, so the answer was "
+            + "dropped. Ask again to get one from what is left.";
 
     private static final String LOG_CATEGORY = "llm";
 
@@ -80,6 +81,17 @@ public final class SideQuestion {
 
     /** Answer {@code question} about the conversation {@code conversationId}; the caller has checked the sender. */
     public static Outcome ask(Agent agent, Long conversationId, String question, String channelType) {
+        // Before the thread and the saved rows are read, so a reset or a delete after the read drops the answer.
+        var asking = SideThreads.asking(conversationId);
+        try {
+            return ask(agent, conversationId, question, channelType, asking);
+        } finally {
+            SideThreads.end(asking);
+        }
+    }
+
+    private static Outcome ask(Agent agent, Long conversationId, String question, String channelType,
+                               SideThreads.Asking asking) {
         var askedAt = AppClock.now();
         var conversation = Tx.run(() -> ConversationService.findById(conversationId));
         var turn = conversation != null ? CompactionGate.nextTurnRequest(agent, conversationId) : null;
@@ -87,7 +99,7 @@ public final class SideQuestion {
         var target = target(agent, conversation);
         if (target == null) return new Unanswered(NO_PROVIDER);
 
-        var messages = new ArrayList<>(withoutUnansweredToolCall(turn.messages()));
+        var messages = new ArrayList<>(turn.messages());
         for (var earlier : SideThreads.of(conversationId)) {
             messages.add(ChatMessage.user(QUESTION_PREFIX + earlier.question()));
             messages.add(ChatMessage.assistant(earlier.answer()));
@@ -121,7 +133,9 @@ public final class SideQuestion {
 
         var answer = answerText(response, turn.tools().stream().map(t -> t.function().name()).toList());
         if (answer == null) return new Unanswered(EMPTY);
-        return new Answered(SideThreads.add(conversationId, question, answer, askedAt));
+        var exchange = SideThreads.add(asking, question, answer, askedAt);
+        if (exchange != null) return new Answered(exchange);
+        return new Unanswered(Tx.run(() -> ConversationService.findById(conversationId)) == null ? GONE : RESET);
     }
 
     /**
@@ -153,17 +167,6 @@ public final class SideQuestion {
 
     private static @Nullable ModelInfo modelInfo(LlmProvider provider, String modelId) {
         return provider.config().models().stream().filter(m -> modelId.equals(m.id())).findFirst().orElse(null);
-    }
-
-    /**
-     * A tool call the running turn saved before its results is the reply still being written, and a provider refuses
-     * a call whose results do not follow it.
-     */
-    private static List<ChatMessage> withoutUnansweredToolCall(List<ChatMessage> messages) {
-        if (messages.isEmpty()) return messages;
-        var last = messages.getLast();
-        boolean unanswered = last.toolCalls() != null && !last.toolCalls().isEmpty();
-        return unanswered ? messages.subList(0, messages.size() - 1) : messages;
     }
 
     /** Saved while the conversation is still there, so its deletion takes the usage with it; false once it is gone. */

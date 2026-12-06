@@ -722,7 +722,8 @@ public class ApiConversationsController extends Controller {
 
     /**
      * DELETE /api/conversations/{id}/btw — clear the conversation's {@code /btw} thread, on every open chat page, and
-     * answer the empty thread. The conversation itself is untouched.
+     * answer the empty thread. The conversation itself is untouched, so a side question still being answered keeps its
+     * answer.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SideThreadView.class)))
     @Operation(summary = "Clear the side questions asked in a conversation with /btw; the conversation is untouched")
@@ -730,7 +731,7 @@ public class ApiConversationsController extends Controller {
             reason = "the operator's /btw panel on the chat page; /btw itself is the operator's alone")
     public static void dismissSideThread(Long id) {
         requireConversation(id);
-        SideThreads.forget(List.of(id));
+        SideThreads.dismiss(id);
         renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), List.of())));
     }
 
