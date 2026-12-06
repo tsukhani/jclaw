@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.ConfigService;
+import services.ProviderModelLists;
 import services.Tx;
 
 import java.util.Set;
@@ -92,8 +93,8 @@ public final class ToolCapabilityMemo {
 
     /** Set {@code supportsTools:false} on this model inside the provider's stored list. */
     private static void persist(String provider, String modelId) {
-        var key = "provider." + provider + ".models";
-        Tx.run(() -> {
+        var key = ProviderModelLists.key(provider);
+        ProviderModelLists.locked(provider, () -> Tx.run(() -> {
             var raw = ConfigService.get(key);
             if (raw == null || raw.isBlank()) return;
             var arr = JsonParser.parseString(raw).getAsJsonArray();
@@ -109,7 +110,7 @@ public final class ToolCapabilityMemo {
             // Only the one field changes; every other model and every other
             // field is written back exactly as stored.
             if (touched) ConfigService.set(key, arr.toString());
-        });
+        }));
     }
 
     private static String key(String provider, String modelId) {

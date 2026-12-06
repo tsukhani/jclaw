@@ -195,22 +195,24 @@ public final class PricingRefreshService {
      * Returns the count of models that received at least one new price.
      */
     private static int applyToProvider(String providerName, JsonObject catalog) {
-        var configKey = "provider." + providerName + ".models";
-        var raw = ConfigService.get(configKey);
-        if (raw == null || raw.isBlank()) return 0;
+        return ProviderModelLists.locked(providerName, () -> {
+            var configKey = ProviderModelLists.key(providerName);
+            var raw = ConfigService.get(configKey);
+            if (raw == null || raw.isBlank()) return 0;
 
-        JsonArray models = parseModelsArray(raw);
-        if (models == null) return 0;
+            JsonArray models = parseModelsArray(raw);
+            if (models == null) return 0;
 
-        int modelsUpdated = 0;
-        for (var el : models) {
-            if (applyToModel(el, catalog)) modelsUpdated++;
-        }
+            int modelsUpdated = 0;
+            for (var el : models) {
+                if (applyToModel(el, catalog)) modelsUpdated++;
+            }
 
-        if (modelsUpdated > 0) {
-            ConfigService.set(configKey, GsonHolder.GSON.toJson(models));
-        }
-        return modelsUpdated;
+            if (modelsUpdated > 0) {
+                ConfigService.set(configKey, GsonHolder.GSON.toJson(models));
+            }
+            return modelsUpdated;
+        });
     }
 
     private static @Nullable JsonArray parseModelsArray(String raw) {

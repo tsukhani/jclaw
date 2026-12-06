@@ -3,7 +3,6 @@ package controllers;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -25,6 +24,7 @@ import services.LoadTestRunner;
 import services.LocalProviderProbeSupport;
 import services.ModelDiscoveryService;
 import services.PricingRefreshService;
+import services.ProviderModelLists;
 import services.ProviderModelReferences;
 import services.discovery.DiscoveryResult;
 import services.video.VideoInterpretationClient;
@@ -279,7 +279,7 @@ public class ApiProvidersController extends Controller {
     public static void models(String name) {
         RequestPrincipal.requireOperatorOrMain(READ_PROVIDERS);
         requireConfiguredProvider(name);
-        var arr = parseModelsArray(ConfigService.get(modelsKey(name)));
+        var arr = ProviderModelLists.read(name);
         var refs = new ArrayList<ModelRef>();
         for (var el : arr) {
             if (!el.isJsonObject()) continue;
@@ -319,20 +319,21 @@ public class ApiProvidersController extends Controller {
         }
         var id = body.get("id").getAsString().trim();
 
-        var key = modelsKey(name);
-        var models = parseModelsArray(ConfigService.get(key));
-        for (var el : models) {
-            if (el.isJsonObject() && id.equals(JsonArgs.optString(el.getAsJsonObject(), "id", ""))) {
-                ApiResponses.error(409, ApiResponses.CONFLICT, "Model '%s' already exists for provider '%s'".formatted(id, name));
-            }
-        }
-
         var entry = buildModelObject(body, id);
-        models.add(entry);
-        writeModels(key, models);
+        var written = ProviderModelLists.update(name, models -> {
+            for (var el : models) {
+                if (el.isJsonObject() && id.equals(JsonArgs.optString(el.getAsJsonObject(), KEY_ID, ""))) {
+                    ApiResponses.error(409, ApiResponses.CONFLICT,
+                            "Model '%s' already exists for provider '%s'".formatted(id, name));
+                }
+            }
+            models.add(entry);
+            return entry;
+        });
+        requireStored(written);
 
         renderJSON(gson.toJson(new AddModelResponse(name,
-                new ModelRef(id, entry.get(KEY_NAME).getAsString()), models.size())));
+                new ModelRef(id, entry.get(KEY_NAME).getAsString()), written.models().size())));
     }
 
     /**
@@ -364,15 +365,16 @@ public class ApiProvidersController extends Controller {
                     "A model's id cannot change: delete '%s' and add '%s' instead".formatted(modelId, bodyId.getAsString().trim()));
         }
 
-        var key = modelsKey(name);
-        var models = parseModelsArray(ConfigService.get(key));
-        var index = requireListed(name, models, modelId);
-        var entry = models.get(index).getAsJsonObject().deepCopy();
-        applyModelFields(entry, body);
-        models.set(index, entry);
-        writeModels(key, models);
+        var written = ProviderModelLists.update(name, models -> {
+            var index = requireListed(name, models, modelId);
+            var entry = models.get(index).getAsJsonObject().deepCopy();
+            applyModelFields(entry, body);
+            models.set(index, entry);
+            return entry;
+        });
+        requireStored(written);
 
-        renderJSON(gson.toJson(new UpdateModelResponse(name, entry, models.size())));
+        renderJSON(gson.toJson(new UpdateModelResponse(name, written.value(), written.models().size())));
     }
 
     /**
@@ -393,20 +395,21 @@ public class ApiProvidersController extends Controller {
         RequestPrincipal.requireOperatorOrMain("remove a provider's model");
         requireConfiguredProvider(name);
 
-        var key = modelsKey(name);
-        var models = parseModelsArray(ConfigService.get(key));
-        var index = requireListed(name, models, modelId);
-        var references = ProviderModelReferences.find(name, modelId);
-        if (!references.isEmpty()) {
-            ApiResponses.error(409, ApiResponses.CONFLICT, ("Model '%s' of provider '%s' is still in use: point each "
-                    + "reference at another model, then delete it").formatted(modelId, name), "references", references);
-        }
-        models.remove(index);
-        writeModels(key, models);
+        var written = ProviderModelLists.update(name, models -> {
+            var index = requireListed(name, models, modelId);
+            var references = ProviderModelReferences.find(name, modelId);
+            if (!references.isEmpty()) {
+                ApiResponses.error(409, ApiResponses.CONFLICT, ("Model '%s' of provider '%s' is still in use: point "
+                        + "each reference at another model, then delete it").formatted(modelId, name),
+                        "references", references);
+            }
+            return models.remove(index);
+        });
+        requireStored(written);
         // After the write, so a write the config rules refuse leaves every chat's choice as it was.
         var clearedChats = ConversationService.clearModelOverridesNaming(name, modelId);
 
-        renderJSON(gson.toJson(new DeleteModelResponse(name, modelId, models.size(), clearedChats)));
+        renderJSON(gson.toJson(new DeleteModelResponse(name, modelId, written.models().size(), clearedChats)));
     }
 
     /**
@@ -448,14 +451,10 @@ public class ApiProvidersController extends Controller {
         throw ApiResponses.unreachable();
     }
 
-    private static void writeModels(String key, JsonArray models) {
-        var rejection = ConfigService.setWithSideEffects(key, gson.toJson(models));
+    private static void requireStored(ProviderModelLists.Written<?> written) {
+        var rejection = written.rejection();
         // A 400, as PUT /api/router/models answers, so main tells a request to correct from a write it may not make.
         if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
-    }
-
-    private static String modelsKey(String name) {
-        return PROVIDER_CONFIG_PREFIX + name + ".models";
     }
 
     /**
@@ -607,16 +606,6 @@ public class ApiProvidersController extends Controller {
         var baseUrl = ConfigService.get(PROVIDER_CONFIG_PREFIX + name + BASE_URL_SUFFIX);
         if (baseUrl == null || baseUrl.isBlank()) {
             ApiResponses.error(404, ApiResponses.NOT_FOUND, "Provider '%s' is not configured".formatted(name));
-        }
-    }
-
-    private static JsonArray parseModelsArray(@Nullable String raw) {
-        if (raw == null || raw.isBlank()) return new JsonArray();
-        try {
-            var el = JsonParser.parseString(raw);
-            return el.isJsonArray() ? el.getAsJsonArray() : new JsonArray();
-        } catch (Exception _) {
-            return new JsonArray();
         }
     }
 

@@ -47,8 +47,6 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             // Pass-through: the operator's own key, or a migration over keys named on the line above it.
             "controllers/ApiConfigController.java: entry(key",
             "controllers/ApiConfigController.java: setWithSideEffects(key",
-            "controllers/ApiProvidersController.java: get(key",
-            "controllers/ApiProvidersController.java: setWithSideEffects(key",
             "controllers/ApiRouterController.java: setWithSideEffects(key",
             "jobs/DefaultConfigJob.java: get(key",
             "jobs/DefaultConfigJob.java: isUnreadable(key",
@@ -71,7 +69,6 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "controllers/ApiToolsController.java: getBoolean(key",
             "services/ConversationService.java: getInt(perTypeKey",
             // A local or helper building a family the READ patterns name.
-            "controllers/ApiProvidersController.java: get(modelsKey(name)",
             "jobs/TokenizerCalibrationJob.java: get(configKey",
             "jobs/TokenizerCalibrationJob.java: set(configKey",
             "llm/ToolCapabilityMemo.java: get(key",
@@ -83,6 +80,8 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "services/ChromeBridgePolicy.java: get(key(agent.name, ALLOWED_SITES)",
             "services/PricingRefreshService.java: get(configKey",
             "services/PricingRefreshService.java: set(configKey",
+            "services/ProviderModelLists.java: get(key(provider)",
+            "services/ProviderModelLists.java: setWithSideEffects(key(provider)",
             // The six provider/model setting pairs ProviderModelReferences.SETTINGS names, each key cataloged.
             "services/ProviderModelReferences.java: get(pair.getKey()",
             "services/ProviderModelReferences.java: get(pair.getValue()",
