@@ -29,13 +29,16 @@ import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -741,11 +744,29 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
                 (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
+                (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
                 (deny lsopen)
                 (allow process-exec (literal "/bin/ps") (with no-sandbox))
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
-                """, HarnessSandbox.mainFenceMacosProfile(sampleFence()));
+                """, HarnessSandbox.mainFenceMacosProfile(sampleFence(), SAMPLE_TMUX_FOLDER));
+    }
+
+    private static final Path SAMPLE_TMUX_FOLDER = Path.of("/private/var/t/jclaw-fence-4242");
+
+    /**
+     * JF-697: with no tmux folder of its own, the command is refused every fence's folder, an earlier JClaw's included,
+     * in the one rule that otherwise spares its own.
+     */
+    @Test
+    void theMainAgentsMacProfileWithNoTmuxFolderRefusesEveryFencesFolder() {
+        var withFolder = HarnessSandbox.mainFenceMacosProfile(sampleFence(), SAMPLE_TMUX_FOLDER);
+
+        assertEquals(withFolder.replace("(require-all (regex #\"/jclaw-fence-[^/]+(/|$)\") (require-any (require-not"
+                        + " (subpath \"/private/var/t/jclaw-fence-4242\")) (regex #\"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)\")))",
+                        "(regex #\"/jclaw-fence-[^/]+(/|$)\")"),
+                HarnessSandbox.mainFenceMacosProfile(sampleFence(), null));
+        assertNotEquals(withFolder, HarnessSandbox.mainFenceMacosProfile(sampleFence(), null));
     }
 
     /**
@@ -757,15 +778,15 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @EnabledOnOs(OS.MAC)
     void onMacTheFenceGivesTheCommandsOwnTmuxAPrivateFolder() throws IOException {
         assumeTrue(HarnessSandbox.availability().available(), "no sandbox on this host");
-        var own = Path.of(System.getProperty("java.io.tmpdir")).resolve("jclaw-fence-" + ProcessHandle.current().pid());
+        var own = ownTmuxFolder();
         if (Files.isSymbolicLink(own)) Files.delete(own);
         else deleteDir(own);
         var elsewhere = Files.createTempDirectory("jf697-elsewhere");
         Files.createSymbolicLink(own, elsewhere);
         try {
-            var argv = HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile());
+            var argv = HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of()).argv();
 
-            assertEquals(List.of("/usr/bin/env", "TMUX_TMPDIR=" + own, "true"), argv.subList(3, argv.size()));
+            assertEquals(List.of("/usr/bin/env", "-u", "TMUX", "TMUX_TMPDIR=" + own, "true"), argv.subList(3, argv.size()));
             assertTrue(Files.isDirectory(own, LinkOption.NOFOLLOW_LINKS), "the link was not replaced by a folder");
             assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(own)));
             assertTrue(Files.isDirectory(elsewhere), "what the link led to is left alone");
@@ -783,7 +804,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @EnabledOnOs(OS.MAC)
     void onMacACommandStillRunsWhereTheFenceCannotMakeItsTmuxFolder() throws Exception {
         assumeTrue(HarnessSandbox.availability().available(), "no sandbox on this host");
-        var own = Path.of(System.getProperty("java.io.tmpdir")).resolve("jclaw-fence-" + ProcessHandle.current().pid());
+        var own = ownTmuxFolder();
         if (Files.isSymbolicLink(own)) Files.delete(own);
         else deleteDir(own);
         Files.writeString(own, "not a folder");
@@ -806,27 +827,77 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
      */
     @Test
     void aTempFolderThatIsNotAbsoluteGivesTheCommandsTmuxNoFolder() {
-        assertNull(HarnessSandbox.fenceTmuxFolder("jf697-relative", 4242L));
-        assertNull(HarnessSandbox.fenceTmuxFolder("", 4242L));
+        assertNull(HarnessSandbox.fenceTmuxFolder("jf697-relative", 4242L, List.of()));
+        assertNull(HarnessSandbox.fenceTmuxFolder("", 4242L, List.of()));
         assertFalse(Files.exists(Path.of("jf697-relative"), LinkOption.NOFOLLOW_LINKS), "a folder was made where JClaw runs");
     }
 
     /**
      * JF-697: the macOS argv runs the command through {@code /usr/bin/env} after the profile, naming the command's own
      * tmux folder, or, where there is none, taking away a {@code TMUX_TMPDIR} the host's environment set, so its tmux
-     * meets the refused default folder.
+     * meets the refused default folder. Either way it takes away {@code TMUX}, which in a JClaw started in a tmux pane
+     * names the pane's server, in that refused folder, and which a tmux client given no socket of its own would use.
      */
     @Test
     void theMainAgentsMacArgvGivesTheCommandsTmuxItsFolderOrNone() {
-        var profile = HarnessSandbox.mainFenceMacosProfile(sampleFence());
-
-        assertEquals(List.of("sandbox-exec", "-p", profile, "/usr/bin/env", "TMUX_TMPDIR=/var/t/jclaw-fence-4242",
-                        "/bin/sh", "-c", "tmux ls"),
-                HarnessSandbox.mainFenceMacosArgv(List.of("/bin/sh", "-c", "tmux ls"), sampleFence(),
-                        Path.of("/var/t/jclaw-fence-4242")));
-        assertEquals(List.of("sandbox-exec", "-p", profile, "/usr/bin/env", "-u", "TMUX_TMPDIR",
-                        "/bin/sh", "-c", "tmux ls"),
+        assertEquals(List.of("sandbox-exec", "-p", HarnessSandbox.mainFenceMacosProfile(sampleFence(), SAMPLE_TMUX_FOLDER),
+                        "/usr/bin/env", "-u", "TMUX", "TMUX_TMPDIR=/private/var/t/jclaw-fence-4242", "/bin/sh", "-c", "tmux ls"),
+                HarnessSandbox.mainFenceMacosArgv(List.of("/bin/sh", "-c", "tmux ls"), sampleFence(), SAMPLE_TMUX_FOLDER));
+        assertEquals(List.of("sandbox-exec", "-p", HarnessSandbox.mainFenceMacosProfile(sampleFence(), null),
+                        "/usr/bin/env", "-u", "TMUX", "-u", "TMUX_TMPDIR", "/bin/sh", "-c", "tmux ls"),
                 HarnessSandbox.mainFenceMacosArgv(List.of("/bin/sh", "-c", "tmux ls"), sampleFence(), null));
+    }
+
+    /**
+     * JF-697: a fence that may read files the Main Agent's commands may not, a STDIO server's, gives its tmux a folder
+     * of its own, which the Main Agent's fence refuses: its name ends in the first 8 hex digits of the SHA-256 of those
+     * files' paths, sorted and joined by NUL, whatever order they are listed in.
+     */
+    @Test
+    void aFenceThatMayReadMoreGetsATmuxFolderOfItsOwn() throws Exception {
+        var a = Path.of("/srv/jclaw/certs/a.json");
+        var b = Path.of("/srv/jclaw/certs/b.json");
+        var both = "jclaw-fence-4242-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("/srv/jclaw/certs/a.json\0/srv/jclaw/certs/b.json".getBytes(StandardCharsets.UTF_8)), 0, 4);
+        var one = "jclaw-fence-4242-" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest("/srv/jclaw/certs/a.json".getBytes(StandardCharsets.UTF_8)), 0, 4);
+
+        assertEquals("jclaw-fence-4242", HarnessSandbox.fenceTmuxName(4242L, List.of()));
+        assertEquals(both, HarnessSandbox.fenceTmuxName(4242L, List.of(b, a)));
+        assertEquals(both, HarnessSandbox.fenceTmuxName(4242L, List.of(a, b)));
+        assertEquals(one, HarnessSandbox.fenceTmuxName(4242L, List.of(a)));
+        assertNotEquals(one, both);
+
+        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697").toRealPath();
+        try {
+            assertEquals(temp.resolve(both), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of(a, b)));
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(temp.resolve(both))));
+            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
+            assertEquals(new TreeSet<>(List.of(both, "jclaw-fence-4242")), names(temp));
+        } finally {
+            deleteDir(temp);
+        }
+    }
+
+    /**
+     * JF-697: the fence names its tmux folder in the temp folder with its links resolved, as Seatbelt matches the
+     * folder, so the rule that spares the command's own folder holds for it.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheFencesTmuxFolderIsNamedThroughTheTempFoldersLinks() throws IOException {
+        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697");
+        try {
+            assertNotEquals(temp, temp.toRealPath(), "/tmp is a link on macOS");
+            assertEquals(temp.toRealPath().resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
+        } finally {
+            deleteDir(temp);
+        }
+    }
+
+    /** The real path of this JVM's fence tmux folder, as the fence names it. */
+    private static Path ownTmuxFolder() throws IOException {
+        return Path.of(System.getProperty("java.io.tmpdir")).toRealPath().resolve("jclaw-fence-" + ProcessHandle.current().pid());
     }
 
     /**
@@ -835,7 +906,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
      */
     @Test
     void theFenceLeavesItsTmuxFolderAndTheServerListeningThereInPlace() throws IOException {
-        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697");
+        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697").toRealPath();
         var own = Files.createDirectory(temp.resolve("jclaw-fence-4242"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         var socket = Files.createDirectory(own.resolve("tmux-" + new UnixSystem().getUid())).resolve("default");
@@ -843,7 +914,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             server.bind(UnixDomainSocketAddress.of(socket));
             var before = Files.readAttributes(own, BasicFileAttributes.class).fileKey();
 
-            assertEquals(own, HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L));
+            assertEquals(own, HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
 
             assertEquals(before, Files.readAttributes(own, BasicFileAttributes.class).fileKey());
             try (var client = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
@@ -859,21 +930,27 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
      * behind, with all they hold in tmux's layout ({@code tmux-<uid>/<socket>}), a link but not what it leads to
      * included. It keeps a socket or a pipe, where that fence's tmux server may still listen, with the folders leading
      * to it, a folder deeper than tmux's layout with those holding it, the folder of a process still running, a link
-     * at such a name and whatever it leads to, and a name that is no pid. A folder already there sweeps nothing.
+     * at such a name and whatever it leads to, and a name that is no pid. A fence that may read more names its folder
+     * with a suffix of 8 hex digits ({@link HarnessSandbox#fenceTmuxName}), swept as the plain name is; a name with any
+     * other suffix is no fence's and stays. A folder already there sweeps nothing.
      */
     @Test
     void makingItsTmuxFolderTheFenceRemovesThoseNoServerMayStillUse() throws Exception {
         var dead = new ArrayList<Long>();
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 9; i++) {
             var gone = new ProcessBuilder("sh", "-c", "exit 0").start();
             assertEquals(0, gone.waitFor());
             dead.add(gone.pid());
         }
         var running = new ProcessBuilder("sleep", "60").start();
-        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697");
+        var temp = Files.createTempDirectory(Path.of("/tmp"), "jf697").toRealPath();
         var elsewhere = Files.createTempDirectory("jf697-elsewhere");
         try {
             Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(0)));
+            Files.writeString(Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(8) + "-0123abcd/tmux-1")).resolve("left"), "x");
+            Files.createDirectory(temp.resolve("jclaw-fence-" + running.pid() + "-0123abcd"));
+            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(0) + "-0123abcd9"));
+            Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(1) + "-0123ABCD"));
             Files.writeString(Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(1) + "/tmux-1")).resolve("left"), "x");
             var socket = Files.createDirectories(temp.resolve("jclaw-fence-" + dead.get(2) + "/tmux-1")).resolve("default");
             try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
@@ -890,11 +967,12 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             Files.createDirectory(temp.resolve("jclaw-fence-" + running.pid()));
             Files.createDirectory(temp.resolve("jclaw-fence-abc"));
 
-            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L));
+            assertEquals(temp.resolve("jclaw-fence-4242"), HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of()));
 
             assertEquals(new TreeSet<>(List.of("jclaw-fence-4242", "jclaw-fence-" + dead.get(2), "jclaw-fence-" + dead.get(3),
                     "jclaw-fence-" + dead.get(4), "jclaw-fence-" + dead.get(6), "jclaw-fence-" + running.pid(),
-                    "jclaw-fence-abc")), names(temp));
+                    "jclaw-fence-" + running.pid() + "-0123abcd", "jclaw-fence-" + dead.get(0) + "-0123abcd9",
+                    "jclaw-fence-" + dead.get(1) + "-0123ABCD", "jclaw-fence-abc")), names(temp));
             assertEquals(new TreeSet<>(List.of("tmux-1")), names(temp.resolve("jclaw-fence-" + dead.get(2))));
             assertTrue(Files.readAttributes(socket, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isOther(),
                     "the socket was removed");
@@ -904,7 +982,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             assertEquals(new TreeSet<>(List.of("kept")), names(elsewhere));
 
             Files.createDirectory(temp.resolve("jclaw-fence-" + dead.get(7)));
-            HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L);
+            HarnessSandbox.fenceTmuxFolder(temp.toString(), 4242L, List.of());
             assertTrue(Files.isDirectory(temp.resolve("jclaw-fence-" + dead.get(7))), "a folder already there swept the others");
         } finally {
             running.destroy();

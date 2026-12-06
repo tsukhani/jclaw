@@ -927,31 +927,95 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     /**
      * JF-697: the fenced command's own tmux gets a folder of its own, {@code TMUX_TMPDIR}, named for JClaw's pid in
-     * JClaw's temp folder, where a server the command starts takes its connections behind the fence. A listener the
-     * command starts with {@code nc} stands in for its tmux, at the path tmux would use.
+     * JClaw's temp folder with its links resolved, where a server the command starts takes its connections behind the
+     * fence. A listener the command starts with {@code nc} stands in for its tmux, at the path tmux would use. A
+     * {@code TMUX} naming a server in tmux's default folder, as in a JClaw started in a tmux pane, does not reach the
+     * command, whose tmux would otherwise connect there.
      */
     @Test
     @EnabledOnOs(OS.MAC)
     void onMacTheMainAgentsFencedCommandsOwnTmuxListensInAFolderOfItsOwn() throws Exception {
         assumeWorkingSandbox();
         var uid = new UnixSystem().getUid();
-        var own = Path.of(System.getProperty("java.io.tmpdir")).resolve("jclaw-fence-" + ProcessHandle.current().pid());
+        var own = Path.of(System.getProperty("java.io.tmpdir")).toRealPath().resolve("jclaw-fence-" + ProcessHandle.current().pid());
         var name = "jf697-" + UUID.randomUUID().toString().substring(0, 8);
         // The listener starts inside a quoted script, which exec does not read as a command left in the background.
         var listenThenConnect = "/usr/bin/nc -lU \"$1\" & l=$!; i=0; while [ ! -S \"$1\" ] && [ $i -lt 50 ]; do sleep 0.1;"
                 + " i=$((i+1)); done; echo own | /usr/bin/nc -U \"$1\" || kill $l; wait $l";
-        var command = String.join("; ", "echo \"$TMUX_TMPDIR\"",
+        var command = String.join("; ", "echo \"$TMUX_TMPDIR\"", "echo \"${TMUX-unset}\"",
                 "d=\"$TMUX_TMPDIR/tmux-%d\"".formatted(uid), "mkdir -p -m 700 \"$d\" || exit 3",
                 "/bin/sh -c '%s' sh \"$d/%s\"".formatted(listenThenConnect, name));
+        var args = new JsonObject();
+        args.addProperty("command", command);
+        var env = new JsonObject();
+        env.addProperty("TMUX", "/private/tmp/tmux-%d/default,4242,0".formatted(uid));
+        args.add("env", env);
         try {
-            var fenced = run(main(), command);
+            var fenced = JsonParser.parseString(tool.execute(args.toString(), main())).getAsJsonObject();
 
-            assertEquals(List.of(own.toString(), "own"), lines(fenced), fenced.toString());
+            assertEquals(List.of(own.toString(), "unset", "own"), lines(fenced), fenced.toString());
             assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(own)));
             assertFalse(Files.exists(Path.of("/private/tmp/tmux-" + uid, name), LinkOption.NOFOLLOW_LINKS),
                     "the command's server listened in tmux's own folder");
         } finally {
             Files.deleteIfExists(own.resolve("tmux-" + uid).resolve(name));
+        }
+    }
+
+    /**
+     * JF-697: a tmux server that another fence started listens in that fence's folder and runs a client's command
+     * behind that fence's rules, not this one's: an earlier JClaw's fence, whose rule against an attach names that
+     * JClaw's pid, or a STDIO server's that may read more. So the fence refuses every such folder but the command's own.
+     * Throwaway servers stand in: one in the folder of a fence named for a process still running, so no sweep removes
+     * it, one in a folder named as a fence that may read more names it, and one in an earlier JClaw's folder moved
+     * inside the command's own, which a command can do by moving the temp folder aside. With no sandbox at all main
+     * reaches each at its path and through {@code /System/Volumes/Data}; fenced, by neither, and the earlier folder
+     * cannot be renamed, its socket cannot be linked, and a symbolic link to it opens nothing.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacTheMainAgentsFencedCommandReachesNoOtherFencesTmuxFolder() throws Exception {
+        assumeWorkingSandbox();
+        var temp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+        var earlierJclaw = new ProcessBuilder("sleep", "120").start();
+        var mayReadMore = HarnessSandbox.fenceTmuxName(ProcessHandle.current().pid(), List.of(Path.of("/jf697/" + UUID.randomUUID())));
+        var own = temp.resolve("jclaw-fence-" + ProcessHandle.current().pid());
+        assertEquals(List.of("ran"), lines(run(main(), "echo ran")), "the fence makes the command's own folder");
+        var private700 = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
+        var earlier = Files.createDirectory(temp.resolve("jclaw-fence-" + earlierJclaw.pid()), private700);
+        var other = Files.createDirectory(temp.resolve(mayReadMore), private700);
+        var moved = Files.createDirectories(own.resolve("T2").resolve("jclaw-fence-" + earlierJclaw.pid()), private700);
+        var names = scratchDir(temp, "jf697-");
+        try (var inEarlier = Server.atSocket(earlier.resolve("s"));
+             var inOther = Server.atSocket(other.resolve("s"));
+             var inMoved = Server.atSocket(moved.resolve("s"))) {
+            for (var server : List.of(inEarlier, inOther, inMoved)) {
+                var paths = new ArrayList<>(List.of(server.socket));
+                var throughData = Path.of("/System/Volumes/Data" + server.socket);
+                if (throughData.toString().length() <= LONGEST_SOCKET_PATH) paths.add(throughData);
+                for (var path : paths) {
+                    assertEquals(answeredBy(server.socket), lines(unfenced(() -> run(main(), connectTo(path)))), "control at " + path);
+                    assertEquals(REFUSED, lines(run(main(), connectTo(path))), "fenced at " + path);
+                }
+                assertEquals(paths.size(), server.accepted(), "only the controls reach " + server.socket);
+            }
+            var controls = inEarlier.accepted();
+            var renamed = names.resolve("renamed");
+            assertEquals(List.of("attempt=1", "exit=7"), lines(run(main(), attemptThenConnect(
+                    "mv '%s' '%s'".formatted(earlier, renamed), renamed.resolve("s")))), "the folder renamed");
+            var hard = names.resolve("hard");
+            assertEquals(List.of("attempt=1", "exit=7"), lines(run(main(), attemptThenConnect(
+                    "ln '%s' '%s'".formatted(inEarlier.socket, hard), hard))), "a hard link");
+            var soft = names.resolve("soft");
+            assertEquals(List.of("attempt=0", "exit=7"), lines(run(main(), attemptThenConnect(
+                    "ln -s '%s' '%s'".formatted(inEarlier.socket, soft), soft))), "a symbolic link");
+            assertTrue(Files.exists(inEarlier.socket, LinkOption.NOFOLLOW_LINKS), "the socket keeps its name");
+            assertEquals(controls, inEarlier.accepted());
+        } finally {
+            earlierJclaw.destroy();
+            deleteDir(earlier);
+            deleteDir(other);
+            deleteDir(own.resolve("T2"));
         }
     }
 

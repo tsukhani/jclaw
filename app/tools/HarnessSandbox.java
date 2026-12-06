@@ -31,6 +31,8 @@ import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -248,9 +250,17 @@ public final class HarnessSandbox {
      * (measured: a hard link, a rename, a symlink, {@code /tmp}, a case variant and {@code /System/Volumes/Data} were
      * all refused).
      */
-    private static final String MAC_DENY_SAME_USER_SERVICES = "(deny file-read* file-write* file-link network-outbound"
+    private static final String MAC_SERVICE_FOLDER_OPS = "file-read* file-write* file-link network-outbound";
+
+    private static final String MAC_DENY_SAME_USER_SERVICES = "(deny " + MAC_SERVICE_FOLDER_OPS
             + " (regex #\"^/private/tmp/tmux-[0-9]+(/|$)\") (regex #\"^/private/tmp/screens(/|$)\")"
             + " (regex #\"/\\.screen(/|$)\"))\n";
+
+    /** A path in any {@link #fenceTmuxFolder}, wherever a command has moved it, matched by name as {@code .screen} is. */
+    private static final String MAC_ANY_FENCE_FOLDER = "(regex #\"/jclaw-fence-[^/]+(/|$)\")";
+
+    /** A path in a {@link #fenceTmuxFolder} inside another, where a command can move a folder holding an earlier one. */
+    private static final String MAC_FENCE_FOLDER_IN_FENCE_FOLDER = "(regex #\"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)\")";
 
     /** How deep a {@link HarnessSandbox#fenceTmuxFolder} goes for tmux: {@code tmux-<uid>/<socket>} inside it. */
     private static final int FENCE_TMUX_FOLDER_DEPTH = 2;
@@ -258,6 +268,13 @@ public final class HarnessSandbox {
     private static final String MAC_ENV = "/usr/bin/env";
 
     private static final String FENCE_TMUX_PREFIX = "jclaw-fence-";
+
+    /**
+     * A {@link #fenceTmuxFolder}'s name: JClaw's pid, then for a fence that may read more a suffix of 8 hex digits.
+     * No longer, since a socket path holds at most 103 bytes on macOS and tmux's {@code tmux-<uid>/default} below
+     * {@code jclaw-fence-<pid>-<suffix>} in the user's temp folder takes 100 with a pid of 5 digits, macOS's most.
+     */
+    private static final Pattern FENCE_TMUX_NAME = Pattern.compile(FENCE_TMUX_PREFIX + "([0-9]{1,18})(-[0-9a-f]{8})?");
 
     /**
      * Where Linux services keep their control sockets: a container runtime's, the session and system D-Bus,
@@ -691,39 +708,48 @@ public final class HarnessSandbox {
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services), bwrap, filter), inside.environment());
         }
-        return mainFenceMacosArgv(argv, fence, fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid()));
+        var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable);
+        // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
+        return new FencedStart(mainFenceMacosArgv(argv, fence, tmux), Map.copyOf(environment));
     }
 
     /**
      * The Main Agent's {@code sandbox-exec} argv, public so a test can pin it: the profile, then {@code /usr/bin/env}
      * giving the command's own tmux {@code tmuxFolder}, or taking away any {@code TMUX_TMPDIR} where there is none, so
-     * its tmux meets the refused default folder rather than one the host's environment named.
+     * its tmux meets the refused default folder rather than one the host's environment named. It takes away
+     * {@code TMUX} too: in a JClaw started inside a tmux pane it names the pane's server, in the refused default folder,
+     * which a tmux client given neither {@code -L} nor {@code -S} connects to in place of its own.
      */
     public static List<String> mainFenceMacosArgv(List<String> argv, MainFence fence, @Nullable Path tmuxFolder) {
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence), MAC_ENV));
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence, tmuxFolder), MAC_ENV,
+                "-u", "TMUX"));
         out.addAll(tmuxFolder == null ? List.of("-u", "TMUX_TMPDIR") : List.of("TMUX_TMPDIR=" + tmuxFolder));
         out.addAll(argv);
-        // sandbox-exec is a platform binary, for which dyld drops the DYLD_ variables (inferred, JF-707).
-        return new FencedStart(List.copyOf(out), Map.copyOf(environment));
+        return List.copyOf(out);
     }
 
     /**
      * Where the fenced command's own tmux listens on macOS, its {@code TMUX_TMPDIR}, public so a test can give it a
      * temp folder of its own: the fence refuses tmux's default folder ({@link #MAC_DENY_SAME_USER_SERVICES}), and a
-     * server the command starts here runs behind the fence too. Named for JClaw's pid, so a server a fence of an
-     * earlier JClaw started is not found by default. Anything at the name that is not a folder is removed first, so
-     * the command's own tmux has a folder to use. That guarantees nothing, since a fenced command can put a link back
-     * at any time: what keeps tmux's default folder and screen's out of reach is the profile's deny rule, which holds
-     * wherever a link leads. Where the folder cannot be made tmux reports it and the command still runs. Making the
-     * folder also removes those of JClaw processes no longer running ({@link #removeStaleFenceTmuxFolders}).
+     * server the command starts here runs behind the fence too. Named by {@link #fenceTmuxName}, and the fence refuses
+     * every other such folder ({@link #macDenyOtherFenceFolders}), since a server one holds runs behind the rules of
+     * the fence that started it: an earlier JClaw's, whose rule against an attach names that JClaw's pid, or one that
+     * may read more. The temp folder's links are resolved, as Seatbelt matches the folder. Anything at the name that
+     * is not a folder is removed first, so the command's own tmux has a folder to use. That guarantees nothing, since
+     * a fenced command can put a link back at any time: what keeps the refused folders out of reach is the profile's
+     * deny rules, which hold wherever a link leads. Where the folder cannot be made tmux reports it and the command
+     * still runs. Making the folder also removes those of JClaw processes no longer running
+     * ({@link #removeStaleFenceTmuxFolders}).
      *
+     * @param readable the files the fence lets the command read beyond the Main Agent's ({@link #wrapMcpServer})
      * @return null where {@code tempDir} is not an absolute path: the command then gets no {@code TMUX_TMPDIR}, and its
      *         tmux meets the refused default folder
      */
-    public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid) {
-        var temp = SandboxHiddenRoots.lexical(tempDir);
-        if (temp == null || !temp.isAbsolute()) return null;
-        var folder = temp.resolve(FENCE_TMUX_PREFIX + jvmPid);
+    public static @Nullable Path fenceTmuxFolder(String tempDir, long jvmPid, List<Path> readable) {
+        var lexical = SandboxHiddenRoots.lexical(tempDir);
+        if (lexical == null || !lexical.isAbsolute()) return null;
+        var temp = SandboxHiddenRoots.canonical(lexical);
+        var folder = temp.resolve(fenceTmuxName(jvmPid, readable));
         try {
             if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
                 Files.deleteIfExists(folder);
@@ -737,20 +763,38 @@ public final class HarnessSandbox {
     }
 
     /**
+     * A {@link #fenceTmuxFolder}'s name, public so a test can pin it: {@code jclaw-fence-<jvmPid>}, and for a fence
+     * that may read {@code readable} beyond the Main Agent's, a suffix of the first 8 hex digits of the SHA-256 of
+     * those paths, sorted and joined by NUL, so the Main Agent's commands reach no tmux server such a fence started.
+     */
+    public static String fenceTmuxName(long jvmPid, List<Path> readable) {
+        var name = FENCE_TMUX_PREFIX + jvmPid;
+        if (readable.isEmpty()) return name;
+        var joined = String.join("\0", readable.stream().map(Path::toString).sorted().toList());
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8));
+            return name + "-" + HexFormat.of().formatHex(digest, 0, 4);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("every JDK has SHA-256", e);
+        }
+    }
+
+    /**
      * Removes the {@link #fenceTmuxFolder} of each JClaw no longer running, all but a socket or a pipe in it, where a
-     * tmux server that JClaw's fence started may still listen behind that fence's rules: it stays reachable at its
-     * path, with the folders leading to it. A link at such a name is left, and so is whatever it leads to. Fenced
-     * commands write in the temp folder while this runs outside the fence, so every step goes through a folder this
-     * holds open ({@link #emptyFolder}), never by a path a command could swap a link into.
+     * tmux server that JClaw's fence started may still listen behind that fence's rules: it stays at its path, with the
+     * folders leading to it, for the operator to reach, while every later fence refuses it. A link at such a name is
+     * left, and so is whatever it leads to. Commands write in the temp folder while this runs outside the fence, so
+     * every step goes through a folder this holds open ({@link #emptyFolder}), never by a path a command could swap a
+     * link into.
      */
     private static void removeStaleFenceTmuxFolders(Path temp, long jvmPid) {
         try (var siblings = Files.newDirectoryStream(temp, FENCE_TMUX_PREFIX + "*")) {
             if (!(siblings instanceof SecureDirectoryStream<Path> open)) return;
             for (var entry : siblings) {
                 var name = entry.getFileName();
-                var suffix = name.toString().substring(FENCE_TMUX_PREFIX.length());
-                if (!suffix.matches("[0-9]{1,18}")) continue;
-                var pid = Long.parseLong(suffix);
+                var matched = FENCE_TMUX_NAME.matcher(name.toString());
+                if (!matched.matches()) continue;
+                var pid = Long.parseLong(matched.group(1));
                 if (pid != jvmPid && ProcessHandle.of(pid).isEmpty()) removeFolder(open, name, FENCE_TMUX_FOLDER_DEPTH);
             }
         } catch (IOException | DirectoryIteratorException _) {
@@ -910,16 +954,19 @@ public final class HarnessSandbox {
      * its reads back.
      *
      * <p>Then, after every grant so that none reopens them, the folders where a tmux server and a screen session
-     * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), and
-     * LaunchServices, which starts an app outside it for whoever asks ({@code open}; the operator's ruling, JF-697).
+     * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), the tmux folders
+     * of other fences ({@link #macDenyOtherFenceFolders}), and LaunchServices, which starts an app outside it for
+     * whoever asks ({@code open}; the operator's ruling, JF-697).
      *
      * <p>macOS runs no setuid program inside a sandbox (measured: {@code ps}, {@code top}, {@code sudo},
      * {@code crontab}, {@code su} and {@code traceroute} all fail with EPERM under a bare {@code (allow default)}), so
      * the two read-only process viewers run outside it. The last rule refuses JClaw's own attach socket, by its pid,
      * for connecting, renaming and linking, as {@link #MAC_DENY_JVM_ATTACH} does for every JVM in a custom agent's
      * run: {@code jcmd} against JClaw would otherwise read from memory what the fence hides on disk.
+     *
+     * @param tmuxFolder the command's own {@link #fenceTmuxFolder}, or null where it has none
      */
-    public static String mainFenceMacosProfile(MainFence fence) {
+    public static String mainFenceMacosProfile(MainFence fence, @Nullable Path tmuxFolder) {
         var sb = new StringBuilder("(version 1)\n(allow default)\n");
         for (var p : fence.readOnly()) sb.append(rule("deny", "file-write*", p.toString()));
         sb.append(writeAllow(fence.writable().toString()));
@@ -928,11 +975,24 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) sb.append(rule("allow", "file-read*", reopened.toString()));
         }
-        sb.append(MAC_DENY_SAME_USER_SERVICES).append(MAC_DENY_LAUNCH_SERVICES);
+        sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder)).append(MAC_DENY_LAUNCH_SERVICES);
         for (var viewer : MAC_SETUID_VIEWERS) {
             sb.append("(allow process-exec (literal \"").append(viewer).append("\") (with no-sandbox))\n");
         }
         return sb.append(macDenyOwnJvmAttach(fence.jvmPid())).toString();
+    }
+
+    /**
+     * Every {@link #fenceTmuxFolder} but {@code own}, refused as {@link #MAC_DENY_SAME_USER_SERVICES} refuses tmux's
+     * default folder. One rule that grants nothing, so {@code own} keeps whatever the rules before it say, which matters
+     * since the command may have linked the temp folder anywhere before the wrap resolved it. Inside {@code own} a
+     * folder of that name is refused too: a command can move the temp folder aside, have the next wrap make
+     * {@code own} afresh, and move the old temp folder, an earlier JClaw's folder in it, inside.
+     */
+    private static String macDenyOtherFenceFolders(@Nullable Path own) {
+        var which = own == null ? MAC_ANY_FENCE_FOLDER : "(require-all " + MAC_ANY_FENCE_FOLDER + " (require-any (require-not "
+                + subpath(own.toString()) + ") " + MAC_FENCE_FOLDER_IN_FENCE_FOLDER + "))";
+        return "(deny " + MAC_SERVICE_FOLDER_OPS + " " + which + ")\n";
     }
 
     /**

@@ -304,31 +304,73 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
     /**
      * JF-697: on macOS the fenced command's own tmux listens in a folder of its own, {@code TMUX_TMPDIR}, so it still
-     * serves the command while tmux's default folder is refused.
+     * serves the command while tmux's default folder is refused. A {@code TMUX} naming a server in that refused folder,
+     * as in a JClaw started in a tmux pane, does not reach the command: tmux given neither {@code -L} nor {@code -S}
+     * would connect there.
      */
     @Test
     @EnabledOnOs(OS.MAC)
     void onMacTheFencedCommandsOwnTmuxRunsInAFolderOfItsOwn() throws Exception {
         assumeWorkingSandbox();
         assumeOnPath("tmux");
-        var label = "jf697-own-" + UUID.randomUUID().toString().substring(0, 8);
         ConfigService.set("shell.allowlist", "tmux");
 
         var socket = Path.of(System.getProperty("java.io.tmpdir"), "jclaw-fence-" + ProcessHandle.current().pid(),
-                "tmux-" + UID, label);
+                "tmux-" + UID, "default");
         try {
-            var own = run(("tmux -L %s new-session -d -s inside 'sleep 30' "
-                    + "&& tmux -L %s display-message -p -t inside '#{session_name} #{session_windows}' "
-                    + "&& tmux -L %s kill-server").formatted(label, label, label), Map.of());
+            var own = run("tmux new-session -d -s inside 'sleep 30' "
+                    + "&& tmux display-message -p -t inside '#{session_name} #{session_windows}' && tmux kill-server",
+                    Map.of("TMUX", "/private/tmp/tmux-%d/default,4242,0".formatted(UID)));
 
             assertEquals(0, exit(own), own.toString());
             assertEquals("inside 1", output(own));
             assertTrue(Files.exists(socket, LinkOption.NOFOLLOW_LINKS), "the command's server listened elsewhere");
-            assertFalse(Files.exists(Path.of("/private/tmp/tmux-" + UID, label), LinkOption.NOFOLLOW_LINKS),
-                    "the command's server listened in tmux's own folder");
         } finally {
             // Left behind by kill-server, it would keep the fence's folder from every later sweep.
             Files.deleteIfExists(socket);
+        }
+    }
+
+    /**
+     * JF-697: a tmux server an earlier JClaw's fence started stays in that fence's folder after a restart and runs a
+     * client's command behind that fence's rules, whose rule against an attach names the earlier JClaw's pid, so a
+     * command could have it attach to the new JClaw. The fence refuses every fence's folder but the command's own. A
+     * server started outside, in the folder of a fence named for a process still running so no sweep removes it, stands
+     * in; unfenced, it reads the hidden file.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void onMacATmuxServerAnEarlierFenceStartedRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("tmux");
+        var earlierJclaw = startOutside(List.of("sleep", "300"));
+        var folder = Files.createDirectory(Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
+                .resolve("jclaw-fence-" + earlierJclaw.pid()), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        var label = "jf697-" + UUID.randomUUID().toString().substring(0, 8);
+        var socket = folder.resolve("tmux-" + UID).resolve(label);
+        var outside = new ProcessBuilder("tmux", "-L", label, "new-session", "-d", "-s", "outside", "sleep 300").redirectErrorStream(true);
+        outside.environment().remove("TMUX");
+        outside.environment().put("TMUX_TMPDIR", folder.toString());
+        var server = outside.start();
+        started.add(server);
+        ConfigService.set("shell.allowlist", "tmux");
+        var command = "tmux -S %s run-shell 'cat %s'".formatted(socket, secret);
+        try {
+            assertEquals(0, server.waitFor(), "the tmux server outside did not start");
+
+            var fenced = run(command, Map.of());
+
+            assertEquals(1, exit(fenced), fenced.toString());
+            assertEquals("error connecting to %s (Operation not permitted)".formatted(socket), output(fenced));
+            unfenced();
+            var control = run(command, Map.of());
+            assertEquals(0, exit(control), "unfenced the server reads it, or the refusal proves nothing: " + control);
+            assertEquals(SECRET, output(control));
+        } finally {
+            startOutside(List.of("tmux", "-S", socket.toString(), "kill-server")).waitFor(5, TimeUnit.SECONDS);
+            Files.deleteIfExists(socket);
+            Files.deleteIfExists(socket.getParent());
+            Files.deleteIfExists(folder);
         }
     }
 

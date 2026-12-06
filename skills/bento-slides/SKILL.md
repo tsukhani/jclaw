@@ -3,7 +3,7 @@ name: bento-slides
 description: >-
   Create and edit Bento presentations — single-file .bento.html decks whose document is plain JSON in a "#bento-doc" script block. Use whenever the user wants a slide deck or presentation: starting from NOTHING (it downloads the latest Bento app from bento.page automatically), from source material, or by improving an existing .bento.html. Maps content to the right feature (charts, morph transitions, state slides, ken-burns, motion paths) instead of static text slides, then writes the document JSON in place. Full schema + recipes at https://bento.page/agents.md.
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
   author: Tarun Sukhani
   jclaw-icon: "🍱"
   jclaw-tools: exec filesystem web_fetch
@@ -51,9 +51,10 @@ Rules for a fresh document:
 - **Omit `docId` and `collab` entirely**: the app mints a fresh identity and
   dormant collaboration credentials on first open.
 
-When done, offer to open it (`open` / `xdg-open` / `start`) — the file boots
-straight into the editor with the finished deck. Aim for one pass from
-request to opened deck.
+When done, give the operator the deck's full path to open in their browser —
+the file boots straight into the editor with the finished deck. Do not run
+`open` for them: JClaw's sandbox refuses it on macOS, for every agent. Aim for
+one pass from request to finished deck.
 
 ## Workflow
 
