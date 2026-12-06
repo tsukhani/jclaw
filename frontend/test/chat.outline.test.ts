@@ -46,14 +46,27 @@ const ROWS: Array<Message & { id: number }> = Array.from({ length: 40 }, (_, i) 
     ? { id, role: 'user', content: `Prompt ${id} about the webhook`, createdAt }
     : { id, role: 'assistant', content: `Answer ${id}`, createdAt }
 })
-const OUTLINE: ConversationOutline = {
-  rows: ROWS.length,
-  timezone: 'UTC',
-  prompts: ROWS.filter(r => r.role === 'user').map(r => ({
-    id: r.id, row: r.id, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!,
-    attachments: (r.attachments ?? []).map(a => a.originalFilename),
-  })),
+/** The outline the server answers for `rows`: each prompt with its 1-based row among them. */
+function outlineOf(rows: Array<Message & { id: number }>): ConversationOutline {
+  return {
+    rows: rows.length,
+    timezone: 'UTC',
+    prompts: rows.filter(r => r.role === 'user').map(r => ({
+      id: r.id, row: rows.indexOf(r) + 1, createdAt: r.createdAt, receivedAt: null, line: r.content!, text: r.content!,
+      attachments: (r.attachments ?? []).map(a => a.originalFilename),
+    })),
+  }
 }
+const OUTLINE = outlineOf(ROWS)
+/** 110 exchanges, 220 rows: the page opens on the newest 100 and loads the older ones a page at a time. */
+const LONG = 7
+const LONG_ROWS: Array<Message & { id: number }> = Array.from({ length: 220 }, (_, i) => {
+  const id = 1001 + i
+  const createdAt = new Date(Date.UTC(2024, 11, 5, 1, i + 1)).toISOString()
+  return i % 2 ? { id, role: 'assistant', content: `Long answer ${i + 1}`, createdAt } : { id, role: 'user', content: `Long prompt ${i + 1}`, createdAt }
+})
+/** An unfinished checklist on LONG's row, which docks the Activity rail ahead of the outline. */
+let longChecklist: object[] | undefined
 
 // jsdom lays nothing out: every row is ROW_PX tall, stacked in a scroller VIEW_PX tall and COLUMN_PX wide.
 const ROW_PX = 100
@@ -97,8 +110,10 @@ beforeEach(() => {
       { key: 'provider.ollama-cloud.models', value: '[{"id":"kimi-k2.5","name":"Kimi K2.5","supportsThinking":false}]' },
     ],
   }))
-  registerEndpoint('/api/conversations', () => [ID, SHORT].map(id => ({ id, agentId: 1, channelType: 'web', compactionCount: 0 })))
-  for (const id of [ID, SHORT]) {
+  longChecklist = undefined
+  registerEndpoint('/api/conversations', () => [ID, SHORT, LONG].map(id => ({ id, agentId: 1, channelType: 'web', compactionCount: 0,
+    ...(id === LONG && longChecklist ? { checklist: longChecklist } : {}) })))
+  for (const id of [ID, SHORT, LONG]) {
     registerEndpoint(`/api/conversations/${id}/queue`, () => ({ busy: false, queueSize: 0 }))
     registerEndpoint(`/api/conversations/${id}/compactions`, () => [])
   }
@@ -118,6 +133,8 @@ beforeEach(() => {
   registerEndpoint('/api/subagent-runs', () => [])
   registerEndpoint('/api/mcp-servers/elicitations', () => [])
   serveConversation(ID, ROWS)
+  registerEndpoint(`/api/conversations/${LONG}/outline`, () => outlineOf(LONG_ROWS))
+  serveConversation(LONG, LONG_ROWS)
 })
 
 afterEach(() => {
@@ -127,18 +144,29 @@ afterEach(() => {
 
 const load = (component: VueWrapper, id: number) => (component.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(id)
 
-async function openConversation(): Promise<VueWrapper> {
+/**
+ * Mounts the page with `id` open. The frame is given the width a 1440 px window measures, where the outline docks, or
+ * W 968, where it takes the slim column beside a rail that docked first.
+ */
+async function openConversation(id = ID, width = 1200): Promise<VueWrapper> {
   const component = await mountSuspended(Chat, { attachTo: document.body })
   await flushPromises()
-  // The frame is given the width a 1440 px window measures, where the outline docks.
   const shell = (component.findComponent(ChatShell).vm as unknown as { shell: ChatShellFrame }).shell
-  shell.width.value = 1200
+  shell.width.value = width
   shell.hostHeight.value = 600
-  await load(component, ID)
+  await load(component, id)
   await flushPromises()
   layOut(component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement)
   return component
 }
+
+/** A jump to row 1 loads two older pages, each over several fetches and ticks. */
+async function settle() {
+  for (let i = 0; i < 10; i++) await flushPromises()
+}
+
+const shownRows = (component: VueWrapper) => component.findAll('[data-testid="chat-messages-scroll"] [data-message-id]')
+  .map(r => Number(r.attributes('data-message-id')))
 
 describe('Chat page — the outline (JF-232)', () => {
   it('lists the open conversation\'s prompts beside it once it holds 20', async () => {
@@ -180,6 +208,60 @@ describe('Chat page — the outline (JF-232)', () => {
       .toEqual([`${10 * ROW_PX - 8}px`, '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: 1 attachment, 5 Dec 2024')
     expect(component.get(`#chat-outline-panel [data-prompt-id="${FILES_ONLY}"]`).attributes('aria-current')).toBe('location')
+  })
+
+  it('jumps to Latest\'s first row on a click, every older page loaded, wraps it in the highlight and says where it went', async () => {
+    const component = await openConversation(LONG)
+    expect(shownRows(component)).not.toContain(1001)
+
+    await component.get('#chat-outline-panel [data-testid="chat-outline-latest"]').trigger('click')
+    await settle()
+
+    // Row 1 is the first prompt: the view puts it at the top, and the highlight wraps it as a prompt's jump does.
+    expect(shownRows(component)).toEqual(LONG_ROWS.map(r => r.id))
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(0)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
+      .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 5 Dec 2024')
+    expect(component.get('#chat-outline-panel [data-prompt-id="1001"]').attributes('aria-current')).toBe('location')
+    expect(component.get('#chat-outline-panel [data-testid="chat-outline-latest"]').attributes('aria-current')).toBe('location')
+  })
+
+  it('jumps to Latest\'s first row on Enter on its mark in the slim column beside a docked rail', async () => {
+    longChecklist = [{ content: 'Run tests', status: 'in_progress', activeForm: 'Running tests' }]
+    const component = await openConversation(LONG, 968)
+    expect(component.find('aside#chat-rail-panel').exists()).toBe(true)
+    const mark = component.get('nav#chat-outline-panel [data-testid="chat-outline-slim-mark"]')
+    expect(shownRows(component)).not.toContain(1001)
+
+    await mark.trigger('keydown', { key: 'Enter' })
+    await settle()
+
+    expect(shownRows(component)).toEqual(LONG_ROWS.map(r => r.id))
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(0)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
+      .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 5 Dec 2024')
+    expect(mark.attributes('aria-current')).toBe('location')
+  })
+
+  it('goes to the beginning on a click of Beginning, every older page loaded, and highlights row 1', async () => {
+    const component = await openConversation(LONG)
+
+    await component.get('#chat-outline-panel [data-testid="chat-outline-beginning"]').trigger('click')
+    await settle()
+
+    expect(shownRows(component)).toEqual(LONG_ROWS.map(r => r.id))
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    expect(scroller.scrollTop).toBe(0)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
+      .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: the beginning of the conversation')
   })
 
   it('shows no outline for a short conversation opened next, though its outline answers while the last one\'s rows show', async () => {

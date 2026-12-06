@@ -22,7 +22,7 @@ export function sameDay(a: string, b: string, zone: string): boolean {
 }
 
 /** "9:44 am": the minute always shows, so the times line up as a column. */
-export function clockTime(iso: string, zone: string): string {
+export function zonedClock(iso: string, zone: string): string {
   const p = parts(iso, zone)
   return `${p.hour}:${p.minute} ${p.period}`
 }
@@ -54,17 +54,17 @@ export function dayRange(first: string, last: string, zone: string, now: Date): 
 export function dayClock(iso: string, zone: string, now: Date): string {
   const p = parts(iso, zone)
   if (p.year !== parts(now.toISOString(), zone).year) return `${p.day} ${p.month} ${p.year}`
-  return `${p.day} ${p.month}, ${clockTime(iso, zone)}`
+  return `${p.day} ${p.month}, ${zonedClock(iso, zone)}`
 }
 
 /** D39's compact form: the clock alone today, else {@link dayClock}. */
 export function compactTime(iso: string, zone: string, now: Date): string {
-  return sameDay(iso, now.toISOString(), zone) ? clockTime(iso, zone) : dayClock(iso, zone, now)
+  return sameDay(iso, now.toISOString(), zone) ? zonedClock(iso, zone) : dayClock(iso, zone, now)
 }
 
 /** A prompt line's time: the clock alone on the day its group's meta line states, its own day on any other (F13). */
 export function promptTime(iso: string, groupStart: string, zone: string, now: Date): string {
-  return sameDay(iso, groupStart, zone) ? clockTime(iso, zone) : dayClock(iso, zone, now)
+  return sameDay(iso, groupStart, zone) ? zonedClock(iso, zone) : dayClock(iso, zone, now)
 }
 
 /** The time a preview and an accessible description give: "Sat 5 Dec 2026 · 9:44 am", formatDateTime's form. */

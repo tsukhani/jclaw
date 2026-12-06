@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clockTime, compactTime, dayClock, dayLabel, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
+import { zonedClock, compactTime, dayClock, dayLabel, dayRange, fullTime, isoWithOffset, promptTime, sameDay } from '~/utils/outline-time'
 import { attachmentsLabel, firstWords, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
 import type { OutlinePrompt } from '~/types/api'
 
@@ -14,15 +14,15 @@ function prompt(fields: Partial<OutlinePrompt>): OutlinePrompt {
 
 describe('outline times (M1 D39)', () => {
   it('writes the clock with its minute always, in the zone given', () => {
-    expect(clockTime('2026-12-05T01:44:00Z', KL)).toBe('9:44 am')
-    expect(clockTime('2026-12-05T01:00:00Z', KL)).toBe('9:00 am')
-    expect(clockTime('2026-12-05T04:05:00Z', KL)).toBe('12:05 pm')
-    expect(clockTime('2026-12-04T16:00:00Z', KL)).toBe('12:00 am')
-    expect(clockTime('2026-12-05T01:44:00Z', 'UTC')).toBe('1:44 am')
+    expect(zonedClock('2026-12-05T01:44:00Z', KL)).toBe('9:44 am')
+    expect(zonedClock('2026-12-05T01:00:00Z', KL)).toBe('9:00 am')
+    expect(zonedClock('2026-12-05T04:05:00Z', KL)).toBe('12:05 pm')
+    expect(zonedClock('2026-12-04T16:00:00Z', KL)).toBe('12:00 am')
+    expect(zonedClock('2026-12-05T01:44:00Z', 'UTC')).toBe('1:44 am')
   })
 
   it('never shows seconds in the compact form', () => {
-    expect(clockTime('2026-12-05T01:44:59Z', KL)).toBe('9:44 am')
+    expect(zonedClock('2026-12-05T01:44:59Z', KL)).toBe('9:44 am')
   })
 
   it('tells days apart in the zone, not in UTC', () => {

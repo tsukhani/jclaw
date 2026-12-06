@@ -317,6 +317,37 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     void nextTick(() => deps.announce(text))
   }
 
+  /**
+   * Puts message `id`'s row at the top of the view and highlights it (D38, M1-52). A view put within a screen of the top
+   * would load older rows under itself (useChatScroll's pullOlderNearTop), so they load first, until the view the
+   * reveal puts it in sits clear of that band. False when the row is gone or another jump took over.
+   */
+  async function revealRow(id: number, current: () => boolean): Promise<boolean> {
+    await loadOlderUntil(() => {
+      const row = rowFor(id)
+      const scroller = messagesEl.value
+      return !row || !scroller || offsetIn(scroller, row).top - JUMP_GAP_PX > scroller.clientHeight
+    }, current)
+    const row = rowFor(id)
+    const scroller = messagesEl.value
+    if (!current() || !row || !scroller) return false
+    deps.revealAt(offsetIn(scroller, row).top - JUMP_GAP_PX)
+    flash(row)
+    return true
+  }
+
+  // A folded inline run lays out nothing, so the first row shown is the first that has a height.
+  const firstRow = () => [...messagesEl.value?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
+    .find(row => row.getBoundingClientRect().height > 0) ?? null
+
+  /** Every older page, for a jump to the conversation's first row; false when one failed or another jump took over. */
+  async function loadEveryPage(current: () => boolean): Promise<boolean> {
+    await loadOlderUntil(() => false, current)
+    return current() && !deps.hasOlderMessages.value
+  }
+
+  const BEGINNING = 'Showing: the beginning of the conversation'
+
   let jumps = 0
   /** D38: loads the rows up to `prompt`, puts it at the top of the view and highlights it. Focus stays where it is. */
   async function jump(prompt: OutlinePrompt) {
@@ -334,29 +365,34 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
       }
       return
     }
-    // A view put within a screen of the top would load older rows under itself (useChatScroll's pullOlderNearTop), so
-    // they load first, until the view the reveal puts it in sits clear of that band.
-    await loadOlderUntil(() => {
-      const row = rowFor(prompt.id)
-      const scroller = messagesEl.value
-      return !row || !scroller || offsetIn(scroller, row).top - JUMP_GAP_PX > scroller.clientHeight
-    }, current)
-    const row = rowFor(prompt.id)
-    const scroller = messagesEl.value
-    if (!current() || !row || !scroller) return
-    deps.revealAt(offsetIn(scroller, row).top - JUMP_GAP_PX)
+    if (!await revealRow(prompt.id, current)) return
     currentId.value = prompt.id
-    flash(row)
     say(`Showing: ${firstWords(prompt)}, ${compactTime(sentAt(prompt), outline.value?.timezone ?? 'UTC', new Date())}`)
   }
 
-  /** Beginning: the conversation's first row, every older page loaded. */
+  /**
+   * A heading jumps as a prompt line does, to its first row (AC3). Until topic headings come (JF-691) the one heading is
+   * Latest (M1-47), whose first row is row 1: its first prompt, unless the conversation opens with a row the operator
+   * did not write.
+   */
+  async function jumpToHeading() {
+    const first = prompts.value[0]
+    if (first?.row === 1) return jump(first)
+    const token = ++jumps
+    const current = () => token === jumps
+    if (!await loadEveryPage(current)) return
+    const row = firstRow()
+    if (row && await revealRow(Number(row.dataset.messageId), current)) say(BEGINNING)
+  }
+
+  /** Beginning (M1-41): the very top, every older page loaded, its first row highlighted as a jump's target is. */
   async function jumpToStart() {
     const token = ++jumps
-    await loadOlderUntil(() => false, () => token === jumps)
-    if (token !== jumps) return
+    if (!await loadEveryPage(() => token === jumps)) return
     deps.revealAt(0)
-    say('Showing: the beginning of the conversation')
+    const row = firstRow()
+    if (row) flash(row)
+    say(BEGINNING)
   }
 
   /** End: the latest row, following again. */
@@ -377,6 +413,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     highlight: readonly(highlight),
     reload: load,
     jump,
+    jumpToHeading,
     jumpToStart,
     jumpToEnd,
   }

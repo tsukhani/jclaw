@@ -391,6 +391,7 @@ const {
   currentId: outlineCurrentId,
   highlight: outlineHighlight,
   jump: jumpToPrompt,
+  jumpToHeading,
   jumpToStart,
   jumpToEnd,
 } = useChatOutline({
@@ -2010,6 +2011,7 @@ function exportConversation() {
           :current-id="outlineCurrentId"
           :running="outlineRunning"
           @jump="jumpToPrompt"
+          @heading="jumpToHeading"
           @start="jumpToStart"
           @end="jumpToEnd"
         />
@@ -2020,6 +2022,7 @@ function exportConversation() {
           :outline="outlineData"
           :current-id="outlineCurrentId"
           :running="outlineRunning"
+          @heading="jumpToHeading"
           @start="jumpToStart"
           @end="jumpToEnd"
         />

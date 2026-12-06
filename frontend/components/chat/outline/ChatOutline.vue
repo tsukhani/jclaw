@@ -22,7 +22,7 @@ const props = withDefaults(defineProps<{
   /** A reply streams: M1-49's mark on Latest. */
   running?: boolean
 }>(), { mode: 'docked', loading: false, currentId: null, running: false })
-const emit = defineEmits<{ jump: [prompt: OutlinePrompt], start: [], end: [] }>()
+const emit = defineEmits<{ jump: [prompt: OutlinePrompt], heading: [], start: [], end: [] }>()
 const shell = inject(CHAT_SHELL, null)
 const root = ref<HTMLElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
@@ -169,7 +169,7 @@ function onBlur(key: string) {
 function activate(row: Row) {
   active.value = row.key
   if (row.prompt) emit('jump', row.prompt)
-  else emit('start')
+  else emit('heading')
 }
 
 function onKey(e: KeyboardEvent) {

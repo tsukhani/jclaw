@@ -38,7 +38,7 @@ type OutlineProps = { outline?: ConversationOutline | null, loading?: boolean, c
 /** The outline in its slot, as the chat page renders it, with the frame's state above it. */
 async function mountOutline(initial: OutlineProps = {}, shell: ChatShellFrame = createChatShell({ settleMs: 0 })) {
   const props = ref<OutlineProps>({ outline: OUTLINE, ...initial })
-  const events = { jump: [] as number[], start: 0, end: 0 }
+  const events = { jump: [] as number[], heading: 0, start: 0, end: 0 }
   const wrapper = await mountSuspended(defineComponent({
     setup() {
       provide(CHAT_SHELL, shell)
@@ -46,6 +46,7 @@ async function mountOutline(initial: OutlineProps = {}, shell: ChatShellFrame = 
         ...props.value,
         outline: props.value.outline ?? null,
         onJump: (p: OutlinePrompt) => events.jump.push(p.id),
+        onHeading: () => events.heading++,
         onStart: () => events.start++,
         onEnd: () => events.end++,
       }))
@@ -207,7 +208,7 @@ describe('ChatOutline: keys and jumps (APG tree, D38)', () => {
     expect(stops()).toEqual([latest()])
   })
 
-  it('jumps on Enter, Space and a click, and Latest, Beginning and End go to the conversation\'s ends', async () => {
+  it('jumps on Enter, Space and a click, Latest to its first row, and Beginning and End to the conversation\'s ends', async () => {
     const { events } = await mountOutline()
     promptItem(5).focus()
     await key('Enter')
@@ -218,10 +219,11 @@ describe('ChatOutline: keys and jumps (APG tree, D38)', () => {
 
     latest().focus()
     await key('Enter')
+    await key(' ')
+    latest().click()
     document.querySelector<HTMLElement>('[data-testid="chat-outline-beginning"]')!.click()
     document.querySelector<HTMLElement>('[data-testid="chat-outline-end"]')!.click()
-    expect(events.start).toBe(2)
-    expect(events.end).toBe(1)
+    expect(events).toEqual({ jump: [5, 5, 9], heading: 3, start: 1, end: 1 })
   })
 
   it('leaves a key held with a modifier to the browser and moves nothing', async () => {
@@ -457,13 +459,14 @@ describe('ChatOutlineSlim (M1-74)', () => {
   async function mountSlim(initial: { currentId?: number | null, running?: boolean } = {}) {
     const shell = createChatShell({ settleMs: 0 })
     const expand = vi.spyOn(shell, 'expandSlim')
-    const events = { start: 0, end: 0 }
+    const events = { heading: 0, start: 0, end: 0 }
     const wrapper = await mountSuspended(defineComponent({
       setup() {
         provide(CHAT_SHELL, shell)
         return () => h(TooltipProvider, { delayDuration: 0 }, () => h(ChatOutlineSlim, {
           outline: OUTLINE,
           ...initial,
+          onHeading: () => events.heading++,
           onStart: () => events.start++,
           onEnd: () => events.end++,
         }))
@@ -482,7 +485,7 @@ describe('ChatOutlineSlim (M1-74)', () => {
     expect(document.querySelector('[data-testid="chat-outline-slim-end"]')!.getAttribute('aria-label')).toBe('End, row 161')
   })
 
-  it('previews Latest on focus, jumps on Enter and a click, and opens the full outline on Right', async () => {
+  it('previews Latest on focus, jumps to its first row on Enter, Space and a click, and opens the full outline on Right', async () => {
     const { events, expand } = await mountSlim()
     expect(mark().getAttribute('aria-current')).toBeNull()
     mark().focus()
@@ -490,14 +493,15 @@ describe('ChatOutlineSlim (M1-74)', () => {
     expect(tip(document.querySelector('[data-testid="chat-outline-slim-preview"]'))).toBe('Latest (not yet summarized) Rows 1–161 · 4 prompts')
 
     await key('Enter')
+    await key(' ')
     mark().click()
-    expect(events.start).toBe(2)
+    expect(events).toEqual({ heading: 3, start: 0, end: 0 })
     await key('ArrowRight')
     expect(expand).toHaveBeenCalledWith('chat-ol-slim-latest')
 
     document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-beginning"]')!.click()
     document.querySelector<HTMLElement>('[data-testid="chat-outline-slim-end"]')!.click()
-    expect(events).toEqual({ start: 3, end: 1 })
+    expect(events).toEqual({ heading: 3, start: 1, end: 1 })
   })
 
   it('leaves a key held with a modifier on Latest\'s mark to the browser', async () => {
@@ -510,7 +514,7 @@ describe('ChatOutlineSlim (M1-74)', () => {
       prevented.push(e.defaultPrevented)
     }
     expect(prevented).toEqual([false, false, false])
-    expect(events.start).toBe(0)
+    expect(events).toEqual({ heading: 0, start: 0, end: 0 })
     expect(expand).not.toHaveBeenCalled()
   })
 

@@ -510,7 +510,62 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     expect(outline.highlight.value).toBeNull()
   })
 
-  it('goes to the first row for Beginning, every page loaded, and back to following for End', async () => {
+  it('goes to Latest\'s first row, its first prompt, every page loaded, puts it at the top and highlights it', async () => {
+    // A header above the rows, so row 1 at the top of the view is not the scroller's own top.
+    layout.header = 40
+    server.rows = exchanges(172)
+    const { conv, scroll, outline, announced } = await mountChat()
+    expect(conv.messages.value[0]!.id).toBeGreaterThan(1)
+
+    await outline.jumpToHeading()
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(1)
+    expect(conv.hasOlderMessages.value).toBe(false)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(40 - 24)
+    expect(scroll.scrolledAway.value).toBe(true)
+    expect(outline.currentId.value).toBe(1)
+    expect(outline.highlight.value).toEqual({ top: 40 - 8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: Prompt 1 about the webhook, 5 Dec 2024'])
+  })
+
+  it('goes to Latest\'s first row when the conversation opens with a row that is no prompt', async () => {
+    layout.header = 40
+    server.rows = exchanges(172).map(m => (m.id === 1 ? { ...m, role: 'assistant', content: 'Welcome back' } : m))
+    const { conv, scroll, outline, announced } = await mountChat()
+    expect(outline.prompts.value[0]!.row).toBe(3)
+
+    await outline.jumpToHeading()
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(1)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(40 - 24)
+    expect(scroll.scrolledAway.value).toBe(true)
+    expect(outline.highlight.value).toEqual({ top: 40 - 8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: the beginning of the conversation'])
+  })
+
+  it('stays put and says nothing for Latest or Beginning when the older pages fail to load', async () => {
+    server.rows = exchanges(172)
+    const { conv, scroll, outline, announced } = await mountChat()
+    const first = conv.messages.value[0]!.id
+    await scrollTo(scroll, 2000)
+    server.olderDown = true
+
+    await outline.jumpToHeading()
+    await settle()
+    await outline.jumpToStart()
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(first)
+    expect(conv.hasOlderMessages.value).toBe(true)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(2000)
+    expect(outline.highlight.value).toBeNull()
+    expect(announced).toEqual([])
+  })
+
+  it('goes to the very top for Beginning, every page loaded, highlights row 1, and back to following for End', async () => {
+    layout.header = 40
     server.rows = exchanges(172)
     const { conv, scroll, outline, announced } = await mountChat()
 
@@ -520,12 +575,13 @@ describe('useChatOutline: jumping (M1 D38, M1-52)', () => {
     expect(conv.hasOlderMessages.value).toBe(false)
     expect(scroll.messagesEl.value!.scrollTop).toBe(0)
     expect(scroll.scrolledAway.value).toBe(true)
-    expect(announced.at(-1)).toBe('Showing: the beginning of the conversation')
+    expect(outline.highlight.value).toEqual({ top: 40 - 8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: the beginning of the conversation'])
 
     outline.jumpToEnd()
     flushRaf()
     await settle()
-    expect(scroll.messagesEl.value!.scrollTop).toBe(344 * 100 - 400)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(40 + 344 * 100 - 400)
     expect(scroll.scrolledAway.value).toBe(false)
     expect(announced.at(-1)).toBe('Showing: the latest message')
   })

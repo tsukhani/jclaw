@@ -1,5 +1,5 @@
 import type { OutlinePrompt } from '~/types/api'
-import { clockTime, fullTime, sameDay } from '~/utils/outline-time'
+import { zonedClock, fullTime, sameDay } from '~/utils/outline-time'
 
 /** M1 D43: American spelling, as every UI string; the ticket's British spelling is a quote. */
 export const LATEST_LABEL = 'Latest (not yet summarized)'
@@ -18,7 +18,7 @@ export const promptLine = (prompt: OutlinePrompt): string => prompt.line || atta
 /** D40: when a prompt that waited in the queue a minute or more ran; empty for any other. */
 export function queuedUntil(prompt: OutlinePrompt, zone: string): string {
   if (!prompt.receivedAt || Date.parse(prompt.createdAt) - Date.parse(prompt.receivedAt) < 60_000) return ''
-  const ran = sameDay(prompt.receivedAt, prompt.createdAt, zone) ? clockTime(prompt.createdAt, zone) : fullTime(prompt.createdAt, zone)
+  const ran = sameDay(prompt.receivedAt, prompt.createdAt, zone) ? zonedClock(prompt.createdAt, zone) : fullTime(prompt.createdAt, zone)
   return `Queued until ${ran}`
 }
 

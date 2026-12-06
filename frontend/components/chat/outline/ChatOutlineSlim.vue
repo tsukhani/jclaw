@@ -17,7 +17,7 @@ const props = withDefaults(defineProps<{
   currentId?: number | null
   running?: boolean
 }>(), { currentId: null, running: false })
-const emit = defineEmits<{ start: [], end: [] }>()
+const emit = defineEmits<{ heading: [], start: [], end: [] }>()
 const shell = inject(CHAT_SHELL, null)
 
 const MARK_ID = 'chat-ol-slim-latest'
@@ -32,7 +32,7 @@ const tipOpen = ref(false)
 
 function onKey(e: KeyboardEvent) {
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
-  if (e.key === 'Enter' || e.key === ' ') emit('start')
+  if (e.key === 'Enter' || e.key === ' ') emit('heading')
   else if (e.key === 'ArrowRight') shell?.expandSlim(MARK_ID)
   else if (e.key === 'Escape' && tipOpen.value) {
     tipOpen.value = false
@@ -99,7 +99,7 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
                 :aria-label="label"
                 tabindex="0"
                 :class="[MARK, current ? 'bg-emerald-500/10 dark:bg-emerald-500/[0.12]' : 'hover:bg-muted']"
-                @click="emit('start')"
+                @click="emit('heading')"
               >
                 <ChatOutlineLatestNode
                   :current="current"
