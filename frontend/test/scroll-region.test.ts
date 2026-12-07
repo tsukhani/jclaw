@@ -106,6 +106,41 @@ describe('useScrollRegion', () => {
     })
   }
 
+  it('reports whether the box is a region, as it comes, overflows and goes', async () => {
+    const restore = stubWidths()
+    try {
+      let isRegion!: Readonly<{ value: boolean }>
+      const Reporter = defineComponent({
+        props: { shown: Boolean, scroll: { type: Number, default: 560 } },
+        setup() {
+          const box = ref<HTMLElement | null>(null)
+          isRegion = useScrollRegion(box, 'Context size by file, scrolls sideways')
+          return { box }
+        },
+        template: '<div><div v-if="shown" ref="box" :data-scroll="scroll" data-client="326"><table /></div></div>',
+      })
+      const c = mount(Reporter, { props: { shown: false } })
+      await nextTick()
+      expect(isRegion.value).toBe(false)
+
+      await c.setProps({ shown: true })
+      await nextTick()
+      expect(isRegion.value).toBe(true)
+
+      await c.setProps({ shown: false })
+      await nextTick()
+      expect(isRegion.value).toBe(false)
+
+      await c.setProps({ shown: true, scroll: 326 })
+      await nextTick()
+      expect(isRegion.value).toBe(false)
+      c.unmount()
+    }
+    finally {
+      restore()
+    }
+  })
+
   it('marks a box that only appears after the page has mounted, as a card loaded later does', async () => {
     const restore = stubWidths()
     try {

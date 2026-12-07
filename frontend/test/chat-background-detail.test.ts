@@ -168,6 +168,30 @@ describe('ChatBackgroundDetail — a coding run\'s steps', () => {
     ]))
   })
 
+  // jsdom lays nothing out: every element measures as the review's browser measured the box with 14 steps.
+  it('names a box that overflows once, as a region, and leaves the list inside it unnamed', async () => {
+    const saved = (['scrollHeight', 'clientHeight'] as const).map(key => [key, Object.getOwnPropertyDescriptor(HTMLElement.prototype, key)] as const)
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 288 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 112 })
+    try {
+      registerEndpoint('/api/subagent-runs/418/steps', () => Array.from({ length: 14 }, (_, i) => (
+        { seq: i + 1, kind: 'token', text: `Step ${i + 1}` })))
+      const w = await mountDetail(hook)
+      await vi.waitFor(() => expect(lines(w)).toHaveLength(14))
+
+      const box = w.find('ol').element.parentElement!
+      expect([box.getAttribute('role'), box.getAttribute('aria-label'), box.getAttribute('tabindex')])
+        .toEqual(['region', 'Latest steps of Fix the cert-renewal hook', '0'])
+      expect(w.find('ol').attributes('aria-label')).toBeUndefined()
+    }
+    finally {
+      for (const [key, before] of saved) {
+        if (before) Object.defineProperty(HTMLElement.prototype, key, before)
+        else Reflect.deleteProperty(HTMLElement.prototype, key)
+      }
+    }
+  })
+
   it('shows every step up to 50, and from the 51st only the latest 50', async () => {
     registerEndpoint('/api/subagent-runs/418/steps', () => Array.from({ length: 50 }, (_, i) => (
       { seq: i + 1, kind: 'token', text: `Step ${i + 1}` })))

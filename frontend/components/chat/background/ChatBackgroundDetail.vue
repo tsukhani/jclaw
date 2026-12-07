@@ -109,7 +109,8 @@ async function onRetry(event: Event) {
 }
 
 const box = ref<HTMLElement | null>(null)
-useScrollRegion(box, label, 'xy')
+// An overflowing box is a region named with the label, and a list under the same name would be read twice.
+const boxIsRegion = useScrollRegion(box, label, 'xy')
 // The newest line stays in view, unless the operator scrolled up to read an earlier one. The lines, not their count,
 // since a full box gains a line and loses one.
 watch(feed.lines, () => {
@@ -133,7 +134,7 @@ watch(feed.lines, () => {
     >
       <ol
         v-if="feed.lines.value.length"
-        :aria-label="label"
+        :aria-label="boxIsRegion ? undefined : label"
         class="px-2 py-1.5 space-y-1"
       >
         <li
