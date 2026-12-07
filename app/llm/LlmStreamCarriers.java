@@ -99,9 +99,15 @@ interface LlmStreamCarriers {
         private final CountDownLatch latch = new CountDownLatch(1);
         @SuppressWarnings("java:S3077") // a Runnable swapped whole, never changed in place
         private volatile @Nullable Runnable cancel;
+        private volatile boolean canceled;
 
+        /**
+         * What ends the attempt now running. A call that fails over registers its second attempt's after a
+         * {@link #cancel} may already have run, so that one ends the attempt as it registers.
+         */
         void cancelWith(Runnable cancel) {
             this.cancel = cancel;
+            if (canceled) cancel.run();
         }
 
         /**
@@ -110,8 +116,35 @@ interface LlmStreamCarriers {
          * complete.
          */
         public void cancel() {
+            canceled = true;
             var c = cancel;
             if (c != null) c.run();
+        }
+
+        /** Whether the call's caller ended it, which leaves its failure to the caller rather than to a failover. */
+        boolean canceled() {
+            return canceled;
+        }
+
+        /**
+         * Drop what a failed attempt that sent no delta may have left, a finish reason, usage, timings and empty
+         * reasoning, so the call's next attempt is measured on its own.
+         */
+        void forgetUnseenAttempt() {
+            finishReason = null;
+            usage = null;
+            reasoningDetected = false;
+            reasoningTokens = 0;
+            lastToolCallChunkNanos = 0L;
+            secondToolCallNanos = 0L;
+            reasoningLock.lock();
+            try {
+                reasoningTextBuffer.setLength(0);
+                reasoningStartNanos = 0L;
+                reasoningEndNanos = 0L;
+            } finally {
+                reasoningLock.unlock();
+            }
         }
 
         public void appendReasoningText(String text) {

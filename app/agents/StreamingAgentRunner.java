@@ -1188,8 +1188,8 @@ final class StreamingAgentRunner {
      * {@code started} call, already dispatched, is awaited in place of the first.
      *
      * <p>JCLAW-1182: the dispatch is secondary-aware, the way the synchronous loop's has been
-     * since JCLAW-300. Only the breaker-open case fails over, and it is the only one that can:
-     * it refuses before any token exists, so the user never sees the switch.
+     * since JCLAW-300. It fails over only while the user cannot see the switch: on a breaker
+     * refusal, or a failure before the call's first delta.
      */
     @SuppressWarnings("java:S107") // Streaming first-round invocation needs the full call surface
     private static LlmProvider.@Nullable StreamAccumulator streamFirstRoundWithRetry(

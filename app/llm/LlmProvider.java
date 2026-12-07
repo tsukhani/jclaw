@@ -8,6 +8,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import io.opentelemetry.context.Context;
 import llm.LlmFailureClassifier.CallSite;
 import llm.LlmTypes.ChatCompletionChunk;
 import llm.LlmTypes.ChatMessage;
@@ -864,6 +865,24 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                                                    @Nullable String thinkingMode,
                                                    @Nullable String channel) {
         var accumulator = new StreamAccumulator();
+        streamInto(accumulator, guard, model, messages, tools, onToken, onReasoning, maxTokens, thinkingMode, channel,
+                e -> {
+                    accumulator.error = e;
+                    accumulator.markComplete();
+                });
+        return accumulator;
+    }
+
+    /**
+     * One stream on this provider into {@code accumulator}, settling it when the stream completes and handing a failure
+     * to {@code onError}, which settles it or starts another attempt into it.
+     */
+    @SuppressWarnings("java:S107") // chatStreamAccumulate's call surface, plus the accumulator and the failure handler
+    private void streamInto(StreamAccumulator accumulator, LlmResilience.@Nullable StreamGuard guard,
+                            String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
+                            Consumer<String> onToken, Consumer<String> onReasoning,
+                            @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel,
+                            Consumer<Exception> onError) {
         accumulator.promptTokenEstimate = TokenUsageEstimator.estimateChatRequest(model, messages, tools);
         var contentBuilder = new StringBuilder();
         var toolCallAccumulator = new HashMap<Integer, ToolCallBuilder>();
@@ -887,13 +906,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     noteToolCallTail(trace, accumulator);
                     accumulator.markComplete();
                 },
-                e -> {
-                    accumulator.error = e;
-                    accumulator.markComplete();
-                },
-                maxTokens, thinkingMode, channel, accumulator::cancelWith);
-
-        return accumulator;
+                onError, maxTokens, thinkingMode, channel, accumulator::cancelWith);
     }
 
     private void accumulateChunk(ChatCompletionChunk chunk,
@@ -1083,17 +1096,17 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     /**
-     * Streaming twin of {@link #chatWithFailover}, narrowed to the one case where switching
-     * providers is safe (JCLAW-1182): the primary's breaker turning the call away before any
-     * token exists. General mid-stream failover is deliberately not offered — once tokens have
-     * reached the user another provider cannot silently take over, and re-answering from the top
-     * duplicates visible output. So this is "do not start on a provider already known to be
-     * open", not "recover from one that broke mid-answer".
+     * Streaming twin of {@link #chatWithFailover} for a call a reader watches: it switches providers only while the
+     * switch is invisible. The primary's breaker turning the call away goes to the fallback before any token exists
+     * (JCLAW-1182), and so does an admitted call that fails before its first delta, such as a refused connection, a
+     * 5xx or a timeout (JF-801). Once a delta has reached the reader, another provider cannot silently take over:
+     * re-answering from the top duplicates visible output, so the failure ends the call. A call its caller canceled
+     * ends with its cancellation, which no other provider is asked to replace.
      *
      * <p>The admission is taken once and handed to whichever provider runs it, so asking whether
      * the primary is open never spends the HALF_OPEN probe the question would otherwise cost. The
-     * fallback takes its own admission through the public entry, which fails fast when its
-     * breaker is open too rather than bouncing back to the primary.
+     * fallback takes its own admission, which fails fast when its breaker is open too rather than
+     * bouncing back to the primary. A failure the fallback returns ends the call: it fails over once.
      */
     @SuppressWarnings("java:S107") // chatStreamAccumulate's call surface plus the fallback
     public static StreamAccumulator chatStreamAccumulateWithFailover(
@@ -1104,15 +1117,43 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         var admission = LlmResilience.beginStream(primary.config().name());
         // A conversation-level provider override can make the effective primary the agent's own
         // fallback; then the fallback is the breaker that just refused, not somewhere to go.
-        if (admission != null || fallback == null || !fallback.coversFor(primary)) {
+        if (fallback == null || !fallback.coversFor(primary)) {
             return primary.chatStreamAccumulate(admission, model, messages, tools, onToken,
                     onReasoning, maxTokens, thinkingMode, channel);
         }
-        EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
-                primary.config().name(), fallback.describe(),
-                LlmResilience.openBreakerFailure(primary.config().name()).getMessage()));
-        return fallback.provider().chatStreamAccumulate(fallback.modelId(), messages, tools, onToken,
-                onReasoning, maxTokens, thinkingMode, channel);
+        if (admission == null) {
+            EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
+                    primary.config().name(), fallback.describe(),
+                    LlmResilience.openBreakerFailure(primary.config().name()).getMessage()));
+            return fallback.provider().chatStreamAccumulate(fallback.modelId(), messages, tools, onToken,
+                    onReasoning, maxTokens, thinkingMode, channel);
+        }
+        var accumulator = new StreamAccumulator();
+        Consumer<Exception> settle = e -> {
+            accumulator.error = e;
+            accumulator.markComplete();
+        };
+        // The failure arrives on the stream's own thread, which carries neither the turn's trace nor its span.
+        var trace = LatencyTrace.current();
+        var callerContext = Context.current();
+        primary.streamInto(accumulator, admission, model, messages, tools, onToken, onReasoning, maxTokens,
+                thinkingMode, channel, failure -> {
+                    if (accumulator.deltaSent || accumulator.canceled()) {
+                        settle.accept(failure);
+                        return;
+                    }
+                    SubscriptionUsage.noteFailure(failure);
+                    EventLogger.warn("llm", "Failing over from %s to %s: %s".formatted(
+                            primary.config().name(), fallback.describe(), failure.getMessage()));
+                    accumulator.forgetUnseenAttempt();
+                    try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
+                        var fallbackProvider = fallback.provider();
+                        fallbackProvider.streamInto(accumulator,
+                                LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
+                                messages, tools, onToken, onReasoning, maxTokens, thinkingMode, channel, settle);
+                    }
+                });
+        return accumulator;
     }
 
     /**

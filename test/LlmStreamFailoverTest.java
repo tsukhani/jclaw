@@ -10,19 +10,27 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.ConfigService;
+import services.EventLogger;
+import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 /**
  * JCLAW-1182: the fourth link of the streaming chain — an open breaker on the primary starts the
  * stream on the secondary instead of surfacing an error, which is what the synchronous path has
  * done since JCLAW-300.
  *
- * <p>Only the breaker-open case fails over, and the tests say so both ways: it refuses before any
- * token exists, so the switch is invisible; a stream the breaker admitted owns its own outcome
- * however it ends, because re-answering would duplicate what the user already saw.
+ * <p>A stream fails over while nothing it produced can have reached the reader: when the breaker
+ * refuses it, and, since JF-801, when an admitted stream fails before its first delta. A stream
+ * that already sent a delta owns its outcome however it ends, because re-answering from the top
+ * would duplicate what the user already saw; so does one its caller stopped.
  *
  * <p>Each test mints its own provider names so the breakers are its own registry entries, which no
  * earlier test's outcomes reach, and removes them afterwards.
@@ -115,17 +123,98 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     @Test
-    void anAdmittedStreamThatFailsIsNotReAnsweredOnTheSecondary() throws Exception {
-        var primary = provider("jclaw1182-broken-primary",
+    void anAdmittedStreamThatFailsBeforeAnyDeltaIsAnsweredByTheSecondary() throws Exception {
+        var primary = provider("jf801-broken-primary",
                 new MockResponse.Builder().code(500).body("upstream is unwell").build());
-        var secondary = streamingProvider("jclaw1182-broken-secondary", "from-secondary");
+        var secondary = streamingProvider("jf801-broken-secondary", "from-secondary");
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(failoverFrom("jf801-broken-primary"),
+                _ -> accumulator.set(streamOrFail(primary, secondary)));
+
+        assertNull(accumulator.get().error(), "nothing reached the reader, so the secondary may answer");
+        assertEquals("from-secondary", accumulator.get().content());
+        assertEquals(1, server(primary).getRequestCount());
+        assertEquals(1, server(secondary).getRequestCount());
+        assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null,
+                "Failing over from jf801-broken-primary to jf801-broken-secondary / x-fallback: "
+                        + "HTTP 500: upstream is unwell", null)), events);
+        var sent = server(secondary).takeRequest().getBody().utf8();
+        assertTrue(sent.contains("\"model\":\"x-fallback\""), () -> "fallback request: " + sent);
+    }
+
+    @Test
+    void aRefusedConnectionToThePrimaryIsAnsweredByTheSecondary() throws Exception {
+        var primary = refusingProvider("jf801-refused-primary");
+        var secondary = streamingProvider("jf801-refused-secondary", "from-secondary");
 
         var accumulator = stream(primary, secondary);
 
-        assertInstanceOf(LlmException.ServerError.class, accumulator.error(),
-                "a provider the breaker admitted owns its own outcome");
-        assertEquals(0, server(secondary).getRequestCount(),
-                "failing over here is what would duplicate output once a stream has started");
+        assertNull(accumulator.error());
+        assertEquals("from-secondary", accumulator.content());
+        assertEquals(1, server(secondary).getRequestCount());
+    }
+
+    @Test
+    void aHalfOpenPrimarysFailedTrialCallIsAnsweredByTheSecondaryAndOpensItsBreakerAgain() throws Exception {
+        var primary = provider("jf801-probe-primary",
+                new MockResponse.Builder().code(500).body("still unwell").build());
+        var secondary = streamingProvider("jf801-probe-secondary", "from-secondary");
+        var breaker = halfOpenOnNextCall("jf801-probe-primary");
+
+        var accumulator = stream(primary, secondary);
+
+        assertNull(accumulator.error());
+        assertEquals("from-secondary", accumulator.content());
+        assertEquals(1, server(primary).getRequestCount(), "the trial call went to the primary");
+        assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "the failed trial call opens the breaker again");
+    }
+
+    @Test
+    void anAdmittedFailureWhoseSecondaryAlsoFailsEndsInTheSecondarysError() throws Exception {
+        var primary = provider("jf801-twice-primary",
+                new MockResponse.Builder().code(500).body("primary down").build());
+        var secondary = provider("jf801-twice-secondary",
+                new MockResponse.Builder().code(500).body("secondary down").build());
+
+        var accumulator = stream(primary, secondary);
+
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.error());
+        assertEquals("HTTP 500: secondary down", error.getMessage(), "the hop happened exactly once");
+        assertEquals(1, server(primary).getRequestCount());
+        assertEquals(1, server(secondary).getRequestCount());
+    }
+
+    @Test
+    void anAdmittedFailureWithNoSecondaryEndsInItsError() throws Exception {
+        var primary = provider("jf801-alone-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+
+        var accumulator = stream(primary, null);
+
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.error());
+        assertEquals("HTTP 500: upstream is unwell", error.getMessage());
+    }
+
+    @Test
+    void aStreamStoppedBeforeThePrimaryAnswersAsksNoSecondary() throws Exception {
+        var primary = provider("jf801-stopped-primary", new MockResponse.Builder()
+                .headersDelay(2, TimeUnit.SECONDS)
+                .code(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .body(sse("from-primary"))
+                .build());
+        var secondary = streamingProvider("jf801-stopped-secondary", "from-secondary");
+
+        var accumulator = LlmProvider.chatStreamAccumulateWithFailover(primary,
+                new LlmProvider.Fallback(secondary, "x-fallback"), "x", List.of(ChatMessage.user("hi")), null,
+                _ -> { }, _ -> { }, null, null, null);
+        accumulator.cancel();
+
+        assertTrue(accumulator.awaitCompletion(10_000), "a stop settles the stream at once");
+        var error = assertInstanceOf(LlmException.class, accumulator.error());
+        assertEquals("Stream canceled before it was read", error.getMessage());
+        assertEquals(0, server(secondary).getRequestCount(), "a stopped turn asks nobody else");
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────
@@ -138,6 +227,44 @@ class LlmStreamFailoverTest extends UnitTest {
                 _ -> { }, _ -> { }, null, null, null);
         assertTrue(accumulator.awaitCompletion(10_000), "the stream should settle well inside 10s");
         return accumulator;
+    }
+
+    private LlmProvider.StreamAccumulator streamOrFail(LlmProvider primary, @Nullable LlmProvider secondary) {
+        try {
+            return stream(primary, secondary);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while streaming", e);
+        }
+    }
+
+    /** The failover warning naming {@code primary}, which this class minted, so no other test's event matches. */
+    private static Predicate<EventLogger.Captured> failoverFrom(String primary) {
+        return event -> event.message().startsWith("Failing over from " + primary + " ");
+    }
+
+    /** A provider at an address nothing listens on, so every call is refused before a byte is sent. */
+    private OpenAiProvider refusingProvider(String name) throws Exception {
+        var server = new MockWebServer();
+        server.start();
+        var url = server.url("/v1").toString();
+        server.close();
+        servers.add(server);
+        names.add(name);
+        return new OpenAiProvider(new ProviderConfig(name, url, "sk-test", List.of()));
+    }
+
+    /** Trip {@code providerName}'s breaker with no wait, so the next call it admits is its one trial call. */
+    private static CircuitBreaker halfOpenOnNextCall(String providerName) {
+        var keys = Map.of("llm.breaker.wait-seconds", "0", "llm.breaker.half-open-probes", "1");
+        keys.forEach(ConfigService::set);
+        try {
+            var breaker = LlmResilience.breakerFor(providerName);
+            breaker.trip();
+            return breaker;
+        } finally {
+            keys.keySet().forEach(ConfigService::delete);
+        }
     }
 
     /** A provider whose one reply is an SSE stream of {@code content}, so a test can tell which answered. */

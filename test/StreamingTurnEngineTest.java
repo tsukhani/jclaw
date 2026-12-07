@@ -40,7 +40,10 @@ import tools.SubagentYieldTool;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ProtocolException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -598,17 +601,59 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void aReadTurnDoesNotFailOverOnceItsCallStarted() {
+    void aReadTurnWhoseCallIsRefusedBeforeAnyOutputIsAnsweredByTheAgentsFallback() {
         script.addAll(List.of(status(400, "refused"), json(reply("From the fallback."))));
         var convo = seedConversation("web");
         withFallback(convo.agent);
+        var tab = new Tab();
 
-        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), true);
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, true);
 
-        assertFailed(outcome, convo.id, "", LlmProvider.LlmException.ClientError.class,
-                "HTTP 400: {\"error\":{\"message\":\"refused\"}}");
-        assertEquals(1, bodies.size());
-        assertEquals(List.of("user: Hi"), rows(convo.id));
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, FALLBACK_MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of("From the fallback."), tab.tokens, "the reader saw only the fallback's answer");
+        assertEquals(List.of("user: Hi", "assistant: From the fallback."), rows(convo.id));
+    }
+
+    @Test
+    void aReadTurnWhosePrimaryRefusesTheConnectionIsAnsweredByTheAgentsFallbackAndLogsTheFailover() throws Exception {
+        int deadPort;
+        try (var socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            deadPort = socket.getLocalPort();
+        }
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + deadPort);
+        ProviderRegistry.refresh();
+        script.add(json(reply("From the fallback.")));
+        var convo = seedConversation("whatsapp");
+        withFallback(convo.agent);
+
+        var outcome = new AtomicReference<TurnOutcome>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("Failing over from " + provider + " "),
+                _ -> outcome.set(runOnCallerThread(convo, "Hi", acquire(), new Tab(), true)));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome.get());
+        assertEquals(List.of(FALLBACK_MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(1, events.size(), () -> "failover events: " + events);
+        assertEquals("Failing over from %s to %s / %s: Failed to connect to /127.0.0.1:%d"
+                .formatted(provider, fallbackProvider, FALLBACK_MODEL, deadPort), events.getFirst().message());
+    }
+
+    @Test
+    void aReadTurnWhoseFirstRoundBreaksAfterATokenEndsInItsErrorWithoutAskingTheFallback() {
+        script.addAll(List.of(brokenAfter("The answer is 4"), json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), tab, true);
+
+        assertFailed(outcome, convo.id, "", ProtocolException.class, "unexpected end of stream");
+        assertEquals(List.of(MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "the fallback would answer again from the top, after the text the reader already has");
+        assertEquals(List.of("The answer is 4"), tab.tokens);
     }
 
     @Test

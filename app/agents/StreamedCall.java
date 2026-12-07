@@ -11,8 +11,8 @@ import java.util.function.Consumer;
 
 /**
  * A streamed turn's model calls, by whether a reader watches the turn live (JF-203). Output a reader may have seen
- * cannot be taken back, so a read turn's call fails over only before it starts and its loop retries only where nothing
- * streamed ({@link LlmProvider#chatStreamAccumulateWithFailover}). A turn no reader is attached to keeps the sync
+ * cannot be taken back, so a read turn's call fails over only before its first delta and its loop retries only where
+ * nothing streamed ({@link LlmProvider#chatStreamAccumulateWithFailover}). A turn no reader is attached to keeps the sync
  * engine's retries and failover until a view of its conversation may have seen one of its deltas
  * ({@link LlmProvider#chatStreamAccumulateUnread}): one that went out with no view subscribed is taken back from the
  * conversation's stream instead (JF-678), and a turn that publishes none, as an inline child's, never has one seen. Its
