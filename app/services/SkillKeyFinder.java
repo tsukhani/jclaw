@@ -38,7 +38,10 @@ final class SkillKeyFinder {
         CODE,
         /** SKILL.md, Markdown and other prose. */
         DOCUMENT,
-        /** Any other file, as a template or a SOAP request with no prolog is: several words there get a check. */
+        /**
+         * Any other file, as a template, a SOAP request with no prolog or an XML translation is: several words there
+         * get a check.
+         */
         DATA
     }
 
@@ -46,8 +49,14 @@ final class SkillKeyFinder {
     record Found(int start, int end, String value, @Nullable String beside, @Nullable String shape, int line) {}
 
     private static final String MASK = SecretRedactor.MASK;
+    /**
+     * Where a value goes rather than a value: a variable, MSBuild's {@code $(DbPassword)}, whose closing parenthesis
+     * {@link #stripEdges} cuts, a template's field, a format specifier such as {@code %1$s} or {@code %-12s}, or a
+     * placeholder in brackets.
+     */
     private static final Pattern REFERENCE = Pattern.compile(
-            "\\$\\{?[A-Za-z_]\\w*+}?|%[A-Za-z_]\\w*+%|\\$env:[A-Za-z_]\\w*+|\\{\\{.*}}|\\{[^{}]*}|<[^<>]*>|\\[[^\\[\\]]*]");
+            "\\$\\{?[A-Za-z_]\\w*+}?|\\$\\([A-Za-z_][\\w.]*+\\)?+|%[A-Za-z_]\\w*+%|\\$env:[A-Za-z_]\\w*+|\\{\\{.*}}"
+                    + "|\\{[^{}]*}|<[^<>]*>|\\[[^\\[\\]]*]|%(?:\\d++\\$)?+[-+ 0#]*+\\d*+(?:\\.\\d++)?+[A-Za-z]");
     private static final String PLACEHOLDER_WORDS =
             "(?i)your|example|placeholder|changeme|change[-_]me|dummy|sample|replace|insert|redacted|xxxx|\\*\\*\\*|\\.\\.\\.|…|\\$\\{";
     private static final Pattern PLACEHOLDER = Pattern.compile(PLACEHOLDER_WORDS + "|<|>");
@@ -221,7 +230,10 @@ final class SkillKeyFinder {
             var local = m.group(2);
             if (!credential.computeIfAbsent(local, SkillKeyFinder::namesACredential)) continue;
             var run = elementText(text, m.end(), m.group(1), ends);
-            if (run == null || masked.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
+            // An element inside another's text, in a CDATA section or a comment, is part of that value: replace and
+            // coversAll walk the spans in order, so none may overlap another.
+            var taken = out != null ? out : masked;
+            if (run == null || taken.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
             var value = valueOf(text, run);
             var reading = reading(value, source);
             if (reading == Reading.NONE || local.equalsIgnoreCase(BARE_TOKEN) && !readsAsAKey(value)) continue;
@@ -314,6 +326,7 @@ final class SkillKeyFinder {
         // Unwrapped, the text is a CDATA section's, whose < is a character; otherwise each < in it opens markup.
         var run = text.substring(start, end);
         var value = unwrapped || run.indexOf('<') < 0 ? null : withoutMarkup(run);
+        if (value != null && value.isBlank()) return null;
         return new Span(start, end, true, false, false, null, value);
     }
 
@@ -589,7 +602,9 @@ final class SkillKeyFinder {
      * file. It must end its line, as a value written out does, since a label in prose runs on into more words
      * ({@code secret: using it}); a reference, a placeholder and code are none, and so is a label that repeats its
      * own name, as {@code "password": "Password"} does in a file of a page's labels; an element's text ends where its
-     * tags do, and a data file's element of several words is named too. Positions in {@code ignore} are never read.
+     * tags do, and a data file's element of several words is named too, as is an element's value {@link #find} leaves
+     * for any other reason, as {@code Pa(ss)w0rd} or Spring's {@code #{vault.pw}}: it may be an expression, which a
+     * rewrite would break. Positions in {@code ignore} are never read.
      */
     static boolean leavesAWord(String text, @Nullable Span ignore, Source source) {
         for (var span : maskedSpans(text, source)) {
@@ -604,9 +619,10 @@ final class SkillKeyFinder {
             var rest = text.substring(span.end(), lineEnd < 0 ? text.length() : lineEnd);
             var beside = beside(text, span);
             boolean bounded = span.bounded();
-            if (!holdsNothing(v, bounded) && !isAValue(raw, beside, bounded) && IDENTIFIER.matcher(v).matches()
-                    && !CODE.matcher(v).find() && (bounded || LINE_END.matcher(rest).matches())
-                    && !SkillValueFiles.name(v).equals(beside)) {
+            if (holdsNothing(v, bounded) || isAValue(raw, beside, bounded) || SkillValueFiles.name(v).equals(beside)) {
+                continue;
+            }
+            if (bounded || IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find() && LINE_END.matcher(rest).matches()) {
                 return true;
             }
         }

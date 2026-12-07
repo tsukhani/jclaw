@@ -1975,6 +1975,141 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A credential's element written inside another's text, in a CDATA section or a comment, is part of the outer
+     * value, which is replaced whole; inside an element holding no value, as a reference, it is read on its own.
+     */
+    @Test
+    void aCredentialsElementInsideAnothersTextIsPartOfItsValue() throws Exception {
+        var app = "<app>\n  <password><![CDATA[%s]]></password>\n  <secret>%s</secret>\n"
+                + "  <passphrase>${PW}<!-- <token>%s</token> --></passphrase>\n</app>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.xml",
+                app.formatted("<token>abc12345</token>", "Tr0ub<!-- <token>xyz12345</token> -->4dor3", "old98765"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/app.xml (line 2)"),
+                new Declared("SECRET", SECRET, "tools/app.xml (line 3)"),
+                new Declared("TOKEN", SECRET, "tools/app.xml (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.xml", "keys-replaced", List.of("PASSWORD", "SECRET", "TOKEN"),
+                null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/app.xml (line 2)\n"
+                + "SECRET=   # From tools/app.xml (line 3)\n"
+                + "TOKEN=   # From tools/app.xml (line 4)\n```\n",
+                "tools/app.xml", app.formatted("$PASSWORD", "$SECRET", "$TOKEN")), written(converted));
+    }
+
+    /** An element holding nothing but empty CDATA sections and comments holds no value, in a script as in XML. */
+    @Test
+    void anElementOfEmptyCdataSectionsHoldsNoValue() throws Exception {
+        var script = "x = '<password><![CDATA[]]><![CDATA[]]></password>'\n";
+        var xml = "<app>\n  <password><![CDATA[]]><!-- unset --><![CDATA[ ]]></password>\n</app>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.xml", xml, "tools/run.py", script);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/app.xml", xml, "tools/run.py", script), written(converted));
+    }
+
+    /**
+     * An element's value JClaw cannot tell from an expression, as a password holding a parenthesis is, stays where it
+     * is and a check names its file, since rewriting an expression would break the file; MSBuild's
+     * {@code $(DbPassword)} names a property and is no value.
+     */
+    @Test
+    void anElementsValueJclawCannotTellFromAnExpressionIsNamedInACheck() throws Exception {
+        var pom = "<project>\n  <properties>\n    <db.password>Pa(ss)w0rd!</db.password>\n  </properties>\n</project>\n";
+        var csproj = "<Project>\n  <PropertyGroup>\n    <Password>$(DbPassword)</Password>\n  </PropertyGroup>\n"
+                + "</Project>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.csproj", csproj, "tools/pom.xml", pom);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(Check.warning("tools/pom.xml looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/app.csproj", csproj, "tools/pom.xml", pom), written(converted));
+    }
+
+    /**
+     * A format specifier is where a script puts a value, not a value, between a credential's tags as
+     * {@code sprintf('<password>%1$s</password>', $pw)} writes one or beside a password's name: each script stays.
+     */
+    @Test
+    void aFormatSpecifierIsNoValue() throws Exception {
+        var php = "<?php\n$body = sprintf('<password>%1$s</password>', $pw);\n";
+        var java = "class Login {\n  String body(String t) {\n    return String.format(\"<token>%1$s</token>\", t);\n"
+                + "  }\n}\n";
+        var py = "PASSWORD = '%-12s'\nbody = '<secret>%.8s</secret>' % key\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Login.java", java, "tools/login.php", php, "tools/run.py", py);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/Login.java", java, "tools/login.php", php, "tools/run.py", py),
+                written(converted));
+    }
+
+    /**
+     * A translation's element names a field in its own words, as {@code <password>Mot de passe</password>} does: it
+     * stays and a check names the file, as a JSON translation's label does, while the same text in any other XML file
+     * is a passphrase.
+     */
+    @Test
+    void anXmlTranslationsLabelStaysAndACheckNamesIt() throws Exception {
+        var labels = "<?xml version=\"1.0\"?>\n<labels>\n  <password>%s</password>\n  <title>Connexion</title>\n"
+                + "</labels>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.xml", labels.formatted("Mot de passe"),
+                "tools/i18n/fr.xml", labels.formatted("Mot de passe"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/app.xml (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.xml", "keys-replaced", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.warning("tools/i18n/fr.xml looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "PASSWORD=   # From tools/app.xml (line 3)\n```\n",
+                "tools/app.xml", labels.formatted("$PASSWORD"), "tools/i18n/fr.xml", labels.formatted("Mot de passe")),
+                written(converted));
+    }
+
+    /**
+     * An inventory's host written as an address, with or without its port, is a flag as a host's name is: a password
+     * JClaw cannot replace takes the file to the vault whole, and one it can is replaced in place.
+     */
+    @Test
+    void anInventorysAddressedHostsAreFlagsAsNamedOnesAre() throws Exception {
+        var inventory = "[web]\n10.0.0.5\n10.0.0.6:2222\n\n[web:vars]\nansible_password=%s\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", inventory.formatted("correct horse battery"),
+                "tools/inventory.ini", inventory.formatted("Tr0ub4dor3ip"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("HOSTS", SECRET, "tools/hosts.ini (the whole file)"),
+                new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 6)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/hosts.ini", "removed", List.of("HOSTS"), null),
+                new ValueFile("tools/inventory.ini", "keys-replaced", List.of("ANSIBLE_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "HOSTS=   # From tools/hosts.ini (the whole file)\n"
+                + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 6)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
      * An XML file named config or settings holds values only when an element in it names a credential, as Maven's
      * settings.xml does: a Jenkins job's config.xml or an Android settings.xml holding none stays as it is, while a
      * config.xml holding a password goes to the vault whole.

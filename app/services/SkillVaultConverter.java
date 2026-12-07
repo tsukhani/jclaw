@@ -745,9 +745,12 @@ public final class SkillVaultConverter {
             }
         }
 
-        /** What {@code path}, holding {@code text}, is to the key finder: XML by its name or prolog first. */
+        /**
+         * What {@code path}, holding {@code text}, is to the key finder: XML by its name or prolog first, but for a
+         * translation, whose element names a field in its own words, as {@code <password>Mot de passe</password>} does.
+         */
         private Source source(String path, String text) throws IOException {
-            if (SkillValueFiles.isXml(path, text)) return Source.XML;
+            if (SkillValueFiles.isXml(path, text)) return isTranslation(path) ? Source.DATA : Source.XML;
             var kind = kind(path);
             if (kind == Kind.CODE) return Source.CODE;
             return kind == Kind.AS_IS && !SkillValueFiles.isDocument(path) ? Source.DATA : Source.DOCUMENT;

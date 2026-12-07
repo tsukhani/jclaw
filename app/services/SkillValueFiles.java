@@ -57,9 +57,9 @@ final class SkillValueFiles {
     private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
     /**
      * An option a section names with no value, as mysqldump's {@code quick} in MySQL's option files, or a host in an
-     * Ansible inventory's group: a flag.
+     * Ansible inventory's group, by name or by address and with its port, as {@code 10.0.0.6:2222}: a flag.
      */
-    private static final Pattern BARE_OPTION = Pattern.compile("[A-Za-z_][\\w.-]{0,127}+");
+    private static final Pattern BARE_OPTION = Pattern.compile("\\w[\\w.-]{0,127}+(?::\\d{1,5}+)?+");
     /**
      * The stems of the files of named values comment 17431 names (config.json, settings.yaml), alone or before a
      * qualifier such as {@code config.local}: such a file is read into the vault whatever its values look like.
