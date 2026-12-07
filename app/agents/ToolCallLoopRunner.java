@@ -149,7 +149,17 @@ public final class ToolCallLoopRunner {
      * Tracks the single-shot image-format-rejection retry for {@link #callWithToolLoop}.
      */
     private static final class VisionRetryState {
+        private final boolean supportsVision;
         boolean retryAttempted;
+
+        VisionRetryState(boolean supportsVision) {
+            this.supportsVision = supportsVision;
+        }
+
+        /** True when the turn sends its pictures as captions: the model lacks vision, or refused their format. */
+        boolean sendsCaptions() {
+            return retryAttempted || !supportsVision;
+        }
     }
 
     @SuppressWarnings("java:S107") // internal tool-loop dispatcher
@@ -207,7 +217,7 @@ public final class ToolCallLoopRunner {
         var modelInfoForOutcome = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
         var supportsAudioInitially = modelInfoForOutcome != null && modelInfoForOutcome.supportsAudio();
         var audioState = new AudioRetryState(!supportsAudioInitially && !audioBearers.isEmpty());
-        var visionState = new VisionRetryState(); // JCLAW-216: single-shot image-format-rejection retry
+        var visionState = new VisionRetryState(modelInfoForOutcome != null && modelInfoForOutcome.supportsVision());
         var overflow = new ContextWindowManager.OverflowBudget();
         boolean cutOffResent = false;
         String note = null;
@@ -490,6 +500,9 @@ public final class ToolCallLoopRunner {
         if (!audioState.retryAttempted && !audioBearers.isEmpty() && AudioRetryStrategy.isAudioFormatRejection(e)) {
             audioState.retryAttempted = true;
             audioState.transcriptAwaited = true;
+            // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
+            // refusal usually comes back ahead of.
+            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(currentMessages, audioBearers, false);
             if (!AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
                 // No usable transcript means we'd just send fallback
                 // notes — better to fail with a clear error than
@@ -505,9 +518,12 @@ public final class ToolCallLoopRunner {
             EventLogger.warn("llm", agent.name, null,
                     "Provider %s rejected audio format; retrying with transcript-as-text"
                             .formatted(primary.config().name()));
-            var rewritten = new ArrayList<>(VisionAudioAssembler.applyTranscriptsForCapability(
-                    currentMessages, audioBearers, false));
-            return LlmCallExceptionOutcome.retry(rewritten);
+            // The transcript rebuild puts each image part back, so a picture the turn sends as its caption goes back
+            // to its caption.
+            if (visionState.sendsCaptions()) {
+                rewritten = VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false);
+            }
+            return LlmCallExceptionOutcome.retry(new ArrayList<>(rewritten));
         }
         // JCLAW-216: provider-side image-format rejection on a vision-capable
         // model — downgrade the image to a caption and retry once. The caption
