@@ -95,6 +95,8 @@ final class SkillValueFiles {
     static final String PUTTY_KEY = "PuTTY-User-Key-File-";
     private static final Pattern CAMEL = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
     private static final Pattern NOT_NAME = Pattern.compile("[^A-Z0-9]++");
+    private static final Pattern LEADING_UNDERSCORES = Pattern.compile("^_++");
+    private static final Pattern TRAILING_UNDERSCORES = Pattern.compile("_++$");
     private static final int MAX_NAME = 64;
 
     /**
@@ -401,7 +403,8 @@ final class SkillValueFiles {
         var prefix = FROM + path + " (";
         if (!description.startsWith(prefix) || !description.endsWith(")")) return null;
         var key = description.substring(prefix.length(), description.length() - 1);
-        return key.isEmpty() ? null : new Origin(key.equals(WHOLE_FILE) ? null : key);
+        if (key.isEmpty()) return null;
+        return new Origin(key.equals(WHOLE_FILE) ? null : key);
     }
 
     /** A whole-value file's name: its stem as a name, {@code webhook-signing-secret.txt} giving WEBHOOK_SIGNING_SECRET. */
@@ -413,8 +416,9 @@ final class SkillValueFiles {
     static String name(String text) {
         var split = CAMEL.matcher(text).replaceAll("_").toUpperCase(Locale.ROOT);
         var cleaned = NOT_NAME.matcher(split).replaceAll("_");
-        cleaned = cleaned.replaceAll("^_++|_++$", "");
-        return cleaned.length() > MAX_NAME ? cleaned.substring(0, MAX_NAME).replaceAll("_++$", "") : cleaned;
+        cleaned = TRAILING_UNDERSCORES.matcher(LEADING_UNDERSCORES.matcher(cleaned).replaceAll("")).replaceAll("");
+        if (cleaned.length() <= MAX_NAME) return cleaned;
+        return TRAILING_UNDERSCORES.matcher(cleaned.substring(0, MAX_NAME)).replaceAll("");
     }
 
     /**

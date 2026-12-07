@@ -130,12 +130,15 @@ public final class ConversationTopics {
     private static final AtomicBoolean INSTALLED = new AtomicBoolean();
 
     /** Markdown a model may wrap a heading in, and only that: a heading's own words keep their #, >, _ and *. */
-    private static final Pattern LEAD = Pattern.compile("^(?:[#>]+\\s*)+");
+    private static final Pattern LEAD = Pattern.compile("^[#>][#>\\s]*+");
     private static final Pattern EMPHASIS = Pattern.compile("(\\*{1,3}|`+)(?=\\S)(.+?)(?<=\\S)\\1");
     // Markdown reads an underscore as emphasis only outside a word, so web_search and snake_case keep theirs.
     private static final Pattern UNDERSCORES = Pattern.compile(
             "(?<![\\p{L}\\p{N}_])(_{1,3})(?=\\S)(.+?)(?<=\\S)\\1(?![\\p{L}\\p{N}_])");
-    private static final Pattern EDGES = Pattern.compile("^[*`]+|[*`]+$");
+    private static final Pattern LEADING_MARKS = Pattern.compile("^[*`]++");
+    private static final Pattern TRAILING_MARKS = Pattern.compile("[*`]++$");
+    private static final Pattern LEADING_QUOTES = Pattern.compile("^[\"'“‘]++");
+    private static final Pattern TRAILING_QUOTES = Pattern.compile("[\"'”’]++$");
     private static final Pattern SPACE = Pattern.compile("\\s+");
     private static final Pattern LABEL = Pattern.compile("^(?i:heading|topic|title)\\s*:\\s*");
     /** Reasoning a model writes inline opens its answer with one of these... */
@@ -625,9 +628,9 @@ public final class ConversationTopics {
     public static String clean(String raw) {
         var s = LEAD.matcher(SPACE.matcher(raw).replaceAll(" ").strip()).replaceFirst("");
         s = UNDERSCORES.matcher(EMPHASIS.matcher(s).replaceAll("$2")).replaceAll("$2");
-        s = EDGES.matcher(s).replaceAll("").strip();
+        s = TRAILING_MARKS.matcher(LEADING_MARKS.matcher(s).replaceAll("")).replaceAll("").strip();
         s = LABEL.matcher(s).replaceFirst("");
-        s = s.replaceAll("^[\"'“‘]+|[\"'”’]+$", "").strip();
+        s = TRAILING_QUOTES.matcher(LEADING_QUOTES.matcher(s).replaceAll("")).replaceAll("").strip();
         while (s.endsWith(".")) s = s.substring(0, s.length() - 1).stripTrailing();
         if (s.length() <= HEADING_CHARS) return s;
         int cut = s.lastIndexOf(' ', HEADING_CHARS);

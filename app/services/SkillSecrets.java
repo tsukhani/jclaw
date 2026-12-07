@@ -407,11 +407,7 @@ public final class SkillSecrets {
         refuseNameOrValue(name, value, isJar);
         var normalized = normalizeHosts(hosts);
         refuseNameTaken(owner, skill, name);
-        if (existing != null && jar != null && jar != existing.jar) {
-            throw new Refused(existing.jar
-                    ? "%s is a cookie jar: delete it first to store a plain secret under that name.".formatted(name)
-                    : "%s is a plain secret: delete it first to store a cookie jar under that name.".formatted(name));
-        }
+        refuseKindChange(existing, name, jar);
         if (isJar) return putJar(owner, skill, name, value, normalized, existing, setCapture && capture != null);
         var newRule = setCapture ? capture : null;
         if (newRule != null && !newRule.credential().equals(name)) {
@@ -445,13 +441,24 @@ public final class SkillSecrets {
         row.save();
         if (created) SkillLoader.clearCache();
         afterWrite();
-        var renewal = "";
-        if (!Objects.equals(previous, rule)) {
-            renewal = rule == null ? ", no longer renewed" : ", renewed from the answer to " + rule.describe();
-        }
         EventLogger.info(LOG_CATEGORY, owner.name, null, "Secret %s %s for skill %s, sent only to %s%s".formatted(
-                name, putVerb(created, value != null, hostsChanged), skill, String.join(", ", normalized), renewal));
+                name, putVerb(created, value != null, hostsChanged), skill, String.join(", ", normalized),
+                renewalNote(previous, rule)));
         return listing(row);
+    }
+
+    /** Refuse a put whose {@code jar} asks for another kind than {@code existing}'s: a secret's kind never changes. */
+    private static void refuseKindChange(@Nullable SkillSecret existing, String name, @Nullable Boolean jar) {
+        if (existing == null || jar == null || jar.booleanValue() == existing.jar) return;
+        throw new Refused(existing.jar
+                ? "%s is a cookie jar: delete it first to store a plain secret under that name.".formatted(name)
+                : "%s is a plain secret: delete it first to store a cookie jar under that name.".formatted(name));
+    }
+
+    /** What a put's event adds when it changed the capture rule from {@code previous} to {@code rule}. */
+    private static String renewalNote(@Nullable Capture previous, @Nullable Capture rule) {
+        if (Objects.equals(previous, rule)) return "";
+        return rule == null ? ", no longer renewed" : ", renewed from the answer to " + rule.describe();
     }
 
     /** {@link #put} of a cookie jar: {@code value} is the paste, and null keeps the stored cookies. */

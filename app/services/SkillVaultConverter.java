@@ -220,21 +220,31 @@ public final class SkillVaultConverter {
     static @Nullable LeftOut leftOutAs(String path) {
         var parts = path.split("/");
         for (int i = 0; i < parts.length; i++) {
-            var part = parts[i];
             var prefix = String.join("/", Arrays.copyOfRange(parts, 0, i + 1));
             if (i < parts.length - 1) {
-                var why = CLUTTER_DIRS_ANYWHERE.get(part);
-                if (why == null && i == 0) why = CLUTTER_DIRS_AT_ROOT.get(part);
+                var why = clutterFolder(parts[i], i == 0);
                 if (why != null) return new LeftOut(prefix + "/", why);
             } else {
-                var why = CLUTTER_FILES_ANYWHERE.get(part);
-                if (why == null && i == 0) why = CLUTTER_FILES_AT_ROOT.get(part);
-                if (why == null && (part.endsWith(".pyc") || part.endsWith(".swp") || part.endsWith("~"))) {
-                    why = part.endsWith(".pyc") ? "cache files, not part of the skill" : "editor settings";
-                }
+                var why = clutterFile(parts[i], i == 0);
                 if (why != null) return new LeftOut(prefix, why);
             }
         }
+        return null;
+    }
+
+    /** Why a folder named {@code name} is clutter, or null; {@code atRoot} when it sits at the skill's root. */
+    private static @Nullable String clutterFolder(String name, boolean atRoot) {
+        var why = CLUTTER_DIRS_ANYWHERE.get(name);
+        return why == null && atRoot ? CLUTTER_DIRS_AT_ROOT.get(name) : why;
+    }
+
+    /** Why a file named {@code name} is clutter, or null; {@code atRoot} when it sits at the skill's root. */
+    private static @Nullable String clutterFile(String name, boolean atRoot) {
+        var why = CLUTTER_FILES_ANYWHERE.get(name);
+        if (why == null && atRoot) why = CLUTTER_FILES_AT_ROOT.get(name);
+        if (why != null) return why;
+        if (name.endsWith(".pyc")) return "cache files, not part of the skill";
+        if (name.endsWith(".swp") || name.endsWith("~")) return "editor settings";
         return null;
     }
 
@@ -509,14 +519,6 @@ public final class SkillVaultConverter {
         return path.substring(path.lastIndexOf('/') + 1);
     }
 
-    /**
-     * Whether {@code path} is under {@code folder} spelled in any case: a skill made on macOS, whose disk ignores case,
-     * may spell it {@code Credentials/} or {@code Tools/}.
-     */
-    private static boolean under(String path, String folder) {
-        return path.regionMatches(true, 0, folder, 0, folder.length());
-    }
-
     /** One conversion's working state. */
     private static final class Run {
         private final Path dir;
@@ -580,6 +582,24 @@ public final class SkillVaultConverter {
         }
 
         Converted run() throws IOException {
+            var kept = keptFiles();
+            readCredentialsValues(kept);
+            chooseToolsFolders(kept);
+            var inPlace = keysInPlace(kept);
+            var placed = place(kept);
+            var replacedNames = replaceKeysInPlace(inPlace, placed);
+            var moved = movedRecords(placed);
+            var skillMd = skillMdAfter(placed, moved);
+            addChecks(placed, replacedNames);
+            var files = outputs(kept, placed, skillMd);
+            var declared = book.added();
+            boolean declaresValues = skillMd != null && declaresRequired(skillMd);
+            return new Converted(new Conversion(declared, List.copyOf(valueFiles), List.copyOf(moved), List.copyOf(leftOut),
+                    List.copyOf(checks), declaresValues), files);
+        }
+
+        /** Every file but repository clutter, which is recorded as left out once for each path it names. */
+        private List<String> keptFiles() throws IOException {
             var kept = new ArrayList<String>();
             for (var path : listFiles(dir)) {
                 var clutter = leftOutAs(path);
@@ -589,13 +609,19 @@ public final class SkillVaultConverter {
                     leftOut.add(clutter);
                 }
             }
+            return kept;
+        }
 
+        private void readCredentialsValues(List<String> kept) throws IOException {
             for (var path : kept) {
                 if (isCredentialsValues(path)) {
                     credentialsValues.add(path);
                     readValuesFile(path);
                 }
             }
+        }
+
+        private void chooseToolsFolders(List<String> kept) throws IOException {
             for (var path : kept) {
                 var folder = movingFolder(path);
                 boolean values = credentialsValues.contains(path) || (isNamedValuesFile(path) && !staysAsLabels(path));
@@ -603,6 +629,10 @@ public final class SkillVaultConverter {
                 var kind = kind(path);
                 if (kind == Kind.CODE || kind == Kind.AS_IS) toToolsFolders.add(folder);
             }
+        }
+
+        /** The keys each file outside {@code credentials/} holds in place, by path; values files are read on the way. */
+        private Map<String, List<SkillKeyFinder.Found>> keysInPlace(List<String> kept) throws IOException {
             var inPlace = new LinkedHashMap<String, List<SkillKeyFinder.Found>>();
             for (var path : kept) {
                 if (credentialsValues.contains(path)) continue;
@@ -617,7 +647,12 @@ public final class SkillVaultConverter {
                     scan(path, inPlace);
                 }
             }
-            var placed = place(kept);
+            return inPlace;
+        }
+
+        /** Declare each key found in place and replace it by {@code $NAME}; returns the names by each old path. */
+        private Map<String, List<String>> replaceKeysInPlace(Map<String, List<SkillKeyFinder.Found>> inPlace,
+                                                             Map<String, String> placed) throws IOException {
             var replacedNames = new LinkedHashMap<String, List<String>>();
             for (var entry : inPlace.entrySet()) {
                 var path = entry.getKey();
@@ -632,9 +667,10 @@ public final class SkillVaultConverter {
                 valueFiles.add(new ValueFile(at, "keys-replaced", distinct, null));
                 replacedNames.put(path, distinct);
             }
-            var moved = movedRecords(placed);
-            var skillMd = skillMdAfter(placed, moved);
+            return replacedNames;
+        }
 
+        private void addChecks(Map<String, String> placed, Map<String, List<String>> replacedNames) throws IOException {
             for (var entry : replacedNames.entrySet()) {
                 if (kind(entry.getKey()) == Kind.CODE) {
                     checks.add(Check.keysReplaced(placed.getOrDefault(entry.getKey(), entry.getKey()), entry.getValue()));
@@ -654,7 +690,11 @@ public final class SkillVaultConverter {
                         .formatted(placed.getOrDefault(path, path))));
             }
             checks.sort(Comparator.comparingInt(Run::rank));
+        }
 
+        /** The converted files by where each lands, with its new text where converting changed it. */
+        private Map<String, Output> outputs(List<String> kept, Map<String, String> placed, @Nullable String skillMd)
+                throws IOException {
             var files = new LinkedHashMap<String, Output>();
             for (var path : kept) {
                 if (removed.containsKey(path) || textless.contains(path)) continue;
@@ -664,10 +704,7 @@ public final class SkillVaultConverter {
                 files.put(to, new Output(dir.resolve(path), text != null && !text.equals(original) ? text : null,
                         kind(path) == Kind.LICENSE));
             }
-            var declared = book.added();
-            boolean declaresValues = skillMd != null && declaresRequired(skillMd);
-            return new Converted(new Conversion(declared, List.copyOf(valueFiles), List.copyOf(moved), List.copyOf(leftOut),
-                    List.copyOf(checks), declaresValues), files);
+            return files;
         }
 
         /**
@@ -740,12 +777,20 @@ public final class SkillVaultConverter {
             var text = text(path);
             if (text == null) {
                 var file = dir.resolve(path);
-                boolean large = Files.size(file) > MAX_SCANNED_BYTES;
-                boolean binary = large || holdsNul(Files.readAllBytes(file));
-                valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(), large ? "too large to read"
-                        : binary ? "a binary file, which JClaw cannot read names from" : "text in an encoding JClaw cannot read"));
-                checks.add(Check.dropped(path, large ? "JClaw does not read a file this large"
-                        : binary ? "JClaw cannot read names from a binary file" : "JClaw cannot read the encoding of its text"));
+                String why;
+                String reason;
+                if (Files.size(file) > MAX_SCANNED_BYTES) {
+                    why = "too large to read";
+                    reason = "JClaw does not read a file this large";
+                } else if (holdsNul(Files.readAllBytes(file))) {
+                    why = "a binary file, which JClaw cannot read names from";
+                    reason = "JClaw cannot read names from a binary file";
+                } else {
+                    why = "text in an encoding JClaw cannot read";
+                    reason = UNREADABLE_ENCODING;
+                }
+                valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(), why));
+                checks.add(Check.dropped(path, reason));
                 removed.put(path, List.of());
                 return;
             }
@@ -1073,18 +1118,77 @@ public final class SkillVaultConverter {
          * then flattened folders and the documents that leave tools/, then the folders that move whole.
          */
         private Map<String, String> place(List<String> kept) throws IOException {
+            var groups = groups(kept);
             var takenBy = new HashMap<String, String>();
+            for (var path : groups.staying()) takenBy.put(path, path);
+            var inPlace = new ArrayList<String>(groups.inReferences());
+            for (var entry : groups.folders().entrySet()) {
+                if (under(entry.getKey(), REFERENCES) && !toToolsFolders.contains(entry.getKey())) {
+                    inPlace.addAll(entry.getValue());
+                }
+            }
+            for (var path : inPlace) {
+                if (destinationInReferences(path).equals(path)) takenBy.put(path, path);
+            }
+
+            var placed = new LinkedHashMap<String, String>();
+            for (var path : groups.recased()) {
+                var to = unique(TOOLS + path.substring(TOOLS.length()), takenBy);
+                takenBy.put(to, path);
+                placed.put(path, to);
+            }
+            for (var path : groups.roots()) {
+                var rest = under(path, REFERENCES) ? path.substring(REFERENCES.length()) : path;
+                var to = unique(destination(path, rest), takenBy);
+                takenBy.put(to, path);
+                placed.put(path, to);
+            }
+            for (var path : inPlace) {
+                var at = destinationInReferences(path);
+                if (at.equals(path)) continue;
+                var to = unique(at, takenBy);
+                takenBy.put(to, path);
+                placed.put(path, to);
+            }
+            for (var path : groups.flattened()) {
+                var to = flattenedTo(path, takenBy);
+                takenBy.put(to, path);
+                placed.put(path, to);
+            }
+            for (var entry : groups.folders().entrySet()) {
+                placeFolder(entry.getKey(), entry.getValue(), takenBy, placed);
+            }
+            for (var entry : placed.entrySet()) {
+                var spelled = recasedFolder(entry.getKey(), entry.getValue());
+                if (spelled == null) continue;
+                recasedFiles.put(entry.getKey(), spelled);
+                recasedFolders.putIfAbsent(spelled, spelled.toLowerCase(Locale.ROOT));
+            }
+            return placed;
+        }
+
+        /**
+         * {@link #place}'s files by how each is placed, each in the skill's order: {@code staying} in tools/ as the
+         * format spells it, {@code recased} in a tools/ spelled with a capital, {@code roots} placed as a root file is,
+         * {@code inReferences} directly in references/, {@code flattened} out of their folders, and the {@code folders}
+         * that move whole with their files.
+         */
+        private record Groups(List<String> staying, List<String> recased, List<String> roots, List<String> inReferences,
+                              List<String> flattened, Map<String, List<String>> folders) {}
+
+        private Groups groups(List<String> kept) throws IOException {
+            var staying = new ArrayList<String>();
+            var recased = new ArrayList<String>();
             var roots = new ArrayList<String>();
             var inReferences = new ArrayList<String>();
             var flattened = new ArrayList<String>();
-            var recased = new ArrayList<String>();
             var folders = new LinkedHashMap<String, List<String>>();
             for (var path : kept) {
                 if (removed.containsKey(path) || textless.contains(path) || path.equals(SKILL_MD)) continue;
                 var folder = movingFolder(path);
                 if (under(path, TOOLS)) {
                     if (isRichDocument(path)) flattened.add(path);
-                    else if (path.startsWith(TOOLS)) takenBy.put(path, path);
+                    else if (path.startsWith(TOOLS)) staying.add(path);
                     else recased.add(path);
                 } else if (folder != null) {
                     folders.computeIfAbsent(folder, _ -> new ArrayList<>()).add(path);
@@ -1099,78 +1203,51 @@ public final class SkillVaultConverter {
                     flattened.add(path);
                 }
             }
-            var inPlace = new ArrayList<String>(inReferences);
-            for (var entry : folders.entrySet()) {
-                if (under(entry.getKey(), REFERENCES) && !toToolsFolders.contains(entry.getKey())) {
-                    inPlace.addAll(entry.getValue());
-                }
-            }
-            for (var path : inPlace) {
-                if (destinationInReferences(path).equals(path)) takenBy.put(path, path);
-            }
+            return new Groups(staying, recased, roots, inReferences, flattened, folders);
+        }
 
-            var placed = new LinkedHashMap<String, String>();
-            for (var path : recased) {
-                var to = unique(TOOLS + path.substring(TOOLS.length()), takenBy);
-                takenBy.put(to, path);
-                placed.put(path, to);
-            }
-            for (var path : roots) {
-                var rest = under(path, REFERENCES) ? path.substring(REFERENCES.length()) : path;
-                var to = unique(destination(path, rest), takenBy);
-                takenBy.put(to, path);
-                placed.put(path, to);
-            }
-            for (var path : inPlace) {
-                var at = destinationInReferences(path);
-                if (at.equals(path)) continue;
-                var to = unique(at, takenBy);
-                takenBy.put(to, path);
-                placed.put(path, to);
-            }
-            for (var path : flattened) {
-                var top = Objects.requireNonNull(top(path));
-                var flat = destination(path, path.substring(top.length() + 1));
-                var blocker = clash(takenBy, flat);
-                var to = flat;
-                if (blocker != null) {
-                    var role = flat.startsWith(TOOLS) ? TOOLS : REFERENCES;
-                    to = unique(role + path.substring(0, path.lastIndexOf('/') + 1) + fileName(flat), takenBy);
-                    var by = takenBy.getOrDefault(blocker, blocker);
-                    collisions.put(path, blocker.equals(by) ? blocker + " was already there"
-                            : by + (by.contains("/") ? "" : " at the root") + " took " + blocker);
+        /**
+         * Where a file of a flattened folder, or a document leaving tools/, lands: flat in its role's folder, or under
+         * its own folder there when the flat path is taken, which {@link #collisions} records.
+         */
+        private String flattenedTo(String path, Map<String, String> takenBy) throws IOException {
+            var top = Objects.requireNonNull(top(path));
+            var flat = destination(path, path.substring(top.length() + 1));
+            var blocker = clash(takenBy, flat);
+            if (blocker == null) return flat;
+            var role = flat.startsWith(TOOLS) ? TOOLS : REFERENCES;
+            var to = unique(role + path.substring(0, path.lastIndexOf('/') + 1) + fileName(flat), takenBy);
+            collisions.put(path, collision(blocker, takenBy.getOrDefault(blocker, blocker)));
+            return to;
+        }
+
+        /** Why a file kept its folder: {@code blocker} was already there, or the file {@code by} took its path. */
+        private static String collision(String blocker, String by) {
+            if (blocker.equals(by)) return blocker + " was already there";
+            return by + (by.contains("/") ? "" : " at the root") + " took " + blocker;
+        }
+
+        /** Place a folder that moves whole under the first free name, keeping its files' paths inside it. */
+        private void placeFolder(String folder, List<String> paths, Map<String, String> takenBy,
+                                 Map<String, String> placed) throws IOException {
+            boolean tools = toToolsFolders.contains(folder);
+            if (under(folder, REFERENCES) && !tools) return;
+            var name = folder.substring(under(folder, REFERENCES) ? REFERENCES.length() : 0, folder.length() - 1);
+            var base = (tools ? TOOLS : REFERENCES) + name;
+            var target = base;
+            for (int n = 2; clash(takenBy, target) != null; n++) target = base + "-" + n;
+            for (var path : paths) {
+                var inner = path.substring(folder.length());
+                var as = renamed(inner, kind(path), !tools);
+                var to = target + "/" + as;
+                if (!as.equals(inner)) {
+                    to = unique(to, takenBy);
+                    renamed.add(path);
                 }
                 takenBy.put(to, path);
                 placed.put(path, to);
             }
-            for (var entry : folders.entrySet()) {
-                var folder = entry.getKey();
-                boolean tools = toToolsFolders.contains(folder);
-                if (under(folder, REFERENCES) && !tools) continue;
-                var name = folder.substring(under(folder, REFERENCES) ? REFERENCES.length() : 0, folder.length() - 1);
-                var base = (tools ? TOOLS : REFERENCES) + name;
-                var target = base;
-                for (int n = 2; clash(takenBy, target) != null; n++) target = base + "-" + n;
-                for (var path : entry.getValue()) {
-                    var inner = path.substring(folder.length());
-                    var as = renamed(inner, kind(path), !tools);
-                    var to = target + "/" + as;
-                    if (!as.equals(inner)) {
-                        to = unique(to, takenBy);
-                        renamed.add(path);
-                    }
-                    takenBy.put(to, path);
-                    placed.put(path, to);
-                }
-                keptFolders.put(folder, target + "/");
-            }
-            for (var entry : placed.entrySet()) {
-                var spelled = recasedFolder(entry.getKey(), entry.getValue());
-                if (spelled == null) continue;
-                recasedFiles.put(entry.getKey(), spelled);
-                recasedFolders.putIfAbsent(spelled, spelled.toLowerCase(Locale.ROOT));
-            }
-            return placed;
+            keptFolders.put(folder, target + "/");
         }
 
         /**
@@ -1255,6 +1332,14 @@ public final class SkillVaultConverter {
         private static @Nullable String top(String path) {
             int slash = path.indexOf('/');
             return slash < 0 ? null : path.substring(0, slash);
+        }
+
+        /**
+         * Whether {@code path} is under {@code folder} spelled in any case: a skill made on macOS, whose disk ignores
+         * case, may spell it {@code Credentials/} or {@code Tools/}.
+         */
+        private static boolean under(String path, String folder) {
+            return path.regionMatches(true, 0, folder, 0, folder.length());
         }
 
         /** The folder that moves whole with {@code path} in it, or null. */
@@ -1481,7 +1566,7 @@ public final class SkillVaultConverter {
         private static String declare(String skillMd, List<Declared> added) {
             if (added.isEmpty()) return skillMd;
             var lines = new StringBuilder();
-            for (var settings : List.of(false, true)) {
+            for (boolean settings : new boolean[] {false, true}) {
                 for (var d : added) {
                     if (SETTING.equals(d.kind()) != settings) continue;
                     lines.append(settings ? "setting " : "").append(d.name()).append("=   # ")
@@ -1497,7 +1582,9 @@ public final class SkillVaultConverter {
                 var replaced = SkillSecrets.liftDeclaration(skillMd, grown);
                 return replaced == null ? skillMd : replaced.text();
             }
-            var sep = skillMd.endsWith("\n\n") ? "" : skillMd.endsWith("\n") ? "\n" : "\n\n";
+            var sep = "\n\n";
+            if (skillMd.endsWith("\n\n")) sep = "";
+            else if (skillMd.endsWith("\n")) sep = "\n";
             return skillMd + sep + "## Secrets\n\n"
                     + "The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.\n\n"
                     + "```" + SkillSecrets.DECLARATION_BLOCK + "\n" + lines + "```\n";
@@ -1541,7 +1628,8 @@ public final class SkillVaultConverter {
             var v = f.value().strip();
             var known = nameOf.get(v);
             if (known != null) return known;
-            var proposed = SkillValueFiles.valid(f.beside() != null ? f.beside() : f.shape() != null ? f.shape() : "SECRET", "");
+            var label = f.beside() != null ? f.beside() : f.shape();
+            var proposed = SkillValueFiles.valid(label != null ? label : "SECRET", "");
             if (taken(proposed)) {
                 var prior = valueOf.get(proposed);
                 if (prior != null && !prior.equals(v)) proposed = numbered(proposed);

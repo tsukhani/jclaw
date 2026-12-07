@@ -234,6 +234,7 @@ public class ConversationService {
      *
      * @return how many conversations it marked
      */
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments, one LIKE per entry of fixed lists; every value is bound
     public static int markThoseHoldingOutsideText() {
         var ownTurnQuotes = QuotedReply.webOwnTurnHeaders();
         var notQuotingOwnTurn = new StringJoiner(" AND ", "(", ")");

@@ -339,7 +339,7 @@ public class SkillPromotionService {
             }
             try {
                 textFiles.put(entry.getKey(), out.text() != null ? out.text() : Files.readString(out.source()));
-            } catch (IOException e) {
+            } catch (IOException _) {
                 // A file named as text that is not UTF-8 is carried as it is, not dropped.
                 copiedFiles.put(entry.getKey(), out);
             }

@@ -34,7 +34,8 @@ final class SkillKeyFinder {
     private static final Pattern CODE = Pattern.compile(
             "(?i)environ|getenv|process\\.env|\\bENV\\[|\\$ENV\\{|System\\.get|\\.get\\(|\\(|\\{.*}|^f[\"']|^args\\.|^self\\.|^this\\.|^config\\.|^opts?\\.|^options\\.");
     /** Quotes and brackets around a value, and the punctuation of the sentence it ends. */
-    private static final Pattern EDGES = Pattern.compile("^[\"'`(\\[]++|[\"'`)\\],.;:!?]++$");
+    private static final Pattern LEADING_EDGE = Pattern.compile("^[\"'`(\\[]++");
+    private static final Pattern TRAILING_EDGE = Pattern.compile("[\"'`)\\],.;:!?]++$");
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z_]*+(?:\\.[A-Za-z_]++)*+");
     /** What may follow a value at the end of its line: closing quotes and brackets, and a sentence's stop. */
     private static final Pattern LINE_END = Pattern.compile("[\\s\"'`)}\\],;.]*+");
@@ -310,7 +311,7 @@ final class SkillKeyFinder {
     }
 
     private static String stripEdges(String raw) {
-        return EDGES.matcher(raw.strip()).replaceAll("");
+        return TRAILING_EDGE.matcher(LEADING_EDGE.matcher(raw.strip()).replaceAll("")).replaceAll("");
     }
 
     /** A reference to a value, a placeholder for one, or a run such as {@code xxxx} that no value is. */

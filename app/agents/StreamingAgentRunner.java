@@ -460,14 +460,7 @@ final class StreamingAgentRunner {
         var firstTokenSeen = new AtomicBoolean(false);
         boolean channelTurn = ConversationQueue.EXTERNAL_CHANNELS.contains(channelType);
         boolean releasesAfterHandler = channelTurn || onOutcome != null;
-        var outcomeTold = new AtomicBoolean(false);
-        Runnable tellOutcome = () -> {
-            if (onOutcome == null || !outcomeTold.compareAndSet(false, true)) return;
-            // The sync engine ended its trace before it sent the reply on, so the send is no part of the turn's total.
-            trace.mark(LatencyTrace.TERMINAL_SENT);
-            trace.end();
-            onOutcome.accept(terminal.outcome());
-        };
+        Runnable tellOutcome = outcomeTeller(onOutcome, trace, terminal);
         Runnable release = () -> {
             terminal.disarmYieldKill();
             QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
@@ -560,6 +553,19 @@ final class StreamingAgentRunner {
                 },
                 stopped
         );
+    }
+
+    /** Gives {@code terminal}'s outcome to {@code onOutcome} the first time it runs, after ending the trace. */
+    private static Runnable outcomeTeller(@Nullable Consumer<TurnOutcome> onOutcome, LatencyTrace trace,
+                                          TurnTerminal terminal) {
+        var told = new AtomicBoolean(false);
+        return () -> {
+            if (onOutcome == null || !told.compareAndSet(false, true)) return;
+            // The sync engine ended its trace before it sent the reply on, so the send is no part of the turn's total.
+            trace.mark(LatencyTrace.TERMINAL_SENT);
+            trace.end();
+            onOutcome.accept(terminal.outcome());
+        };
     }
 
     private static void runTerminal(Runnable handler, boolean releasesAfterHandler, Runnable release,

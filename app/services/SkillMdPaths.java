@@ -121,21 +121,26 @@ final class SkillMdPaths {
                                         Map<String, String> folderMoves, String skillFolder, Set<String> named) {
         var out = new StringBuilder(text.length() + 32);
         int i = 0;
-        outer:
         while (i < text.length()) {
-            for (var old : olds) {
-                if (!text.startsWith(old, i) || !startsToken(text, i, skillFolder)) continue;
-                boolean folder = old.endsWith("/");
-                int end = i + old.length();
-                if (!folder && !endsToken(text, end)) continue;
-                out.append(folder ? folderMoves.get(old) : fileMoves.get(old));
-                named.add(old);
-                i = end;
-                continue outer;
+            var old = movedPathAt(text, i, olds, skillFolder);
+            if (old == null) {
+                out.append(text.charAt(i++));
+                continue;
             }
-            out.append(text.charAt(i++));
+            out.append(old.endsWith("/") ? folderMoves.get(old) : fileMoves.get(old));
+            named.add(old);
+            i += old.length();
         }
         return out.toString();
+    }
+
+    /** The first of {@code olds} that stands as a whole path at {@code i}, or null. */
+    private static @Nullable String movedPathAt(String text, int i, List<String> olds, String skillFolder) {
+        for (var old : olds) {
+            if (!text.startsWith(old, i) || !startsToken(text, i, skillFolder)) continue;
+            if (old.endsWith("/") || endsToken(text, i + old.length())) return old;
+        }
+        return null;
     }
 
     /**

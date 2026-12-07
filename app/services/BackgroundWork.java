@@ -252,6 +252,7 @@ public final class BackgroundWork {
     // Each kind reads its running and its ended work apart, so that however much ended in the window, a cap counted
     // over both never drops work still running.
 
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     private static List<SubagentRun> subagentRuns(Long conversationId, @Nullable Long owner, boolean ended, Instant since) {
         var which = ended ? "r.status <> :running AND r.endedAt >= :since ORDER BY r.endedAt DESC, r.id DESC"
                 : "r.status = :running ORDER BY r.startedAt ASC, r.id ASC";
@@ -266,6 +267,7 @@ public final class BackgroundWork {
         return query.getResultList();
     }
 
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     private static List<ScrapeJob> scrapeJobs(Long conversationId, @Nullable Long owner, boolean ended, Instant since) {
         var which = ended ? "j.state NOT IN :unfinished AND j.completedAt >= :since ORDER BY j.completedAt DESC, j.id DESC"
                 : "j.state IN :unfinished ORDER BY j.createdAt ASC, j.id ASC";
@@ -280,14 +282,15 @@ public final class BackgroundWork {
         return query.getResultList();
     }
 
+    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
     private static List<TaskRun> taskRuns(Conversation conversation, @Nullable Long owner, boolean ended, Instant since) {
         var spec = DeliveryResolver.specFor(conversation).orElse(null);
         int target = spec == null ? 0 : spec.indexOf(':') + 1;
         var linked = "r.ranFromConversationId = :conversation";
         if (spec != null) {
             // sendsTo's rule: the channel in any case, the target as written.
-            var sentHere = "LOWER(SUBSTRING(t.delivery, 1, " + target + ")) = :channel AND SUBSTRING(t.delivery, "
-                    + (target + 1) + ") = :target";
+            var sentHere = "LOWER(SUBSTRING(t.delivery, 1, :channelLength)) = :channel"
+                    + " AND SUBSTRING(t.delivery, :targetStart) = :target";
             linked = WEB.equals(conversation.channelType)
                     ? "(" + linked + " OR (" + sentHere + "))"
                     : "(" + linked + " OR (" + sentHere + " AND t.agent = :agent))";
@@ -304,7 +307,9 @@ public final class BackgroundWork {
         if (ended) query.setParameter("since", since);
         if (owner != null) query.setParameter(OWNER, owner);
         if (spec != null) {
+            query.setParameter("channelLength", target);
             query.setParameter("channel", spec.substring(0, target).toLowerCase(Locale.ROOT));
+            query.setParameter("targetStart", target + 1);
             query.setParameter("target", spec.substring(target));
             if (!WEB.equals(conversation.channelType)) query.setParameter("agent", conversation.agent);
         }
@@ -351,8 +356,9 @@ public final class BackgroundWork {
     private static Entry entry(TaskRun run, Instant now) {
         var status = statusOf(run);
         var ended = status.ended() ? run.completedAt : null;
+        var end = ended != null ? ended : now;
         long elapsed = ended != null && run.durationMs != null ? run.durationMs
-                : Duration.between(run.startedAt, ended != null ? ended : now).toMillis();
+                : Duration.between(run.startedAt, end).toMillis();
         var outcome = switch (run.status) {
             case FAILED -> oneLine(run.error);
             case COMPLETED -> oneLine(run.outputSummary);

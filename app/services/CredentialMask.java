@@ -218,15 +218,13 @@ public final class CredentialMask {
             }
             List<McpServer> servers = McpServer.findAll();
             for (var server : servers) {
-                for (var e : JsonCredential.MCP_SERVER.secretValues(server.configJson).entrySet()) {
-                    add(out, e.getValue(), "MCP server " + server.name + " " + e.getKey());
-                }
+                addAll(out, JsonCredential.MCP_SERVER.secretValues(server.configJson),
+                        "MCP server " + server.name + " ");
             }
             List<ChannelConfig> channels = ChannelConfig.findAll();
             for (var channel : channels) {
-                for (var e : JsonCredential.CHANNEL_CONFIG.secretValues(channel.configJson).entrySet()) {
-                    add(out, e.getValue(), "channel " + channel.channelType + " " + e.getKey());
-                }
+                addAll(out, JsonCredential.CHANNEL_CONFIG.secretValues(channel.configJson),
+                        "channel " + channel.channelType + " ");
             }
         });
         return out;
@@ -328,6 +326,11 @@ public final class CredentialMask {
         } catch (IllegalStateException _) {
             add(out, stored, name);
         }
+    }
+
+    /** Each of {@code values}, a JSON config's secrets by their key, under {@code prefix} and its key. */
+    private static void addAll(Map<String, String> out, Map<String, String> values, String prefix) {
+        for (var e : values.entrySet()) add(out, e.getValue(), prefix + e.getKey());
     }
 
     /** {@code value} under {@code name}, and its token alone when it is an authorization header's value. */

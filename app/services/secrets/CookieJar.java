@@ -159,32 +159,43 @@ public final class CookieJar {
         } catch (JsonParseException _) {
             throw new SkillSecrets.Refused(NOT_AN_EXPORT);
         }
-        var out = new ArrayList<Entry>();
-        if (parsed instanceof JsonArray list) {
-            int at = 0;
-            for (var element : list) {
-                at++;
-                if (!(element instanceof JsonObject cookie)) {
-                    throw new SkillSecrets.Refused("Cookie %d of the export is not an object with a name and a value."
-                            .formatted(at));
-                }
-                for (var e : listed(cookie, at, hosts)) {
-                    if (!e.expired(now.toEpochMilli())) keep(out, e);
-                }
-            }
-        } else if (parsed instanceof JsonObject map) {
-            for (var field : map.entrySet()) {
-                if (!(field.getValue() instanceof JsonPrimitive p) || !p.isString()) {
-                    throw new SkillSecrets.Refused("Cookie %s of the export has no text value.".formatted(field.getKey()));
-                }
-                for (var e : guessed(field.getKey(), p.getAsString(), hosts, field.getKey())) keep(out, e);
-            }
-        } else {
-            throw new SkillSecrets.Refused(NOT_AN_EXPORT);
-        }
+        var out = switch (parsed) {
+            case JsonArray list -> fromList(list, hosts, now);
+            case JsonObject map -> fromMap(map, hosts);
+            default -> throw new SkillSecrets.Refused(NOT_AN_EXPORT);
+        };
         if (out.isEmpty()) throw new SkillSecrets.Refused("The export holds no cookie that has not expired.");
         if (out.size() > MAX_COOKIES) throw new SkillSecrets.Refused(tooMany(out, hosts.size()));
         return new CookieJar(out, null, List.of());
+    }
+
+    /** The cookies of an export's list of cookie objects that have not expired by {@code now}. */
+    private static List<Entry> fromList(JsonArray list, List<String> hosts, Instant now) {
+        var out = new ArrayList<Entry>();
+        int at = 0;
+        for (var element : list) {
+            at++;
+            if (!(element instanceof JsonObject cookie)) {
+                throw new SkillSecrets.Refused("Cookie %d of the export is not an object with a name and a value."
+                        .formatted(at));
+            }
+            for (var e : listed(cookie, at, hosts)) {
+                if (!e.expired(now.toEpochMilli())) keep(out, e);
+            }
+        }
+        return out;
+    }
+
+    /** The cookies of an export's map of names to values, each set for every one of {@code hosts}. */
+    private static List<Entry> fromMap(JsonObject map, List<String> hosts) {
+        var out = new ArrayList<Entry>();
+        for (var field : map.entrySet()) {
+            if (!(field.getValue() instanceof JsonPrimitive p) || !p.isString()) {
+                throw new SkillSecrets.Refused("Cookie %s of the export has no text value.".formatted(field.getKey()));
+            }
+            for (var e : guessed(field.getKey(), p.getAsString(), hosts, field.getKey())) keep(out, e);
+        }
+        return out;
     }
 
     /**

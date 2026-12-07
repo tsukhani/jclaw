@@ -237,22 +237,10 @@ public final class SecretProxy {
         var where = new SecretGrant.Destination(host, port, sentPath.encodedPath());
         var target = query < 0 ? path : path + PlaceholderRewriter.substitute(raw.substring(query), grant, where,
                 PlaceholderRewriter.Encoding.PERCENT, replaced);
-        var headers = new Headers.Builder();
-        String contentType = null;
-        var ownCookies = new ArrayList<String>();
-        for (var h : head.headers()) {
-            var name = h[0];
-            var lower = name.toLowerCase(Locale.ROOT);
-            if (NOT_FORWARDED.contains(lower)) continue;
-            var value = h[1];
-            if (lower.equals("authorization")) {
-                value = PlaceholderRewriter.substituteBasic(value, grant, where, replaced);
-            }
-            value = PlaceholderRewriter.substitute(value, grant, where, PlaceholderRewriter.Encoding.HEADER, replaced);
-            if (lower.equals("content-type")) contentType = value;
-            if (lower.equals("cookie")) ownCookies.add(text(value));
-            else headers.addUnsafeNonAscii(name, text(value));
-        }
+        var outgoing = outgoingHeaders(grant, where, head, replaced);
+        var headers = outgoing.headers();
+        var contentType = outgoing.contentType();
+        var ownCookies = outgoing.cookies();
         if ("100-continue".equalsIgnoreCase(head.header("expect"))) {
             out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             out.flush();
@@ -312,6 +300,33 @@ public final class SecretProxy {
             if (e.getCause() instanceof PlaceholderRewriter.Refused refused) throw refused;
             reply(out, 502, "Bad Gateway", "JClaw could not reach %s: %s".formatted(host, e.getClass().getSimpleName()));
         }
+    }
+
+    /**
+     * The headers a request carries upstream, its stand-ins replaced and counted in {@code replaced}, but for its
+     * {@code cookies}, which go out in one Cookie header after the jar's; and its Content-Type as rewritten.
+     */
+    private record Outgoing(Headers.Builder headers, @Nullable String contentType, List<String> cookies) {}
+
+    private static Outgoing outgoingHeaders(SecretGrant grant, SecretGrant.Destination where, Head head,
+                                            PlaceholderRewriter.Replaced replaced) throws PlaceholderRewriter.Refused {
+        var headers = new Headers.Builder();
+        String contentType = null;
+        var cookies = new ArrayList<String>();
+        for (var h : head.headers()) {
+            var name = h[0];
+            var lower = name.toLowerCase(Locale.ROOT);
+            if (NOT_FORWARDED.contains(lower)) continue;
+            var value = h[1];
+            if (lower.equals("authorization")) {
+                value = PlaceholderRewriter.substituteBasic(value, grant, where, replaced);
+            }
+            value = PlaceholderRewriter.substitute(value, grant, where, PlaceholderRewriter.Encoding.HEADER, replaced);
+            if (lower.equals("content-type")) contentType = value;
+            if (lower.equals("cookie")) cookies.add(text(value));
+            else headers.addUnsafeNonAscii(name, text(value));
+        }
+        return new Outgoing(headers, contentType, cookies);
     }
 
     /**
