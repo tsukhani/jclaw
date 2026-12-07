@@ -54,6 +54,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.ObjIntConsumer;
 import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPEN;
@@ -370,33 +371,10 @@ public class VoiceController extends WebSocketController {
                     }
                 });
             };
-            var voice = new VoiceSession(vad, endpointer, PREROLL_WINDOWS, new VoiceSession.Listener() {
-                @Override
-                public void onSpeechStart() {
-                    // Fresh utterance: drop any stale partial so the confirmer decides
-                    // this turn's endpoint on this turn's transcript, not the last one's.
-                    latestPartial.set(null);
-                    startCapture(overlay);
-                }
-
-                @Override
-                public void onUtterance(byte[] wav) {
-                    cancelCurrent(current);
-                    var cancel = new AtomicBoolean(false);
-                    current.set(cancel);
-                    int turnId = turnSeq.incrementAndGet();
-                    var place = overlay.takeCapture();
-                    send(out, writeLock, THINKING);
-                    Thread.ofVirtual().name("voice-turn-" + turnId).start(() ->
-                            runTurn(overlay, place, asr, wav, cancel, turnId));
-                }
-
-                @Override
-                public void onSpeechDiscarded() {
-                    discardCapture(overlay);
-                }
-            }, partialSink, ConfigService.getInt(VoiceSettings.PARTIALS_INTERVAL_MS,
-                    VoiceSettings.DEFAULT_PARTIALS_INTERVAL_MS));
+            var voice = new VoiceSession(vad, endpointer, PREROLL_WINDOWS,
+                    listenerFor(overlay, asr, latestPartial, VoiceController::startTurnThread), partialSink,
+                    ConfigService.getInt(VoiceSettings.PARTIALS_INTERVAL_MS,
+                            VoiceSettings.DEFAULT_PARTIALS_INTERVAL_MS));
             handedOff = true; // the session now owns the VAD; socket()'s finally closes it
             var displaced = sessionRef.getAndSet(voice);
             if (displaced != null) displaced.close(); // a repeated init frame must not leak the first VAD
@@ -411,6 +389,52 @@ public class VoiceController extends WebSocketController {
             // finally only closes a session it can reach via sessionRef.
             if (vad != null && !handedOff) vad.close();
         }
+    }
+
+    /**
+     * What {@code overlay}'s session does at each turn boundary its endpointer finds: the operator's speech start holds
+     * the overlay's floor and barges in, the utterance it becomes hands that place to the turn {@code startTurn} runs,
+     * and a speech too short to be an utterance gives it back.
+     */
+    private static VoiceSession.Listener listenerFor(Overlay overlay, AsrSidecarClient asr,
+                                                     AtomicReference<String> latestPartial,
+                                                     ObjIntConsumer<Runnable> startTurn) {
+        return new VoiceSession.Listener() {
+            @Override
+            public void onSpeechStart() {
+                // Fresh utterance: drop any stale partial so the confirmer decides
+                // this turn's endpoint on this turn's transcript, not the last one's.
+                latestPartial.set(null);
+                startCapture(overlay);
+            }
+
+            @Override
+            public void onUtterance(byte[] wav) {
+                cancelCurrent(overlay.current);
+                var cancel = new AtomicBoolean(false);
+                overlay.current.set(cancel);
+                int turnId = overlay.turnSeq.incrementAndGet();
+                var place = overlay.takeCapture();
+                boolean handedOver = false;
+                try {
+                    // Outbound.send throws on a socket closed past send's isOpen check; no turn closes the place then.
+                    send(overlay.out, overlay.lock, THINKING);
+                    startTurn.accept(() -> runTurn(overlay, place, asr, wav, cancel, turnId), turnId);
+                    handedOver = true;
+                } finally {
+                    if (!handedOver) place.close();
+                }
+            }
+
+            @Override
+            public void onSpeechDiscarded() {
+                discardCapture(overlay);
+            }
+        };
+    }
+
+    private static void startTurnThread(Runnable turn, int turnId) {
+        Thread.ofVirtual().name("voice-turn-" + turnId).start(turn);
     }
 
     /**
@@ -523,7 +547,8 @@ public class VoiceController extends WebSocketController {
         var sink = sinkFor(out, lock);
         var engines = SpeechEngines.orStubs(
                 new SpeechEngines(utterance -> transcribe(asr, utterance), TtsRouter::synthesizeForVoice));
-        try (var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink); floor) {
+        // The floor first: closed even if endOnStop throws, and only once no stop of this turn can send a frame.
+        try (floor; var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink)) {
             long t0 = System.nanoTime(); // ≈ endpoint: the utterance is now in hand
             // Per-stage voice latency (JCLAW-800): STT, first-chunk TTS synth, and the
             // two voice-to-voice numbers, recorded under channel "voice" alongside the
@@ -885,9 +910,15 @@ public class VoiceController extends WebSocketController {
             sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
             floor.alone(() -> {
                 if (closed || turnCancel.get() || !out.isOpen()) return;
+                unasked.set(turnCancel);
+                // A speech start claims its place without waiting on this reply's hold, and its barge-in may have read
+                // unasked before the set above: cut the reply here then, as that barge-in would have.
+                if (capture.get() != null && unasked.compareAndSet(turnCancel, null)) {
+                    TurnCancellation.cancel(turnCancel);
+                    return;
+                }
                 int turnId = turnSeq.incrementAndGet();
                 var sink = openingSink(turnCancel);
-                unasked.set(turnCancel);
                 boolean spoken = false;
                 try (var _ = VoiceTurnSpeaker.endOnStop(unasked, turnCancel, turnId, sink)) {
                     var speaker = new VoiceTurnSpeaker(sink, turnId, turnCancel, tts);

@@ -13,8 +13,8 @@ method. Anything else fails the build.
 delegating telemetry leaves `DelegatingSampler`, `DelegatingSpanExporter` and
 `DelegatingMetricExporter` (OTel's `Sampler` and both exporter interfaces extend `Closeable`),
 and `GenAiSpans.Call.makeCurrent`, which hands out a `Scope`. The
-`McpTransport` and `LatencyTrace.Binding` interfaces carry nothing — the annotation belongs on
-the thing that hands out an instance, which is the implementations' constructors and `bind`
+`McpTransport`, `SpeechDetector` and `LatencyTrace.Binding` interfaces carry nothing — the annotation
+belongs on the thing that hands out an instance, which is the implementations' constructors and `bind`
 respectively. `ResourceLeakGateConformanceTest` walks the imported bytecode for every concrete
 class assignable to `AutoCloseable` (so `implements McpTransport` counts) and fails if one appears
 in `app/` with no `@MustBeClosed` outside a comment in its file, or if either compile task drops

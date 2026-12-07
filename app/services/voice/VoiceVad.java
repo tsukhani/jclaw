@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit;
  * <p>This is the speech-signal source for the JCLAW-795 Tier-1 cascade; it is
  * driven by a live continuous audio stream in JCLAW-799.
  */
-public final class VoiceVad implements AutoCloseable {
+public final class VoiceVad implements SpeechDetector {
 
     /** Silero operates on fixed 512-sample windows at 16 kHz (~32 ms). */
     public static final int WINDOW = 512;
@@ -80,6 +80,7 @@ public final class VoiceVad implements AutoCloseable {
      * Feed one {@link #WINDOW}-sample frame; returns whether speech is currently
      * detected. Samples are mono float PCM in [-1, 1] at {@link #SAMPLE_RATE}.
      */
+    @Override
     public boolean isSpeech(float[] window) {
         vad.acceptWaveform(window);
         return vad.isSpeechDetected();

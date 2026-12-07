@@ -12,7 +12,7 @@ import java.util.ArrayDeque;
 /**
  * Per-connection streaming voice pipeline (JCLAW-799). Consumes a continuous
  * PCM16 mic stream and turns it into utterances: {@link PcmWindower} reframes
- * the bytes into VAD windows, {@link VoiceVad} labels each speech/non-speech,
+ * the bytes into VAD windows, a {@link SpeechDetector} ({@link VoiceVad}) labels each speech/non-speech,
  * and {@link TurnEndpointer} decides when an utterance opens and closes. Turn
  * boundaries surface through a {@link Listener} so {@code VoiceController} owns
  * only the WebSocket and turn lifecycle.
@@ -47,7 +47,7 @@ public final class VoiceSession implements AutoCloseable {
         void onInterim(byte[] wav);
     }
 
-    private final VoiceVad vad;
+    private final SpeechDetector vad;
     private final TurnEndpointer endpointer;
     private final PcmWindower windower;
     private final Listener listener;
@@ -61,13 +61,13 @@ public final class VoiceSession implements AutoCloseable {
     private boolean buffering;
 
     @MustBeClosed
-    public VoiceSession(VoiceVad vad, TurnEndpointer endpointer, int prerollWindows, Listener listener) {
+    public VoiceSession(SpeechDetector vad, TurnEndpointer endpointer, int prerollWindows, Listener listener) {
         this(vad, endpointer, prerollWindows, listener, null, 0);
     }
 
     /** Takes ownership of {@code vad}: {@link #close()} closes it. */
     @MustBeClosed
-    public VoiceSession(VoiceVad vad, TurnEndpointer endpointer, int prerollWindows, Listener listener,
+    public VoiceSession(SpeechDetector vad, TurnEndpointer endpointer, int prerollWindows, Listener listener,
                         @Nullable Partial partial, long partialIntervalMs) {
         this.vad = vad;
         this.endpointer = endpointer;
