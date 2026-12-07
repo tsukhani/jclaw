@@ -4,6 +4,7 @@ import agents.MessageHydrator;
 import agents.SummaryModels;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
 import io.opentelemetry.context.Context;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.Usage;
@@ -15,6 +16,8 @@ import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import utils.AppClock;
 
+import java.io.IOException;
+import java.io.StringReader;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -118,6 +121,11 @@ public final class ConversationTopics {
     private static final Pattern EDGES = Pattern.compile("^[*`]+|[*`]+$");
     private static final Pattern SPACE = Pattern.compile("\\s+");
     private static final Pattern LABEL = Pattern.compile("^(?i:heading|topic|title)\\s*:\\s*");
+    /** Reasoning a model writes inline ahead of its answer, up to its last close; a template that opens the block in the
+     *  prompt leaves only the close. */
+    private static final Pattern THOUGHT = Pattern.compile("(?is)^.*</(?:think|thinking|reasoning)>");
+    /** A reasoning block never closed: the answer was cut off inside it. */
+    private static final Pattern UNCLOSED_THOUGHT = Pattern.compile("(?is)<(?:think|thinking|reasoning)>.*");
 
     private ConversationTopics() {}
 
@@ -448,26 +456,32 @@ public final class ConversationTopics {
     /** The model's answer: whether the part continues the last topic, and its heading. */
     public record Heading(boolean continues, String heading) {}
 
-    /** Null when {@code answer} names no heading. A first line with no JSON is read as a new topic's heading. */
+    /**
+     * Null when {@code answer} names no heading. Its first JSON object with a heading is read, whatever follows it; with
+     * none, its first line, unless that line is JSON or markup that did not parse, which would be stored as the heading
+     * for good (D36).
+     */
     public static @Nullable Heading parse(String answer) {
-        var json = jsonObject(answer);
-        if (json != null) return headingOf(json);
-        for (var line : answer.split("\n")) {
-            var heading = clean(line);
-            if (!heading.isEmpty()) return new Heading(false, heading);
+        var text = UNCLOSED_THOUGHT.matcher(THOUGHT.matcher(answer).replaceFirst("")).replaceFirst("");
+        for (int open = text.indexOf('{'); open >= 0; open = text.indexOf('{', open + 1)) {
+            var json = jsonObjectAt(text, open);
+            var heading = json != null ? headingOf(json) : null;
+            if (heading != null) return heading;
+        }
+        for (var line : text.split("\n")) {
+            var heading = line.strip().startsWith("```") ? "" : clean(line);
+            if (heading.isEmpty()) continue;
+            return heading.startsWith("{") || heading.startsWith("<") ? null : new Heading(false, heading);
         }
         return null;
     }
 
-    /** The JSON object {@code answer} holds, fenced or not; null when it holds none. */
-    private static @Nullable JsonObject jsonObject(String answer) {
-        int open = answer.indexOf('{');
-        int close = answer.lastIndexOf('}');
-        if (open < 0 || close <= open) return null;
-        try {
-            var json = JsonParser.parseString(answer.substring(open, close + 1));
+    /** The JSON object starting at {@code open}, read leniently to its end and no further; null when none starts there. */
+    private static @Nullable JsonObject jsonObjectAt(String text, int open) {
+        try (var reader = new JsonReader(new StringReader(text.substring(open)))) {
+            var json = JsonParser.parseReader(reader);
             return json.isJsonObject() ? json.getAsJsonObject() : null;
-        } catch (RuntimeException _) {
+        } catch (IOException | RuntimeException _) {
             return null;
         }
     }

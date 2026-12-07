@@ -678,6 +678,39 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void anAnswerIsReadFromItsFirstJsonObjectWhateverFollowsIt() {
+        assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse(
+                "{\"continues\": false, \"heading\": \"Webhook outage\"}\n\nNote: I treated {these} as new."));
+        assertEquals(new Heading(true, "Webhook outage"), ConversationTopics.parse(
+                "{\"continues\": true, \"heading\": \"Webhook outage\"}\n{\"continues\": false, \"heading\": \"Billing\"}"));
+        assertEquals(new Heading(true, "Rotating the bot token"), ConversationTopics.parse(
+                "I kept {the} last topic: {\"continues\": true, \"heading\": \"Rotating the bot token\"}"));
+        assertEquals(new Heading(false, "Fixing {x} in the template"),
+                ConversationTopics.parse("{\"continues\": false, \"heading\": \"Fixing {x} in the template\"}"));
+    }
+
+    @Test
+    void reasoningAheadOfTheAnswerIsNeverItsHeading() {
+        assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse(
+                "<think>Maybe {\"continues\": true, \"heading\": \"Draft\"}, but no.</think>\n"
+                        + "{\"continues\": false, \"heading\": \"Webhook outage\"}"));
+        assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse(
+                "<think>The user asked about {webhooks}.</think>\n\nWebhook outage"));
+        // A chat template that opens the block in the prompt leaves only its close in the answer.
+        assertEquals(new Heading(true, "Webhook outage"), ConversationTopics.parse(
+                "The last topic was {billing}.\n</think>\n{\"continues\": true, \"heading\": \"Webhook outage\"}"));
+        assertNull(ConversationTopics.parse("<think>The exchanges are about {\"heading\": \"Draft\"} and"));
+    }
+
+    @Test
+    void aLineOfJsonOrMarkupThatDidNotParseIsNoHeading() {
+        assertNull(ConversationTopics.parse("{\"continues\": false, \"heading\": \"Webhook"));
+        assertNull(ConversationTopics.parse("```json\n{continues: false, heading: Webhook outage\n```"));
+        assertNull(ConversationTopics.parse("<answer>Webhook outage</answer>"));
+        assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse("```\nWebhook outage\n```"));
+    }
+
+    @Test
     void anAnswerWithNoHeadingIsNone() {
         assertNull(ConversationTopics.parse(""));
         assertNull(ConversationTopics.parse("\n  \n"));

@@ -214,8 +214,10 @@ async function mountChat(open = true) {
         scroller = el instanceof HTMLElement ? el : null
         scroll.messagesEl.value = scroller
       }
+      // As the chat page renders them: a TOOL row not at all, a card (an announce, a notice) with no data-message-id.
       return () => h('div', { 'data-testid': 'scroller', 'ref': setScroller }, [
-        h('div', conv.messages.value.map(m => h('div', { 'key': m.id, 'data-message-id': m.id }, [h('div', m.content ?? '')]))),
+        h('div', conv.messages.value.filter(m => m.role !== 'tool').map(m => h('div',
+          m.messageKind ? { key: m.id } : { 'key': m.id, 'data-message-id': m.id }, [h('div', m.content ?? '')]))),
       ])
     },
   }))
@@ -904,11 +906,66 @@ describe('useChatOutline: topic headings (JF-691)', () => {
     expect(announced).toEqual(['', 'Showing: the latest message'])
   })
 
-  it('fetches the outline again, moving nothing and saying the topic changed, for a topic whose first row was deleted since it loaded', async () => {
+  for (const [opener, row] of [
+    ['an announce card', { id: 151, role: 'user', messageKind: 'subagent_announce', content: 'Subagent finished' }],
+    ['a tool row', { id: 151, role: 'tool', content: '{"ok":true}' }],
+  ] as const) {
+    it(`jumps to a topic's first row shown when ${opener}, which no row of the transcript shows, opens it`, async () => {
+      server.rows = exchanges(172).map(m => (m.id === 151 ? { ...row, createdAt: m.createdAt } as Message : m))
+      server.topics = [topic(3, 'Telegram webhook 404s', 1, 150), topic(4, 'Rotating the bot token', 151, 300)]
+      const { scroll, outline, announced } = await mountChat()
+
+      await outline.jumpToGroup('t-4')
+      await settle()
+
+      const el = scroll.messagesEl.value!
+      const at = [...el.querySelectorAll<HTMLElement>('[data-message-id]')].findIndex(r => r.dataset.messageId === '152') * 100
+      expect(el.scrollTop).toBe(at - 24)
+      expect(outline.highlight.value).toEqual({ top: at - 8, left: -12, width: 624, height: 116, fading: false })
+      expect(announced).toEqual(['', 'Showing: Rotating the bot token'])
+      expect(server.outlineCalls).toBe(OPENED)
+    })
+  }
+
+  it('goes to the newest row, following again, for a last topic of rows no row of the transcript shows', async () => {
+    server.rows = [...exchanges(172), { id: 345, role: 'tool', content: '{"ok":true}', createdAt: '2024-12-06T01:00:00Z' }]
+    server.topics = [topic(3, 'One', 1, 344), topic(4, 'A tool call', 345, 345)]
+    const { scroll, outline, announced } = await mountChat()
+    await scrollTo(scroll, 0)
+
+    await outline.jumpToGroup('t-4')
+    flushRaf()
+    await settle()
+
+    const el = scroll.messagesEl.value!
+    expect(el.scrollTop).toBe(el.scrollHeight - 400)
+    expect(scroll.scrolledAway.value).toBe(false)
+    expect(announced).toEqual(['', 'Showing: the latest message'])
+    expect(server.outlineCalls).toBe(OPENED)
+  })
+
+  it('jumps to the row left first in a topic whose first row was deleted since it loaded, and fetches the outline again', async () => {
     server.rows = exchanges(172)
     server.topics = [topic(3, 'One', 1, 150), topic(4, 'Two', 151, 300)]
-    const { conv, scroll, outline, announced } = await mountChat()
+    const { scroll, outline, announced } = await mountChat()
     server.rows = server.rows.filter(r => r.id !== 151)
+
+    await outline.jumpToGroup('t-4')
+    await settle()
+
+    const el = scroll.messagesEl.value!
+    const at = [...el.querySelectorAll<HTMLElement>('[data-message-id]')].findIndex(r => r.dataset.messageId === '152') * 100
+    expect(el.scrollTop).toBe(at - 24)
+    expect(outline.highlight.value).toEqual({ top: at - 8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: Two'])
+    expect(server.outlineCalls).toBe(OPENED + 1)
+  })
+
+  it('fetches the outline again, moving nothing and saying the topic changed, for a topic whose rows were all deleted since it loaded', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'One', 1, 150), topic(4, 'Two', 151, 152), topic(5, 'Three', 153, 300)]
+    const { conv, scroll, outline, announced } = await mountChat()
+    server.rows = server.rows.filter(r => r.id !== 151 && r.id !== 152)
     expect(scroll.messagesEl.value!.scrollTop).toBe(0)
 
     await outline.jumpToGroup('t-4')

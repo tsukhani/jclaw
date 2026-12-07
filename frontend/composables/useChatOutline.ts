@@ -392,8 +392,9 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   }
 
   // A folded inline run lays out nothing, so the first row shown is the first that has a height.
-  const firstRow = () => [...messagesEl.value?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
-    .find(row => row.getBoundingClientRect().height > 0) ?? null
+  const firstShownFrom = (id: number) => [...messagesEl.value?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
+    .find(row => Number(row.dataset.messageId) >= id && row.getBoundingClientRect().height > 0) ?? null
+  const firstRow = () => firstShownFrom(0)
 
   /** Every older page, for a jump to the conversation's first row; false when one failed or another jump took over. */
   async function loadEveryPage(current: () => boolean): Promise<boolean> {
@@ -461,8 +462,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     if (!current()) return
     // A page that failed to load leaves the row after the last topic unknown.
     if (!reached() && deps.hasOlderMessages.value) return
-    const row = [...messagesEl.value?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
-      .find(r => Number(r.dataset.messageId) > lastId && r.getBoundingClientRect().height > 0)
+    const row = firstShownFrom(lastId + 1)
     if (!row) {
       jumpToEnd()
       return
@@ -493,18 +493,26 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
       if (row && await revealRow(Number(row.dataset.messageId), current)) say(said)
       return
     }
-    const reached = () => rowFor(topic.firstId) != null || messages.value.some(m => typeof m.id === 'number' && m.id <= topic.firstId)
+    const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= topic.firstId)
     await loadOlderUntil(reached, current)
     if (!current()) return
-    if (!rowFor(topic.firstId)) {
-      // Its first row was deleted since the outline loaded: the ranges have moved (D37).
-      if (reached() || !deps.hasOlderMessages.value) {
-        say(TOPIC_MOVED)
-        void load()
-      }
+    // A page that failed to load leaves its first row unknown.
+    if (!reached() && deps.hasOlderMessages.value) return
+    const held = (from: number, to: number) => messages.value.some(m => typeof m.id === 'number' && m.id >= from && m.id <= to)
+    // Rows deleted since the outline loaded have moved the ranges (D37); a topic left with none has gone.
+    if (!held(topic.firstId, topic.firstId)) void load()
+    if (!held(topic.firstId, topic.lastId)) {
+      say(TOPIC_MOVED)
       return
     }
-    if (await revealRow(topic.firstId, current)) say(said)
+    // A stretch can open with a row the transcript shows as no row of its own, an announce card or a notice, or not at
+    // all, a TOOL row: the rows ahead of a part's first prompt go with it.
+    const row = firstShownFrom(topic.firstId)
+    if (!row) {
+      jumpToEnd()
+      return
+    }
+    if (await revealRow(Number(row.dataset.messageId), current)) say(said)
   }
 
   /** D42: folds or opens a group, remembered for this conversation in this browser. */
