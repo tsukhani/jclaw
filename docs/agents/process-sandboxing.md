@@ -523,7 +523,8 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
 - A fenced start held up by a cookie's path: the scan of `/proc` is bounded (above), but `displayCookies` and
   `renamableFolders` then look each cookie file, and the folders above it, up by path on the thread that starts the
   command, so a home or `/tmp` on a network mount that stopped answering would hold the start, as it would hold the
-  command itself (inferred, not measured).
+  command itself (inferred, not measured). The operator accepted this as open on 2026-12-08 (JF-831): bounding the
+  lookups would only move the wait from the start to the command.
 - A TCP service that runs commands: an `sshd` on `127.0.0.1:2222` that takes `~/.ssh/id_ed25519` ran a fenced
   `ssh -F /dev/null … cat <file>`. `~/.ssh` stays readable so that `ssh` and `git` over SSH keep working; hidden, the
   `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie
