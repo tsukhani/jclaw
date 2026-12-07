@@ -324,10 +324,15 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     return from + (where === 'up' ? -1 : 1)
   }
 
-  /** Sends one move, and once more against the line read back if the line overtook it; never a third time. */
-  async function sendMove(item: QueueLineItem, seen: number[], to: number, again: () => void) {
+  /**
+   * Sends one move, and once more against the line read back if the line overtook it; never a third time. A Retry
+   * gets the order the move asked for, so it aims as the resend does rather than at a place counted from the top.
+   */
+  async function sendMove(item: QueueLineItem, seen: number[], to: number,
+    retry: (asked: readonly number[]) => void) {
     const convoId = conversationId.value
     let landed = moved(seen, item.id, to)
+    const again = () => retry(landed)
     order.value = landed
     let result = await itemSend(item, '/move', 'POST', { to, order: seen })
     if (!result.ok && !result.stale && result.details?.code === 'queue_line_changed') {
@@ -367,14 +372,27 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
   }
 
   function move(item: QueueLineItem, where: MoveWhere | number) {
+    return queueMove(item, (seen, from) => target(seen, from, where), false)
+  }
+
+  function queueMove(item: QueueLineItem, aim: (seen: number[], from: number) => number, retried: boolean) {
     const run = async () => {
       const seen = items.value.map(q => q.id)
       const from = seen.indexOf(item.id)
-      const to = target(seen, from, where)
-      if (from < 0 || to < 0 || to >= seen.length || to === from) return
+      const to = aim(seen, from)
+      if (from < 0 || to < 0 || to >= seen.length) return
+      if (to === from) {
+        // A Retry whose line already holds it there: the note goes, or its Retry would do nothing.
+        if (retried) {
+          clearNote(item.id)
+          announce(movedTo(seen, item.id))
+        }
+        return
+      }
       movesInFlight++
       try {
-        await sendMove(item, seen, to, () => void move(item, where))
+        await sendMove(item, seen, to,
+          asked => void queueMove(item, now => placeIn(now, asked, item.id), true))
       }
       finally {
         movesInFlight--

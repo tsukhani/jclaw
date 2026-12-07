@@ -626,6 +626,65 @@ describe('ChatQueueSection: moving', () => {
     expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: JClaw didn’t answer'])
   })
 
+  it('a Retry after a failed drag moves it ahead of the request it was dropped ahead of, in the line as it stands then', async () => {
+    override[`POST ${BASE}/44/move`] = (event) => {
+      override = {}
+      setResponseStatus(event, 503)
+      return { type: 'error', code: 'internal_error', message: 'Unavailable.' }
+    }
+    const w = await mountQueue()
+    w.findAll('[data-item-id]').forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 70, height: 68, bottom: 168 + i * 70,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 70, toJSON: () => ({}) } as DOMRect)
+    })
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
+    await settle()
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
+    await settle()
+    expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }])
+    drainFirst()
+    await rereadNow()
+    await settle()
+
+    await w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').trigger('click')
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }, { to: 0, order: [43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '43'])
+    expect(w.find('[data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(live()).toBe('Moved to position 1 of 2.')
+  })
+
+  it('a Retry that finds it already where it was dropped sends nothing, clears the note and says where it is', async () => {
+    override[`POST ${BASE}/44/move`] = (event) => {
+      setResponseStatus(event, 503)
+      return { type: 'error', code: 'internal_error', message: 'Unavailable.' }
+    }
+    const w = await mountQueue()
+    w.findAll('[data-item-id]').forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 70, height: 68, bottom: 168 + i * 70,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 70, toJSON: () => ({}) } as DOMRect)
+    })
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
+    await settle()
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
+    await settle()
+    line = line.filter(q => q.id !== 43)
+    renumber()
+    await rereadNow()
+    await settle()
+
+    await w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').trigger('click')
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '44'])
+    expect(w.find('[data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(live()).toBe('Moved to position 2 of 2.')
+  })
+
   it('says a move only once the server took it', async () => {
     let answer!: () => void
     override[`POST ${BASE}/44/move`] = () => new Promise((resolve) => {
