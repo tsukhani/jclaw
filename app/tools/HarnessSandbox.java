@@ -1714,10 +1714,11 @@ public final class HarnessSandbox {
      * commands have no capabilities in it, so no real root either.
      *
      * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
-     * point: right after the root bind, or for one in the workspaces right after theirs, as a later bind of a folder
-     * above one would hide it. Its locked paths are bound read-only after the readable paths, before the X cookies and
-     * the attach socket: a missing file as {@code /dev/null}, and a missing folder as an empty read-only tmpfs, since
-     * bwrap resolves every bind's source before it makes anything (measured on bubblewrap 0.11.1).
+     * point: right after the root bind, or for one in the workspaces right after theirs, in one run with the folders
+     * above the cookies, each ahead of those inside it, as a later bind of a folder above one would hide it. Its locked paths are
+     * bound read-only after the readable paths, before the cookies and the attach socket: a missing file as
+     * {@code /dev/null}, and a missing folder as an empty read-only tmpfs, since bwrap resolves every bind's source
+     * before it makes anything (measured on bubblewrap 0.11.1).
      *
      * @param attachSocket   JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                       null when this JVM has none: over a missing path bwrap would leave an empty file in the
@@ -1766,18 +1767,24 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Each cookie folder bound over itself ({@link #pinned}), and each folder a {@link ProgramLock} pins made where
-     * missing and bound onto itself, so the process can neither rename nor remove it; outermost first, both kinds
-     * together, since a bind from the host over a folder would undo the bind of one below it.
+     * Each folder above a cookie bound over itself ({@link #pinned}) in the order given, and each folder a
+     * {@link ProgramLock} pins made where missing and bound onto itself, so the process can neither rename nor remove
+     * it, ahead of the first cookie folder deeper than it: a bind from the host over a folder would undo the bind of one
+     * below it. Both lists come outermost first.
      */
     private static void pinOutermostFirst(List<String> out, List<Path> cookieFolders, List<Path> programFolders) {
-        var pins = new ArrayList<Map.Entry<Path, List<String>>>();
-        for (var folder : cookieFolders) pins.add(Map.entry(folder, pinned(folder)));
-        for (var p : programFolders) {
-            pins.add(Map.entry(p, List.of("--dir", p.toString(), "--bind", p.toString(), p.toString())));
+        var next = 0;
+        for (var folder : cookieFolders) {
+            while (next < programFolders.size() && programFolders.get(next).getNameCount() < folder.getNameCount()) {
+                out.addAll(programPin(programFolders.get(next++)));
+            }
+            out.addAll(pinned(folder));
         }
-        pins.sort(Comparator.comparingInt(pin -> pin.getKey().getNameCount()));
-        for (var pin : pins) out.addAll(pin.getValue());
+        while (next < programFolders.size()) out.addAll(programPin(programFolders.get(next++)));
+    }
+
+    private static List<String> programPin(Path folder) {
+        return List.of("--dir", folder.toString(), "--bind", folder.toString(), folder.toString());
     }
 
     /**

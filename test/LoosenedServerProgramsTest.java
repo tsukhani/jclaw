@@ -856,7 +856,32 @@ class LoosenedServerProgramsTest extends UnitTest {
                         "--ro-bind", "/dev/null", "/home/op/.Xauthority",
                         "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true"),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE),
-                        Path.of("/tmp/.java_pid4242"), false, List.of(), List.of(Path.of("/home/op/.Xauthority"))));
+                        Path.of("/tmp/.java_pid4242"), false, List.of(), List.of(Path.of("/home/op/.Xauthority")),
+                        List.of()));
+    }
+
+    /**
+     * A pinned folder is bound ahead of the first folder above a cookie file that is deeper than it, the cookie folders
+     * keeping their order, on each side of the workspaces' bind: a folder bound from the host after one inside it would
+     * hide the inner one's bind.
+     */
+    @Test
+    void pinnedFoldersAndCookieFoldersAreBoundOutermostFirstTogether() {
+        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE), null, false,
+                List.of(), List.of(), List.of(Path.of("/home/op/.local/share"), Path.of("/srv/jclaw/workspace/main/.x")));
+        assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
+                        "--dir", "/home/op/.local", "--bind", "/home/op/.local", "/home/op/.local",
+                        "--dev-bind-try", "/home/op/.local/share", "/home/op/.local/share",
+                        "--dir", "/home/op/.local/bin", "--bind", "/home/op/.local/bin", "/home/op/.local/bin",
+                        "--dev-bind-try", "/srv/jclaw/workspace/main/.x", "/srv/jclaw/workspace/main/.x",
+                        "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
+                        "--ro-bind-try", "/opt/play1", "/opt/play1",
+                        "--ro-bind-try", "/home/op/.gradle", "/home/op/.gradle",
+                        "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
+                        "--dir", "/srv/jclaw/workspace/main", "--bind", "/srv/jclaw/workspace/main",
+                        "/srv/jclaw/workspace/main",
+                        "--dev-bind-try", "/srv/jclaw/workspace/main/.x", "/srv/jclaw/workspace/main/.x"),
+                argv.subList(0, argv.indexOf("--tmpfs")));
     }
 
     /**
@@ -880,9 +905,10 @@ class LoosenedServerProgramsTest extends UnitTest {
                         + "(allow file-read* file-write* (subpath \"" + own + "\"))\n"),
                 HarnessSandbox.mainFenceMacosProfile(opened, tmux));
         var argv = new ArrayList<>(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence, null, false, List.of(),
-                List.of()));
+                List.of(), List.of()));
         argv.addAll(argv.indexOf(runnerFiles.toString()) + 1, List.of("--bind", own, own));
-        assertEquals(argv, HarnessSandbox.mainFenceLinuxArgv(List.of("true"), opened, null, false, List.of(), List.of()));
+        assertEquals(argv, HarnessSandbox.mainFenceLinuxArgv(List.of("true"), opened, null, false, List.of(), List.of(),
+                List.of()));
     }
 
     /** With nothing locked the fence is the one it was before JF-731, on both hosts. */
@@ -891,8 +917,9 @@ class LoosenedServerProgramsTest extends UnitTest {
         var tmux = Path.of("/private/var/t/jclaw-fence-4242-0123abcd");
         assertEquals(HarnessSandbox.mainFenceMacosProfile(FENCE, tmux),
                 HarnessSandbox.mainFenceMacosProfile(FENCE.withPrograms(ProgramLock.NONE), tmux));
-        assertEquals(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE, null, false, List.of(), List.of()),
+        assertEquals(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE, null, false, List.of(), List.of(),
+                        List.of()),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(ProgramLock.NONE), null, false,
-                        List.of(), List.of()));
+                        List.of(), List.of(), List.of()));
     }
 }
