@@ -14,6 +14,7 @@ import org.jspecify.annotations.Nullable;
 import services.ConversationService;
 import services.EventLogger;
 import services.ModelOverrideResolver;
+import services.NotificationBus;
 import services.SessionCompactor;
 import services.SideThreads;
 import services.Tx;
@@ -25,6 +26,7 @@ import utils.ErrorTemplate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
@@ -33,7 +35,7 @@ import java.util.regex.Pattern;
  * over the request its next turn would send (the Standing Orders and the saved rows, their tool rounds as text and
  * without media), then the thread's earlier exchanges, then the question. It writes no message row, never takes or
  * touches the conversation's queue, and a turn running meanwhile goes on unchanged; only the call's token usage is
- * saved, for the cost panel.
+ * saved, for the cost panel and the conversation's cost on the chat and conversation pages.
  */
 public final class SideQuestion {
 
@@ -138,10 +140,20 @@ public final class SideQuestion {
         if (!recordUsage(conversationId, usageJson)) return new Unanswered(GONE);
 
         var answer = answerText(response, turn.tools().stream().map(t -> t.function().name()).toList());
-        if (answer == null) return new Unanswered(EMPTY);
+        if (answer == null) return paidFor(conversationId, EMPTY);
         var exchange = SideThreads.add(asking, question, answer, askedAt);
         if (exchange != null) return new Answered(exchange);
-        return new Unanswered(Tx.run(() -> ConversationService.findById(conversationId)) == null ? GONE : RESET);
+        if (Tx.run(() -> ConversationService.findById(conversationId)) == null) return new Unanswered(GONE);
+        return paidFor(conversationId, RESET);
+    }
+
+    /**
+     * {@code reply} for a call whose tokens were saved and whose answer was not kept. {@link SideThreads#add} tells the
+     * open chat pages of an answer it keeps; with none kept, this tells them, so their cost meters count the call too.
+     */
+    private static Unanswered paidFor(Long conversationId, String reply) {
+        NotificationBus.publishDetached(NotificationBus.BUS_CONVERSATION_BTW, Map.of("conversationId", conversationId));
+        return new Unanswered(reply);
     }
 
     /**

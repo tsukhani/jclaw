@@ -428,14 +428,15 @@ const {
 const { current: mcpElicitation, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
 
 // Token-usage + cost meter (latest-turn usage, cumulative tokens, running cost
-// recomputed only when idle, and the JCLAW-108 model-switch divider predicate)
-// lives in useChatUsageMeter, deriving off displayMessages + streaming.
+// with the replies recomputed only when idle, and the JCLAW-108 model-switch
+// divider predicate) lives in useChatUsageMeter, deriving off displayMessages +
+// streaming and the side answers' usage useChatBtw reads.
 const {
   shouldShowModelSwitchIndicator,
   contextUsage,
   conversationCumulativeTokens,
   conversationCostSummary,
-} = useChatUsageMeter(displayMessages, streaming, earlierUsages)
+} = useChatUsageMeter(displayMessages, streaming, earlierUsages, btw.usages)
 
 // A summary point worked out on another model's window would misstate the one now selected.
 const meterCompactAt = computed(() => {
@@ -1099,6 +1100,7 @@ function exportConversation() {
                 :cost-label="conversationCostSummary?.label ?? null"
                 :cost-tooltip="conversationCostSummary?.tooltip ?? null"
                 :turn-count="conversationCostSummary?.turnCount ?? null"
+                :side-answer-count="conversationCostSummary?.sideAnswerCount ?? null"
               />
               <ChatShellToggle
                 panel="rail"

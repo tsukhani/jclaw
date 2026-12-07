@@ -81,3 +81,14 @@ export interface MessageUsageRow {
 export async function fetchUsageBefore(conversationId: number, before: number): Promise<MessageUsageRow[]> {
   return await $fetch<MessageUsageRow[]>(`/api/conversations/${conversationId}/usage`, { query: { before } }) ?? []
 }
+
+/** One `/btw` side answer's token usage (JF-729); `id` is its usage row's, since a side answer has no message. */
+export interface SideAnswerUsageRow {
+  id: number
+  usage: MessageUsage
+}
+
+/** Token usage of every side answer the conversation paid for, oldest first, to count in its cost. */
+export async function fetchSideAnswerUsage(conversationId: number | string): Promise<SideAnswerUsageRow[]> {
+  return await $fetch<SideAnswerUsageRow[]>(`/api/conversations/${conversationId}/btw/usage`) ?? []
+}

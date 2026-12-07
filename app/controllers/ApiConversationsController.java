@@ -19,6 +19,7 @@ import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
 import models.SessionCompaction;
+import models.SideAnswerUsage;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import play.db.jpa.NoTransaction;
@@ -719,6 +720,30 @@ public class ApiConversationsController extends Controller {
     public static void getSideThread(Long id) {
         requireConversation(id);
         renderJSON(gson.toJson(new SideThreadView(SideThreads.limit(), SideThreads.of(id))));
+    }
+
+    /**
+     * One {@code /btw} side answer's token usage (JF-729), which the chat's cost meter and the conversation page add to
+     * the replies'.
+     *
+     * @param id    the usage row's id: a side answer has no message
+     * @param usage the token-usage JSON, as {@link MessageUsageView#usage()}, naming and priced on the model that
+     *              answered
+     */
+    public record SideAnswerUsageView(Long id, JsonElement usage) {}
+
+    /** GET /api/conversations/{id}/btw/usage — the usage of every side answer the conversation paid for, oldest first. */
+    @ApiResponse(responseCode = "200", content = @Content(array = @ArraySchema(schema = @Schema(implementation = SideAnswerUsageView.class))))
+    @Operation(summary = "List the token usage of the side questions answered in a conversation with /btw, oldest "
+            + "first; unlike the answers, it is saved, so a restart or a dismiss leaves it")
+    @AgentAccess(value = OPERATOR_ONLY,
+            reason = "the chat's cost meter and the conversation page; /btw itself is the operator's alone")
+    public static void getSideAnswerUsage(Long id) {
+        Conversation conversation = requireConversation(id);
+        List<SideAnswerUsage> rows = SideAnswerUsage.find("conversation = ?1 ORDER BY id ASC", conversation).fetch();
+        renderJSON(gson.toJson(rows.stream()
+                .map(u -> new SideAnswerUsageView(u.id, JsonParser.parseString(u.usageJson)))
+                .toList()));
     }
 
     /**

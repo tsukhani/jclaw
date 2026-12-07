@@ -17,8 +17,8 @@ const props = defineProps<{
   /** The size at which the selected model's older messages get summarized; null when not known for that model. */
   compactAt?: number | null
   /**
-   * Sum of (prompt + completion) across every assistant turn in the conversation. Every reread of the history counts,
-   * as providers bill it, so it only grows, where the latest reading drops after a summary.
+   * Sum of (prompt + completion) across every assistant turn and side answer in the conversation. Every reread of the
+   * history counts, as providers bill it, so it only grows, where the latest reading drops after a summary.
    */
   cumulativeTokens?: number | null
   /** Persisted message rows (user, assistant, tool and system) in the conversation. */
@@ -35,6 +35,8 @@ const props = defineProps<{
   costTooltip?: string | null
   /** Count of assistant replies contributing to costLabel. */
   turnCount?: number | null
+  /** Count of `/btw` side answers contributing to costLabel and cumulativeTokens, beside the replies. */
+  sideAnswerCount?: number | null
 }>()
 
 const open = ref(false)
@@ -103,7 +105,7 @@ const summarizedLabel = computed(() => {
 })
 
 const hasTotals = computed(() => props.userPromptCount != null || (props.turnCount ?? 0) > 0
-  || props.messageCount != null || cumulative.value > 0 || props.costLabel != null)
+  || (props.sideAnswerCount ?? 0) > 0 || props.messageCount != null || cumulative.value > 0 || props.costLabel != null)
 
 /**
  * The Popover primitive can programmatically focus the trigger on open, so a
@@ -267,6 +269,17 @@ function keepFocusWhereItIs(event: Event) {
                 </dt>
                 <dd class="tabular-nums">
                   {{ (turnCount ?? 0).toLocaleString() }}
+                </dd>
+              </div>
+              <div
+                v-if="(sideAnswerCount ?? 0) > 0"
+                class="flex items-baseline justify-between gap-4 leading-5"
+              >
+                <dt class="text-muted-foreground">
+                  Side answers
+                </dt>
+                <dd class="tabular-nums">
+                  {{ (sideAnswerCount ?? 0).toLocaleString() }}
                 </dd>
               </div>
               <div

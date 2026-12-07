@@ -13,7 +13,8 @@ import { regionMarks, stubScrollBoxes } from './scroll-box'
 
 /**
  * JF-213: `/btw` in Chat asks a side question the rail's By the way section answers, apart from the transcript; the
- * thread is the server's, so it shows again on a reload and in every tab, and Dismiss clears it there.
+ * thread is the server's, so it shows again on a reload and in every tab, and Dismiss clears it there. JF-729: the
+ * context meter counts what each side answer cost, read from the server, and keeps up as answers come.
  */
 
 const bus = vi.hoisted(() => ({
@@ -68,6 +69,8 @@ let dismissals: number
 let dismissFails: boolean
 /** What GET /api/conversations/{CONVO}/queue answers. */
 let queue: { busy: boolean, queueSize: number, stoppable: boolean, pending: unknown[] }
+/** What GET /api/conversations/{CONVO}/btw/usage answers. */
+let sideUsage: Array<{ id: number, usage: object }>
 
 beforeEach(() => {
   fakeConversationStreams()
@@ -80,6 +83,8 @@ beforeEach(() => {
   dismissals = 0
   dismissFails = false
   queue = { busy: false, queueSize: 0, stoppable: false, pending: [] }
+  sideUsage = []
+  registerEndpoint(`/api/conversations/${CONVO}/btw/usage`, () => structuredClone(sideUsage))
   registerEndpoint('/api/agents', () => [
     { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
       enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
@@ -669,5 +674,99 @@ describe('By the way (JF-213)', () => {
     ]))
     expect(bodies.map(b => b.message)).toEqual(['/btw'])
     expect(section(component).exists()).toBe(false)
+  })
+})
+
+// A reply: 100,000 × $1.00/M + 1,000 × $2.00/M = $0.102. A side answer the agent's fallback gave, on the fallback's
+// prices: 10,000 × $3.00/M + 500 × $6.00/M = $0.033.
+const REPLY_USAGE = { prompt: 100_000, completion: 1_000, total: 101_000, cached: 0, reasoning: 0, durationMs: 4_000,
+  promptPrice: 1.0, completionPrice: 2.0, modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5' }
+const SIDE_USAGE = { prompt: 10_000, completion: 500, total: 10_500, cached: 0, reasoning: 0, durationMs: 2_000,
+  promptPrice: 3.0, completionPrice: 6.0, modelProvider: 'fallback', modelId: 'other-model' }
+
+describe('the context meter counts side answers (JF-729)', () => {
+  beforeEach(() => {
+    serveConversation(CONVO, [
+      { id: 1, role: 'user', content: 'Plan the migration in three steps.', createdAt: '2026-12-05T07:00:00Z' },
+      { id: 2, role: 'assistant', content: 'Step one backs up the database.', createdAt: '2026-12-05T07:00:05Z', usage: REPLY_USAGE },
+      { id: 3, role: 'user', content: 'And step two?', createdAt: '2026-12-05T07:01:00Z' },
+      { id: 4, role: 'assistant', content: 'Step two moves the data.', createdAt: '2026-12-05T07:01:05Z', usage: REPLY_USAGE },
+    ])
+  })
+
+  /** The meter's So far in this conversation rows as label → value, its card opened. */
+  async function meterTotals(c: VueWrapper): Promise<Record<string, string | undefined>> {
+    await c.findComponent({ name: 'ChatContextMeter' }).find('button').trigger('mouseenter')
+    await flushPromises()
+    const heading = [...document.body.querySelectorAll('p')].find(p => p.textContent?.trim() === 'So far in this conversation')
+    return Object.fromEntries([...heading?.parentElement?.querySelectorAll('dl > div') ?? []]
+      .map(row => [row.querySelector('dt')?.textContent?.trim(), row.querySelector('dd')?.textContent?.trim()]))
+  }
+
+  it('counts the conversation\'s side answer in the tokens processed and the cost, beside its two replies', async () => {
+    sideUsage = [{ id: 5, usage: SIDE_USAGE }]
+
+    const component = await openChat()
+
+    expect(await meterTotals(component)).toMatchObject({
+      'Replies': '2', 'Side answers': '1', 'Tokens processed': '212,500', 'Cost': '$0.2370',
+    })
+  })
+
+  it('counts the replies alone, with no side-answer row, in a conversation with no side answer', async () => {
+    const component = await openChat()
+
+    const totals = await meterTotals(component)
+    expect(totals).toMatchObject({ 'Replies': '2', 'Tokens processed': '202,000', 'Cost': '$0.2040' })
+    expect(totals['Side answers']).toBeUndefined()
+  })
+
+  it('counts a side answer another tab asked once its conversation.btw event comes, without a reload', async () => {
+    const component = await openChat()
+    expect((await meterTotals(component))['Side answers']).toBeUndefined()
+
+    sideUsage = [{ id: 5, usage: SIDE_USAGE }]
+    emitBus('conversation.btw', { conversationId: CONVO })
+
+    await vi.waitFor(async () => expect(await meterTotals(component)).toMatchObject({
+      'Side answers': '1', 'Tokens processed': '212,500', 'Cost': '$0.2370',
+    }))
+  })
+
+  it('counts a side answer this tab asked once it is answered, with no event on the bus', async () => {
+    const { held } = holdTurns()
+    const component = await openChat()
+    await send(component, `/btw ${ASKED}`)
+    await vi.waitFor(() => expect(held).toHaveLength(1))
+
+    sideUsage = [{ id: 5, usage: SIDE_USAGE }]
+    thread = { limit: 20, exchanges: [exchange(41, ASKED, ANSWER)] }
+    held[0]!({ status: 'command', conversationId: CONVO, content: `> Side answer\n\n${ANSWER}`, saved: false, btw: exchange(41, ASKED, ANSWER) })
+
+    await vi.waitFor(async () => expect(await meterTotals(component)).toMatchObject({
+      'Side answers': '1', 'Tokens processed': '212,500', 'Cost': '$0.2370',
+    }))
+  })
+
+  it('keeps the side answers it counted when they cannot be read again, rather than dropping them', async () => {
+    sideUsage = [{ id: 5, usage: SIDE_USAGE }]
+    const component = await openChat()
+    expect((await meterTotals(component))['Side answers']).toBe('1')
+
+    unreachable.add(`/api/conversations/${CONVO}/btw/usage`)
+    emitBus('conversation.btw', { conversationId: CONVO })
+    await flushPromises()
+
+    expect(await meterTotals(component)).toMatchObject({ 'Side answers': '1', 'Cost': '$0.2370' })
+  })
+
+  it('leaves the meter alone on another conversation\'s conversation.btw event', async () => {
+    const component = await openChat()
+
+    sideUsage = [{ id: 5, usage: SIDE_USAGE }]
+    emitBus('conversation.btw', { conversationId: CONVO + 1 })
+    await flushPromises()
+
+    expect((await meterTotals(component))['Side answers']).toBeUndefined()
   })
 })

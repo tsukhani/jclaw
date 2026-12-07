@@ -61,8 +61,9 @@ public class NotificationBus {
     /** A frame of a compaction no stream of the conversation carries, a web {@code /compact}'s (JF-429). Payload
      *  carries {@code conversationId} and {@code compaction}, the frame's body as {@link CompactionProgress} writes it. */
     public static final String BUS_CONVERSATION_COMPACTION = "conversation.compaction";
-    /** A conversation's {@code /btw} thread gained an exchange or was cleared (JF-213), so an open chat page re-reads
-     *  it. Payload carries {@code conversationId}. */
+    /** A conversation's {@code /btw} thread gained an exchange or was cleared (JF-213), or a side question whose
+     *  answer was not kept had its tokens saved, so an open chat page re-reads the thread and what its side answers
+     *  cost (JF-729). Payload carries {@code conversationId}. */
     public static final String BUS_CONVERSATION_BTW = "conversation.btw";
     /** JClaw is back after a hand-off that stopped it, and its notice went out (JF-351). Payload carries {@code id},
      *  the hand-off's event, {@code kind} (restart, upgrade, restore, repair or compact), {@code requestedBy},

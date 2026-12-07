@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import models.Agent;
 import models.Message;
+import models.SideAnswerUsage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,8 +34,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * JF-213 over HTTP: a {@code /btw} sent as a chat turn answers its exchange, or the failed-turn template in its parts,
  * and starts no turn, even beside a running one; {@code GET /api/conversations/{id}/btw} returns the thread for the
- * chat page's panel and {@code DELETE} clears it; and the answer's tokens reach the cost dashboard under its
- * conversation's agent and channel.
+ * chat page's panel and {@code DELETE} clears it; the answer's tokens reach the cost dashboard under its
+ * conversation's agent and channel, and {@code GET /api/conversations/{id}/btw/usage} lists them for the chat's cost
+ * meter and the conversation page (JF-729).
  */
 class ApiSideThreadTest extends FunctionalTest {
 
@@ -294,6 +296,89 @@ class ApiSideThreadTest extends FunctionalTest {
         }
     }
 
+    @Test
+    void theUsageRouteListsEachSideAnswersTokensOldestFirstAndTheRepliesRouteOnlyTheReplies() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, "Hello")))
+                    .get("status").getAsString());
+            awaitIdle(chat.conversationId());
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw When does it run?"));
+
+            var sideAnswers = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/btw/usage"));
+            var replies = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/usage"));
+
+            assertEquals(savedSideAnswerUsage(chat.conversationId()), sideAnswers);
+            assertEquals(2, sideAnswers.size());
+            assertTrue(sideAnswers.get(0).getAsJsonObject().get("id").getAsLong()
+                    < sideAnswers.get(1).getAsJsonObject().get("id").getAsLong(), "oldest first: " + sideAnswers);
+            for (var row : sideAnswers) {
+                var usage = row.getAsJsonObject().getAsJsonObject("usage");
+                assertEquals(120, usage.get("prompt").getAsInt());
+                assertEquals(4, usage.get("completion").getAsInt());
+                assertEquals(model.provider, usage.get("modelProvider").getAsString());
+                assertEquals(HeldModel.MODEL, usage.get("modelId").getAsString());
+            }
+            assertEquals(savedReplyUsage(chat.conversationId()), replies);
+            assertEquals(1, replies.size(), "the reply's alone: " + replies);
+        }
+    }
+
+    @Test
+    void dismissingTheSideAnswersLeavesTheTokensTheyCostInTheUsageRoute() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+            POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
+
+            assertIsOk(DELETE("/api/conversations/" + chat.conversationId() + "/btw"));
+
+            var sideAnswers = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/btw/usage"));
+            assertEquals(1, sideAnswers.size());
+            assertEquals(savedSideAnswerUsage(chat.conversationId()), sideAnswers);
+        }
+    }
+
+    @Test
+    void theUsageRouteAnswersAnEmptyListForAConversationWithNoSideAnswer() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var chat = seed(model);
+
+            assertEquals("[]", getContent(GET("/api/conversations/" + chat.conversationId() + "/btw/usage")));
+        }
+    }
+
+    @Test
+    void aSideAnswerTheFallbackGaveComesBackPricedOnTheFallbacksModel() throws Exception {
+        try (var model = HeldModel.priced(1.0, 2.0, (_, exchange, _) -> refuse(exchange, "overloaded"));
+             var fallback = HeldModel.priced(3.0, 6.0,
+                     (_, exchange, _) -> LlmReplyFixture.send(exchange, HeldModel.replyCompletion()))) {
+            var chat = seed(model);
+            Tx.run(() -> {
+                Agent agent = Agent.findById(chat.agentId());
+                agent.fallbackProvider = fallback.provider;
+                agent.fallbackModelId = HeldModel.OTHER_MODEL;
+                agent.save();
+            });
+
+            var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK)));
+
+            assertEquals(HeldModel.REPLY, answer.getAsJsonObject("btw").get("answer").getAsString());
+            var sideAnswers = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/btw/usage"));
+            assertEquals(1, sideAnswers.size());
+            var usage = sideAnswers.get(0).getAsJsonObject().getAsJsonObject("usage");
+            assertEquals(fallback.provider, usage.get("modelProvider").getAsString());
+            assertEquals(HeldModel.OTHER_MODEL, usage.get("modelId").getAsString());
+            assertEquals(3.0, usage.get("promptPrice").getAsDouble(), 0.0);
+            assertEquals(6.0, usage.get("completionPrice").getAsDouble(), 0.0);
+        }
+    }
+
+    @Test
+    void theUsageRouteAnswers404ForAConversationThatIsNotThere() {
+        assertEquals(404, GET("/api/conversations/987654321/btw/usage").status.intValue());
+    }
+
     // --- helpers ---
 
     private record Seeded(long agentId, long conversationId) {}
@@ -333,6 +418,39 @@ class ApiSideThreadTest extends FunctionalTest {
         exchange.addProperty("answer", answer);
         exchange.addProperty("askedAt", askedAt);
         return exchange;
+    }
+
+    private JsonArray jsonArray(play.mvc.Http.Response response) {
+        assertIsOk(response);
+        return JsonParser.parseString(getContent(response)).getAsJsonArray();
+    }
+
+    /** Each side answer's saved usage as the route should list it: its row's id and its usage, oldest first. */
+    private static JsonArray savedSideAnswerUsage(long conversationId) {
+        return Tx.run(() -> {
+            List<SideAnswerUsage> rows = SideAnswerUsage.find("conversation.id = ?1 ORDER BY id", conversationId)
+                    .fetch();
+            var out = new JsonArray();
+            rows.forEach(u -> out.add(usageRow(u.id, u.usageJson)));
+            return out;
+        });
+    }
+
+    private static JsonArray savedReplyUsage(long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND usageJson IS NOT NULL ORDER BY id",
+                    conversationId).fetch();
+            var out = new JsonArray();
+            rows.forEach(m -> out.add(usageRow(m.id, m.usageJson)));
+            return out;
+        });
+    }
+
+    private static JsonObject usageRow(long id, String usageJson) {
+        var row = new JsonObject();
+        row.addProperty("id", id);
+        row.add("usage", JsonParser.parseString(usageJson));
+        return row;
     }
 
     private JsonObject json(play.mvc.Http.Response response) {

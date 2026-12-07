@@ -28,6 +28,7 @@ import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
 import slash.Commands;
@@ -477,6 +478,60 @@ class SideQuestionTest extends UnitTest {
         assertNull(result.sideAnswer());
         assertEquals(List.of(), SideThreads.of(convo.id));
         assertEquals(1, usageRows(convo.id).size(), "the call was made, so its tokens count");
+    }
+
+    // --- telling open pages, which re-read the thread and what the side answers cost ---
+
+    @Test
+    void anAnswerTellsEveryOpenPageOnce() {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+
+        var heard = heardFor(convo.id, () -> btw(convo, ASK));
+
+        assertEquals(List.of(convo.id), heard);
+    }
+
+    @Test
+    void anEmptyAnswerStillTellsEveryOpenPageThatItsTokensWereSaved() {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        answer = _ -> completion("");
+
+        var heard = heardFor(convo.id, () -> btw(convo, ASK));
+
+        assertEquals(List.of(convo.id), heard);
+        assertEquals(1, usageRows(convo.id).size());
+    }
+
+    @Test
+    void aResetWhileASideQuestionIsAnsweredStillTellsEveryOpenPageThatItsTokensWereSaved() {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        var asked = new AtomicReference<Commands.Result>();
+
+        var heard = heardFor(convo.id, () -> {
+            try {
+                whileTheSideCallIsHeld(convo, asked,
+                        () -> Commands.execute(Commands.Command.RESET, convo.agent, "web", convo.peerId, convo, null,
+                                true));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        });
+
+        assertEquals(SideQuestion.RESET, asked.get().responseText());
+        assertEquals(List.of(convo.id), heard, "the reset found no thread to clear, so only the saved tokens tell");
+        assertEquals(1, usageRows(convo.id).size());
+    }
+
+    @Test
+    void aSideQuestionTheModelRefusesSavesNoTokensAndTellsNoPage() {
+        var convo = seed("web", "Plan the migration.", "Step one backs up the database.");
+        answer = _ -> null;
+
+        var heard = heardFor(convo.id, () -> btw(convo, ASK));
+
+        assertEquals(List.of(), heard);
+        assertEquals(List.of(), usageRows(convo.id));
     }
 
     @Test
@@ -1003,6 +1058,22 @@ class SideQuestionTest extends UnitTest {
                     .fetch();
             return usage.stream().map(u -> u.usageJson).toList();
         });
+    }
+
+    /** Each {@code conversation.btw} event published for {@code conversationId} while {@code body} runs. */
+    private static List<Object> heardFor(Long conversationId, Runnable body) {
+        var heard = new CopyOnWriteArrayList<Object>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BTW.equals(type) && conversationId.equals(data.get("conversationId"))) {
+                heard.add(data.get("conversationId"));
+            }
+        });
+        try {
+            body.run();
+        } finally {
+            unsubscribe.run();
+        }
+        return List.copyOf(heard);
     }
 
     private static void asOperator(Runnable body) {

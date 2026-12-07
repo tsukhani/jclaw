@@ -4,6 +4,8 @@ import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
 import type { ChatShellApi } from '~/composables/useChatShell'
 import type { ApiErrorDetails } from '~/types/api'
+import { fetchSideAnswerUsage, type SideAnswerUsageRow } from '~/utils/conversation-messages'
+import type { MessageUsage } from '~/utils/usage-cost'
 
 /** One side question and its answer, as `SideThreads.Exchange` is sent. */
 export interface BtwExchange {
@@ -63,6 +65,10 @@ export interface UseChatBtwDeps {
  * reload or another tab shows the same one: it is read when the conversation opens, on each `conversation.btw` event
  * and when the bus reconnects. A question this tab asks shows at once as pending, then as its answer, or as why it went
  * unanswered with Retry; those two stay in this tab only, as the server keeps nothing for a question it did not answer.
+ *
+ * `usages` is what every side answer of the conversation cost, for the context meter (JF-729). The server saves it, so
+ * Dismiss and a restart leave it; it is read at the same moments as the thread, and again once a question this tab
+ * asked comes back, whatever came of it, so the meter does not wait on the bus.
  */
 export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatBtwDeps) {
   const thread = ref<BtwExchange[]>([])
@@ -77,6 +83,8 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   const reads = useLatestRequest()
   /** The exchanges this tab already shows or asked, so a reread tells another tab's arrivals from its own. */
   const known = new Set<number>()
+  const usages = ref<MessageUsage[]>([])
+  const usageReads = useLatestRequest()
 
   const entries = computed<BtwEntry[]>(() => [
     ...thread.value.map(x => ({ key: `x${x.id}`, state: 'answered' as const, question: x.question, askedAt: x.askedAt, answer: x.answer })),
@@ -126,6 +134,22 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
     limit.value = read.limit
   }
 
+  async function loadUsage() {
+    const token = usageReads.begin()
+    const id = selectedConvoId.value
+    if (id == null) return
+    let rows: SideAnswerUsageRow[]
+    try {
+      rows = await fetchSideAnswerUsage(id)
+    }
+    catch {
+      // The side answers counted stay: an unread list is not an empty one.
+      return
+    }
+    if (!usageReads.isCurrent(token) || selectedConvoId.value !== id) return
+    usages.value = Array.isArray(rows) ? rows.map(row => row.usage) : []
+  }
+
   function keep(exchange: BtwExchange) {
     known.add(exchange.id)
     if (!thread.value.some(x => x.id === exchange.id)) thread.value = [...thread.value, exchange]
@@ -158,6 +182,8 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
       settle(key, null)
       return
     }
+    // Even a question left unanswered may have been paid for, as when the model wrote nothing.
+    void loadUsage()
     const failure = failureOf(answer, post.errorDetails.value)
     if (answer?.btw) {
       // A Dismiss while it was asked took its entry away; the server kept the answer, so it shows as every tab shows it.
@@ -210,12 +236,15 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
 
   watch(selectedConvoId, () => {
     reads.begin()
+    usageReads.begin()
     thread.value = []
     local.value = []
     limit.value = null
     revealKey.value = null
+    usages.value = []
     known.clear()
     void load()
+    void loadUsage()
   }, { immediate: true })
 
   // Reported with the conversation too, since the frame forgets every report when another one opens.
@@ -226,14 +255,21 @@ export function useChatBtw({ selectedConvoId, selectedAgentId, shell }: UseChatB
   const { onEvent, onOpen } = useEventBus()
   onEvent('conversation.btw', (data) => {
     const id = (data as { conversationId?: unknown } | null)?.conversationId
-    if (id != null && id === selectedConvoId.value) void load()
+    if (id != null && id === selectedConvoId.value) {
+      void load()
+      void loadUsage()
+    }
   })
   // The bus replays nothing, so a change published while it was down is read here.
-  onOpen(() => void load())
+  onOpen(() => {
+    void load()
+    void loadUsage()
+  })
 
   return {
     entries,
     limit,
+    usages,
     revealKey,
     arrivals,
     announcement,

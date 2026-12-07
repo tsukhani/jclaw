@@ -66,7 +66,16 @@ public final class HeldModel implements AutoCloseable {
         return new HeldModel((model, exchange, request) -> LlmReplyFixture.send(exchange, completion.apply(request)));
     }
 
+    /** As {@link #HeldModel(Responder)}, with every model priced at these USD per million prompt and completion tokens. */
+    public static HeldModel priced(double promptPrice, double completionPrice, Responder responder) throws IOException {
+        return new HeldModel(responder, ",\"promptPrice\":%s,\"completionPrice\":%s".formatted(promptPrice, completionPrice));
+    }
+
     public HeldModel(Responder responder) throws IOException {
+        this(responder, "");
+    }
+
+    private HeldModel(Responder responder, String pricing) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(handlers);
         server.createContext("/chat/completions", exchange -> {
@@ -85,10 +94,10 @@ public final class HeldModel implements AutoCloseable {
             ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
             ConfigService.set("provider." + provider + ".models", "[{\"id\":\"" + MODEL
-                    + "\",\"name\":\"Turn\",\"contextWindow\":100000,\"maxTokens\":4096},{\"id\":\"" + OTHER_MODEL
-                    + "\",\"name\":\"Other\",\"contextWindow\":100000,\"maxTokens\":4096},{\"id\":\"" + THINKING_MODEL
-                    + "\",\"name\":\"Thinker\",\"contextWindow\":100000,\"maxTokens\":4096,\"supportsThinking\":true,"
-                    + "\"thinkingLevels\":[\"low\",\"high\"]}]");
+                    + "\",\"name\":\"Turn\",\"contextWindow\":100000,\"maxTokens\":4096" + pricing + "},{\"id\":\""
+                    + OTHER_MODEL + "\",\"name\":\"Other\",\"contextWindow\":100000,\"maxTokens\":4096" + pricing
+                    + "},{\"id\":\"" + THINKING_MODEL + "\",\"name\":\"Thinker\",\"contextWindow\":100000,\"maxTokens\":4096,"
+                    + "\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]" + pricing + "}]");
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.

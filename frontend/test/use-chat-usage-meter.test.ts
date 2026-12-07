@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { Message } from '~/types/api'
 import type { MessageUsage } from '~/utils/usage-cost'
@@ -13,20 +13,26 @@ function user(): Message {
   return { role: 'user', content: 'hi' } as Message
 }
 
-function mountMeter(msgs: Message[] = [], streamingInit = false, earlier: MessageUsageRow[] = []) {
+function mountMeter(msgs: Message[] = [], streamingInit = false, earlier: MessageUsageRow[] = [], side: MessageUsage[] = []) {
   const displayMessages = ref<Message[]>(msgs)
   const streaming = ref(streamingInit)
+  const sideAnswers = ref<MessageUsage[]>(side)
   let api!: UseChatUsageMeter
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useChatUsageMeter(displayMessages, streaming, ref(earlier))
+        api = useChatUsageMeter(displayMessages, streaming, ref(earlier), sideAnswers)
         return () => h('div')
       },
     }),
   )
-  return { wrapper, displayMessages, streaming, api }
+  return { wrapper, displayMessages, streaming, sideAnswers, api }
 }
+
+// A reply: 100,000 × $1.00/M + 1,000 × $2.00/M = $0.102. A side answer the fallback gave, on its own prices:
+// 10,000 × $3.00/M + 500 × $6.00/M = $0.033.
+const REPLY = { prompt: 100_000, completion: 1_000, promptPrice: 1.0, completionPrice: 2.0, modelId: 'kimi-k2.5', modelProvider: 'ollama-cloud' }
+const SIDE = { prompt: 10_000, completion: 500, promptPrice: 3.0, completionPrice: 6.0, modelId: 'other-model', modelProvider: 'fallback' } as MessageUsage
 
 describe('useChatUsageMeter', () => {
   it('latestAssistantUsage picks the most recent assistant turn with usage', () => {
@@ -95,6 +101,48 @@ describe('useChatUsageMeter', () => {
     expect(api.conversationCumulativeTokens.value).toBe(43)
     expect(api.conversationCostSummary.value?.turnCount ?? 2).toBe(2)
     expect(api.shouldShowModelSwitchIndicator(0)).toBe(true) // a, before the window, then b
+  })
+
+  it('counts a side answer in the tokens processed and the cost, priced on the model that gave it, apart from the replies', () => {
+    const { api } = mountMeter([assistant(REPLY), user(), assistant(REPLY)], false, [], [SIDE])
+
+    expect(api.conversationCumulativeTokens.value).toBe(212_500) // 2 × 101,000 + 10,500
+    expect(api.conversationCostSummary.value).toEqual({
+      label: '$0.2370',
+      tooltip: 'ollama-cloud/kimi-k2.5: $0.2040 / 2 turns\nfallback/other-model: $0.0330 / 1 side answer',
+      turnCount: 2,
+      sideAnswerCount: 1,
+    })
+  })
+
+  it('counts the side answers alone when no reply has usage', () => {
+    const { api } = mountMeter([user(), { role: 'assistant', content: 'no usage' } as Message], false, [], [SIDE, SIDE])
+
+    expect(api.conversationCumulativeTokens.value).toBe(21_000)
+    expect(api.conversationCostSummary.value).toEqual({
+      label: '$0.0660', tooltip: 'fallback/other-model: $0.0660 / 2 side answers', turnCount: 0, sideAnswerCount: 2,
+    })
+  })
+
+  it('counts a side answer that lands while a reply streams at once, without waiting for the reply to end', async () => {
+    const { api, streaming, sideAnswers } = mountMeter([assistant(REPLY)])
+    streaming.value = true
+    await nextTick()
+
+    sideAnswers.value = [SIDE]
+
+    expect(api.conversationCumulativeTokens.value).toBe(111_500)
+    expect(api.conversationCostSummary.value).toMatchObject({ label: '$0.1350', turnCount: 1, sideAnswerCount: 1 })
+  })
+
+  it('shows no cost for a conversation opened mid-reply, side answers or not, until the reply ends', async () => {
+    const { api, streaming } = mountMeter([assistant(REPLY)], true, [], [SIDE])
+    expect(api.conversationCostSummary.value).toBeNull()
+
+    streaming.value = false
+    await nextTick()
+
+    expect(api.conversationCostSummary.value).toMatchObject({ label: '$0.1350', turnCount: 1, sideAnswerCount: 1 })
   })
 
   it('shouldShowModelSwitchIndicator flags an assistant turn on a different model than the prior one', () => {

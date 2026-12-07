@@ -200,6 +200,32 @@ describe('ChatContextMeter — the conversation so far', () => {
     await trigger.trigger('mouseleave')
   })
 
+  it('says how many side answers the totals include, after the replies, only when there are any', async () => {
+    const some = await openCard({
+      promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.2370', turnCount: 2, sideAnswerCount: 1,
+    })
+    expect(rows()).toMatchObject({ 'Replies': '2', 'Side answers': '1', 'Cost': '$0.2370' })
+    expect(Object.keys(rows()).filter(k => k === 'Replies' || k === 'Side answers')).toEqual(['Replies', 'Side answers'])
+    await some.trigger.trigger('mouseleave')
+
+    const none = await openCard({
+      promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.2040', turnCount: 2, sideAnswerCount: 0,
+    })
+    expect(rows()['Side answers']).toBeUndefined()
+    expect(rows().Replies).toBe('2')
+    await none.trigger.trigger('mouseleave')
+  })
+
+  it('shows the totals for side answers alone, with no reply and no cost to count', async () => {
+    const { trigger } = await openCard({
+      promptTokens: 100, completionTokens: 50, contextWindow: 50_000, turnCount: 0, sideAnswerCount: 1,
+    })
+    expect(document.body.textContent).toContain('So far in this conversation')
+    expect(rows()['Side answers']).toBe('1')
+    expect(rows().Replies).toBeUndefined()
+    await trigger.trigger('mouseleave')
+  })
+
   it('shows the tokens processed, with what that number counts, only when there are any', async () => {
     const some = await openCard({ promptTokens: 100, completionTokens: 50, contextWindow: 50_000, cumulativeTokens: 9_876 })
     expect(rows()['Tokens processed']).toBe('9,876')

@@ -69,13 +69,29 @@ function msg(over: Record<string, unknown> = {}) {
   }
 }
 
-function setupApi(opts: { convo?: unknown, messages?: unknown[], missing?: boolean, compactions?: unknown[] } = {}) {
+function setupApi(opts: {
+  convo?: unknown
+  messages?: unknown[]
+  missing?: boolean
+  compactions?: unknown[]
+  sideAnswers?: unknown[]
+  sideAnswersUnreadable?: boolean
+} = {}) {
   registerEndpoint('/api/conversations/7', () => {
     if (opts.missing) throw new Error('no such conversation')
     return opts.convo ?? CONVO
   })
   registerEndpoint('/api/conversations/7/messages', () => opts.messages ?? [])
   registerEndpoint('/api/conversations/7/compactions', () => opts.compactions ?? [])
+  registerEndpoint('/api/conversations/7/btw/usage', () => {
+    if (opts.sideAnswersUnreadable) throw new Error('unreadable')
+    return opts.sideAnswers ?? []
+  })
+}
+
+/** The header's usage cells as label → value. */
+function stats(c: { findAll: (s: string) => Array<{ find: (s: string) => { text: () => string } }> }): Record<string, string> {
+  return Object.fromEntries(c.findAll('dl > div').map(cell => [cell.find('dt').text(), cell.find('dd').text().replace(/\s+/g, ' ')]))
 }
 
 function compaction(id: number, over: Record<string, unknown> = {}) {
@@ -185,6 +201,57 @@ describe('Conversation detail page', () => {
     const c = await mountPage()
     expect(c.text()).toContain('200,000')
     expect(c.text()).toContain('$0.1320')
+  })
+
+  /**
+   * A side answer the agent's fallback gave, on the fallback's own prices, 5s for 500 tokens:
+   *
+   *   input   10,000 / 1M × $3.00 = $0.030
+   *   output     500 / 1M × $6.00 = $0.003   → $0.033, uncached, so it saves nothing
+   *
+   * Beside PRICED_USAGE: input 110,000, output 1,500, cost $0.099, speed 1,500 tok / 25s = 60.0 tok/s; without
+   * caching $0.102 + $0.033 = $0.135, so the same $0.036 saved is 27% of it.
+   */
+  const SIDE_USAGE = {
+    prompt: 10_000, completion: 500, cached: 0, cacheCreation: 0, durationMs: 5_000,
+    promptPrice: 3.0, completionPrice: 6.0, modelId: 'other-model', modelProvider: 'fallback',
+  }
+
+  it('counts the side answers in the token totals, speed, cost and savings, and says how many', async () => {
+    setupApi({
+      messages: [msg({ id: 1, role: 'user', content: 'Draft the report', usage: null }), msg({ id: 2, usage: PRICED_USAGE })],
+      sideAnswers: [{ id: 3, usage: SIDE_USAGE }],
+    })
+    const c = await mountPage()
+
+    expect(stats(c)).toMatchObject({
+      'Input tokens': '110,000', 'Cached': '40,000', 'Output tokens': '1,500', 'Avg speed': '60.0 tok/s',
+      'Cost': '$0.0990', 'Saved': '$0.0360 (27%)', 'Side answers': '1',
+    })
+  })
+
+  it('counts the replies alone, with no side-answer cell, in a conversation with no side answer', async () => {
+    setupApi({ messages: [msg({ id: 2, usage: PRICED_USAGE })] })
+    const c = await mountPage()
+
+    expect(stats(c)).toMatchObject({ 'Input tokens': '100,000', 'Cost': '$0.0660' })
+    expect(stats(c)['Side answers']).toBeUndefined()
+  })
+
+  it('shows the totals for side answers alone when no reply has usage', async () => {
+    setupApi({ messages: [msg({ id: 2, usage: null })], sideAnswers: [{ id: 3, usage: SIDE_USAGE }, { id: 4, usage: SIDE_USAGE }] })
+    const c = await mountPage()
+
+    expect(stats(c)).toMatchObject({ 'Input tokens': '20,000', 'Output tokens': '1,000', 'Cost': '$0.0660', 'Side answers': '2' })
+  })
+
+  it('still shows the transcript and the replies\' totals when the side answers cannot be read', async () => {
+    setupApi({ messages: [msg({ id: 2, usage: PRICED_USAGE })], sideAnswersUnreadable: true })
+    const c = await mountPage()
+
+    expect(c.text()).toContain('Here is the draft.')
+    expect(stats(c)).toMatchObject({ 'Input tokens': '100,000', 'Cost': '$0.0660' })
+    expect(stats(c)['Side answers']).toBeUndefined()
   })
 
   it('omits cost entirely when the provider reported no pricing', async () => {

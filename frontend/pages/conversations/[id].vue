@@ -4,11 +4,11 @@ import {
   ChatBubbleOvalLeftEllipsisIcon,
 } from '@heroicons/vue/24/outline'
 import type { ConfigResponse, Conversation, ConversationCompaction, Message } from '~/types/api'
-import { fetchConversationMessages } from '~/utils/conversation-messages'
+import { fetchConversationMessages, fetchSideAnswerUsage } from '~/utils/conversation-messages'
 import { BEFORE_FIRST_MESSAGE, placeSummaryMarkers, summaryMarkdown } from '~/utils/summary-markers'
 import ConversationReply from '~/components/ConversationReply.vue'
 import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vue'
-import { computeUsageCostBreakdown } from '~/utils/usage-cost'
+import { computeUsageCostBreakdown, type MessageUsage } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 
@@ -22,6 +22,7 @@ watch(configData, syncVisualEnabled, { immediate: true })
 const conversation = ref<Conversation | null>(null)
 const messages = ref<Message[]>([])
 const compactions = ref<ConversationCompaction[]>([])
+const sideAnswerUsages = ref<MessageUsage[]>([])
 
 try {
   // JCLAW-171: fetch the specific conversation by id. The previous
@@ -29,15 +30,18 @@ try {
   // parameter is silently ignored — the list returned the most-recent
   // conversation instead, so the metadata header pointed at the wrong
   // row even though the message body underneath was correct.
-  const [convo, msgs, summaries] = await Promise.all([
+  const [convo, msgs, summaries, sideAnswers] = await Promise.all([
     $fetch<Conversation>(`/api/conversations/${id}`),
     fetchConversationMessages(id),
     // A transcript without its summaries still reads; one that fails to load leaves the markers out.
     $fetch<ConversationCompaction[]>(`/api/conversations/${id}/compactions`).catch(() => []),
+    // Likewise its side answers: unread, the totals are the replies' alone and no side-answer count shows.
+    fetchSideAnswerUsage(id).catch(() => []),
   ])
   conversation.value = convo ?? null
   messages.value = msgs ?? []
   compactions.value = summaries ?? []
+  sideAnswerUsages.value = (sideAnswers ?? []).map(row => row.usage)
 }
 catch {
   // handled by empty state below
@@ -68,22 +72,23 @@ const conversationStats = computed(() => {
   let totalOutputTokens = 0
   let hasCost = false
 
-  for (const msg of messages.value) {
-    if (!msg.usage) continue
-    inputTokens += msg.usage.prompt || 0
-    outputTokens += msg.usage.completion || 0
-    cachedTokens += msg.usage.cached || 0
-    if (msg.usage.durationMs > 0 && msg.usage.completion > 0) {
-      totalDurationMs += msg.usage.durationMs
-      totalOutputTokens += msg.usage.completion
+  // The side answers' calls are billed as the replies' are, each on the prices of the model that answered.
+  const usages = [...messages.value.flatMap(msg => (msg.usage ? [msg.usage] : [])), ...sideAnswerUsages.value]
+  for (const usage of usages) {
+    inputTokens += usage.prompt || 0
+    outputTokens += usage.completion || 0
+    cachedTokens += usage.cached || 0
+    if (usage.durationMs > 0 && usage.completion > 0) {
+      totalDurationMs += usage.durationMs
+      totalOutputTokens += usage.completion
     }
-    const breakdown = computeUsageCostBreakdown(msg.usage)
+    const breakdown = computeUsageCostBreakdown(usage)
     if (breakdown) {
       totalCost += breakdown.total
       // Re-price every input token at the uncached rate to get the cost
       // this turn *would* have been without caching.
       hypotheticalCost
-        += ((msg.usage.prompt || 0) / 1_000_000) * breakdown.effectivePromptPrice
+        += ((usage.prompt || 0) / 1_000_000) * breakdown.effectivePromptPrice
           + breakdown.outputCost
       hasCost = true
     }
@@ -106,6 +111,7 @@ const conversationStats = computed(() => {
     totalCost: hasCost ? totalCost : null,
     savings: hasCost && savings > 0 ? savings : null,
     savingsPct,
+    sideAnswerCount: sideAnswerUsages.value.length,
   }
 })
 
@@ -355,6 +361,17 @@ function exportConversation() {
             <dd class="mt-1 text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
               {{ conversationStats.savings < 0.0001 ? '< $0.0001' : '$' + conversationStats.savings.toFixed(4) }}
               <span class="text-fg-muted">({{ conversationStats.savingsPct.toFixed(0) }}%)</span>
+            </dd>
+          </div>
+          <div
+            v-if="conversationStats.sideAnswerCount > 0"
+            title="Side questions asked with /btw. Their tokens and cost are in these totals."
+          >
+            <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
+              Side answers
+            </dt>
+            <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
+              {{ conversationStats.sideAnswerCount.toLocaleString() }}
             </dd>
           </div>
         </dl>
