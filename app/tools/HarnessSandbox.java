@@ -948,10 +948,13 @@ public final class HarnessSandbox {
         /**
          * What inside the checkout an approved run reads but never writes whether or not git ignores it: folders and
          * one file a bundle install, which has no repository to ask, keeps too, and the ignored ones whose absence the
-         * listing would miss but macOS still keeps unmade.
+         * listing would miss but macOS still keeps unmade, among them what a tool the operator runs in the checkout
+         * loads on its own once it exists: Claude Code's {@code .mcp.json}, Codex's {@code .agents/}, the editors'
+         * folders and the {@code .env} Nuxt reads.
          */
         public static final List<String> READ_ONLY = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs",
-                "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules");
+                "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules",
+                ".mcp.json", ".agents", ".vscode", ".idea", "frontend/.env");
 
         /** {@link #ownCopies}, inside the checkout. */
         public static final List<String> OWN_COPIES = List.of(".gradle", "build", "tmp", "frontend/.nuxt");
@@ -1000,24 +1003,57 @@ public final class HarnessSandbox {
         /**
          * {@link #of(Path, List)} with {@code ignored}, git's names for what it ignores relative to {@code checkout},
          * read-only as well, but for what is hidden, the run's own or its test results, and what a read-only entry
-         * already holds. An ignored entry is kept at its own path, a link's included, never where a link leads.
+         * already holds. Every entry is kept at its own path, and a link at the path it leads to as well.
          */
         public static JclawEditFence of(Path checkout, List<Path> hidden, List<String> ignored) {
             var root = SandboxHiddenRoots.canonical(checkout);
-            var ownCopies = OWN_COPIES.stream().map(name -> SandboxHiddenRoots.canonical(root.resolve(name))).toList();
+            var ownCopies = OWN_COPIES.stream().map(name -> entry(root, name)).toList();
             var open = new ArrayList<Path>(hidden);
             open.addAll(ownCopies);
-            for (var name : TEST_RESULTS) open.add(SandboxHiddenRoots.canonical(root.resolve(name)));
+            for (var name : TEST_RESULTS) open.add(entry(root, name));
             var readOnly = new LinkedHashSet<Path>();
-            for (var name : READ_ONLY) readOnly.add(SandboxHiddenRoots.canonical(root.resolve(name)));
-            for (var name : ignored) {
-                var path = root.resolve(name).normalize();
-                if (!path.startsWith(root) || path.equals(root)) continue;
-                if (open.stream().anyMatch(path::startsWith) || readOnly.stream().anyMatch(path::startsWith)) continue;
-                readOnly.removeIf(entry -> entry.startsWith(path));
-                readOnly.add(path);
-            }
+            for (var name : READ_ONLY) keepEntry(readOnly, root, open, entry(root, name));
+            for (var name : ignored) keepEntry(readOnly, root, open, entry(root, name));
             return new JclawEditFence(root, List.copyOf(readOnly), hidden, ownCopies);
+        }
+
+        /**
+         * This fence with what {@code approved} kept read-only kept too: the fence the operator approved, worked out
+         * when the request was raised, so a path it listed that went while the request waited is still not the run's.
+         */
+        public JclawEditFence keeping(JclawEditFence approved) {
+            var kept = new LinkedHashSet<>(readOnly);
+            for (var path : approved.readOnly()) {
+                if (path.startsWith(checkout) && ownCopies.stream().noneMatch(path::startsWith)) keep(kept, path);
+            }
+            return new JclawEditFence(checkout, List.copyOf(kept), hidden, ownCopies);
+        }
+
+        /**
+         * {@link #keep}s {@code path} and, where it is a link, the path it leads to, each only inside {@code root} and
+         * outside {@code open}: on macOS a rule on the link's path stops its removal but not writes through it, and one
+         * on its target the reverse. Outside the checkout the rest of the sandbox decides, and on Linux a read-only
+         * bind there would bring back what the run's own {@code $HOME} covers.
+         */
+        private static void keepEntry(Set<Path> readOnly, Path root, List<Path> open, Path path) {
+            for (var p : List.of(path, SandboxHiddenRoots.canonical(path))) {
+                if (p.startsWith(root) && !p.equals(root) && open.stream().noneMatch(p::startsWith)) keep(readOnly, p);
+            }
+        }
+
+        /** Adds {@code path} to {@code readOnly} unless an entry already holds it, dropping the entries it holds. */
+        private static void keep(Set<Path> readOnly, Path path) {
+            if (readOnly.stream().anyMatch(path::startsWith)) return;
+            readOnly.removeIf(entry -> entry.startsWith(path));
+            readOnly.add(path);
+        }
+
+        /** {@code name} in {@code root} with the links above it resolved but not the entry itself ({@link #keepEntry}). */
+        private static Path entry(Path root, String name) {
+            var path = root.resolve(name).normalize();
+            var parent = path.getParent();
+            var fileName = path.getFileName();
+            return parent == null || fileName == null ? path : SandboxHiddenRoots.canonical(parent).resolve(fileName);
         }
 
         /** What in the checkout the run never changes, as the approval prompt lists it: {@link #readOnly}, then {@link #ownCopies}. */

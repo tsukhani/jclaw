@@ -190,12 +190,19 @@ public final class JclawEditApprovals {
      */
     public static final class Approval implements Asked {
         private final Request request;
+        private final HarnessSandbox.JclawEditFence fence;
         private final Instant answeredAt;
         private final AtomicBoolean ended = new AtomicBoolean();
 
-        private Approval(Request request, Instant answeredAt) {
+        private Approval(Request request, HarnessSandbox.JclawEditFence fence, Instant answeredAt) {
             this.request = request;
+            this.fence = fence;
             this.answeredAt = answeredAt;
+        }
+
+        /** The fence the request showed the operator, which the run keeps to ({@link HarnessSandbox.JclawEditFence#keeping}). */
+        public HarnessSandbox.JclawEditFence fence() {
+            return fence;
         }
 
         /**
@@ -339,8 +346,15 @@ public final class JclawEditApprovals {
         var turnCancel = ToolContext.turnCancel();
         if (ToolContext.cancelled() || (turnCancel != null && turnCancel.get())) return new NotStarted(stopped);
 
-        // Before the record, so a fence that cannot be built leaves no request the operator could answer.
+        // All of it before the record, so a fence or a read that fails leaves no request the operator could answer.
         var fence = HarnessSandbox.JclawEditFence.current();
+        var checkout = fence.checkout();
+        var command = String.join(" ", SubagentAcpRunner.resolveAcpCommand());
+        var writable = writableFolders(fence);
+        var readOnly = readOnlyNames(fence);
+        var hiddenInside = fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList();
+        var hiddenOutside = fence.hiddenOutside().stream().map(Path::toString).toList();
+        var writableOutside = HarnessSandbox.jclawEditWritableOutside(harnessAllowances());
         var place = place();
         var id = UUID.randomUUID().toString();
         var toolCallId = ToolContext.toolCallId();
@@ -353,15 +367,10 @@ public final class JclawEditApprovals {
         fields.put("deadline", expiresAt.toString());
         var recordId = JclawEditRecords.insert(conversationId, fields);
 
-        var checkout = fence.checkout();
         var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
                 spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
-                String.join(" ", SubagentAcpRunner.resolveAcpCommand()), checkout.toString(), writableFolders(fence),
-                readOnlyNames(fence),
-                fence.hiddenInside().stream().map(p -> checkout.relativize(p).toString()).toList(),
-                fence.hiddenOutside().stream().map(Path::toString).toList(),
-                HarnessSandbox.jclawEditWritableOutside(harnessAllowances()), HarnessSandbox.homeSecrets(),
-                raisedAt.toString(), expiresAt.toString());
+                command, checkout.toString(), writable, readOnly, hiddenInside, hiddenOutside, writableOutside,
+                HarnessSandbox.homeSecrets(), raisedAt.toString(), expiresAt.toString());
         var waiting = new Waiting(request, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the request can be answered, so the question always precedes its answer.
         EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
@@ -383,7 +392,7 @@ public final class JclawEditApprovals {
         }
         var changes = new LinkedHashMap<String, Object>();
         return switch (answer.action()) {
-            case APPROVE -> new Approval(request, answer.at());
+            case APPROVE -> new Approval(request, fence, answer.at());
             case DECLINE -> {
                 changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.DECLINED);
                 changes.put(JclawEditRecords.FIELD_ANSWERED_AT, answer.at().toString());

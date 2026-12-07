@@ -76,13 +76,14 @@ final class SubagentAcpRunner {
     static final ConcurrentHashMap<Long, AcpLaunch> ACP_RUNS = new ConcurrentHashMap<>();
 
     /** What a {@code runtime=acp} spawn resolved at validation time: the operator's harness
-     *  command, when one applies the provider/model the harness is pinned to, and whether the
-     *  operator approved the run editing JClaw's own files (JF-339). */
-    record AcpLaunch(List<String> command, @Nullable HarnessModel model, @Nullable String folder, boolean jclawEdit) {
+     *  command, when one applies the provider/model the harness is pinned to, and, for a run the
+     *  operator approved to edit JClaw's own files (JF-339), the fence the request showed them. */
+    record AcpLaunch(List<String> command, @Nullable HarnessModel model, @Nullable String folder,
+                     HarnessSandbox.@Nullable JclawEditFence approvedFence) {
 
-        /** This launch once the operator has approved it in the web chat; nothing else sets {@code jclawEdit}. */
-        AcpLaunch approvedToEditJclaw() {
-            return new AcpLaunch(command, model, folder, true);
+        /** This launch once the operator has approved {@code fence} in the web chat; nothing else sets one. */
+        AcpLaunch approvedToEditJclaw(HarnessSandbox.JclawEditFence fence) {
+            return new AcpLaunch(command, model, folder, fence);
         }
     }
 
@@ -216,7 +217,8 @@ final class SubagentAcpRunner {
             // flags, sandboxing). acpAllowed is the security boundary today.
             // The one run that works in the checkout is one the operator approved
             // to edit JClaw's own files (JF-339), and wrapJclawEdit always confines it.
-            var place = launch.jclawEdit() ? jclawEditPlace(runId)
+            var approved = launch.approvedFence();
+            var place = approved != null ? jclawEditPlace(runId, approved)
                     : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()), null);
             var workdir = place.dir();
             recordWorkdir(runId, workdir);
@@ -301,10 +303,11 @@ final class SubagentAcpRunner {
 
     /**
      * JF-339: an approved edit of JClaw's own files works in the checkout itself, so the harness reads the project as
-     * it is, and its transcript opens with what the operator approved it to write.
+     * it is, and its transcript opens with what the operator approved it to write. Its fence is the checkout's as it is
+     * now, keeping what the {@code approved} one, which the request showed, kept read-only.
      */
-    private static Workplace jclawEditPlace(Long runId) {
-        var fence = HarnessSandbox.JclawEditFence.current();
+    private static Workplace jclawEditPlace(Long runId, HarnessSandbox.JclawEditFence approved) {
+        var fence = HarnessSandbox.JclawEditFence.current().keeping(approved);
         var readOnly = fence.unchanged().stream().filter(p -> Files.exists(p, LinkOption.NOFOLLOW_LINKS))
                 .map(Path::toString).toList();
         var hidden = fence.hiddenInside().stream().map(Path::toString).toList();
@@ -992,7 +995,7 @@ final class SubagentAcpRunner {
         var modelId = requested.modelId();
         var model = modelId == null || modelId.isBlank() ? null : resolveHarnessModel(requested.provider(), modelId);
         return new AcpLaunch(resolveAcpCommand(), model, SubagentSpawnArgs.optString(args, SubagentSpawnTool.ARG_FOLDER),
-                false);
+                null);
     }
 
     /** A model-only override when {@code provider} is blank; otherwise the named JClaw

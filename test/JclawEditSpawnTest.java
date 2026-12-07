@@ -285,7 +285,8 @@ class JclawEditSpawnTest extends UnitTest {
                 ".nyc_output", "frontend/test-report", "frontend/test-results", "frontend/playwright-report",
                 "frontend/coverage"));
         var names = new ArrayList<>(List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
-                "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules"));
+                "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules", ".mcp.json", ".agents",
+                ".vscode", ".idea", "frontend/.env"));
         for (var ignored : gitIgnoredIn(root)) {
             var n = ignored.endsWith("/") ? ignored.substring(0, ignored.length() - 1) : ignored;
             var covered = new ArrayList<>(open);

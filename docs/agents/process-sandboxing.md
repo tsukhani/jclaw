@@ -623,9 +623,12 @@ the web interface the operator's browser loads, the sidecars' Python environment
 lint-staged the pre-commit hook runs, are kept with whatever `.gitignore` adds later. A checkout git cannot list refuses
 the run before the operator is asked; a folder with no `.git`, as on a bundle, keeps `JclawEditFence.READ_ONLY` alone.
 The listing names only what exists, so an ignored path made later is covered only where `READ_ONLY` names it (the code
-above, `public/spa`, `public/apps` and `.sandcastle/node_modules`), and then only on macOS. Three kinds of ignored path
-are left out: the hidden folders, the test-result folders (`JclawEditFence.TEST_RESULTS`), which the run writes in
-place, and `JclawEditFence.ownCopies`: `.gradle/` and `build/`, whose configuration cache the next build loads and whose
+above, `public/spa`, `public/apps`, `.sandcastle/node_modules`, and what a tool the operator runs in the checkout loads on
+its own: `.mcp.json`, `.agents/`, `.vscode/`, `.idea/` and `frontend/.env`), and then only on macOS. Each entry is kept
+at its own path, the folders above it resolved, and a link also at the path it leads to when that is in the checkout and
+neither hidden nor open: measured on macOS on 2026-12-08, a rule on a link's path stops its removal but not writes
+through it, and one on its target the reverse. Three kinds of ignored path are left out: the hidden folders, the
+test-result folders (`JclawEditFence.TEST_RESULTS`), which the run writes in place, and `JclawEditFence.ownCopies`: `.gradle/` and `build/`, whose configuration cache the next build loads and whose
 classes `jclaw.sh` runs, `tmp/`, whose `javac/` and `bytecode/` classes Play loads at its next start, and
 `frontend/.nuxt/`, whose ESLint configuration the pre-commit hook imports. The run never changes those in the checkout.
 On Linux each gets an empty tmpfs of the run's own, with Gradle's user home in its home tmpfs. On macOS, where Seatbelt
@@ -659,7 +662,9 @@ writable there, while the macOS rule covers it either way). Without those denies
 JVMs whose memory holds what the hidden folders hide, and act through any local service. It fails closed: where no
 sandbox starts, the operator is not asked at all (`HarnessSandbox.jclawEditUnavailable`, D18, which also checks that git
 lists what the checkout ignores and, on macOS, that the run's folders can be named and made), and one lost while the request waits fails the run on approval. The
-fence is worked out again at launch, so the folders the approval prompt listed are the ones enforced.
+fence is worked out again at launch and keeps what the approved one kept read-only (`JclawEditFence.keeping`, through
+`Approval.fence`), so nothing the prompt listed as read-only becomes the run's when it goes while the request waits,
+and an ignored path made meanwhile is kept too.
 `JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the same script, and pins the profile
 text and the bwrap argv on every host; `JclawEditSpawnTest` probes it through the spawn, in batch and json mode, with
 `subagent.acp.sandbox` off.

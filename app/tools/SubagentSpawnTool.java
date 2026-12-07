@@ -616,7 +616,8 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // runtime=acp (already validated above); executeChildRun consumes it.
         if (SubagentAcpRunner.isAcpRuntime(args)) {
             var launch = SubagentAcpRunner.resolveAcpLaunch(args);
-            SubagentAcpRunner.ACP_RUNS.put(runId, editsJclaw ? launch.approvedToEditJclaw() : launch);
+            SubagentAcpRunner.ACP_RUNS.put(runId,
+                    approval != null ? launch.approvedToEditJclaw(approval.fence()) : launch);
         }
 
         // JCLAW-268: surface inherit-mode summarization failure as a SUBAGENT_ERROR

@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -123,7 +124,9 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                 checkout.resolve("bin/policy-guard.mjs"), checkout.resolve("lib"), checkout.resolve("precompiled"),
                 checkout.resolve("frontend/node_modules"), checkout.resolve("public/spa"), checkout.resolve("public/apps"),
-                checkout.resolve(".sandcastle/node_modules")), fence.readOnly().subList(0, 10));
+                checkout.resolve(".sandcastle/node_modules"), checkout.resolve(".mcp.json"), checkout.resolve(".agents"),
+                checkout.resolve(".vscode"), checkout.resolve(".idea"), checkout.resolve("frontend/.env")),
+                fence.readOnly().subList(0, 15));
         assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
                 checkout.resolve("frontend/.nuxt")), fence.ownCopies());
         assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("public"),
@@ -324,6 +327,51 @@ class JclawEditSandboxTest extends UnitTest {
                 repo.resolve("frontend/.nuxt")), fence.ownCopies());
         assertEquals(List.of(repo.resolve("bin"), repo.resolve("frontend"), repo.resolve("public"),
                 repo.resolve(".sandcastle"), repo.resolve("sidecar"), repo.resolve("sidecar/asr")), fence.aboveUnchanged());
+    }
+
+    @Test
+    void aLinkIsKeptAtItsOwnPathSoItCannotBeSwappedForAFolderOfTheRuns() throws Exception {
+        var repo = repositoryWithIgnoredPaths();
+        var jars = Files.createDirectories(repo.resolve("vendor/jars"));
+        Files.createSymbolicLink(repo.resolve("lib"), jars);
+        Files.createSymbolicLink(repo.resolve("precompiled"), Files.createDirectories(root.resolve("outside")));
+        Files.createSymbolicLink(repo.resolve("frontend/node_modules"), repo.resolve("logs"));
+        Files.createSymbolicLink(repo.resolve("notes-link"), repo.resolve("notes"));
+        Files.writeString(repo.resolve(".gitignore"), "/notes-link\n", StandardOpenOption.APPEND);
+
+        var fence = HarnessSandbox.JclawEditFence.around(repo, List.of(repo.resolve("data"), repo.resolve("logs")));
+
+        assertTrue(fence.readOnly().contains(repo.resolve("lib")), fence.readOnly().toString());
+        var lib = fence.readOnly().indexOf(repo.resolve("lib"));
+        assertEquals(List.of(repo.resolve("lib"), jars), fence.readOnly().subList(lib, lib + 2),
+                "the link, and where writes through it land");
+        assertTrue(fence.readOnly().contains(repo.resolve("notes-link")), fence.readOnly().toString());
+        assertTrue(fence.readOnly().contains(repo.resolve("precompiled")), fence.readOnly().toString());
+        assertTrue(fence.readOnly().stream().noneMatch(p -> p.startsWith(root.resolve("outside"))),
+                "outside the checkout the rest of the sandbox decides: " + fence.readOnly());
+        assertTrue(fence.readOnly().stream().noneMatch(p -> p.startsWith(repo.resolve("logs"))),
+                "a hidden folder stays hidden: " + fence.readOnly());
+    }
+
+    @Test
+    void theFenceAtLaunchKeepsWhatTheApprovedOneKeptThoughItWentWhileTheRequestWaited() throws Exception {
+        var repo = repositoryWithIgnoredPaths();
+        var hidden = List.of(repo.resolve("data"), repo.resolve("logs"));
+        var approved = HarnessSandbox.JclawEditFence.around(repo, hidden);
+        Files.delete(repo.resolve("notes/a.md"));
+        Files.delete(repo.resolve("notes"));
+        Files.writeString(repo.resolve("frontend.pid"), "4242\n");
+
+        var atLaunch = HarnessSandbox.JclawEditFence.around(repo, hidden);
+        var kept = atLaunch.keeping(approved);
+
+        assertFalse(atLaunch.readOnly().contains(repo.resolve("notes")), "the listing names only what exists");
+        var expected = new ArrayList<>(HarnessSandbox.JclawEditFence.READ_ONLY.stream().map(repo::resolve).toList());
+        expected.addAll(List.of(repo.resolve("frontend.pid"), repo.resolve("server.pid"), repo.resolve("sidecar/asr/.venv"),
+                repo.resolve("notes")));
+        assertEquals(expected, kept.readOnly());
+        assertEquals(atLaunch.ownCopies(), kept.ownCopies());
+        assertEquals(atLaunch.hidden(), kept.hidden());
     }
 
     @Test
