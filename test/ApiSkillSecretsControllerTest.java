@@ -114,7 +114,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var saved = put("NAS_PASSWORD", "{\"value\":\"" + VALUE + "\",\"hosts\":[\"nas.example.com\"]}");
         assertIsOk(saved);
         var body = json(saved);
-        assertEquals(List.of("capture", "cookies", "hasValue", "hosts", "jar", "name", "renewedAt", "setAt"),
+        assertEquals(List.of("capture", "cookies", "expired", "hasValue", "hosts", "jar", "lastUpdate", "name",
+                "renewedAt", "setAt"),
                 body.keySet().stream().sorted().toList());
         assertEquals("true null null", body.get("hasValue") + " " + body.get("capture") + " " + body.get("renewedAt"));
         assertEquals("NAS_PASSWORD", body.get("name").getAsString());
@@ -1561,7 +1562,8 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var saved = put("GAMMA_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"public-api.gamma.app\"]}");
 
         assertIsOk(saved);
-        assertEquals(List.of("capture", "cookies", "hasValue", "hosts", "jar", "name", "renewedAt", "setAt"),
+        assertEquals(List.of("capture", "cookies", "expired", "hasValue", "hosts", "jar", "lastUpdate", "name",
+                "renewedAt", "setAt"),
                 json(saved).keySet().stream().sorted().toList());
         assertEquals(VALUE, CredentialCipher.current().open(SkillSecret.VALUE_FIELD, stored("GAMMA_API_KEY")).plaintext());
         assertEquals("[]", kept().toString(), "the kept file is deleted once its value is stored");

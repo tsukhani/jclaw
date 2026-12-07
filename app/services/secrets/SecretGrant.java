@@ -3,12 +3,14 @@ package services.secrets;
 import com.google.errorprone.annotations.MustBeClosed;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
+import services.CredentialMask;
 import services.SkillSecrets;
 import utils.UrlPaths;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,7 +29,8 @@ import java.util.function.Predicate;
  * change means a new command would no longer be given that secret (JF-390), makes its placeholder worthless. A
  * renewed secret's binding takes the value the secrets proxy stores from a sign-in under the same placeholder
  * (JF-374); a value the operator types stops it, as any change does. A cookie jar (JF-376) has no placeholder: the run
- * holds only its name and hosts, and the proxy adds the jar's cookies as they stand when each request is sent.
+ * holds only its name and hosts, and the proxy adds the jar's cookies as they stand when each request is sent. A jar
+ * cookie's value its hosts send back gets a placeholder of its own, which goes back to them only, as that value.
  */
 public final class SecretGrant implements AutoCloseable {
 
@@ -140,6 +143,8 @@ public final class SecretGrant implements AutoCloseable {
     private final Set<String> revoked = ConcurrentHashMap.newKeySet();
     private final List<SkillSecrets.Jar> jars;
     private final Set<SkillSecrets.Jar> revokedJars = ConcurrentHashMap.newKeySet();
+    /** Each jar cookie value masked in an answer to this run, by its placeholder; each is in {@code retired} too. */
+    private final Map<String, Binding> jarValues = new ConcurrentHashMap<>();
     private final @Nullable OkHttpClient upstream;
     private final SecretGrants.@Nullable CaptureFaults captureFaults;
     private volatile boolean closed;
@@ -193,12 +198,19 @@ public final class SecretGrant implements AutoCloseable {
     }
 
     @Nullable Binding binding(String placeholder) {
-        return closed || revoked.contains(placeholder) ? null : state.byPlaceholder().get(placeholder);
+        if (closed || revoked.contains(placeholder)) return null;
+        var bound = state.byPlaceholder().get(placeholder);
+        if (bound != null) return bound;
+        var cookie = jarValues.get(placeholder);
+        return cookie != null && holdsJar(cookie.skill(), cookie.name()) ? cookie : null;
     }
 
-    /** The binding {@code placeholder} stood for until {@link #reconcile} stopped it, or null. */
+    /** The binding {@code placeholder} stood for until {@link #reconcile} stopped it, or its jar, or null. */
     @Nullable Binding revoked(String placeholder) {
-        return closed || !revoked.contains(placeholder) ? null : state.byPlaceholder().get(placeholder);
+        if (closed) return null;
+        if (revoked.contains(placeholder)) return state.byPlaceholder().get(placeholder);
+        var cookie = jarValues.get(placeholder);
+        return cookie != null && !holdsJar(cookie.skill(), cookie.name()) ? cookie : null;
     }
 
     /**
@@ -238,6 +250,31 @@ public final class SecretGrant implements AutoCloseable {
         for (var b : taken) {
             if (b.value().isEmpty() || state.masked().stream().anyMatch(m -> m.value().equals(b.value()))) continue;
             retired.add(b);
+            added = true;
+        }
+        if (added) state = State.of(state.byPlaceholder(), retired);
+    }
+
+    /**
+     * Mask each of {@code values}, cookies of {@code jar} this run holds, in this and every later answer to it, as a
+     * placeholder that a request to the jar's hosts carries back as the value, while the run holds the jar (JF-376).
+     * A value shorter than {@link CredentialMask#MIN_CHARS} is left alone, as in tool results, so a cookie such as
+     * {@code lang=en} does not rewrite every answer.
+     */
+    synchronized void maskJar(SkillSecrets.Jar jar, Collection<String> values) {
+        boolean added = false;
+        for (var value : values) {
+            if (value.length() < CredentialMask.MIN_CHARS || value.contains(SecretGrants.PLACEHOLDER_PREFIX)
+                    || state.masked().stream().anyMatch(m -> m.value().equals(value))) {
+                continue;
+            }
+            String placeholder;
+            do {
+                placeholder = SecretGrants.newPlaceholder();
+            } while (state.byPlaceholder().containsKey(placeholder) || jarValues.containsKey(placeholder));
+            var cookie = new Binding(jar.skill(), jar.name(), value, jar.hosts(), placeholder);
+            jarValues.put(placeholder, cookie);
+            retired.add(cookie);
             added = true;
         }
         if (added) state = State.of(state.byPlaceholder(), retired);

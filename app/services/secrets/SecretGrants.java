@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -54,6 +55,7 @@ public final class SecretGrants {
     private static final ConcurrentHashMap<String, ReentrantLock> OWNER_LOCKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Rules> RULES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Jars> JARS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<JarKey, JarUpdate> JAR_UPDATES = new ConcurrentHashMap<>();
     /** Bumped by each {@link #reconcile}, so a grant chosen before one and opened after it can tell. */
     private static final AtomicLong RECONCILES = new AtomicLong();
     private static final ScopedValue<OkHttpClient> UPSTREAM_FOR_TEST = ScopedValue.newInstance();
@@ -371,37 +373,73 @@ public final class SecretGrants {
     }
 
     /**
-     * The {@code Cookie} header {@code jar} gives a request of {@code grant}'s command to {@code url}, from its cookies
-     * as stored now, or null when the command was not given the jar, or no cookie of it applies.
+     * {@code jar} as stored now, for a request of {@code grant}'s command: null when the command was not given the jar,
+     * or no change has left it the jar since, or the jar is gone.
      */
-    static @Nullable String cookiesFor(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url) {
+    static @Nullable CookieJar heldJar(SecretGrant grant, SkillSecrets.Jar jar) {
         if (!grant.holdsJar(jar.skill(), jar.name())) return null;
         var ownerName = grant.ownerName();
-        @Nullable CookieJar stored = Tx.run(() -> {
+        return Tx.run(() -> {
             var owner = Agent.findByName(ownerName);
             return owner == null ? null : SkillSecrets.jarOf(owner, jar.skill(), jar.name());
         });
-        return stored == null ? null : stored.header(url, AppClock.now());
+    }
+
+    private record JarKey(String ownerName, String skill, String name) {}
+
+    /**
+     * The proxy's update of one jar while it is open (JF-376): its id, the jar as the update found it, the hosts that
+     * set a cookie in it so far, and the grants that stored one, whose commands are still running. It ends when the
+     * last of them closes, so commands given the jar at once make one update.
+     */
+    private record JarUpdate(String id, CookieJar before, List<String> hosts, Set<String> grants) {
+
+        JarUpdate joined(String grant, String host) {
+            var withHost = new ArrayList<>(hosts);
+            if (!withHost.contains(host)) withHost.add(host);
+            var withGrant = new HashSet<>(grants);
+            withGrant.add(grant);
+            return new JarUpdate(id, before, List.copyOf(withHost), Set.copyOf(withGrant));
+        }
+
+        @Nullable JarUpdate without(String grant) {
+            if (!grants.contains(grant)) return this;
+            var left = new HashSet<>(grants);
+            left.remove(grant);
+            return left.isEmpty() ? null : new JarUpdate(id, before, hosts, Set.copyOf(left));
+        }
     }
 
     /**
-     * Store {@code setCookies}, a host's answer to a request to {@code url}, in {@code jar} (JF-376), committed before
-     * the answer goes on, so the mask knows each new value by the time a tool's result could show it.
+     * Store {@code setCookies}, a host's answer to a request of {@code grant}'s command to {@code url}, in {@code jar}
+     * (JF-376), committed before the answer goes on, so the mask knows each new value by the time a tool's result could
+     * show it. Only a command given the jar stores anything: another's request carried none of its cookies, so its
+     * answer is another session. The update this joins is recorded with the jar. Returns the jar as stored, or null
+     * when nothing was: the command was not given the jar, none of the cookies is one the jar would store, or the jar
+     * is gone.
      */
-    static void absorb(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url, List<String> setCookies) {
+    static @Nullable CookieJar absorb(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url, List<String> setCookies) {
+        if (!grant.holdsJar(jar.skill(), jar.name()) || CookieJar.parsed(url, setCookies).isEmpty()) return null;
         var ownerName = grant.ownerName();
         var faults = grant.captureFaults();
+        var key = new JarKey(ownerName, jar.skill(), jar.name());
+        var host = url.port() == 443 ? url.host() : url.host() + ":" + url.port();
         var lock = SkillSecrets.jarLock(ownerName, jar.skill(), jar.name());
         lock.lock();
         try {
-            Tx.run(() -> {
+            return Tx.run(() -> {
                 if (faults != null) faults.jarStore().run();
                 var owner = Agent.findByName(ownerName);
-                if (owner != null) {
-                    var now = AppClock.now();
-                    SkillSecrets.updateJar(owner, jar.skill(), jar.name(), stored -> stored.absorb(url, setCookies, now));
-                }
-                return null;
+                if (owner == null) return null;
+                var now = AppClock.now();
+                return SkillSecrets.updateJar(owner, jar.skill(), jar.name(), stored -> {
+                    // An update the stored jar does not name ended unseen: a paste replaced the jar it was recording.
+                    var update = JAR_UPDATES.compute(key, (_, open) -> open != null && open.id().equals(stored.updateId())
+                            ? open.joined(grant.id(), host)
+                            : new JarUpdate(UUID.randomUUID().toString(), stored.settled(now), List.of(host),
+                                    Set.of(grant.id())));
+                    return stored.absorb(url, setCookies, now).recorded(update.before(), update.id(), update.hosts(), now);
+                });
             });
         } finally {
             lock.unlock();
@@ -465,8 +503,10 @@ public final class SecretGrants {
         return grant != null && grant.open() && grant.tokenMatches(token) ? grant : null;
     }
 
+    /** Forget {@code grant}, and end each jar update whose last running command it was. */
     static void remove(SecretGrant grant) {
         LIVE.remove(grant.id(), grant);
+        for (var key : JAR_UPDATES.keySet()) JAR_UPDATES.computeIfPresent(key, (_, open) -> open.without(grant.id()));
     }
 
     @MustBeClosed
@@ -523,6 +563,11 @@ public final class SecretGrants {
 
     private static boolean isSkillNameChar(char c) {
         return Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.';
+    }
+
+    /** A new placeholder, unused by any value. */
+    static String newPlaceholder() {
+        return PLACEHOLDER_PREFIX + random(32);
     }
 
     private static String random(int letters) {

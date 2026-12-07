@@ -64,10 +64,11 @@ public final class SkillSecrets {
     /**
      * One secret as the panel shows it: never its value, only whether it has one. {@code capture} is a renewed
      * secret's rule, and {@code renewedAt} when the secrets proxy last stored a value under it (JF-374) or a cookie
-     * into the jar. A {@code jar}'s {@code cookies} are listed by name, domain, path and expiry, never by value.
+     * into the jar. A {@code jar}'s {@code cookies} are what it holds and the proxy's last update did, never a value,
+     * with expiry judged when listed.
      */
     public record Listing(String name, List<String> hosts, Instant setAt, boolean hasValue, @Nullable Capture capture,
-                          @Nullable Instant renewedAt, boolean jar, @Nullable List<CookieJar.Listed> cookies) {}
+                          @Nullable Instant renewedAt, boolean jar, CookieJar.@Nullable Contents cookies) {}
 
     /**
      * A secret a skill says it needs (JF-348), from the {@value #DECLARATION_BLOCK} block of its SKILL.md: what the
@@ -466,14 +467,29 @@ public final class SkillSecrets {
             }
         }
         refuseSharedJarHost(owner, skill, name, hosts);
-        if (existing == null && value == null) throw new Refused("A new cookie jar needs the cookies pasted.");
+        if (existing == null && value == null) {
+            throw new Refused("A new cookie jar needs an export: paste it, choose the file or drop it on the form.");
+        }
+        var now = AppClock.now();
+        CookieJar pasted = null;
+        if (value != null) {
+            pasted = CookieJar.fromPaste(value, hosts, now);
+            pasted.refuseIfNoneSent(hosts);
+        } else if (existing != null && existing.value != null) {
+            CookieJar stored = null;
+            try {
+                stored = CookieJar.read(existing.value);
+            } catch (IllegalStateException _) {
+                // A jar that does not read sends nothing whatever its hosts are; only a new paste mends it.
+            }
+            if (stored != null) stored.settled(now).refuseIfNoneSent(hosts);
+        }
         var row = existing != null ? existing : newRow(owner, skill, name);
         row.jar = true;
         boolean hostsChanged = existing != null
                 && !Set.copyOf(hosts).equals(Set.copyOf(Arrays.asList(row.hosts.split("\n"))));
         String counted = "";
-        if (value != null) {
-            var pasted = CookieJar.fromPaste(value, hosts, AppClock.now());
+        if (pasted != null) {
             row.value = pasted.write();
             row.renewedAt = null;
             counted = ", %d cookies".formatted(pasted.size());
@@ -627,8 +643,8 @@ public final class SkillSecrets {
     }
 
     /**
-     * The agent's cookie jars of switched-on skills, with their hosts (JF-376): the proxy stores the cookies each of
-     * those hosts sets in the jar kept for it, whatever the command it answers was given.
+     * The agent's cookie jars of switched-on skills, with their hosts (JF-376): the proxy keeps the cookies each of
+     * those hosts sets from every command, and stores them in the jar kept for it when the command was given that jar.
      */
     public static List<Jar> jars(Agent owner) {
         List<SkillSecret> rows = SkillSecret.find("agent = ?1 AND jar = true ORDER BY skillName, name", owner).fetch();
@@ -663,24 +679,24 @@ public final class SkillSecrets {
      * proxy's write of the cookies its hosts set, through the store as the panel's save is, so the mask learns each
      * new value as the write commits. The row is read locked, so a paste the operator saves meanwhile is what the
      * change applies to, never what it overwrites. The operator's {@code setAt} stays; {@code renewedAt} records the
-     * write. False, storing nothing, when the jar is gone; {@link IllegalStateException} when the stored text is no
-     * jar.
+     * write. Returns the jar as stored; null, storing nothing, when the jar is gone; {@link IllegalStateException} when
+     * the stored text is no jar.
      */
-    public static boolean updateJar(Agent owner, String skill, String name, UnaryOperator<CookieJar> change) {
+    public static @Nullable CookieJar updateJar(Agent owner, String skill, String name, UnaryOperator<CookieJar> change) {
         var rows = JPA.em().createQuery("SELECT s FROM SkillSecret s WHERE s.agent = :agent AND s.skillName = :skill"
                         + " AND s.name = :name", SkillSecret.class)
                 .setParameter("agent", owner).setParameter("skill", skill).setParameter("name", name)
                 .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
-        if (rows.isEmpty() || !rows.getFirst().jar || rows.getFirst().value == null) return false;
+        if (rows.isEmpty() || !rows.getFirst().jar || rows.getFirst().value == null) return null;
         var row = rows.getFirst();
         var before = CookieJar.read(row.value);
         var after = change.apply(before);
-        if (after.equals(before)) return true;
+        if (after.equals(before)) return before;
         row.value = after.write();
         row.markRenewed(AppClock.now());
         row.save();
         Tx.afterCommit(CredentialMask::invalidate);
-        return true;
+        return after;
     }
 
     /**
@@ -1300,10 +1316,10 @@ public final class SkillSecrets {
     }
 
     private static Listing listing(SkillSecret row) {
-        List<CookieJar.Listed> cookies = null;
+        CookieJar.Contents cookies = null;
         if (row.jar && row.value != null) {
             try {
-                cookies = CookieJar.read(row.value).listed();
+                cookies = CookieJar.read(row.value).settled(AppClock.now()).contents();
             } catch (IllegalStateException _) {
                 // Listed with no cookies: the operator can paste the jar again.
             }

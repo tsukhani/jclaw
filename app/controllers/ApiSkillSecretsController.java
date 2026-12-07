@@ -39,22 +39,43 @@ import static utils.GsonHolder.GSON;
  * has a value, however that value was stored. A renewed secret (JF-374) carries the operator's capture rule, under
  * which the secrets proxy also stores its value from a sign-in answer; the operator may still type one here. A cookie
  * jar (JF-376) takes the operator's paste of a browser's cookie export, and the proxy keeps it from then on; its
- * cookies are listed by name, never by value. Every route is the operator's alone.
+ * cookies, and what the proxy last did to them, are listed by name, never by value. Every route is the operator's alone.
  */
 @With(AuthCheck.class)
 public class ApiSkillSecretsController extends Controller {
 
     /**
      * {@code hasValue} is false for a renewed secret the proxy has not filled yet; {@code renewedAt} is when it last
-     * stored a value under {@code capture} (JF-374), or a cookie in the jar. A {@code jar}'s {@code cookies} (JF-376)
-     * are what it holds now, null for any other secret.
+     * stored a value under {@code capture} (JF-374), or a cookie in the jar. For a {@code jar} (JF-376), and null for
+     * any other secret: {@code cookies}, what it holds now, by name, then domain, then path; {@code lastUpdate}, what
+     * the proxy's last update did, null before any; and {@code expired}, the cookies whose own expiry passed, oldest
+     * first, expiry judged when listed. Never a value.
      */
     public record SecretView(String name, List<String> hosts, String setAt, boolean hasValue,
                              @Nullable CaptureView capture, @Nullable String renewedAt, boolean jar,
-                             @Nullable List<CookieView> cookies) {}
+                             @Nullable List<CookieView> cookies, @Nullable UpdateView lastUpdate,
+                             @Nullable List<ExpiredView> expired) {}
 
-    /** A cookie of a jar, never its value: {@code expiresAt} is null for one kept until the site replaces it. */
-    public record CookieView(String name, String domain, String path, @Nullable String expiresAt) {}
+    /**
+     * A cookie of a jar, never its value: {@code domain} without a leading dot, and {@code hostOnly} when it goes to
+     * that host alone rather than its subdomains too; {@code guessed} for a copy of a pasted map's cookie set for one
+     * host; {@code expiresAt} null for one kept until the site replaces it; {@code change} {@code changed},
+     * {@code added} or {@code replaced} (set by the service in place of a map's copies) by the last update, or null.
+     */
+    public record CookieView(String name, String domain, boolean hostOnly, boolean guessed, String path,
+                             @Nullable String expiresAt, @Nullable String change) {}
+
+    /**
+     * The proxy's last update of a jar: every {@code Set-Cookie} it stored for the commands given the jar while one ran.
+     * {@code at} is when it stored the last, {@code hosts} each host that set one, in the order they first did, and
+     * {@code removed} each cookie a {@code Set-Cookie} deleted.
+     */
+    public record UpdateView(String at, List<String> hosts, int changed, int added, List<GoneView> removed) {}
+
+    public record GoneView(String name, String domain, boolean hostOnly, String path) {}
+
+    /** A cookie whose own expiry, {@code at}, passed: no longer sent, named until the service sets it again. */
+    public record ExpiredView(String name, String domain, boolean hostOnly, String path, String at) {}
 
     /**
      * A capture rule (JF-374): {@code from} is {@code json} or {@code header}; {@code credential} is the skill's secret
@@ -254,18 +275,33 @@ public class ApiSkillSecretsController extends Controller {
 
     private static SecretView view(SkillSecrets.Listing listing) {
         var renewedAt = listing.renewedAt();
-        var listed = listing.cookies();
+        var contents = listing.cookies();
         List<CookieView> cookies = null;
-        if (listed != null) {
+        UpdateView lastUpdate = null;
+        List<ExpiredView> expired = null;
+        if (contents != null) {
             cookies = new ArrayList<>();
-            for (var c : listed) {
+            for (var c : contents.cookies()) {
                 var expires = c.expiresAt();
-                cookies.add(new CookieView(c.name(), c.domain(), c.path(), expires == null ? null : expires.toString()));
+                var change = c.change();
+                cookies.add(new CookieView(c.name(), c.domain(), c.hostOnly(), c.guessed(), c.path(),
+                        expires == null ? null : expires.toString(), change == null ? null : change.wire()));
+            }
+            var update = contents.lastUpdate();
+            if (update != null) {
+                var removed = new ArrayList<GoneView>();
+                for (var g : update.removed()) removed.add(new GoneView(g.name(), g.domain(), g.hostOnly(), g.path()));
+                lastUpdate = new UpdateView(update.at().toString(), update.hosts(), update.changed(), update.added(),
+                        removed);
+            }
+            expired = new ArrayList<>();
+            for (var x : contents.expired()) {
+                expired.add(new ExpiredView(x.name(), x.domain(), x.hostOnly(), x.path(), x.at().toString()));
             }
         }
         return new SecretView(listing.name(), listing.hosts(), listing.setAt().toString(), listing.hasValue(),
                 CaptureView.of(listing.capture()), renewedAt == null ? null : renewedAt.toString(), listing.jar(),
-                cookies);
+                cookies, lastUpdate, expired);
     }
 
     /**

@@ -13,7 +13,7 @@ it; refactoring a skill that keeps values in a file.
 - So use `$NAME` only in a request to its own service. Do not print it, compare it, or save it: it is not the real value.
 - Only HTTPS requests carry a secret. A command that connects by SSH or to a database cannot use one.
 - A session key that a sign-in over HTTPS returns is a renewed secret (section 4): JClaw stores it, and the command gets its stand-in where the key was. Never parse, print or save it.
-- A cookie jar (section 5) reaches no variable: JClaw adds its cookies to each HTTPS request to its hosts, and keeps every cookie those hosts set. The command never sees one.
+- A cookie jar (section 5) reaches no variable: JClaw adds its cookies to each HTTPS request the skill's commands send to its hosts, and keeps each cookie those hosts set for them. The command never sees one.
 - A name is used once on an agent. When another skill of the same agent already holds the secret, declare the same name: both skills' commands can use it.
 
 ## 1. Add a `## Secrets` section to the skill's SKILL.md
@@ -133,7 +133,7 @@ jar SITE_COOKIES=learning.example.com   # The site's sign-in cookies, exported f
 The operator pastes the site's cookies into the jar in the Secrets panel, as a cookie-export extension saves them or as a JSON object of names to values. From then on JClaw keeps the jar for its hosts:
 
 - Each HTTPS request a command of the skill sends to those hosts gets the jar's cookies that apply to it, by domain, path and expiry.
-- Every cookie those hosts set is stored in the jar, whichever command's request it answers, so the site's renewed sign-in is kept. The command never gets the `Set-Cookie` header.
+- Each cookie those hosts set in answer to a command of the skill is stored in the jar, so the site's renewed sign-in is kept; one set in answer to any other command is dropped. No command gets the `Set-Cookie` header, and where the site echoes a jar cookie back, the command gets a placeholder in its place, which JClaw turns back into the cookie only on a request to the jar's hosts.
 
 So the skill's commands start with no cookies and save none: no `curl -c` or `-b`, no cookie file loaded or written. When the site answers as if signed out, ask the operator to paste a new export.
 

@@ -11,6 +11,7 @@ import okio.BufferedSink;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 import services.SkillSecrets;
+import utils.AppClock;
 import utils.HttpFactories;
 
 import javax.net.ssl.SSLSocket;
@@ -31,6 +32,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -42,8 +44,9 @@ import java.util.regex.Pattern;
  * secret's value where its placeholder stands only when the request goes to one of that secret's hosts, refuses a
  * request carrying any other placeholder, and turns a value a server sends back into its placeholder. A renewed
  * secret's new value, in the answer its capture rule names, it stores and replaces likewise ({@link SecretCapture},
- * JF-374). It keeps a skill's cookie jar for the jar's hosts (JF-376): a command given the jar gets its cookies, and
- * every {@code Set-Cookie} those hosts send is stored in the jar and kept from the command, whatever it was given. It
+ * JF-374). It keeps a skill's cookie jar for the jar's hosts (JF-376): a command given the jar gets its cookies, each
+ * {@code Set-Cookie} those hosts send it is stored in the jar, and the jar's values in their answers to it are masked;
+ * no command gets a {@code Set-Cookie} from them, and one answering a command not given the jar is discarded. It
  * forwards one request per tunnel, follows no redirect, and carries nothing but HTTPS.
  *
  * <p>Unlike {@link tools.BrowserScreenProxy}, which screens destinations and copies bytes, this proxy must read each
@@ -258,9 +261,11 @@ public final class SecretProxy {
         var url = upstreamUrl(host, port, text(target));
         if (url == null) throw new PlaceholderRewriter.Refused(NOT_A_PATH);
         SkillSecrets.Jar jar;
+        CookieJar held;
         try {
             jar = SecretGrants.jarFor(grant, host, port);
-            var cookies = jar == null ? null : SecretGrants.cookiesFor(grant, jar, url);
+            held = jar == null ? null : SecretGrants.heldJar(grant, jar);
+            var cookies = held == null ? null : held.header(url, AppClock.now());
             // The jar's cookies go first, so a server that reads the first of two by one name reads the jar's.
             if (cookies != null) ownCookies.addFirst(cookies);
         } catch (RuntimeException e) {
@@ -301,7 +306,7 @@ public final class SecretProxy {
                 }
                 read = taken.body();
             }
-            if (jar != null) keepCookies(grant, jar, url, response);
+            if (jar != null && held != null) keepCookies(grant, jar, held, url, response);
             respond(response, noBody, read, grant, jar != null, out);
         } catch (IOException e) {
             if (e.getCause() instanceof PlaceholderRewriter.Refused refused) throw refused;
@@ -310,19 +315,29 @@ public final class SecretProxy {
     }
 
     /**
-     * Store the {@code Set-Cookie}s of {@code response}, from a host {@code jar} is kept for, in the jar (JF-376). The
-     * command never gets them, stored or not: a cookie of those hosts reaches no command.
+     * Store the {@code Set-Cookie}s of {@code response}, from a host {@code jar} is kept for, in the jar (JF-376), for
+     * the command of {@code grant}, given the jar, which sent the cookies of {@code held}; and mask in the answer each
+     * value the jar held or holds now, and each the answer sets, stored or not. The command never gets the cookies.
      */
-    private static void keepCookies(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url, Response response) {
+    private static void keepCookies(SecretGrant grant, SkillSecrets.Jar jar, CookieJar held, HttpUrl url,
+                                    Response response) {
+        var values = new LinkedHashSet<String>();
+        for (var cookie : held.values()) values.add(cookie.value());
         var setCookies = response.headers("Set-Cookie");
-        if (setCookies.isEmpty()) return;
-        try {
-            SecretGrants.absorb(grant, jar, url, setCookies);
-        } catch (RuntimeException e) {
-            EventLogger.warn(SkillSecrets.LOG_CATEGORY, grant.ownerName(), null, ("Secrets proxy: could not store the"
-                    + " cookies %s sent in cookie jar %s of skill %s: %s").formatted(url.host(), jar.name(), jar.skill(),
-                    e.getClass().getSimpleName()));
+        for (var cookie : CookieJar.parsed(url, setCookies)) values.add(cookie.value());
+        if (!setCookies.isEmpty()) {
+            try {
+                var stored = SecretGrants.absorb(grant, jar, url, setCookies);
+                if (stored != null) {
+                    for (var cookie : stored.values()) values.add(cookie.value());
+                }
+            } catch (RuntimeException e) {
+                EventLogger.warn(SkillSecrets.LOG_CATEGORY, grant.ownerName(), null, ("Secrets proxy: could not store"
+                        + " the cookies %s sent in cookie jar %s of skill %s: %s").formatted(url.host(), jar.name(),
+                        jar.skill(), e.getClass().getSimpleName()));
+            }
         }
+        grant.maskJar(jar, values);
     }
 
     /**

@@ -8,9 +8,14 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
+import static services.secrets.CookieJar.Change.ADDED;
+import static services.secrets.CookieJar.Change.CHANGED;
+import static services.secrets.CookieJar.Change.REPLACED;
+
 /**
  * JF-376: a skill's cookie jar as the operator pastes it and as the secrets proxy keeps it: which cookies a request
- * gets, and what each {@code Set-Cookie} changes, as RFC 6265 says, through OkHttp's cookie.
+ * gets, and what each {@code Set-Cookie} changes, as RFC 6265 says, through OkHttp's cookie; and what the Secrets panel
+ * is told of it: what an update did, which cookies expired, and when its hosts would send none of them.
  */
 class CookieJarTest extends UnitTest {
 
@@ -39,12 +44,23 @@ class CookieJarTest extends UnitTest {
         return assertThrows(SkillSecrets.Refused.class, () -> CookieJar.fromPaste(paste, HOSTS, NOW)).reason();
     }
 
+    private static CookieJar.Listed listed(String name, String domain, boolean hostOnly, String path,
+                                           Instant expiresAt, CookieJar.Change change) {
+        return new CookieJar.Listed(name, domain, hostOnly, false, path, expiresAt, change);
+    }
+
+    private static List<String> names(CookieJar jar) {
+        return jar.listed().stream().map(CookieJar.Listed::name).toList();
+    }
+
     @Test
-    void anExportedListKeepsEachCookiesDomainPathAndExpiryAndLeavesOutOneAlreadyExpired() {
+    void anExportedListKeepsEachCookiesDomainPathAndExpiryListedByNameAndLeavesOutOneAlreadyExpired() {
         assertEquals(List.of(
-                new CookieJar.Listed("orm-jwt", "example.com", "/", Instant.ofEpochMilli(1_798_675_200_500L)),
-                new CookieJar.Listed("akaalb", "learning.example.com", "/", null),
-                new CookieJar.Listed("lib", "example.com", "/library/", END_OF_2026)), exported().listed());
+                listed("akaalb", "learning.example.com", true, "/", null, null),
+                listed("lib", "example.com", false, "/library/", END_OF_2026, null),
+                listed("orm-jwt", "example.com", false, "/", Instant.ofEpochMilli(1_798_675_200_500L), null)),
+                exported().listed());
+        assertEquals(new CookieJar.Contents(exported().listed(), null, List.of()), exported().contents());
     }
 
     @Test
@@ -78,10 +94,10 @@ class CookieJarTest extends UnitTest {
     void aMapOfNamesToValuesSetsEachCookieOnEveryHostOfTheJarAlone() {
         var jar = CookieJar.fromPaste("{\"orm-jwt\":\"" + JWT + "\",\"sess\":\"fake-sess-jf376\"}",
                 List.of("learning.example.com", "api.example.com:8443"), NOW);
-        assertEquals(List.of(new CookieJar.Listed("orm-jwt", "learning.example.com", "/", null),
-                new CookieJar.Listed("orm-jwt", "api.example.com", "/", null),
-                new CookieJar.Listed("sess", "learning.example.com", "/", null),
-                new CookieJar.Listed("sess", "api.example.com", "/", null)), jar.listed());
+        assertEquals(List.of(new CookieJar.Listed("orm-jwt", "api.example.com", true, true, "/", null, null),
+                new CookieJar.Listed("orm-jwt", "learning.example.com", true, true, "/", null, null),
+                new CookieJar.Listed("sess", "api.example.com", true, true, "/", null, null),
+                new CookieJar.Listed("sess", "learning.example.com", true, true, "/", null, null)), jar.listed());
         assertEquals("orm-jwt=" + JWT + "; sess=fake-sess-jf376", jar.header(PROFILE, NOW));
         assertEquals("orm-jwt=" + JWT + "; sess=fake-sess-jf376",
                 jar.header(HttpUrl.get("https://api.example.com:8443/v2/"), NOW));
@@ -144,18 +160,23 @@ class CookieJarTest extends UnitTest {
     }
 
     @Test
-    void aStoredJarReadsBackAsTheSameJar() {
+    void aStoredJarReadsBackAsTheSameJarWithItsLastUpdateAndExpiredCookies() {
         var jar = exported();
         assertEquals(jar, CookieJar.read(jar.write()));
         assertEquals(jar.header(BOOK, NOW), CookieJar.read(jar.write()).header(BOOK, NOW));
+        var updated = jar.absorb(PROFILE, List.of("akaalb=; Path=/; Max-Age=0", "fresh=fake-fresh-jf376; Path=/"),
+                END_OF_2026).recorded(jar, "u1", HOSTS, END_OF_2026);
+        assertEquals(1, updated.contents().expired().size(), "lib expired");
+        assertEquals(updated, CookieJar.read(updated.write()));
         assertThrows(IllegalStateException.class, () -> CookieJar.read("{\"not\":\"a jar\"}"));
+        assertThrows(IllegalStateException.class, () -> CookieJar.read("[]"));
     }
 
     @Test
     void aNewCookieASiteSetsIsAddedAfterTheOthers() {
         var jar = exported().absorb(PROFILE, List.of("fresh=fake-fresh-jf376; Path=/; Secure"), NOW);
         assertEquals("orm-jwt=" + JWT + "; akaalb=fake-alb-jf376; fresh=fake-fresh-jf376", jar.header(PROFILE, NOW));
-        assertEquals(new CookieJar.Listed("fresh", "learning.example.com", "/", null), jar.listed().getLast());
+        assertEquals(listed("fresh", "learning.example.com", true, "/", null, null), jar.listed().get(1));
     }
 
     @Test
@@ -163,8 +184,8 @@ class CookieJarTest extends UnitTest {
         var jar = exported().absorb(PROFILE, List.of("orm-jwt=fake-jwt-renewed; Domain=.example.com; Path=/; Secure;"
                 + " Expires=Fri, 01 Jan 2027 00:00:00 GMT"), NOW);
         assertEquals("orm-jwt=fake-jwt-renewed; akaalb=fake-alb-jf376", jar.header(PROFILE, NOW));
-        assertEquals(new CookieJar.Listed("orm-jwt", "example.com", "/", Instant.parse("2027-01-01T00:00:00Z")),
-                jar.listed().getFirst());
+        assertEquals(listed("orm-jwt", "example.com", false, "/", Instant.parse("2027-01-01T00:00:00Z"), null),
+                jar.listed().getLast());
     }
 
     @Test
@@ -181,7 +202,8 @@ class CookieJarTest extends UnitTest {
         assertEquals("akaalb=fake-alb-jf376", expired.header(PROFILE, NOW));
         var deleted = exported().absorb(PROFILE, List.of("akaalb=; Path=/; Max-Age=0"), NOW);
         assertEquals("orm-jwt=" + JWT, deleted.header(PROFILE, NOW));
-        assertEquals(List.of("orm-jwt", "lib"), deleted.listed().stream().map(CookieJar.Listed::name).toList());
+        assertEquals(List.of("lib", "orm-jwt"), names(deleted));
+        assertEquals(List.of(), deleted.contents().expired(), "a deletion the site sends is no expiry");
     }
 
     @Test
@@ -213,7 +235,154 @@ class CookieJarTest extends UnitTest {
         for (int i = 0; i < 98; i++) setCookies.add("c" + i + "=v; Path=/");
         var full = exported().absorb(PROFILE, setCookies, NOW);
         assertEquals(100, full.size(), "the export's three and the 98, less the oldest, orm-jwt");
-        assertEquals(List.of("akaalb", "lib", "c0"), full.listed().subList(0, 3).stream().map(CookieJar.Listed::name)
-                .toList());
+        assertFalse(names(full).contains("orm-jwt"));
+        assertTrue(full.header(PROFILE, NOW).startsWith("akaalb=fake-alb-jf376; c0=v; c1=v"));
+    }
+
+    private static final Instant JAN_2027 = Instant.parse("2027-01-01T00:00:00Z");
+
+    @Test
+    void aCookieWhoseOwnExpiryHasPassedIsNamedAsExpiredAndNoLongerListed() {
+        var jar = exported();
+        assertSame(jar, jar.settled(END_OF_2026.minusMillis(1)), "nothing has expired a millisecond before");
+        var settled = jar.settled(END_OF_2026);
+        assertEquals(List.of(listed("akaalb", "learning.example.com", true, "/", null, null),
+                listed("orm-jwt", "example.com", false, "/", Instant.ofEpochMilli(1_798_675_200_500L), null)),
+                settled.contents().cookies());
+        assertEquals(List.of(new CookieJar.Expired("lib", "example.com", false, "/library/", END_OF_2026)),
+                settled.contents().expired());
+        assertEquals(List.of(new CookieJar.Expired("lib", "example.com", false, "/library/", END_OF_2026),
+                new CookieJar.Expired("orm-jwt", "example.com", false, "/", Instant.ofEpochMilli(1_798_675_200_500L))),
+                settled.settled(JAN_2027).contents().expired(), "oldest first");
+    }
+
+    @Test
+    void fiftyExpiredCookiesAreNamedAndPastFiftyTheOldestGo() {
+        assertEquals(50, expiring(50).settled(JAN_2027).contents().expired().size());
+        var named = expiring(51).settled(JAN_2027).contents().expired();
+        assertEquals(50, named.size());
+        assertEquals("c1 c50", named.getFirst().name() + " " + named.getLast().name(), "c0, the oldest, went");
+    }
+
+    /** {@code n} cookies, {@code c0} to {@code c<n-1>}, each expiring a second after the one before it. */
+    private static CookieJar expiring(int n) {
+        var out = new StringBuilder("[");
+        for (int i = 0; i < n; i++) {
+            out.append(i == 0 ? "" : ",").append("{\"name\":\"c").append(i)
+                    .append("\",\"value\":\"v\",\"domain\":\"learning.example.com\",\"expirationDate\":")
+                    .append(1_798_675_200L + i).append('}');
+        }
+        return CookieJar.fromPaste(out.append(']').toString(), HOSTS, NOW);
+    }
+
+    @Test
+    void aCookieTheSiteSetsAgainLeavesTheExpiredList() {
+        var settled = exported().settled(END_OF_2026);
+        var again = settled.absorb(BOOK, List.of("lib=fake-lib-again; Domain=example.com; Path=/library/"), END_OF_2026);
+        assertEquals(List.of(), again.contents().expired());
+        assertEquals("lib=fake-lib-again; orm-jwt=" + JWT + "; akaalb=fake-alb-jf376", again.header(BOOK, END_OF_2026));
+        var elsewhere = settled.absorb(BOOK, List.of("lib=fake-lib-again; Domain=example.com; Path=/"), END_OF_2026);
+        assertEquals(1, elsewhere.contents().expired().size(), "another path is another cookie");
+    }
+
+    @Test
+    void anUpdateMarksWhatItChangedAndAddedAndNamesWhatItRemovedAgainstTheJarItFound() {
+        var before = exported();
+        var after = before.absorb(PROFILE, List.of("orm-jwt=fake-jwt-renewed; Domain=.example.com; Path=/",
+                "fresh=fake-fresh-jf376; Path=/", "akaalb=; Path=/; Max-Age=0"), NOW)
+                .recorded(before, "u1", HOSTS, NOW);
+        assertEquals(new CookieJar.Contents(List.of(
+                listed("fresh", "learning.example.com", true, "/", null, ADDED),
+                listed("lib", "example.com", false, "/library/", END_OF_2026, null),
+                listed("orm-jwt", "example.com", false, "/", null, CHANGED)),
+                new CookieJar.Update("u1", NOW, HOSTS, 1, 1,
+                        List.of(new CookieJar.Gone("akaalb", "learning.example.com", true, "/"))),
+                List.of()), after.contents());
+    }
+
+    @Test
+    void aCookieSetTwiceCountsOnceAndOneAddedThenDeletedCountsNotAtAll() {
+        var before = exported();
+        var after = before.absorb(PROFILE, List.of("orm-jwt=one; Domain=.example.com; Path=/",
+                "brief=fake-brief-jf376; Path=/"), NOW)
+                .absorb(PROFILE, List.of("orm-jwt=two; Domain=.example.com; Path=/", "brief=; Path=/; Max-Age=0"), NOW)
+                .recorded(before, "u1", HOSTS, NOW);
+        assertEquals(new CookieJar.Update("u1", NOW, HOSTS, 1, 0, List.of()), after.contents().lastUpdate());
+    }
+
+    @Test
+    void anUpdateThatChangedNothingStillSaysWhenAndFromWhere() {
+        var before = exported();
+        var after = before.absorb(PROFILE, List.of("akaalb=fake-alb-jf376; Path=/; Secure"), NOW)
+                .recorded(before, "u1", List.of("learning.example.com", "api.example.com"), NOW);
+        assertEquals(new CookieJar.Update("u1", NOW, List.of("learning.example.com", "api.example.com"), 0, 0,
+                List.of()), after.contents().lastUpdate());
+        assertTrue(after.listed().stream().allMatch(c -> c.change() == null));
+    }
+
+    @Test
+    void theSitesOwnCookieInPlaceOfAPastedMapsCopiesCountsOnceAsReplaced() {
+        var before = CookieJar.fromPaste("{\"orm-jwt\":\"" + JWT + "\",\"sess\":\"fake-sess-jf376\"}",
+                List.of("learning.example.com", "api.example.com"), NOW);
+        var after = before.absorb(PROFILE, List.of("orm-jwt=fake-jwt-renewed; Domain=.example.com; Path=/"), NOW)
+                .recorded(before, "u1", HOSTS, NOW);
+        assertEquals(List.of(listed("orm-jwt", "example.com", false, "/", null, REPLACED),
+                new CookieJar.Listed("sess", "api.example.com", true, true, "/", null, null),
+                new CookieJar.Listed("sess", "learning.example.com", true, true, "/", null, null)),
+                after.contents().cookies());
+        assertEquals(new CookieJar.Update("u1", NOW, HOSTS, 1, 0, List.of()), after.contents().lastUpdate());
+    }
+
+    @Test
+    void aCookieWhoseOwnExpiryPassedDuringTheUpdateIsExpiredNotRemoved() {
+        var before = exported();
+        var after = before.absorb(PROFILE, List.of("fresh=fake-fresh-jf376; Path=/"), END_OF_2026)
+                .recorded(before, "u1", HOSTS, END_OF_2026);
+        assertEquals(new CookieJar.Update("u1", END_OF_2026, HOSTS, 0, 1, List.of()), after.contents().lastUpdate());
+        assertEquals(List.of(new CookieJar.Expired("lib", "example.com", false, "/library/", END_OF_2026)),
+                after.contents().expired());
+    }
+
+    @Test
+    void aNewUpdateReplacesTheLastOnesMarks() {
+        var first = exported();
+        var once = first.absorb(PROFILE, List.of("fresh=fake-fresh-jf376; Path=/"), NOW).recorded(first, "u1", HOSTS, NOW);
+        var twice = once.absorb(PROFILE, List.of("akaalb=fake-alb-changed; Path=/"), NOW).recorded(once, "u2", HOSTS, NOW);
+        assertEquals(List.of(listed("akaalb", "learning.example.com", true, "/", null, CHANGED),
+                listed("fresh", "learning.example.com", true, "/", null, null),
+                listed("lib", "example.com", false, "/library/", END_OF_2026, null),
+                listed("orm-jwt", "example.com", false, "/", Instant.ofEpochMilli(1_798_675_200_500L), null)),
+                twice.contents().cookies());
+        assertEquals(new CookieJar.Update("u2", NOW, HOSTS, 1, 0, List.of()), twice.contents().lastUpdate());
+    }
+
+    private static String noneSent(CookieJar jar, List<String> hosts) {
+        return assertThrows(SkillSecrets.Refused.class, () -> jar.refuseIfNoneSent(hosts)).reason();
+    }
+
+    @Test
+    void hostsThatWouldSendNoneOfTheCookiesAreRefusedNamingTheFewestHostsThatWouldAndHostsSendingSomePass() {
+        assertEquals("None of the 3 cookies would be sent to example.org: they need learning.example.com. Add it to"
+                + " Hosts and save again.", noneSent(exported(), List.of("example.org")));
+        assertEquals("None of the 3 cookies would be sent to www.example.org, example.net and example.org: they need"
+                + " learning.example.com. Add it to Hosts and save again.",
+                noneSent(exported(), List.of("www.example.org", "example.net", "example.org")));
+        exported().refuseIfNoneSent(List.of("example.com"));
+        exported().refuseIfNoneSent(List.of("api.example.com", "example.org"));
+        exported().refuseIfNoneSent(List.of("learning.example.com:8443"));
+    }
+
+    @Test
+    void aSingleCookieAndCookiesNoOneHostCoversAreNamedSoAndAJarWithNoneLeftPasses() {
+        var one = CookieJar.fromPaste("[{\"name\":\"a\",\"value\":\"x\",\"domain\":\"one.example.com\"}]",
+                HOSTS, NOW);
+        assertEquals("The cookie would not be sent to learning.example.com: it needs one.example.com. Add it to Hosts"
+                + " and save again.", noneSent(one, HOSTS));
+        var two = CookieJar.fromPaste("""
+                [{"name":"a","value":"x","domain":"one.example.com"},{"name":"b","value":"y","domain":"two.example.com"},
+                 {"name":"c","value":"z","domain":".example.com"}]""", HOSTS, NOW);
+        assertEquals("None of the 3 cookies would be sent to example.org: they need one.example.com and"
+                + " two.example.com. Add them to Hosts and save again.", noneSent(two, List.of("example.org")));
+        expiring(2).settled(JAN_2027).refuseIfNoneSent(List.of("example.org"));
     }
 }
