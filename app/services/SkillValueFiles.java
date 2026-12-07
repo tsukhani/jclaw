@@ -48,8 +48,8 @@ final class SkillValueFiles {
             ".htm", ".tex", ".org");
     /** Files whose {@code NAME: value} lines are values; anywhere else such a line is a label in prose, as "Run:" is. */
     private static final Set<String> COLON_EXTENSIONS = Set.of(".yaml", ".yml", ".properties");
-    /** Files of {@code [section]}s whose comments may start with {@code ;}: INI and TOML. */
-    private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".toml");
+    /** Files of {@code [section]}s whose comments may start with {@code ;}: INI, MySQL's option files and TOML. */
+    private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".cnf", ".toml");
     /** An INI or TOML section header, {@code [db]}, {@code [backup.api]} or a TOML array's {@code [[servers]]}. */
     private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
     /**
@@ -57,8 +57,15 @@ final class SkillValueFiles {
      * qualifier such as {@code config.local}: such a file is read into the vault whatever its values look like.
      */
     private static final Pattern VALUES_STEM = Pattern.compile("(?i)(?:config|settings|secrets?+|credentials?+)(?:[._-].*+)?");
+    /** The formats such a file comes in, Maven's settings.xml and MySQL's .cnf among them. */
     private static final Set<String> VALUES_EXTENSIONS = Set.of(".json", ".yaml", ".yml", ".properties", ".ini", ".toml",
-            ".cfg", ".conf");
+            ".cfg", ".conf", ".cnf", ".xml");
+    /**
+     * What a backup adds to the name of the file it copies, as {@code password.txt.bak} or {@code config.json.old}:
+     * such a file is read as its original, since it holds what the original held.
+     */
+    private static final Pattern BACKUP_SUFFIX = Pattern.compile(
+            "(?i)(?:\\.(?:bak|backup|old|orig|save|sav|tmp)\\d*+)++$");
     /**
      * The last word of a name that makes a text file a values file by its name alone, as {@code db_password.txt},
      * {@code github-token} or {@code api_key} do: the redactor leaves a password of letters and digits unmasked, so the
@@ -77,7 +84,7 @@ final class SkillValueFiles {
     private static final Set<String> CREDENTIAL_WHOLE_NAMES = Set.of("PASS", "AUTH");
     /** Text formats such a file comes in; a document or a script named so is prose or code, not a value. */
     private static final Set<String> CREDENTIAL_EXTENSIONS = Set.of("", ".txt", ".text", ".json", ".yaml", ".yml",
-            ".properties", ".ini", ".toml", ".cfg", ".conf", ".pem");
+            ".properties", ".ini", ".toml", ".cfg", ".conf", ".cnf", ".pem");
     /**
      * Tables, named for a credential as a text file is (comment 17482: any text extension), but for one named only
      * {@code keys}, which in a table is a list of keyboard shortcuts or a key column's data more often than a key.
@@ -162,7 +169,7 @@ final class SkillValueFiles {
             var mapping = yamlMapping(text);
             return mapping != null && flat(mapping);
         }
-        var lower = path.toLowerCase(Locale.ROOT);
+        var lower = lowerOriginal(path);
         boolean colons = COLON_EXTENSIONS.stream().anyMatch(lower::endsWith);
         boolean sectioned = isSectioned(path);
         return assignments(text, colons ? Colons.VALUED : Colons.NONE, sectioned, sectioned) != null
@@ -171,15 +178,16 @@ final class SkillValueFiles {
 
     /**
      * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}); a
-     * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema; a text
-     * file or a table whose name is, or ends in, a credential's word ({@code password.txt}, {@code github-token.json},
-     * {@code api_key}, {@code password.csv}), a bare key counting only after its kind, and in a table not alone; or a
-     * file a tool keeps its sign-in in ({@code .netrc}, {@code .pgpass}, {@code .git-credentials}, {@code .pypirc},
-     * and a {@code config} with no extension in an AWS or kubectl folder).
+     * config, settings, secrets or credentials file of JSON, YAML, XML, properties, INI or TOML, but for its schema; a
+     * text file or a table whose name is, or ends in, a credential's word ({@code password.txt},
+     * {@code github-token.json}, {@code api_key}, {@code password.csv}), a bare key counting only after its kind, and
+     * in a table not alone; a file whose extension is such a word ({@code db.password}); or a file a tool keeps its
+     * sign-in in ({@code .netrc}, {@code .pgpass}, {@code .git-credentials}, {@code .pypirc}, and a {@code config}
+     * with no extension in an AWS or kubectl folder). A backup is read by the name of the file it copies.
      * The caller sets a template such as {@code .env.example} aside.
      */
     static boolean isNamedValuesFile(String path) {
-        var name = path.substring(path.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+        var name = lowerOriginal(path);
         if (name.equals(".env") || name.startsWith(".env.") || name.endsWith(".env")) return true;
         if (CREDENTIAL_FILES.contains(name)) return true;
         if (name.equals("config") && SIGN_IN_CONFIG_FOLDERS.contains(parentFolder(path).toLowerCase(Locale.ROOT))) {
@@ -192,7 +200,28 @@ final class SkillValueFiles {
         if (stem.contains("schema")) return false;
         if (VALUES_EXTENSIONS.contains(extension) && VALUES_STEM.matcher(stem).matches()) return true;
         if (TABLE_EXTENSIONS.contains(extension)) return !BARE_KEYS.contains(name(stem)) && namesACredential(stem);
+        if (credentialExtension(name)) return true;
         return CREDENTIAL_EXTENSIONS.contains(extension) && namesACredential(stem);
+    }
+
+    /**
+     * {@code path}'s file name with what a backup adds cut ({@code password.txt.bak} giving {@code password.txt}), so
+     * a backup is read as the file it copies; a name that is nothing but such a suffix, as {@code .bak}, stays.
+     */
+    static String original(String path) {
+        var name = path.substring(path.lastIndexOf('/') + 1);
+        var m = BACKUP_SUFFIX.matcher(name);
+        return m.find() && m.start() > 0 ? name.substring(0, m.start()) : name;
+    }
+
+    private static String lowerOriginal(String path) {
+        return original(path).toLowerCase(Locale.ROOT);
+    }
+
+    /** Whether {@code name}'s last extension is a credential's word, as {@code db.password}'s is: part of its name. */
+    private static boolean credentialExtension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && namesACredential(name.substring(dot + 1));
     }
 
     private static boolean namesACredential(String stem) {
@@ -224,7 +253,7 @@ final class SkillValueFiles {
     }
 
     private static boolean isSectioned(String path) {
-        var lower = path.toLowerCase(Locale.ROOT);
+        var lower = lowerOriginal(path);
         return SECTIONED_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
 
@@ -249,16 +278,16 @@ final class SkillValueFiles {
 
     /** Whether {@code path} names prose or markup by its extension. */
     static boolean isDocument(String path) {
-        var lower = path.toLowerCase(Locale.ROOT);
+        var lower = lowerOriginal(path);
         return DOCUMENT_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
 
     private static boolean isJson(String path, String stripped) {
-        return path.toLowerCase(Locale.ROOT).endsWith(".json") || stripped.startsWith("{");
+        return lowerOriginal(path).endsWith(".json") || stripped.startsWith("{");
     }
 
     private static boolean isYaml(String path) {
-        var lower = path.toLowerCase(Locale.ROOT);
+        var lower = lowerOriginal(path);
         return lower.endsWith(".yaml") || lower.endsWith(".yml");
     }
 
@@ -435,11 +464,15 @@ final class SkillValueFiles {
         return SkillSecrets.nameRejection(fallback) == null ? fallback : "SKILL_VALUE";
     }
 
-    /** The file name without its folders and its last extension; a dot file keeps its name. */
+    /**
+     * The file name without its folders, a backup's suffix and its last extension; a dot file keeps its name, and so
+     * does one whose extension is a credential's word, as {@code db.password} does.
+     */
     static String stem(String path) {
-        var file = path.substring(path.lastIndexOf('/') + 1);
+        var file = original(path);
         int dot = file.lastIndexOf('.');
-        return dot > 0 ? file.substring(0, dot) : file.replaceFirst("^\\.", "");
+        if (dot <= 0) return file.replaceFirst("^\\.", "");
+        return credentialExtension(file) ? file : file.substring(0, dot);
     }
 
     /**

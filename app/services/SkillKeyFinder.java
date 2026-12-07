@@ -7,13 +7,15 @@ import utils.SecretRedactor;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * Where the keys in a skill's text file are, for the vault converter (JF-410), which replaces each one in a document or
- * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, less those that hold no value (a
+ * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, and the text of an XML element it would
+ * mask beside the element's name, less those that hold no value (a
  * {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such as
  * {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
  * built to over-mask a log, so this is what keeps a document's examples and a script's own variables from being read
@@ -37,8 +39,14 @@ final class SkillKeyFinder {
     private static final Pattern LEADING_EDGE = Pattern.compile("^[\"'`(\\[]++");
     private static final Pattern TRAILING_EDGE = Pattern.compile("[\"'`)\\],.;:!?]++$");
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z_]*+(?:\\.[A-Za-z_]++)*+");
-    /** What may follow a value at the end of its line: closing quotes and brackets, and a sentence's stop. */
-    private static final Pattern LINE_END = Pattern.compile("[\\s\"'`)}\\],;.]*+");
+    /** What may end a value's line: its element's closing tag, closing quotes and brackets, and a sentence's stop. */
+    private static final Pattern LINE_END = Pattern.compile("(?:</[^<>]{1,192}+>)?+[\\s\"'`)}\\],;.]*+");
+    /**
+     * An XML element and its text, as Maven's {@code <password>…</password>} is: the redactor masks a value only
+     * after a name and a colon or an equals sign, so it masks no element's text. A namespace's prefix is not the name.
+     */
+    private static final Pattern ELEMENT = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
+            + "(?:\\s[^<>]*+)?+>([^<>]++)</\\1\\s*+>");
     /** A host name, as a declaration's example hosts give it: {@code public-api.gamma.app}, {@code nas.lan:5001}. */
     private static final Pattern HOST = Pattern.compile("(?:[a-z0-9-]{1,63}+\\.)++[a-z]{2,24}+(?::\\d{1,5}+)?");
     private static final Pattern BESIDE = Pattern.compile("([A-Za-z_][\\w.-]{0,127}+)$");
@@ -72,7 +80,7 @@ final class SkillKeyFinder {
         for (var span : spans) {
             if (ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
             var value = text.substring(span.start(), span.end());
-            var beside = besideName(text, span.start());
+            var beside = beside(text, span);
             if (span.exact() && !isAValue(value, beside)) continue;
             out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), value),
                     lineOf(text, span.start())));
@@ -107,25 +115,78 @@ final class SkillKeyFinder {
 
     /**
      * A range of the text: {@code [start, end)}. Not {@code exact} when it is a whole line the redactor changed but
-     * whose masks could not be placed: all of it is then taken as the key.
+     * whose masks could not be placed: all of it is then taken as the key. {@code element}: the name of the XML element
+     * whose text it is, as a name reaching SKILL.md.
      */
-    record Span(int start, int end, boolean exact) {
+    record Span(int start, int end, boolean exact, @Nullable String element) {
 
         Span(int start, int end) {
-            this(start, end, true);
+            this(start, end, true, null);
+        }
+
+        Span(int start, int end, boolean exact) {
+            this(start, end, exact, null);
         }
     }
 
     /**
      * The runs {@link SecretRedactor#redact} replaces, found by lining its output up with {@code text}: each mask
      * stands where the text holds a value, and what lies between two masks is copied unchanged. A text that already
-     * holds the mask, or that cannot be lined up, is read as one run per masked line, so a key is never missed.
+     * holds the mask, or that cannot be lined up, is read as one run per masked line, so a key is never missed. The
+     * text of an XML element named for a credential is a run too.
      */
     static List<Span> maskedSpans(String text) {
         var redacted = SecretRedactor.redact(text);
-        if (redacted.equals(text)) return List.of();
-        var aligned = text.contains(MASK) ? null : align(text, redacted);
-        return aligned != null ? aligned : maskedLines(text);
+        List<Span> masked;
+        if (redacted.equals(text)) {
+            masked = List.of();
+        } else {
+            var aligned = text.contains(MASK) ? null : align(text, redacted);
+            masked = aligned != null ? aligned : maskedLines(text);
+        }
+        return withElements(text, masked);
+    }
+
+    /**
+     * {@code masked} with the text of each XML element the redactor would mask a value beside, as {@code <password>}
+     * and {@code <db.password>}, less the space around it; a plist's {@code <key>} names the value after it and is
+     * none.
+     */
+    private static List<Span> withElements(String text, List<Span> masked) {
+        if (!text.contains("</")) return masked;
+        List<Span> out = null;
+        var credential = new HashMap<String, Boolean>();
+        var m = ELEMENT.matcher(text);
+        while (m.find()) {
+            var local = m.group(2);
+            if (!credential.computeIfAbsent(local, SkillKeyFinder::masksAValueBeside)) continue;
+            int start = m.start(3);
+            int end = m.end(3);
+            while (start < end && Character.isWhitespace(text.charAt(start))) start++;
+            while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
+            int from = start;
+            int to = end;
+            if (from == to || masked.stream().anyMatch(s -> s.start() < to && s.end() > from)) continue;
+            if (out == null) out = new ArrayList<>(masked);
+            var name = SkillValueFiles.name(local);
+            out.add(new Span(from, to, true, name.isEmpty() || NO_NAME.contains(name) ? null : name));
+        }
+        if (out == null) return masked;
+        out.sort(Comparator.comparingInt(Span::start));
+        return out;
+    }
+
+    /**
+     * Whether the redactor masks the value written beside {@code name} and leaves the name: password and api_key, but
+     * not key or maxTokens, nor a name that is itself a value.
+     */
+    private static boolean masksAValueBeside(String name) {
+        return !SkillValueFiles.keyHoldsAValue(name) && SecretRedactor.redact(name + "=x1").equals(name + "=" + MASK);
+    }
+
+    /** The name a run is a value of: its element's, for an element's text, else the one written before it. */
+    private static @Nullable String beside(String text, Span span) {
+        return span.element() != null ? span.element() : besideName(text, span.start());
     }
 
     private static @Nullable List<Span> align(String text, String redacted) {
@@ -263,7 +324,7 @@ final class SkillKeyFinder {
     static boolean flagsACredential(String text) {
         for (var span : maskedSpans(text)) {
             var v = stripEdges(text.substring(span.start(), span.end()));
-            var beside = besideName(text, span.start());
+            var beside = beside(text, span);
             if (holdsNothing(v) || beside == null || SkillValueFiles.name(v).equals(beside)) continue;
             var parts = beside.split("_");
             if (SkillSecrets.looksLikeCredential(parts[parts.length - 1])) return true;
@@ -296,7 +357,7 @@ final class SkillKeyFinder {
             var v = stripEdges(raw);
             int lineEnd = text.indexOf('\n', span.end());
             var rest = text.substring(span.end(), lineEnd < 0 ? text.length() : lineEnd);
-            var beside = besideName(text, span.start());
+            var beside = beside(text, span);
             if (!holdsNothing(v) && !isAValue(raw, beside) && IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find()
                     && LINE_END.matcher(rest).matches() && !SkillValueFiles.name(v).equals(beside)) {
                 return true;

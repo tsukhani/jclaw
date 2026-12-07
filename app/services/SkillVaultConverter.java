@@ -298,15 +298,17 @@ public final class SkillVaultConverter {
      * never copied unread, but for a {@code .key} that is a zip, which is a Keynote presentation.
      */
     private static final Set<String> KEY_FILE_EXTENSIONS = Set.of(".env", ".json", ".yaml", ".yml", ".properties",
-            ".ini", ".toml", ".cfg", ".conf", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".key", ".der", ".p8", ".pk8",
-            ".ppk");
+            ".ini", ".toml", ".cfg", ".conf", ".cnf", ".pem", ".p12", ".pfx", ".pkcs12", ".jks", ".keystore", ".bks",
+            ".kdbx", ".kdb", ".gpg", ".key", ".der", ".p8", ".pk8", ".ppk");
     /** Files that hold a key and nothing else, so one JClaw reads as text is one whole-file value, whatever its form. */
     private static final Set<String> KEY_ONLY_EXTENSIONS = Set.of(".key", ".der", ".p8", ".pk8", ".ppk");
     /**
      * A PEM bundle, which may end in a private key after its certificates, and the key stores, which nearly always
-     * hold one: such a file too large to read is dropped, never kept unread.
+     * hold one: PKCS #12, Java's and Bouncy Castle's, KeePass's databases and GnuPG's files. One JClaw cannot read is
+     * dropped however large, never kept unread.
      */
-    private static final Set<String> KEY_STORE_EXTENSIONS = Set.of(".pem", ".p12", ".pfx", ".jks", ".keystore");
+    private static final Set<String> KEY_STORE_EXTENSIONS = Set.of(".pem", ".p12", ".pfx", ".pkcs12", ".jks",
+            ".keystore", ".bks", ".kdbx", ".kdb", ".gpg");
     /** A certificate's names, which are never code either, whatever the file's mode or first bytes. */
     private static final Set<String> CERTIFICATE_EXTENSIONS = Set.of(".crt", ".cer");
     /** Archives and databases, which may hold a key JClaw does not see, since it opens neither. */
@@ -503,9 +505,9 @@ public final class SkillVaultConverter {
         return Arrays.copyOf(buffer.array(), buffer.position());
     }
 
-    /** A name a file of values or keys goes by, a template's aside. */
+    /** A name a file of values or keys goes by, or its backup's, a template's aside. */
     static boolean isKeyFileName(String path) {
-        var name = fileName(path).toLowerCase(Locale.ROOT);
+        var name = SkillValueFiles.original(path).toLowerCase(Locale.ROOT);
         if (name.equals(".env") || name.startsWith(".env.") && !isTemplate(path)) return true;
         int dot = name.lastIndexOf('.');
         return dot > 0 && KEY_FILE_EXTENSIONS.contains(name.substring(dot));
@@ -748,7 +750,7 @@ public final class SkillVaultConverter {
          */
         private void unreadable(String path, boolean code) throws IOException {
             var file = dir.resolve(path);
-            var lower = fileName(path).toLowerCase(Locale.ROOT);
+            var lower = SkillValueFiles.original(path).toLowerCase(Locale.ROOT);
             boolean keynote = lower.endsWith(".key") && startsWith(head(file, 4), 'P', 'K', 3, 4);
             if (!code && !keynote && (isNamedValuesFile(path) || endsWithAny(lower, KEY_STORE_EXTENSIONS))) {
                 readValuesFile(path);
@@ -908,10 +910,10 @@ public final class SkillVaultConverter {
                     : SkillKeyFinder.flagsAValue(text);
         }
 
-        /** A file of named values, or one that holds a key and nothing else, by its name alone. */
+        /** A file of named values, or one that holds a key and nothing else, by its name alone or its original's. */
         private static boolean isNamedValuesFile(String path) {
             return !isTemplate(path) && (SkillValueFiles.isNamedValuesFile(path)
-                    || endsWithAny(fileName(path).toLowerCase(Locale.ROOT), KEY_ONLY_EXTENSIONS));
+                    || endsWithAny(SkillValueFiles.original(path).toLowerCase(Locale.ROOT), KEY_ONLY_EXTENSIONS));
         }
 
         /** A check's place: each script's lines as they were found, then dropped files, then warnings. */
