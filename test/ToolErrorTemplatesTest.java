@@ -117,6 +117,24 @@ class ToolErrorTemplatesTest extends UnitTest {
                 "a server or a long build is told to run in the background (JCLAW-1575)");
     }
 
+    /**
+     * JF-826: a command the fence refuses while a process does not answer its scan is told to retry, not that this
+     * host's sandbox is broken, which tells the model never to retry.
+     */
+    @Test
+    void aFenceHeldUpByAStuckProcessSaysToRetryRatherThanThatTheSandboxIsBroken() {
+        var reason = "the fence's read of process 41 (Xvfb) has not finished in 5 s, and it starts nothing until it"
+                + " knows which display cookies the running processes name";
+        var heldUp = ToolErrorTemplates.shellFenceHeldUp("ls", reason);
+
+        assertEquals(new ErrorTemplate("shell_fence_held_up", "`ls` did not run: " + reason + ".",
+                "A program running as JClaw's user is not answering, for example one stuck on a network folder, and"
+                        + " the Main Agent's fence starts no command that could read that program's display key.",
+                "Retry in a little while: commands run again once that process answers. If they keep failing the"
+                        + " same way, tell the operator which process is stuck."), heldUp);
+        assertNotEquals(ToolErrorTemplates.shellSandboxUnavailable("ls", reason).code(), heldUp.code());
+    }
+
     // ── web (AC: unreachable vs timed out) ────────────────────────────────────
 
     @Test

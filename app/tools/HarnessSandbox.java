@@ -58,6 +58,7 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -375,8 +376,6 @@ public final class HarnessSandbox {
     /** The ELF header's byte that says whether the program's words are 32 (1) or 64 (2) bits. */
     private static final int ELF_CLASS = 4;
 
-    private static final String LINUX_PROC = "/proc";
-
     private static final String UID_UNKNOWN = "JClaw's own uid cannot be read here, so the fence cannot find the folders"
             + " of the services that run as JClaw's user";
 
@@ -439,8 +438,11 @@ public final class HarnessSandbox {
      */
     private static final ScopedValue<MainFenceProbes> MAIN_FENCE_PROBES_FOR_TEST = ScopedValue.newInstance();
 
-    /** Where {@link #displayCookies} looks: JClaw's environment, and the user's home from the password database. */
-    private record DisplayEnvironment(Map<String, String> variables, String userHome) {}
+    /**
+     * Where {@link #displayCookies} looks: JClaw's environment, the user's home from the password database, and the scan
+     * of the running processes, {@link SessionCookieScan#RUNNING} where null.
+     */
+    private record DisplayEnvironment(Map<String, String> variables, String userHome, @Nullable SessionCookieScan scan) {}
 
     /** Bound only by {@link #callWithDisplayEnvironmentForTest}, in place of JClaw's own. */
     private static final ScopedValue<DisplayEnvironment> DISPLAY_ENVIRONMENT_FOR_TEST = ScopedValue.newInstance();
@@ -900,7 +902,9 @@ public final class HarnessSandbox {
      *
      * @param environment the command's whole environment, which on Linux the processes outside the sandbox get only in
      *                    part ({@link #withStartVariablesInside})
-     * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
+     * @throws SandboxUnavailableException with the bare reason when no sandbox can start here, or on Linux, as
+     *         {@link FenceHeldUpException}, while the fence's read of a running process has waited
+     *         {@link SessionCookieScan#READ_LIMIT}
      */
     public static FencedStart wrapMainFence(List<String> argv, File workspaceRoot, Map<String, String> environment) {
         return wrapMainFence(argv, workspaceRoot, environment, ProgramLock.NONE);
@@ -930,7 +934,8 @@ public final class HarnessSandbox {
      * @param mayOpenApps whether the operator lets this server open apps: on macOS its fence leaves LaunchServices
      *                    open ({@link MainFence#launchServices}), and on Linux, which has none, it changes nothing
      * @param environment the server's whole environment, as {@link #wrapMainFence} takes it
-     * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
+     * @throws SandboxUnavailableException with the bare reason when no sandbox can start here, or as
+     *         {@link #wrapMainFence} refuses one
      */
     public static FencedStart wrapMcpServer(List<String> argv, File workspaceRoot, List<Path> readable,
                                             boolean mayOpenApps, Map<String, String> environment) {
@@ -983,8 +988,8 @@ public final class HarnessSandbox {
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
-                    : new DisplayEnvironment(System.getenv(), System.getProperty("user.home", ""));
-            var session = sessionCookieNames(Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_PROC)), UID);
+                    : new DisplayEnvironment(System.getenv(), System.getProperty("user.home", ""), null);
+            var session = Objects.requireNonNullElse(display.scan(), SessionCookieScan.RUNNING).names(UID);
             var cookies = displayCookies(display.variables(), display.userHome(), session, services);
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
@@ -2093,8 +2098,21 @@ public final class HarnessSandbox {
      * browser that shows its window, must name its cookie: skipped as JClaw's, it left a fenced command typing into
      * that display (measured with an xterm). A process that ends while it is read, or whose files JClaw may not read,
      * names nothing.
+     *
+     * <p>A read here waits as long as the process it reads is stuck: the fence takes this through
+     * {@link SessionCookieScan}, which bounds each step of it.
      */
     public static List<String> sessionCookieNames(Path proc, long uid) {
+        return sessionCookieNames(proc, uid, _ -> {});
+    }
+
+    /**
+     * As {@link #sessionCookieNames(Path, long)}, telling {@code reading} what it reads before each step that can wait:
+     * the list of processes, each process by its pid and, once its {@code cmdline} is read, its program, then each file
+     * named, so {@link SessionCookieScan} can name what a stuck read waits on.
+     */
+    static List<String> sessionCookieNames(Path proc, long uid, Consumer<String> reading) {
+        reading.accept("the processes in " + proc);
         var own = userNamespace(proc.resolve("self"));
         if (own == null) return List.of();
         var pids = new TreeMap<Long, Path>();
@@ -2107,15 +2125,29 @@ public final class HarnessSandbox {
             return List.of();
         }
         var out = new LinkedHashSet<String>();
-        for (var dir : pids.values()) {
+        for (var process : pids.entrySet()) {
+            var dir = process.getValue();
+            reading.accept("process " + process.getKey());
             if (!own.equals(userNamespace(dir))) continue;
             var argv = nulSeparated(dir.resolve("cmdline"));
             if (argv.isEmpty() || startsASandbox(argv)) continue;
+            reading.accept(processNamed(process.getKey(), argv.getFirst()));
             // Most of a desktop session's processes inherit one XAUTHORITY: checking each again would double the scan.
             if (out.containsAll(cookieNamesOf(argv, dir))) continue;
             out.addAll(namedByOneProcess(dir, own, uid));
         }
-        return out.stream().filter(name -> ownedBy(name, uid)).toList();
+        var owned = new ArrayList<String>();
+        for (var name : out) {
+            reading.accept("the file " + name);
+            if (ownedBy(name, uid)) owned.add(name);
+        }
+        return List.copyOf(owned);
+    }
+
+    /** {@code process <pid> (<program>)}, the program being the file name of {@code argv0}, or no program where empty. */
+    private static String processNamed(long pid, String argv0) {
+        var program = argv0.substring(argv0.lastIndexOf('/') + 1);
+        return program.isEmpty() ? "process " + pid : "process " + pid + " (" + program + ")";
     }
 
     /**
@@ -2520,8 +2552,19 @@ public final class HarnessSandbox {
      */
     public static <T> T callWithDisplayEnvironmentForTest(Map<String, String> environment, String userHome,
                                                           Supplier<T> body) {
-        return ScopedValue.where(DISPLAY_ENVIRONMENT_FOR_TEST, new DisplayEnvironment(Map.copyOf(environment), userHome))
-                .call(body::get);
+        return ScopedValue.where(DISPLAY_ENVIRONMENT_FOR_TEST,
+                new DisplayEnvironment(Map.copyOf(environment), userHome, null)).call(body::get);
+    }
+
+    /**
+     * Test seam (JF-826): as {@link #callWithDisplayEnvironmentForTest(Map, String, Supplier)}, with the files the
+     * running session names taken from {@code scan}, so a test has a {@code proc} of its own, with a read in it that
+     * does not answer, hold up the fence's start.
+     */
+    public static <T> T callWithDisplayEnvironmentForTest(Map<String, String> environment, String userHome,
+                                                          SessionCookieScan scan, Supplier<T> body) {
+        return ScopedValue.where(DISPLAY_ENVIRONMENT_FOR_TEST,
+                new DisplayEnvironment(Map.copyOf(environment), userHome, scan)).call(body::get);
     }
 
     /**
@@ -3516,8 +3559,19 @@ public final class HarnessSandbox {
     }
 
     /** Thrown when the sandbox is enabled but cannot be applied — fail closed. */
-    public static final class SandboxUnavailableException extends RuntimeException {
+    public static class SandboxUnavailableException extends RuntimeException {
         public SandboxUnavailableException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The fence's refusal while a running process does not answer its scan ({@link SessionCookieScan}): the sandbox
+     * works, and the same start goes ahead once that process answers, so a caller says so rather than that this host
+     * cannot start one.
+     */
+    public static final class FenceHeldUpException extends SandboxUnavailableException {
+        public FenceHeldUpException(String message) {
             super(message);
         }
     }

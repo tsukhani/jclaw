@@ -2,7 +2,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.security.auth.module.UnixSystem;
+import mcp.McpServerFence;
 import models.Agent;
+import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,7 +17,9 @@ import services.ConfigService;
 import services.EventLogger;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
+import tools.SessionCookieScan;
 import tools.ShellExecTool;
+import utils.ToolErrorTemplates;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -32,16 +36,23 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1454,6 +1465,181 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         }
     }
 
+    /**
+     * JF-826: a read of a process stuck holding its memory map's lock waits in the kernel until the process answers,
+     * and no interrupt ends it; a FIFO no one writes stands in for one here. Once a read has waited the limit, the scan
+     * is refused, naming the process and, its {@code cmdline} read, its program, so the fence starts nothing rather than
+     * start with that process's cookies readable (the operator's ruling of 2026-12-08).
+     */
+    @Test
+    void aScanWhoseReadOfAProcessWaitsPastTheLimitIsRefusedNamingIt() throws Exception {
+        var proc = Files.createTempDirectory("jf826-proc");
+        var files = Files.createTempDirectory("jf826-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            fakeProcess(proc, 41, List.of("/usr/bin/Xvfb", ":3", "-auth", namedFile(files, "cookie")), List.of());
+            var limit = Duration.ofMillis(500);
+            var scan = new SessionCookieScan(proc, limit, new CountedReaders());
+            try (var _ = new UnansweredRead(proc.resolve("41/environ"))) {
+                var started = System.nanoTime();
+                var refused = assertThrows(HarnessSandbox.FenceHeldUpException.class,
+                        () -> within(limit.plusSeconds(5), () -> scan.names(UID)));
+                var waited = Duration.ofNanos(System.nanoTime() - started);
+
+                assertEquals("the fence's read of process 41 (Xvfb) has not finished in 500 ms, and it starts nothing"
+                        + " until it knows which display cookies the running processes name", refused.getMessage());
+                assertTrue(waited.compareTo(limit) >= 0 && waited.compareTo(limit.plusSeconds(2)) < 0,
+                        "refused after " + waited);
+            }
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
+     * JF-826: while that read still waits, every later scan is refused at once, naming the same process, and none
+     * starts another thread to read it again: the scan's one reader is the thread the read holds. Once the process
+     * answers, the next scan names its cookie, on that same reader.
+     */
+    @Test
+    void whileAReadWaitsEveryScanIsRefusedAtOnceAndNoneStartsAnotherReader() throws Exception {
+        var proc = Files.createTempDirectory("jf826-proc");
+        var files = Files.createTempDirectory("jf826-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var cookie = namedFile(files, "cookie");
+            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", cookie), List.of());
+            var limit = Duration.ofSeconds(1);
+            var readers = new CountedReaders();
+            var scan = new SessionCookieScan(proc, limit, readers);
+            var refusal = "the fence's read of process 41 has not finished in 1 s, and it starts nothing until it knows"
+                    + " which display cookies the running processes name";
+            try (var read = new UnansweredRead(proc.resolve("41/cmdline"))) {
+                var first = assertThrows(HarnessSandbox.FenceHeldUpException.class,
+                        () -> within(limit.plusSeconds(5), () -> scan.names(UID)));
+                assertEquals(refusal, first.getMessage());
+
+                var started = System.nanoTime();
+                var second = assertThrows(HarnessSandbox.FenceHeldUpException.class,
+                        () -> within(limit.plusSeconds(5), () -> scan.names(UID)));
+                var waited = Duration.ofNanos(System.nanoTime() - started);
+                assertEquals(refusal, second.getMessage());
+                assertTrue(waited.compareTo(limit) < 0, "the second scan waited " + waited);
+                assertEquals(1, readers.started(), "readers started while the read waits");
+
+                read.answer();
+                readers.awaitIdle();
+                assertEquals(List.of(cookie), within(limit.plusSeconds(5), () -> scan.names(UID)));
+                assertEquals(1, readers.started(), "readers started in all");
+            }
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /** JF-826: a slow read that answers inside the limit lets the scan go on, and the cookie it names is still named. */
+    @Test
+    void aSlowReadThatAnswersInsideTheLimitStillNamesItsCookie() throws Exception {
+        var proc = Files.createTempDirectory("jf826-proc");
+        var files = Files.createTempDirectory("jf826-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var cookie = namedFile(files, "cookie");
+            var xauth = namedFile(files, "xauth");
+            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", cookie), List.of("XAUTHORITY=" + xauth));
+            var scan = new SessionCookieScan(proc, SessionCookieScan.READ_LIMIT, new CountedReaders());
+            var slow = Duration.ofMillis(300);
+            try (var read = new UnansweredRead(proc.resolve("41/environ"))) {
+                var started = System.nanoTime();
+                var answerer = Thread.ofPlatform().daemon().start(() -> {
+                    try {
+                        Thread.sleep(slow);
+                        read.answer();
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+
+                assertEquals(List.of(cookie, xauth),
+                        within(SessionCookieScan.READ_LIMIT.plusSeconds(5), () -> scan.names(UID)));
+                var waited = Duration.ofNanos(System.nanoTime() - started);
+                assertTrue(waited.compareTo(slow) >= 0, "the read answered after " + waited);
+                answerer.join();
+            }
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
+     * JF-826: the limit is on each process's read, not on the whole scan: two slow processes, each answering inside the
+     * limit, hold the scan past it, and it still names both cookies.
+     */
+    @Test
+    void aScanLongerThanTheLimitGoesOnWhileEachProcessAnswersInsideIt() throws Exception {
+        var proc = Files.createTempDirectory("jf826-proc");
+        var files = Files.createTempDirectory("jf826-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var first = namedFile(files, "first");
+            var second = namedFile(files, "second");
+            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", first), List.of());
+            fakeProcess(proc, 42, List.of("Xvfb", ":4", "-auth", second), List.of());
+            var limit = Duration.ofSeconds(2);
+            var scan = new SessionCookieScan(proc, limit, new CountedReaders());
+            try (var slower = new UnansweredRead(proc.resolve("41/environ"));
+                 var slowest = new UnansweredRead(proc.resolve("42/environ"))) {
+                var started = System.nanoTime();
+                var answerer = Thread.ofPlatform().daemon().start(() -> {
+                    try {
+                        Thread.sleep(1200);
+                        slower.answer();
+                        Thread.sleep(1200);
+                        slowest.answer();
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+
+                assertEquals(List.of(first, second), within(limit.plusSeconds(5), () -> scan.names(UID)));
+                var waited = Duration.ofNanos(System.nanoTime() - started);
+                assertTrue(waited.compareTo(limit) > 0, "the scan took " + waited);
+                answerer.join();
+            }
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /** JF-826: with no read waiting, the bounded scan names exactly what the scan names. */
+    @Test
+    void theBoundedScanNamesWhatTheScanNames() throws Exception {
+        var proc = Files.createTempDirectory("jf826-proc");
+        var files = Files.createTempDirectory("jf826-named").toRealPath();
+        try {
+            var serverAuth = namedFile(files, "serverauth.a");
+            var xauth = namedFile(files, "xauth_b");
+            jclaw(proc, List.of());
+            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", serverAuth), List.of("XAUTHORITY=" + xauth));
+            fakeProcess(proc, 42, List.of("/usr/bin/bwrap", "--unshare-user", "Xvfb", "-auth", namedFile(files, "argv")),
+                    List.of());
+            namespace(fakeProcess(proc, 300, List.of("Xvfb", "-auth", namedFile(files, "fenced")), List.of()),
+                    "user:[4026532001]");
+
+            var scan = new SessionCookieScan(proc, SessionCookieScan.READ_LIMIT, new CountedReaders());
+
+            assertEquals(List.of(serverAuth, xauth), within(SessionCookieScan.READ_LIMIT, () -> scan.names(UID)));
+            assertEquals(HarnessSandbox.sessionCookieNames(proc, UID), scan.names(UID));
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
     /** A file under {@code folder} a process names, owned by the test's uid. */
     private static String namedFile(Path folder, String name) throws IOException {
         return Files.writeString(folder.resolve(name), "cookie").toString();
@@ -1563,6 +1749,92 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 writer.join(TimeUnit.SECONDS.toMillis(5));
             }
         };
+    }
+
+    /**
+     * {@code file} made a FIFO no one writes: a read of it waits in the kernel, as a read of a process stuck holding its
+     * memory map's lock does, and no interrupt ends it. {@link #answer} ends that read with what the file held and
+     * leaves the file regular for every read after it; closing answers too, so no reader is left waiting.
+     */
+    private static final class UnansweredRead implements AutoCloseable {
+        private final Path file;
+        private final Path fifo;
+        private final byte[] content;
+        private boolean answered;
+
+        UnansweredRead(Path file) throws Exception {
+            this.file = file;
+            content = Files.readAllBytes(file);
+            Files.delete(file);
+            assertEquals(0, new ProcessBuilder("mkfifo", file.toString()).inheritIO().start().waitFor());
+            // Its second name reaches a reader that opened it once a regular file has taken the first.
+            fifo = Files.createLink(file.resolveSibling(file.getFileName() + ".fifo"), file);
+        }
+
+        synchronized void answer() throws IOException {
+            if (answered) return;
+            answered = true;
+            var regular = Files.write(file.resolveSibling(file.getFileName() + ".new"), content);
+            Files.move(regular, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            // Opened to read and write at once, a FIFO waits for no one, and lets a reader waiting to open it go on.
+            try (var channel = FileChannel.open(fifo, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                channel.write(ByteBuffer.wrap(content));
+            }
+            Files.delete(fifo);
+        }
+
+        @Override
+        public void close() throws IOException {
+            answer();
+        }
+    }
+
+    /** Named platform threads for a scan's reader, each kept, so a test sees how many a scan started. */
+    private static final class CountedReaders implements ThreadFactory {
+        private final ThreadFactory platform = Thread.ofPlatform().daemon().name("jf826-reader-", 0).factory();
+        private final List<Thread> made = Collections.synchronizedList(new ArrayList<>());
+
+        @Override
+        public Thread newThread(Runnable task) {
+            var thread = platform.newThread(task);
+            made.add(thread);
+            return thread;
+        }
+
+        int started() {
+            return made.size();
+        }
+
+        /** Waits up to 5 s for each reader to wait for its next scan: a read in the kernel shows as RUNNABLE. */
+        void awaitIdle() throws InterruptedException {
+            for (int i = 0; i < 100 && !made.stream().allMatch(t -> t.getState() == Thread.State.TIMED_WAITING); i++) {
+                Thread.sleep(50);
+            }
+            assertTrue(made.stream().allMatch(t -> t.getState() == Thread.State.TIMED_WAITING), "a reader is still busy");
+        }
+    }
+
+    /**
+     * {@code call}'s result, run on a thread of its own so that a call waiting on a read that never answers, as the
+     * unbounded scan does, fails the test instead of holding it; that thread waits until the read is answered.
+     */
+    private static <T> T within(Duration bound, Callable<T> call) throws Exception {
+        var result = new CompletableFuture<T>();
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                result.complete(call.call());
+            } catch (Exception e) {
+                result.completeExceptionally(e);
+            }
+        });
+        try {
+            return result.get(bound.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Exception cause) throw cause;
+            throw e;
+        } catch (TimeoutException _) {
+            throw new AssertionError("still waiting after " + bound);
+        }
     }
 
     /** {@code parts} as procfs gives a {@code cmdline} or {@code environ}: each ends in a NUL byte. */
@@ -1821,6 +2093,80 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-826: the Main Agent's commands and every stdio MCP server start only once the scan has read each process. A
+     * read that answers inside the limit, however slowly, lets the start go on with the cookie it names hidden; one that
+     * has waited the limit refuses the start, naming the process: the Main Agent's {@code exec} tells the model to
+     * retry, and a stdio server's refusal says it can start once the process answers, not that this host cannot start
+     * the fence.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFenceStartsNothingWhileItsReadOfAProcessWaitsPastTheLimit() throws Exception {
+        assumeWorkingSandbox();
+        var proc = Files.createTempDirectory("jf826-proc");
+        var files = Files.createTempDirectory("jf826-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var cookie = namedFile(files, "cookie");
+            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", cookie), List.of());
+            var slow = new SessionCookieScan(proc, SessionCookieScan.READ_LIMIT, new CountedReaders());
+            try (var read = new UnansweredRead(proc.resolve("41/environ"))) {
+                var answerer = Thread.ofPlatform().daemon().start(() -> {
+                    try {
+                        Thread.sleep(300);
+                        read.answer();
+                    } catch (IOException | InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                var argv = within(SessionCookieScan.READ_LIMIT.plusSeconds(5),
+                        () -> HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of(), "", slow,
+                                () -> HarnessSandbox.wrapMainFence(List.of("true"),
+                                        WorkspaceFiles.workspaceRoot().toFile(), Map.of()).argv()));
+                assertEquals(List.of(cookie), devNullBindsUnder(files, argv));
+                answerer.join();
+            }
+
+            var limit = Duration.ofMillis(500);
+            var stuck = new SessionCookieScan(proc, limit, new CountedReaders());
+            var reason = "the fence's read of process 41 (Xvfb) has not finished in 500 ms, and it starts nothing until"
+                    + " it knows which display cookies the running processes name";
+            try (var _ = new UnansweredRead(proc.resolve("41/environ"))) {
+                var command = assertThrows(HarnessSandbox.FenceHeldUpException.class,
+                        () -> within(limit.plusSeconds(5), () -> HarnessSandbox.callWithDisplayEnvironmentForTest(
+                                Map.of(), "", stuck, () -> HarnessSandbox.wrapMainFence(List.of("true"),
+                                        WorkspaceFiles.workspaceRoot().toFile(), Map.of()))));
+                assertEquals(reason, command.getMessage());
+                var server = assertThrows(HarnessSandbox.FenceHeldUpException.class,
+                        () -> within(limit.plusSeconds(5), () -> HarnessSandbox.callWithDisplayEnvironmentForTest(
+                                Map.of(), "", stuck, () -> HarnessSandbox.wrapMcpServer(List.of("true"),
+                                        WorkspaceFiles.workspaceRoot().toFile(), List.of(), false, Map.of()))));
+                assertEquals(reason, server.getMessage());
+
+                ConfigService.set("shell.allowlist", "echo");
+                var args = new JsonObject();
+                args.addProperty("command", "echo jf826");
+                var row = new McpServer();
+                row.name = "jf826-held-up";
+                row.transport = McpServer.Transport.STDIO;
+                assertAll(
+                        () -> assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellFenceHeldUp("echo jf826", reason)),
+                                within(limit.plusSeconds(5), () -> HarnessSandbox.callWithDisplayEnvironmentForTest(
+                                        Map.of(), "", stuck, () -> tool.execute(args.toString(), main())))),
+                        () -> assertEquals("The fence every STDIO server starts behind is held up: " + reason
+                                        + ". The server can start once that process answers.",
+                                assertThrows(HarnessSandbox.FenceHeldUpException.class, () -> within(limit.plusSeconds(5),
+                                        () -> HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of(), "", stuck,
+                                                () -> McpServerFence.start(row, List.of("true"), Map.of()))))
+                                        .getMessage()));
+            }
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
      * What the fence's argv for {@code true} binds {@code /dev/null} over beneath {@code root}, given that environment
      * and user's home.
      */
@@ -1828,6 +2174,11 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var argv = HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, userHome,
                 () -> HarnessSandbox.wrapMainFence(List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of())
                         .argv());
+        return devNullBindsUnder(root, argv);
+    }
+
+    /** The files under {@code root} the fence's {@code argv} puts {@code /dev/null} over. */
+    private static List<String> devNullBindsUnder(Path root, List<String> argv) {
         var out = new ArrayList<String>();
         for (int i = 0; i + 2 < argv.size(); i++) {
             if (argv.get(i).equals("--ro-bind") && argv.get(i + 1).equals("/dev/null")

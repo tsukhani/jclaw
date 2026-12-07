@@ -724,12 +724,17 @@ public class ShellExecTool implements ToolRegistry.Tool {
         }
     }
 
-    /** A fenced or custom agent's run that cannot be confined is refused; one under {@code shell.sandbox} keeps its abort. */
+    /**
+     * A fenced or custom agent's run that cannot be confined is refused, told to retry where only a process the fence's
+     * scan waits on holds it up; one under {@code shell.sandbox} keeps its abort.
+     */
     private static String sandboxRefusal(String command, Confinement confinement,
                                              HarnessSandbox.SandboxUnavailableException e) {
         if (confinement == Confinement.KEY) throw e;
-        return ToolErrorTemplates.render(
-                ToolErrorTemplates.shellSandboxUnavailable(command, String.valueOf(e.getMessage())));
+        var reason = String.valueOf(e.getMessage());
+        return ToolErrorTemplates.render(e instanceof HarnessSandbox.FenceHeldUpException
+                ? ToolErrorTemplates.shellFenceHeldUp(command, reason)
+                : ToolErrorTemplates.shellSandboxUnavailable(command, reason));
     }
 
     public enum Confinement {

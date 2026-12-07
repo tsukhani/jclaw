@@ -35,6 +35,7 @@ public final class ToolErrorTemplates {
     public static final String SHELL_TIMED_OUT = "shell_timed_out";
     public static final String SHELL_STOPPED = "shell_stopped";
     public static final String SHELL_SANDBOX_UNAVAILABLE = "shell_sandbox_unavailable";
+    public static final String SHELL_FENCE_HELD_UP = "shell_fence_held_up";
 
     public static final String FS_PATH_MISSING = "fs_path_missing";
     public static final String FS_PATH_REFUSED = "fs_path_refused";
@@ -148,6 +149,14 @@ public final class ToolErrorTemplates {
                         + "fenced from JClaw's own files, and this host cannot start one (%s).").formatted(command, reason),
                 "JClaw refuses the command rather than run it unconfined.",
                 "Do not retry. Tell the operator that this host's sandbox is not working.");
+    }
+
+    public static ErrorTemplate shellFenceHeldUp(String command, String reason) {
+        return new ErrorTemplate(SHELL_FENCE_HELD_UP, "`%s` did not run: %s.".formatted(command, reason),
+                "A program running as JClaw's user is not answering, for example one stuck on a network folder, and"
+                        + " the Main Agent's fence starts no command that could read that program's display key.",
+                "Retry in a little while: commands run again once that process answers. If they keep failing the"
+                        + " same way, tell the operator which process is stuck.");
     }
 
     public static ErrorTemplate shellInterrupted(String command) {

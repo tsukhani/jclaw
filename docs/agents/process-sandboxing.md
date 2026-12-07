@@ -426,6 +426,35 @@ scan, the variables' scan, `ICEAUTHORITY`, the namespace, each of the four uids,
 start time, bwrap, the fence's shell and the file's owner, failed a test when taken out, as did each clause of
 `renamableFolders` and its order.
 
+**A process that does not answer the scan holds up no start past 5 s: the start is refused, naming it (JF-826).**
+Reading a process's `cmdline` or `environ` takes the lock on its memory map, as `ps` does, and reading its `exe` waits
+on the file system its program is on, so a process of JClaw's uid stuck while it holds that lock, such as one faulting
+on a network mount that stopped answering, would hold the read until it is unstuck (inferred from the kernel's source,
+not measured), and no Java thread can be interrupted out of a read in the kernel. Unbounded, the scan waited on such a
+read, and every Main Agent command and stdio MCP server start with it (shown with a stand-in, below). So
+`SessionCookieScan` makes every read of the scan on one platform thread and refuses the start once one step of the
+scan has waited 5 s, a step being the reads of one process until its `cmdline` names its program, its reads after
+that, or the look at one named file's owner; the refusal names the process and, once its `cmdline` is read, its
+program, or the file; every start while that read still waits is refused at once and starts no thread, since it would
+wait on the same process, and the first start after the process answers scans as before. By the operator's ruling of
+2026-12-08 the start is refused rather than made without that process's cookies hidden, which would leave them
+readable to the command; the cost is that nothing fenced starts until the process answers. The refusal is a
+`HarnessSandbox.FenceHeldUpException`, so its callers say it will pass: the Main Agent's `exec` returns
+`shell_fence_held_up`, which tells the model to retry rather than, as `shell_sandbox_unavailable` does, that this
+host's sandbox is broken, and `McpServerFence` says the server can start once the process answers, without the advice
+to run it without the fence, where it could read the cookie the scan has yet to name. 5 s is about a thousand times a
+whole healthy scan (above) and the bound the bwrap probe already has; it bounds each step, not the whole scan, so a
+scan of many slow processes goes on while each answers. The hand-off to that thread costs about 55 µs a start: 300
+scans of the dev image's `/proc` each way, twice, with other test runs on the host, took 78 to 84 µs at the median
+unbounded and 137 to 141 µs bounded, and of an empty `proc` 14 to 15 µs and 68 µs. In `SandboxSameUserServiceTest` a
+FIFO no one writes stands in for the stuck read: `aScanWhoseReadOfAProcessWaitsPastTheLimitIsRefusedNamingIt`,
+`whileAReadWaitsEveryScanIsRefusedAtOnceAndNoneStartsAnotherReader` and
+`onLinuxTheFenceStartsNothingWhileItsReadOfAProcessWaitsPastTheLimit`, which drives `wrapMainFence` and
+`wrapMcpServer`, each still waited on it after 5.5 to 6 s with the scan unbounded, on macOS and in the dev image (the
+last in the dev image only); the last's checks of the `exec` and `McpServerFence` messages failed while both still
+said the sandbox could not start; and `aSlowReadThatAnswersInsideTheLimitStillNamesItsCookie` and
+`aScanLongerThanTheLimitGoesOnWhileEachProcessAnswersInsideIt` pin a slow scan that answers.
+
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
 the same service, which read the hidden file in every case, as uid 1000 and as root:
 - A server at a path of its own choosing: a fenced `tmux -S /tmp/<x>.sock … run-shell 'cat <file>'`, and the same
@@ -491,11 +520,10 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   not close it. A session's cookie in `/tmp` falls in it too: `xvfb-run` removes its folder when its command ends,
   and a fence starting meanwhile leaves that folder behind with an empty file in it (inferred from the measurement
   above). bwrap has no bind that skips a missing destination; `-try` skips only a missing source.
-- A fenced start held up by the scan: reading a process's `cmdline` or `environ` takes the lock on its memory map, as
-  `ps` does, so a process of JClaw's uid stuck while that lock is held, such as one faulting on a network mount that
-  stopped answering, would hold up every Main Agent command and stdio MCP server start until it is unstuck (inferred
-  from the kernel's source, not measured). A time limit on the scan would turn the wait into a refused start or a
-  start without that process's cookies, which is the operator's choice to make.
+- A fenced start held up by a cookie's path: the scan of `/proc` is bounded (above), but `displayCookies` and
+  `renamableFolders` then look each cookie file, and the folders above it, up by path on the thread that starts the
+  command, so a home or `/tmp` on a network mount that stopped answering would hold the start, as it would hold the
+  command itself (inferred, not measured).
 - A TCP service that runs commands: an `sshd` on `127.0.0.1:2222` that takes `~/.ssh/id_ed25519` ran a fenced
   `ssh -F /dev/null … cat <file>`. `~/.ssh` stays readable so that `ssh` and `git` over SSH keep working; hidden, the
   `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie

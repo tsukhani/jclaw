@@ -37,7 +37,9 @@ public final class McpServerFence {
      * without the fence. {@code env} is the server's configured environment; the start's environment goes over the
      * filtered host environment the transport begins with ({@link SubprocessEnv#apply(ProcessBuilder, Map)}).
      *
-     * @throws HarnessSandbox.SandboxUnavailableException when no sandbox can start here; the server is then not started
+     * @throws HarnessSandbox.SandboxUnavailableException when no sandbox can start here, or as
+     *         {@link HarnessSandbox.FenceHeldUpException} while a process does not answer the fence's scan; the server
+     *         is then not started
      */
     public static HarnessSandbox.FencedStart start(McpServer server, List<String> argv, Map<String, String> env) {
         if (server.runUnfenced) return new HarnessSandbox.FencedStart(argv, env);
@@ -61,6 +63,10 @@ public final class McpServerFence {
         try {
             return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server),
                     server.mayOpenApps, whole, programs, ownFolders);
+        } catch (HarnessSandbox.FenceHeldUpException e) {
+            // Not the advice below: run without the fence, the server could read the cookie the scan has yet to name.
+            throw new HarnessSandbox.FenceHeldUpException(("The fence every STDIO server starts behind is held up: %s."
+                    + " The server can start once that process answers.").formatted(e.getMessage()));
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"

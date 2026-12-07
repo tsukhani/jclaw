@@ -63,7 +63,8 @@ it, the fence a bwrap older than 0.5.0 gets (JF-684), and given a third for the 
 refusal where bwrap cannot load one (JF-686); `HarnessSandbox.callWithDisplayEnvironmentForTest` stands in for
 JClaw's own environment and the user's home where the fence looks for the X and session manager cookies (`XAUTHORITY`,
 `ICEAUTHORITY`, `HOME`, the password database's home), so a test has it hide a cookie of its own rather than the
-operator's (JF-701); the files the running session names still come from `/proc` (JF-782).
+operator's (JF-701); the files the running session names still come from `/proc` (JF-782), unless its overload is given
+a `SessionCookieScan` of the test's own, over a `proc` of its own whose reads a test can hold up (JF-826).
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
 no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and
