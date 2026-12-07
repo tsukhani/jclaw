@@ -39,7 +39,8 @@ import static utils.GsonHolder.GSON;
  * has a value, however that value was stored. A renewed secret (JF-374) carries the operator's capture rule, under
  * which the secrets proxy also stores its value from a sign-in answer; the operator may still type one here. A cookie
  * jar (JF-376) takes the operator's paste of a browser's cookie export, and the proxy keeps it from then on; its
- * cookies, and what the proxy last did to them, are listed by name, never by value. Every route is the operator's alone.
+ * cookies, and what the proxy last did to them, are listed by name, never by value. Every route is the operator's
+ * alone.
  */
 @With(AuthCheck.class)
 public class ApiSkillSecretsController extends Controller {
@@ -66,9 +67,9 @@ public class ApiSkillSecretsController extends Controller {
                              @Nullable String expiresAt, @Nullable String change) {}
 
     /**
-     * The proxy's last update of a jar: every {@code Set-Cookie} it stored for the commands given the jar while one ran.
-     * {@code at} is when it stored the last, {@code hosts} each host that set one, in the order they first did, and
-     * {@code removed} each cookie a {@code Set-Cookie} deleted.
+     * The proxy's last update of a jar: every {@code Set-Cookie} it stored for the commands given the jar while one
+     * ran. {@code at} is when it stored the last, {@code hosts} each host that set one, in the order they first did,
+     * and {@code removed} each cookie a {@code Set-Cookie} deleted.
      */
     public record UpdateView(String at, List<String> hosts, int changed, int added, List<GoneView> removed) {}
 

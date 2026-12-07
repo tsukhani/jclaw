@@ -133,18 +133,28 @@ public final class SecretGrant implements AutoCloseable {
         }
     }
 
+    /**
+     * How many jar values from earlier answers stay masked beside those of the answer at hand (JF-376). A site that
+     * sets a new cookie in every answer would otherwise grow the mask, which runs over every answer, by one value an
+     * answer for as long as the command runs.
+     */
+    static final int EARLIER_JAR_VALUES = 64;
+
     private final String id;
     private final byte[] token;
     private final String ownerName;
     private final boolean forAgent;
     @SuppressWarnings("java:S3077") // an immutable State swapped whole, never changed in place
     private volatile State state;
+    /** Values a renewal or a sign-in replaced, masked for the rest of the run. */
     private final List<Binding> retired = new ArrayList<>();
     private final Set<String> revoked = ConcurrentHashMap.newKeySet();
     private final List<SkillSecrets.Jar> jars;
     private final Set<SkillSecrets.Jar> revokedJars = ConcurrentHashMap.newKeySet();
-    /** Each jar cookie value masked in an answer to this run, by its placeholder; each is in {@code retired} too. */
+    /** Each jar cookie value masked in an answer to this run, by its placeholder, kept so the placeholder redeems. */
     private final Map<String, Binding> jarValues = new ConcurrentHashMap<>();
+    /** The jar values masked now, by value, least recently in an answer first. */
+    private final LinkedHashMap<String, Binding> jarMasked = new LinkedHashMap<>();
     private final @Nullable OkHttpClient upstream;
     private final SecretGrants.@Nullable CaptureFaults captureFaults;
     private volatile boolean closed;
@@ -233,11 +243,26 @@ public final class SecretGrant implements AutoCloseable {
 
     /** Whether this run was given jar {@code name} of {@code skill} and no change has stopped it since. */
     boolean holdsJar(String skill, String name) {
-        if (closed) return false;
+        return heldJar(skill, name) != null;
+    }
+
+    /**
+     * Jar {@code name} of {@code skill} with the hosts this run was given it for, or null when it was not given it or
+     * a change has stopped it since.
+     */
+    SkillSecrets.@Nullable Jar heldJar(String skill, String name) {
+        if (closed) return null;
         for (var jar : jars) {
-            if (jar.skill().equals(skill) && jar.name().equals(name)) return !revokedJars.contains(jar);
+            if (jar.skill().equals(skill) && jar.name().equals(name)) return revokedJars.contains(jar) ? null : jar;
         }
-        return false;
+        return null;
+    }
+
+    /** The state for {@code byPlaceholder}, masking each value a renewal replaced and each jar value masked now. */
+    private State withMasked(Map<String, Binding> byPlaceholder) {
+        var masked = new ArrayList<>(retired);
+        masked.addAll(jarMasked.values());
+        return State.of(byPlaceholder, masked);
     }
 
     /**
@@ -252,32 +277,44 @@ public final class SecretGrant implements AutoCloseable {
             retired.add(b);
             added = true;
         }
-        if (added) state = State.of(state.byPlaceholder(), retired);
+        if (added) state = withMasked(state.byPlaceholder());
     }
 
     /**
-     * Mask each of {@code values}, cookies of {@code jar} this run holds, in this and every later answer to it, as a
-     * placeholder that a request to the jar's hosts carries back as the value, while the run holds the jar (JF-376).
-     * A value shorter than {@link CredentialMask#MIN_CHARS} is left alone, as in tool results, so a cookie such as
-     * {@code lang=en} does not rewrite every answer.
+     * Mask each of {@code values}, the cookies of {@code jar} an answer to this run carries, held or set, as a
+     * placeholder that a request to the jar's hosts carries back as the value while the run holds the jar (JF-376).
+     * A value keeps its placeholder for the run. Besides the answer's own, the {@value #EARLIER_JAR_VALUES} values last
+     * seen in an earlier answer stay masked; an older one, which the jar no longer holds, reaches the command as the
+     * site sends it, though its placeholder still redeems. A value shorter than {@link CredentialMask#MIN_CHARS} is
+     * left alone, as in tool results, so a cookie such as {@code lang=en} does not rewrite every answer.
      */
     synchronized void maskJar(SkillSecrets.Jar jar, Collection<String> values) {
-        boolean added = false;
+        boolean changed = false;
+        int current = 0;
         for (var value : values) {
-            if (value.length() < CredentialMask.MIN_CHARS || value.contains(SecretGrants.PLACEHOLDER_PREFIX)
-                    || state.masked().stream().anyMatch(m -> m.value().equals(value))) {
+            if (value.length() < CredentialMask.MIN_CHARS || value.contains(SecretGrants.PLACEHOLDER_PREFIX)) continue;
+            var known = jarMasked.get(value);
+            if (known != null) {
+                current++;
+                jarMasked.putLast(value, known);
                 continue;
             }
+            if (state.masked().stream().anyMatch(m -> m.value().equals(value))) continue;
             String placeholder;
             do {
                 placeholder = SecretGrants.newPlaceholder();
             } while (state.byPlaceholder().containsKey(placeholder) || jarValues.containsKey(placeholder));
             var cookie = new Binding(jar.skill(), jar.name(), value, jar.hosts(), placeholder);
             jarValues.put(placeholder, cookie);
-            retired.add(cookie);
-            added = true;
+            jarMasked.putLast(value, cookie);
+            current++;
+            changed = true;
         }
-        if (added) state = State.of(state.byPlaceholder(), retired);
+        while (jarMasked.size() > current + EARLIER_JAR_VALUES) {
+            jarMasked.pollFirstEntry();
+            changed = true;
+        }
+        if (changed) state = withMasked(state.byPlaceholder());
     }
 
     /**
@@ -285,8 +322,8 @@ public final class SecretGrant implements AutoCloseable {
      * JF-374): its own value keeps it, another value renews it under its placeholder, so the command sends that value
      * at once, and null stops it for the rest of the run. A jar {@code jarStays} rejects stops likewise (JF-376): its
      * cookies change with every {@code Set-Cookie}, so only what it is and where it goes are judged. Returns the names
-     * this call stopped, sorted. A stopped binding, and a renewed one's old value, stay in {@link #bindings}, so a value
-     * a service sends back is still masked.
+     * this call stopped, sorted. A stopped binding, and a renewed one's old value, stay in {@link #bindings}, so a
+     * value a service sends back is still masked.
      */
     synchronized List<String> reconcile(Function<Binding, @Nullable String> now, Predicate<SkillSecrets.Jar> jarStays) {
         var current = state;
@@ -305,7 +342,7 @@ public final class SecretGrant implements AutoCloseable {
                 renewed = true;
             }
         }
-        if (renewed) state = State.of(next, retired);
+        if (renewed) state = withMasked(next);
         for (var jar : jars) {
             if (!revokedJars.contains(jar) && !jarStays.test(jar)) {
                 revokedJars.add(jar);

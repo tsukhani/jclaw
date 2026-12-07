@@ -853,7 +853,8 @@ describe('SkillSecretsPanel', () => {
         return {
           type: 'error',
           code: 'invalid_request',
-          message: '\'Set-Cookie\' is a cookie header: a rule cannot take a cookie, which the skill keeps in its own cookie jar.',
+          message: '\'Set-Cookie\' is a cookie header: a rule cannot take a cookie. Keep the site\'s cookies in a cookie jar'
+            + ' secret, which the secrets proxy keeps up to date itself.',
         }
       },
     })
@@ -872,7 +873,8 @@ describe('SkillSecretsPanel', () => {
     await settle()
 
     expect(wrapper.find('[data-testid="secret-form"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('\'Set-Cookie\' is a cookie header: a rule cannot take a cookie')
+    expect(wrapper.text()).toContain('\'Set-Cookie\' is a cookie header: a rule cannot take a cookie. Keep the site\'s'
+      + ' cookies in a cookie jar secret, which the secrets proxy keeps up to date itself.')
     expect(wrapper.emitted('changed')).toBeUndefined()
   })
 
@@ -972,5 +974,48 @@ describe('SkillSecretsPanel', () => {
 
     await wrapper.find('button[aria-label="Replace B_SESSION"]').trigger('click')
     expect(wrapper.find('input[name="secret-value"]').attributes('placeholder')).toBe('Leave empty to keep the current value')
+  })
+
+  // Add hides the button that opened the form, so focus moves into the form rather than falling to the page.
+  async function attached(agentId: number) {
+    const wrapper = await mountSuspended(SkillSecretsPanel, { props: { agentId, skillName: 'demo' }, attachTo: document.body })
+    await settle()
+    return wrapper
+  }
+
+  async function pressAdd(wrapper: VueWrapper, selector: string) {
+    const add = wrapper.find(selector)
+    ;(add.element as HTMLElement).focus()
+    await add.trigger('click')
+    await settle()
+  }
+
+  it('Add on a declared secret hides itself and puts focus in Value, not on the page', async () => {
+    registerEndpoint('/api/agents/3901/skills/demo/secrets', () => declared)
+    const wrapper = await attached(3901)
+    await pressAdd(wrapper, 'button[aria-label="Add API_KEY"]')
+    expect(wrapper.find('button[aria-label="Add API_KEY"]').exists()).toBe(false)
+    expect(document.activeElement?.getAttribute('name')).toBe('secret-value')
+    wrapper.unmount()
+  })
+
+  it('Add on a declared secret puts focus in Value from when the skill has a kept file', async () => {
+    registerEndpoint('/api/agents/3902/skills/demo/secrets', () => declared)
+    registerEndpoint('/api/agents/3902/skills/demo/kept', () => ({
+      kept: [{ id: 'k1', path: 'credentials/key.env', size: 20, keptAt: '2026-11-13T00:00:00Z' }],
+    }))
+    const wrapper = await attached(3902)
+    await pressAdd(wrapper, 'button[aria-label="Add API_KEY"]')
+    expect(document.activeElement?.getAttribute('name')).toBe('secret-source')
+    wrapper.unmount()
+  })
+
+  it('Add secret hides itself and puts focus in Name, not on the page', async () => {
+    registerEndpoint('/api/agents/3903/skills/demo/secrets', () => declared)
+    const wrapper = await attached(3903)
+    await pressAdd(wrapper, '[data-testid="secret-add"]')
+    expect(wrapper.find('[data-testid="secret-add"]').exists()).toBe(false)
+    expect(document.activeElement?.getAttribute('name')).toBe('secret-name')
+    wrapper.unmount()
   })
 })

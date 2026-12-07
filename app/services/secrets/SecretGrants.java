@@ -104,14 +104,35 @@ public final class SecretGrants {
         var skillsRoot = AgentService.workspacePath(found.ownerName()).resolve("skills").toAbsolutePath().normalize();
         var where = workdir.toAbsolutePath().normalize();
         var chosen = new ArrayList<SkillSecrets.Usable>();
+        Set<String> declaredJars = null;
         for (var secret : found.secrets()) {
             if (!enabled.contains(secret.skill())) continue;
-            if (names(command, secret.name()) || namesFolder(command, secret.skill())
-                    || where.startsWith(skillsRoot.resolve(secret.skill()))) {
-                chosen.add(secret);
+            boolean given = names(command, secret.name()) || namesFolder(command, secret.skill())
+                    || where.startsWith(skillsRoot.resolve(secret.skill()));
+            if (!given && secret.jar()) {
+                if (declaredJars == null) declaredJars = jarsDeclaredWhere(command, where, skillsRoot, enabled);
+                given = declaredJars.contains(secret.name());
             }
+            if (given) chosen.add(secret);
         }
         return chosen.isEmpty() ? null : new Found(found.ownerName(), chosen);
+    }
+
+    /**
+     * The jars each switched-on skill {@code command} runs in or names declares (JF-376). A jar has no variable a
+     * command could name, so a skill that declares a jar another skill holds gets it this way. Its SKILL.md is the
+     * agent's to write, but that gives a command nothing that naming the jar's {@code $NAME} would not.
+     */
+    private static Set<String> jarsDeclaredWhere(String command, Path where, Path skillsRoot, Set<String> enabled) {
+        var out = new HashSet<String>();
+        for (var skill : enabled) {
+            var dir = skillsRoot.resolve(skill);
+            if (!namesFolder(command, skill) && !where.startsWith(dir)) continue;
+            for (var declared : SkillSecrets.declared(dir)) {
+                if (declared.jar()) out.add(declared.name());
+            }
+        }
+        return out;
     }
 
     /**
@@ -165,9 +186,9 @@ public final class SecretGrants {
     }
 
     /**
-     * What a grant runs where the secrets proxy reads its owner's capture rules or cookie jars for a request, and inside
-     * the transaction that stores a captured value or a jar's cookies (JF-374, JF-376): a test throws from one to fail
-     * that step.
+     * What a grant runs where the secrets proxy reads its owner's capture rules or cookie jars for a request, and
+     * inside the transaction that stores a captured value or a jar's cookies (JF-374, JF-376): a test throws from one
+     * to fail that step.
      */
     record CaptureFaults(Runnable rulesRead, Runnable store, Runnable jarsRead, Runnable jarStore) {}
 
@@ -234,8 +255,8 @@ public final class SecretGrants {
     private record Key(String skill, String name) {}
 
     /**
-     * A secret as a new command would be given it now; {@code renewed} when its value is one the proxy took, {@code jar}
-     * when it is a cookie jar.
+     * A secret as a new command would be given it now; {@code renewed} when its value is one the proxy took,
+     * {@code jar} when it is a cookie jar.
      */
     private record Now(String value, Set<String> hosts, boolean renewed, boolean jar) {}
 
@@ -341,8 +362,9 @@ public final class SecretGrants {
 
     /**
      * The cookie jar of {@code grant}'s owner kept for {@code host} on {@code port}, whatever the command was given, or
-     * null when none is (JF-376). Read and kept as {@link #renewable} reads and keeps the capture rules; a read that
-     * fails gives none when the owner had none when last read, and otherwise throws, and the request is not sent.
+     * null when none is (JF-376). Read and kept as {@link #renewable} reads and keeps the capture rules. A read that
+     * fails gives none when no jar the owner had when last read was kept for the host, and otherwise throws, and the
+     * request is not sent.
      */
     static SkillSecrets.@Nullable Jar jarFor(SecretGrant grant, String host, int port) {
         if (!grant.forAgent()) return null;
@@ -363,7 +385,9 @@ public final class SecretGrants {
                 JARS.put(ownerName, new Jars(generation, jars));
             }
         } catch (RuntimeException e) {
-            if (cached != null && cached.jars().isEmpty()) return null;
+            if (cached != null && cached.jars().stream().noneMatch(j -> SecretGrant.allowsHost(j.hosts(), host, port))) {
+                return null;
+            }
             throw e;
         }
         for (var jar : jars) {
@@ -373,11 +397,14 @@ public final class SecretGrants {
     }
 
     /**
-     * {@code jar} as stored now, for a request of {@code grant}'s command: null when the command was not given the jar,
-     * or no change has left it the jar since, or the jar is gone.
+     * {@code jar} as stored now, for a request of {@code grant}'s command to {@code host} on {@code port}: null when
+     * the command was not given the jar for that host, or a change has stopped it since, or the jar is gone. A host
+     * added to the jar after the command started is not one it was given the jar for, though the reconcile has yet to
+     * run.
      */
-    static @Nullable CookieJar heldJar(SecretGrant grant, SkillSecrets.Jar jar) {
-        if (!grant.holdsJar(jar.skill(), jar.name())) return null;
+    static @Nullable CookieJar heldJar(SecretGrant grant, SkillSecrets.Jar jar, String host, int port) {
+        var given = grant.heldJar(jar.skill(), jar.name());
+        if (given == null || !SecretGrant.allowsHost(given.hosts(), host, port)) return null;
         var ownerName = grant.ownerName();
         return Tx.run(() -> {
             var owner = Agent.findByName(ownerName);
@@ -438,7 +465,11 @@ public final class SecretGrants {
                             ? open.joined(grant.id(), host)
                             : new JarUpdate(UUID.randomUUID().toString(), stored.settled(now), List.of(host),
                                     Set.of(grant.id())));
-                    return stored.absorb(url, setCookies, now).recorded(update.before(), update.id(), update.hosts(), now);
+                    // A command closed after holdsJar passed may have had remove() look for its updates before
+                    // this one held its id: this ends it then.
+                    if (!grant.open()) JAR_UPDATES.computeIfPresent(key, (_, open) -> open.without(grant.id()));
+                    return stored.absorb(url, setCookies, now).recorded(update.before(), update.id(), update.hosts(),
+                            now);
                 });
             });
         } finally {

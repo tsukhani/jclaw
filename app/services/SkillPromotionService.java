@@ -448,7 +448,8 @@ public class SkillPromotionService {
      * Rewrite the sanitized SKILL.md's secrets block in the form the panel reads, from what the sanitizer returned:
      * each declaration it kept by name, with its hosts, description and suggested capture rule, and nothing else.
      * Nothing the sanitizer masked comes back, name, host or rule; only whether the original marked a secret optional,
-     * renewed or a cookie jar does. A declaration whose name the sanitizer changed is gone, and a block it dropped stays dropped.
+     * renewed or a cookie jar does. A declaration whose name the sanitizer changed is gone, and a block it dropped
+     * stays dropped.
      */
     private static void restoreDeclaration(SkillSecrets.@Nullable Declarations declared,
                                            LinkedHashMap<String, String> sanitized) {

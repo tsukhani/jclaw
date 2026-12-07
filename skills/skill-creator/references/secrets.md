@@ -14,7 +14,7 @@ it; refactoring a skill that keeps values in a file.
 - Only HTTPS requests carry a secret. A command that connects by SSH or to a database cannot use one.
 - A session key that a sign-in over HTTPS returns is a renewed secret (section 4): JClaw stores it, and the command gets its stand-in where the key was. Never parse, print or save it.
 - A cookie jar (section 5) reaches no variable: JClaw adds its cookies to each HTTPS request the skill's commands send to its hosts, and keeps each cookie those hosts set for them. The command never sees one.
-- A name is used once on an agent. When another skill of the same agent already holds the secret, declare the same name: both skills' commands can use it.
+- A name is used once on an agent. When another skill of the same agent already holds the secret, declare the same name: both skills' commands can use it. For a jar, which no variable holds, that means your skill's commands that run in its own folder or name it.
 
 ## 1. Add a `## Secrets` section to the skill's SKILL.md
 

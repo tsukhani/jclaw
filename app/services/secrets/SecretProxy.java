@@ -264,7 +264,7 @@ public final class SecretProxy {
         CookieJar held;
         try {
             jar = SecretGrants.jarFor(grant, host, port);
-            held = jar == null ? null : SecretGrants.heldJar(grant, jar);
+            held = jar == null ? null : SecretGrants.heldJar(grant, jar, host, port);
             var cookies = held == null ? null : held.header(url, AppClock.now());
             // The jar's cookies go first, so a server that reads the first of two by one name reads the jar's.
             if (cookies != null) ownCookies.addFirst(cookies);

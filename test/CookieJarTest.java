@@ -153,6 +153,27 @@ class CookieJarTest extends UnitTest {
         assertEquals("The export holds more than 100 cookies.", refusal(map(101)));
     }
 
+    @Test
+    void aMapsCopiesForEachHostCountTowardTheHundredAndTheRefusalCountsThem() {
+        var twoHosts = List.of("learning.example.com", "api.example.com");
+        assertEquals(100, CookieJar.fromPaste(map(50), twoHosts, NOW).size());
+        assertEquals("With 2 hosts the jar would hold 102 cookies, more than the 100 it keeps: each cookie the export"
+                + " names without a domain is set once for each host.",
+                assertThrows(SkillSecrets.Refused.class, () -> CookieJar.fromPaste(map(51), twoHosts, NOW)).reason());
+        assertEquals("The export holds more than 100 cookies.", assertThrows(SkillSecrets.Refused.class,
+                () -> CookieJar.fromPaste(list(101), twoHosts, NOW)).reason(), "a list's own cookies are not copied");
+    }
+
+    /** A list of {@code cookies} host-only cookies on learning.example.com, named c0 onwards. */
+    private static String list(int cookies) {
+        var out = new StringBuilder("[");
+        for (int i = 0; i < cookies; i++) {
+            out.append(i == 0 ? "" : ",").append("{\"name\":\"c").append(i)
+                    .append("\",\"value\":\"v\",\"domain\":\"learning.example.com\"}");
+        }
+        return out.append(']').toString();
+    }
+
     private static String map(int cookies) {
         var out = new StringBuilder("{");
         for (int i = 0; i < cookies; i++) out.append(i == 0 ? "" : ",").append("\"c").append(i).append("\":\"v\"");

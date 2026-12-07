@@ -28,7 +28,7 @@ import type { ExpectedSetting, Setting } from '~/components/SkillSettingsSection
 import { formatSize } from '~/utils/format'
 import {
   applies, coverHosts, deleteJarText, fileTooBig, keptSentLine, listText, mapNote, MAX_EXPORT_BYTES, readExport,
-  readSummary, replacePlaceholder, sentLine,
+  readSummary, replacePlaceholder, sentLine, tooManyCopies,
   type ExpiredCookie, type ExportRead, type JarCookie, type JarUpdate,
 } from '~/utils/cookie-jar'
 
@@ -250,6 +250,14 @@ function openAdd(declared: Expected | null = null) {
   formHadValue.value = false
   fillRule(declared?.renewed ? declared.suggested : null, true)
   forgetExport()
+}
+
+/** Add removes the button that opened the form, so focus goes to the form's first field rather than to the page. */
+async function openAddFocused(declared: Expected | null = null) {
+  openAdd(declared)
+  await nextTick()
+  const first = formDeclared.value === null ? nameId : formJar.value ? cookiesId : kept.value.length ? sourceId : valueId
+  document.getElementById(first)?.focus()
 }
 
 function openReplace(secret: Secret) {
@@ -499,9 +507,12 @@ const jarIdleHosts = computed(() => {
   const getting = jarHosts.value.filter(h => cookies.some(c => applies(c, h)))
   return getting.length ? jarHosts.value.filter(h => !getting.includes(h)) : []
 })
+/** A read whose copies per host would pass the jar's limit, which Save would be refused for. */
+const jarTooMany = computed(() => (jarRead.value ? tooManyCopies(jarRead.value.cookies, jarHosts.value) : ''))
 const jarLine = computed(() => {
   const cookies = jarPreview.value
   if (!cookies) return ''
+  if (jarTooMany.value) return jarTooMany.value
   return jarRead.value ? sentLine(cookies, jarHosts.value) : keptSentLine(cookies, jarHosts.value)
 })
 const jarSummary = computed(() => (jarRead.value ? readSummary(jarRead.value) : ''))
@@ -663,7 +674,7 @@ watch(() => [props.agentId, props.skillName], () => {
         type="button"
         class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted"
         data-testid="secret-add"
-        @click="openAdd()"
+        @click="openAddFocused()"
       >
         Add secret
       </button>
@@ -784,7 +795,7 @@ watch(() => [props.agentId, props.skillName], () => {
           type="button"
           class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted shrink-0"
           :aria-label="`Add ${item.name}`"
-          @click="openAdd(item)"
+          @click="openAddFocused(item)"
         >
           Add
         </button>
@@ -951,7 +962,7 @@ watch(() => [props.agentId, props.skillName], () => {
               :aria-describedby="jarReadError ? `${cookiesErrorId} ${cookiesHelpId}` : cookiesHelpId"
               :aria-invalid="jarReadError ? 'true' : undefined"
               :placeholder="formMode === 'replace' ? replacePlaceholder(formSecret?.cookies?.length ?? 0) : 'Paste the export here'"
-              class="mt-1 block w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong resize-y"
+              class="mt-1 w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong resize-y"
               @paste="onExportPaste"
               @blur="onExportBlur"
             />
@@ -1091,7 +1102,7 @@ watch(() => [props.agentId, props.skillName], () => {
         <p
           aria-live="polite"
           class="text-xs"
-          :class="jarNotSent.length || jarIdleHosts.length ? 'text-warning' : 'text-fg-muted'"
+          :class="jarTooMany || jarNotSent.length || jarIdleHosts.length ? 'text-warning' : 'text-fg-muted'"
           data-testid="jar-sent-line"
         >
           {{ jarLine }}

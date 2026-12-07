@@ -131,6 +131,7 @@ describe('SkillSecretsPanel, a cookie jar', () => {
     await button(w, `Add ${NAME}`).trigger('click')
     await settle()
     expect(w.find('textarea[name="secret-jar"]').exists()).toBe(true)
+    expect(focused()).toBe('secret-jar')
     expect(w.findAll('input[name="secret-value"], select[name="secret-source"], input[name="secret-renew"]')).toHaveLength(0)
     expect(text(w.find('[data-testid="secret-form"]'))).toContain('Exact host names. Cookies these hosts set for a command'
       + ' given the jar go into the jar; no command sees a cookie they set.')
@@ -160,6 +161,41 @@ describe('SkillSecretsPanel, a cookie jar', () => {
     await settle()
     expect(sent).toEqual([{ hosts: ['secret-stub.test'], value: EXPORT, jar: true }])
     expect(w.find('[data-testid="secret-form"]').exists()).toBe(false)
+  })
+
+  it('says before Save when a map\'s copies for each host would pass the jar\'s 100 cookies, and not at 100', async () => {
+    const names = (n: number) => JSON.stringify(Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}`, 'stand-in'])))
+    const { id } = serve({ secrets: [], expected: [DECLARED], missing: [NAME] })
+    const w = await mount(id)
+    await button(w, `Add ${NAME}`).trigger('click')
+    await settle()
+
+    await paste(w, names(51))
+    await setHosts(w, 'secret-stub.test')
+    expect(shown(w, 'jar-sent-line')).toBe('All 51 are sent to secret-stub.test.')
+    await setHosts(w, 'secret-stub.test, api.secret-stub.test')
+    expect(shown(w, 'jar-sent-line')).toBe('With 2 hosts the jar would hold 102 cookies, more than the 100 it keeps: each'
+      + ' cookie the export names without a domain is set once for each host.')
+    expect(w.find('[data-testid="jar-sent-line"]').classes()).toContain('text-warning')
+
+    await button(w, 'Paste a different export').trigger('click')
+    await settle()
+    await paste(w, names(50))
+    expect(shown(w, 'jar-sent-line')).toBe('All 50 are sent to secret-stub.test and api.secret-stub.test.')
+  })
+
+  it('refuses an export longer than the server takes, in its words, and reads one exactly that long', async () => {
+    const { id } = serve({ secrets: [], expected: [DECLARED], missing: [NAME] })
+    const w = await mount(id)
+    await button(w, `Add ${NAME}`).trigger('click')
+    await settle()
+
+    const longest = EXPORT + ' '.repeat(1024 * 1024 - EXPORT.length)
+    await paste(w, `${longest} `)
+    expect(shown(w, 'jar-read-error')).toBe('The export is longer than 1048576 characters, too long for a cookie export,'
+      + ' which is a few kilobytes.')
+    await paste(w, longest)
+    expect(shown(w, 'jar-read-summary')).toBe('Read 3 cookies from a list of name and value objects. Their values stay hidden.')
   })
 
   it('reads typed text once focus leaves the field and clears the field', async () => {

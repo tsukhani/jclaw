@@ -37,6 +37,8 @@ public final class CookieJar {
     static final int MAX_COOKIE_CHARS = 4096;
     /** At most this many expired cookies are named; past it the oldest go, so one-off names cannot grow the list. */
     static final int MAX_EXPIRED = 50;
+    /** The longest paste taken, the panel's limit on an export file too: an export for one site runs to kilobytes. */
+    public static final int MAX_EXPORT_CHARS = 1024 * 1024;
 
     /**
      * What the proxy's last update did to a cookie it holds: {@code REPLACED} is a service's own cookie set where a
@@ -127,7 +129,10 @@ public final class CookieJar {
      */
     public record Update(String id, Instant at, List<String> hosts, int changed, int added, List<Gone> removed) {}
 
-    /** What the Secrets panel shows of a jar: its cookies by name, then domain, then path, and its expired ones oldest first. */
+    /**
+     * What the Secrets panel shows of a jar: its cookies by name, then domain, then path, and its expired ones oldest
+     * first.
+     */
     public record Contents(List<Listed> cookies, @Nullable Update lastUpdate, List<Expired> expired) {}
 
     private final List<Entry> entries;
@@ -178,10 +183,20 @@ public final class CookieJar {
             throw new SkillSecrets.Refused(NOT_AN_EXPORT);
         }
         if (out.isEmpty()) throw new SkillSecrets.Refused("The export holds no cookie that has not expired.");
-        if (out.size() > MAX_COOKIES) {
-            throw new SkillSecrets.Refused("The export holds more than %d cookies.".formatted(MAX_COOKIES));
-        }
+        if (out.size() > MAX_COOKIES) throw new SkillSecrets.Refused(tooMany(out, hosts.size()));
         return new CookieJar(out, null, List.of());
+    }
+
+    /**
+     * The refusal of a paste that would leave the jar {@code out}, more than {@value #MAX_COOKIES} cookies: one pasted
+     * with no domain is set for each of the jar's hosts, so with several hosts its copies may be what pass the limit.
+     */
+    private static String tooMany(List<Entry> out, int hosts) {
+        if (hosts < 2 || out.stream().noneMatch(Entry::guessed)) {
+            return "The export holds more than %d cookies.".formatted(MAX_COOKIES);
+        }
+        return ("With %d hosts the jar would hold %d cookies, more than the %d it keeps: each cookie the export names"
+                + " without a domain is set once for each host.").formatted(hosts, out.size(), MAX_COOKIES);
     }
 
     /** Add {@code entry}, in place of the cookie of its name, domain and path when there is one. */
@@ -392,7 +407,10 @@ public final class CookieJar {
 
     /**
      * The cookies {@code setCookies}, sent in answer to a request to {@code url}, would store: each OkHttp parses and
-     * whose domain covers the host, with a name and value within {@value #MAX_COOKIE_CHARS} characters.
+     * whose domain covers the host, with a name and value within {@value #MAX_COOKIE_CHARS} characters. OkHttp dates a
+     * {@code Max-Age} from the system clock, while the proxy judges expiry by {@link utils.AppClock}: the two agree
+     * outside a test, and a test that holds AppClock away from the system clock gets a {@code Max-Age} cookie's expiry
+     * off by the gap. {@code Max-Age=0} and a past {@code Expires} are expired by either clock.
      */
     public static List<Cookie> parsed(HttpUrl url, List<String> setCookies) {
         var out = new ArrayList<Cookie>();
@@ -405,8 +423,8 @@ public final class CookieJar {
 
     /**
      * The jar once each of {@code setCookies}, sent in answer to a request to {@code url}, is stored as RFC 6265 §5.3
-     * stores it, after {@link #settled}: one {@link #parsed} leaves out is dropped; one replaces the cookie of its name,
-     * domain and path in that cookie's place, and one already expired deletes it. Each one stored takes its name,
+     * stores it, after {@link #settled}: one {@link #parsed} leaves out is dropped; one replaces the cookie of its
+     * name, domain and path in that cookie's place, and one already expired deletes it. Each one stored takes its name,
      * domain and path off the expired list. The last update and its marks are kept for {@link #recorded} to replace.
      */
     public CookieJar absorb(HttpUrl url, List<String> setCookies, Instant now) {
@@ -448,7 +466,10 @@ public final class CookieJar {
         return new CookieJar(kept, update, gone);
     }
 
-    /** The id of the proxy's last update, which is still open while it matches the one the proxy holds; null before any. */
+    /**
+     * The id of the proxy's last update, which is still open while it matches the one the proxy holds; null before
+     * any.
+     */
     public @Nullable String updateId() {
         return update == null ? null : update.id();
     }
@@ -526,7 +547,9 @@ public final class CookieJar {
                         .formatted(entries.size(), to, need, them));
     }
 
-    /** Whether a request to {@code host}, a stored host entry whose port cookies ignore, on the cookie's path gets it. */
+    /**
+     * Whether a request to {@code host}, a stored host entry whose port cookies ignore, on the cookie's path gets it.
+     */
     private static boolean reaches(Entry entry, String host) {
         var bare = host.replaceFirst("[:/].*$", "");
         try {

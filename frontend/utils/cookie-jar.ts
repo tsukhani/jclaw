@@ -51,6 +51,8 @@ export type ReadResult = ({ ok: true } & Omit<ExportRead, 'file'>) | { ok: false
 
 /** An export for one site runs to kilobytes: a bigger file is the wrong one, refused before it is read. */
 export const MAX_EXPORT_BYTES = 1024 * 1024
+/** CookieJar.MAX_EXPORT_CHARS on the server: the longest export it takes, as long as a file this panel reads. */
+export const MAX_EXPORT_CHARS = 1024 * 1024
 /** CookieJar.MAX_COOKIES on the server. */
 export const MAX_COOKIES = 100
 
@@ -173,6 +175,27 @@ export function readSummary(read: ExportRead): string {
   const from = read.file ? `${read.file}, ${what}` : what
   const left = k ? `, leaving out ${k} that ${k === 1 ? 'has' : 'have'} expired` : ''
   return `Read ${n} ${n === 1 ? 'cookie' : 'cookies'} from ${from}${left}. ${n === 1 ? 'Its value stays' : 'Their values stay'} hidden.`
+}
+
+/** How many cookies the jar holds once saved with `hosts`: one read with no domain is set once for each host. */
+export function jarSize(cookies: JarCookie[], hosts: string[]): number {
+  const kept = new Set<string>()
+  for (const c of cookies) {
+    if (c.domain !== null) kept.add(cookieKey(c))
+    else for (const h of hosts) kept.add(cookieKey({ name: c.name, domain: h.toLowerCase().replace(/[:/].*$/, ''), path: '/' }))
+  }
+  return kept.size
+}
+
+/**
+ * The server's refusal of a read whose copies, one per host for each cookie with no domain, would leave the jar more
+ * than MAX_COOKIES, or '' when they would not.
+ */
+export function tooManyCopies(cookies: JarCookie[], hosts: string[]): string {
+  const n = jarSize(cookies, hosts)
+  if (n <= MAX_COOKIES || hosts.length < 2 || !cookies.some(c => c.domain === null)) return ''
+  return `With ${hosts.length} hosts the jar would hold ${n} cookies, more than the ${MAX_COOKIES} it keeps: each cookie`
+    + ' the export names without a domain is set once for each host.'
 }
 
 /** What a map becomes once saved: one host-only copy of each cookie per host in Hosts as it stands at Save. */
@@ -313,6 +336,13 @@ function listItem(item: unknown, at: string): JarCookie & { expiresMs: number | 
  * the text around it.
  */
 export function readExport(text: string, now: number): ReadResult {
+  if (text.length > MAX_EXPORT_CHARS) {
+    return {
+      ok: false,
+      message: `The export is longer than ${MAX_EXPORT_CHARS} characters, too long for a cookie export, which is a few`
+        + ' kilobytes.',
+    }
+  }
   const t = text.trim()
   if (!t) return { ok: false, message: 'The export is empty.' }
   if (/^# (Netscape )?HTTP Cookie File/i.test(t) || /^[^\s{[]+\t(TRUE|FALSE)\t/m.test(t)) {

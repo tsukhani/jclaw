@@ -60,6 +60,18 @@ class CookieJarProxyTest extends FunctionalTest {
             OTHER_KEY=other-stub.test   # A key for the other host
             ```
             """;
+    /** A skill that declares the books skill's jar and holds no secret of its own. */
+    private static final String READER_MD = """
+            ---
+            name: reader
+            description: test skill
+            ---
+            # reader
+
+            ```secrets
+            jar BOOKS_COOKIES=secret-stub.test   # The site's sign-in cookies, kept by the books skill
+            ```
+            """;
 
     private Long agentId;
     private String agentName;
@@ -133,10 +145,15 @@ class CookieJarProxyTest extends FunctionalTest {
     }
 
     @MustBeClosed
-    @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
     private SecretGrant running(String command) {
+        return runningIn(command, AgentService.workspacePath(agentName));
+    }
+
+    @MustBeClosed
+    @SuppressWarnings("MustBeClosed") // opened in a fresh transaction and returned for the test to close
+    private SecretGrant runningIn(String command, java.nio.file.Path workdir) {
         var grant = Tx.run(() -> SecretGrants.callWithUpstreamForTest(stub.upstream(), () -> SecretGrants
-                .forCommand(Agent.findById(agentId), command, AgentService.workspacePath(agentName), false)));
+                .forCommand(Agent.findById(agentId), command, workdir, false)));
         assertNotNull(grant, "the fixture must give the command a secret, or the test proves nothing");
         return grant;
     }
@@ -686,5 +703,137 @@ class CookieJarProxyTest extends FunctionalTest {
                 .formatted(SESSION);
         assertIsOk(put("books", JAR, "{\"value\":" + quoted(partial) + ",\"hosts\":[\"" + bound() + "\"]}"));
         assertEquals(List.of("away", "sess"), stored().listed().stream().map(CookieJar.Listed::name).toList());
+    }
+
+    @Test
+    void aSkillDeclaringAJarAnotherSkillHoldsGetsItsCookiesAndASkillNotDeclaringItGetsNone() throws Exception {
+        writeSkill("reader", READER_MD);
+        storeJar();
+        try (var grant = running("python3 skills/reader/fetch.py")) {
+            assertEquals(List.of(JAR), grant.names());
+            assertEquals("200 [] kept ok | sess=" + SESSION, get(grant, SecretProxyFixture.BOUND, "/profile"));
+        }
+        try (var grant = runningIn("python3 fetch.py", AgentService.workspacePath(agentName).resolve("skills/reader"))) {
+            assertEquals(List.of(JAR), grant.names());
+            setCookies = List.of("sess=" + RENEWED + "; Path=/; Secure");
+            assertEquals("200 [] kept ok | sess=" + SESSION, get(grant, SecretProxyFixture.BOUND, "/profile"));
+        }
+        assertEquals("sess=" + RENEWED, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
+                AppClock.now()), "a command given the jar through the skill declaring it keeps the jar's session");
+        try (var grant = running("bash skills/other/fetch.sh")) {
+            assertEquals(List.of("OTHER_KEY"), grant.names());
+            setCookies = List.of();
+            assertEquals("200 [] kept ok | null", get(grant, SecretProxyFixture.BOUND, "/profile"));
+        }
+    }
+
+    @Test
+    void aRunningCommandSendsTheJarOnlyToTheHostsItWasGivenTheJarFor() throws Exception {
+        var both = """
+                [{"name":"sess","value":"%s","domain":"secret-stub.test","hostOnly":true,"path":"/"},
+                 {"name":"away","value":"fake-away-jf376","domain":"other-stub.test","hostOnly":true,"path":"/"}]"""
+                .formatted(SESSION);
+        assertIsOk(put("books", JAR, "{\"value\":" + quoted(both) + ",\"hosts\":[\"" + bound() + "\"]}"));
+        try (var grant = running("bash skills/books/fetch.sh")) {
+            // A host stored for the jar with no reconcile run yet, as between a change's commit and its reconcile.
+            Tx.run(() -> {
+                models.SkillSecret row = models.SkillSecret.find("agent.id = ?1 AND skillName = ?2 AND name = ?3",
+                        agentId, "books", JAR).first();
+                row.hosts = bound() + "\n" + other();
+                row.save();
+                return null;
+            });
+            agents.SkillLoader.clearCache();
+            setCookies = List.of("away=fake-away-new-jf376; Path=/");
+            assertEquals("200 [] kept ok | null", get(grant, SecretProxyFixture.OTHER, "/profile"));
+            setCookies = List.of();
+            assertEquals("200 [] kept ok | sess=" + SESSION, get(grant, SecretProxyFixture.BOUND, "/profile"));
+        }
+        assertEquals("away=fake-away-jf376", stored().header(okhttp3.HttpUrl.get("https://" + other() + "/"),
+                AppClock.now()), "the answer from the added host was not stored");
+    }
+
+    @Test
+    void aJarReadThatFailsStillSendsARequestToAHostNoJarWasKeptForWhenLastRead() throws Exception {
+        storeJar();
+        try (var grant = running("bash skills/books/fetch.sh")) {
+            assertEquals("200 [] kept ok | sess=" + SESSION, get(grant, SecretProxyFixture.BOUND, "/profile"));
+        }
+        try (var grant = running("bash skills/books/fetch.sh", () -> {
+            throw new IllegalStateException("fake jar read failure");
+        }, () -> { })) {
+            setCookies = List.of("theirs=fake-theirs-jf376; Path=/");
+            assertEquals("200 [theirs=fake-theirs-jf376; Path=/] kept ok | null",
+                    get(grant, SecretProxyFixture.OTHER, "/profile"));
+            setCookies = List.of();
+            int sent = stub.received.size();
+            try (var response = SecretProxyFixture.through(grant).newCall(new Request.Builder()
+                    .url("https://" + bound() + "/profile").build()).execute()) {
+                assertEquals("502 JClaw could not check this request's secrets; try again.\n",
+                        response.code() + " " + response.body().string());
+            }
+            assertEquals(sent, stub.received.size(), "the request to the jar's host was not sent");
+        }
+    }
+
+    @Test
+    @SuppressWarnings("MustBeClosed") // closed by the store hook, once, as a stopped command's grant is
+    void aCommandClosedWhileItsCookieIsStoredLeavesNoUpdateOpenAndTheNextCommandStartsAnother() throws Exception {
+        storeJar();
+        var stopping = new java.util.concurrent.atomic.AtomicReference<SecretGrant>();
+        // The command stops after the proxy found it held the jar and before the store joined its update.
+        var grant = running("bash skills/books/fetch.sh", () -> { }, () -> {
+            var closing = stopping.get();
+            if (closing != null) closing.close();
+        });
+        try {
+            stopping.set(grant);
+            setCookie(grant, SecretProxyFixture.BOUND, "fresh=fake-fresh-jf376; Path=/");
+            assertEquals("{\"hosts\":[\"" + bound() + "\"],\"changed\":0,\"added\":1,\"removed\":[]}",
+                    lastUpdate());
+            try (var next = running("bash skills/books/fetch.sh")) {
+                setCookie(next, SecretProxyFixture.BOUND, "late=fake-late-jf376; Path=/");
+            }
+            assertEquals("{\"hosts\":[\"" + bound() + "\"],\"changed\":0,\"added\":1,\"removed\":[]}",
+                    lastUpdate(), "a new update, against the jar the stopped command left");
+            assertEquals("[" + cookie("fresh", "/", "null") + "," + cookie("late", "/", "\"added\"") + ","
+                    + cookie("pref", "/library/", "null") + "," + cookie("sess", "/", "null") + "]",
+                    listed().get("cookies").toString());
+        } finally {
+            // Only after the checks: a second close would end the update the first one left open.
+            grant.close();
+        }
+    }
+
+    @Test
+    void anAnswerMasksItsOwnJarValuesAndThoseOfTheSixtyFourLastSeenEarlierButNoOlder() throws Exception {
+        storeJar();
+        try (var grant = running("bash skills/books/fetch.sh")) {
+            var rotated = new java.util.ArrayList<String>();
+            for (int i = 1; i <= 70; i++) {
+                rotated.add("fake-rot-" + i + "-jf376");
+                setCookie(grant, SecretProxyFixture.BOUND, "rot=" + rotated.getLast() + "; Path=/");
+            }
+            echo = String.join(" ", rotated);
+            // The answer's own are sess, pref and rot 70; rot 6 to 69 are the 64 last seen before it.
+            var expected = new StringBuilder();
+            for (int i = 1; i <= 70; i++) {
+                expected.append(i == 1 ? "" : " ").append(i <= 5 ? rotated.get(i - 1) : "<secret " + (i - 5) + ">");
+            }
+            assertEquals(expected + " | you sent " + expected, numbered(echoed(grant, "/profile")));
+        }
+    }
+
+    @Test
+    void aJarPasteRunsToAMegabyteAndOneCharacterMoreIsRefused() {
+        int max = CookieJar.MAX_EXPORT_CHARS;
+        var padded = exported() + " ".repeat(max - exported().length());
+        assertIsOk(put("books", JAR, "{\"value\":" + quoted(padded) + ",\"hosts\":[\"" + bound() + "\"]}"));
+        assertEquals("The export is longer than 1048576 characters, too long for a cookie export, which is a few"
+                + " kilobytes.", refusal(put("books", JAR, "{\"value\":" + quoted(padded + " ") + ",\"hosts\":[\""
+                + bound() + "\"]}")));
+        assertEquals("The value is longer than 65536 characters.", refusal(put("other", "OTHER_KEY",
+                "{\"value\":\"" + "k".repeat(65_537) + "\",\"hosts\":[\"" + other() + "\"]}")),
+                "a plain secret keeps its own limit");
     }
 }

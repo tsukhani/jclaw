@@ -39,9 +39,9 @@ import java.util.regex.Pattern;
  *
  * <p>Every exact value JClaw keeps sealed is replaced by a mask that names it: each skill secret, each cookie of a
  * skill's cookie jar, each Config key {@link ConfigService#encryptsAtRest} flags, the Slack, Telegram and WhatsApp
- * binding tokens, and the secret values in MCP server and channel JSON. Values are matched in one pass, however many there are, and a value shorter than
- * {@value #MIN_CHARS} characters is left alone so common words are not masked. The log masker's key shapes are
- * masked too, unless {@value #SHAPES_KEY} is {@code false}.
+ * binding tokens, and the secret values in MCP server and channel JSON. Values are matched in one pass, however many
+ * there are, and a value shorter than {@value #MIN_CHARS} characters is left alone so common words are not masked.
+ * The log masker's key shapes are masked too, unless {@value #SHAPES_KEY} is {@code false}.
  *
  * <p>What a skill saved for its next run is masked too, though JClaw does not hold it: each file under an agent's
  * {@code skill-state/} folder, up to {@value #MAX_STATE_BYTES} bytes and never through a link, adds its whole content
@@ -318,7 +318,9 @@ public final class CredentialMask {
                 && word.chars().anyMatch(Character::isDigit);
     }
 
-    /** Each cookie's value of a stored jar (JF-376), named for the jar and the cookie; a jar that will not read, whole. */
+    /**
+     * Each cookie's value of a stored jar (JF-376), named for the jar and the cookie; a jar that will not read, whole.
+     */
     private static void addJar(Map<String, String> out, @Nullable String stored, String name) {
         if (stored == null) return;
         try {

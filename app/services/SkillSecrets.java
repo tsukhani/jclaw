@@ -401,11 +401,12 @@ public final class SkillSecrets {
      */
     public static Listing put(Agent owner, String skill, String name, @Nullable String value, List<String> hosts,
                               boolean setCapture, @Nullable Capture capture, @Nullable Boolean jar) {
-        refuseNameOrValue(name, value);
+        SkillSecret existing = SkillSecret.find("agent = ?1 AND skillName = ?2 AND name = ?3", owner, skill, name)
+                .first();
+        boolean isJar = existing != null ? existing.jar : Boolean.TRUE.equals(jar);
+        refuseNameOrValue(name, value, isJar);
         var normalized = normalizeHosts(hosts);
         refuseNameTaken(owner, skill, name);
-        SkillSecret existing = SkillSecret.find("agent = ?1 AND skillName = ?2 AND name = ?3", owner, skill, name).first();
-        boolean isJar = existing != null ? existing.jar : Boolean.TRUE.equals(jar);
         if (existing != null && jar != null && jar != existing.jar) {
             throw new Refused(existing.jar
                     ? "%s is a cookie jar: delete it first to store a plain secret under that name.".formatted(name)
@@ -522,11 +523,16 @@ public final class SkillSecrets {
         }
     }
 
-    private static void refuseNameOrValue(String name, @Nullable String value) {
+    /** A jar's {@code value} is a browser's export, as long as the panel takes one, not one value. */
+    private static void refuseNameOrValue(String name, @Nullable String value, boolean jar) {
         var rejection = nameRejection(name);
         if (rejection != null) throw new Refused(rejection);
         if (value != null && value.isEmpty()) throw new Refused("The value is empty.");
-        if (value != null && value.length() > MAX_VALUE_CHARS) {
+        if (jar && value != null && value.length() > CookieJar.MAX_EXPORT_CHARS) {
+            throw new Refused(("The export is longer than %d characters, too long for a cookie export, which is a few"
+                    + " kilobytes.").formatted(CookieJar.MAX_EXPORT_CHARS));
+        }
+        if (!jar && value != null && value.length() > MAX_VALUE_CHARS) {
             throw new Refused("The value is longer than %d characters.".formatted(MAX_VALUE_CHARS));
         }
     }

@@ -94,7 +94,9 @@ public class SkillSecret extends Model {
     @Column(name = "capture_credential_in", length = 140)
     public @Nullable String captureCredentialIn;
 
-    /** Whether the value is a cookie jar the proxy keeps for the hosts, rather than a value a placeholder stands for. */
+    /**
+     * Whether the value is a cookie jar the proxy keeps for the hosts, rather than a value a placeholder stands for.
+     */
     @Column(name = "cookie_jar", nullable = false)
     @ColumnDefault("false")
     public boolean jar = false;
