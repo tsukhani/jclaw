@@ -23,13 +23,15 @@ import java.util.regex.Pattern;
  * The seccomp program bwrap loads into the Main Agent's fence on Linux (JF-686), as the classic BPF its
  * {@code --seccomp} reads. Once the socket the fence covers is removed, a SIGQUIT has HotSpot bind a new one, so the
  * program refuses with EPERM a SIGQUIT to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts
- * the fence in a session of its own) or every process. A SIGQUIT to any other process goes through, so the fenced
- * command still attaches to every other JVM. Where the program cannot tell JClaw's target from another's, a SIGQUIT is
- * refused whoever it targets: {@code tkill} names a thread, and HotSpot's VM Thread, whose id is not the pid, starts
- * the listener on one (JF-706); a pidfd or a descriptor's I/O signal names it where the program cannot see. So musl's
- * {@code raise()} and {@code pthread_kill()}, which call {@code tkill}, fail with EPERM for a SIGQUIT a fenced program
- * sends itself (inferred from musl's source). Every {@code TIOCSTI} is refused, whatever it types: the character,
- * which a terminal turns into a SIGQUIT for its foreground group, sits behind a pointer the program cannot read.
+ * the fence in a session of its own) or every process. A SIGQUIT to any other process by {@code kill}, {@code tgkill},
+ * {@code rt_sigqueueinfo} or {@code rt_tgsigqueueinfo} goes through, so the fenced command still attaches to every
+ * other JVM, which jcmd signals by {@code kill}. Where the program cannot tell JClaw's target from another's, a
+ * SIGQUIT is refused whoever it targets: {@code tkill} names a thread, and HotSpot's VM Thread, whose id is not the
+ * pid, starts the listener on one (JF-706); a pidfd or a descriptor's I/O signal names it where the program cannot
+ * see. So musl's {@code raise()} and {@code pthread_kill()}, which call {@code tkill}, fail with EPERM for a SIGQUIT a
+ * fenced program sends itself (inferred from musl's source). Every {@code TIOCSTI} is refused, whatever it types: the
+ * character, which a terminal turns into a SIGQUIT for its foreground group, sits behind a pointer the program cannot
+ * read.
  *
  * <p>Left open by the operator's ruling (JF-706): {@code kill} and {@code rt_sigqueueinfo} take the id of any of
  * JClaw's threads and signal the whole process, while the program knows only the pid, and JClaw's threads come and go

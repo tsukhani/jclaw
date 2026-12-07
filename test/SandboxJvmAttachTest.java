@@ -18,7 +18,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -440,8 +439,9 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                     if (Files.readString(task.resolve("comm")).strip().equals("VM Thread")) {
                         return Long.parseLong(task.getFileName().toString());
                     }
-                } catch (NoSuchFileException ended) {
-                    // A thread that ended after the listing is not the VM Thread, which lives as long as the JVM.
+                } catch (IOException ended) {
+                    // A thread that ended after the listing, which fails the open or, once open, the read with ESRCH,
+                    // is not the VM Thread: that lives as long as the JVM.
                 }
             }
         }

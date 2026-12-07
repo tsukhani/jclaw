@@ -202,8 +202,9 @@ its foreground group, sits behind a pointer the program cannot read, so a fenced
 at all. The program covers x86_64 with its x32 and i386 ABIs and aarch64 with arm's; on any other architecture the
 fence starts nothing, nor where the program's file cannot be written, nor where bwrap cannot load it (a kernel without
 seccomp filters, a container runtime that refuses a nested one), which a probe loading it finds before any command
-starts and names. A SIGQUIT to any other process goes through, so the fenced command still attaches to every other
-JVM. bwrap reads the program only from a descriptor, so `/bin/sh` opens it from `data/main-fence-signals-<pid>.bpf`,
+starts and names. A SIGQUIT to any other process by `kill`, `tgkill`, `rt_sigqueueinfo` or `rt_tgsigqueueinfo` goes
+through, so the fenced command still attaches to every other JVM, which `jcmd` signals by `kill`. bwrap reads the
+program only from a descriptor, so `/bin/sh` opens it from `data/main-fence-signals-<pid>.bpf`,
 which the fence hides and no other JVM started from the same folder writes, and becomes bwrap by its path. The shell
 takes no option: busybox ash, `/bin/sh` on Alpine, refuses `-p` ("illegal option -p", exit 2), and with it every
 fenced command and every stdio MCP server would be refused there.
@@ -223,9 +224,9 @@ when it converts a character set (inferred). Only those names go on an argv ever
 other variables, a credential's included, go through the environment. A custom agent's `exec` and the Main Agent's under
 `shell.sandbox` start bwrap the same way (JF-707, above).
 `SandboxJvmAttachTest.onLinuxAFencedCommandCannotSigquitJclawsPidOnceItsSocketIsRemovedOutside` drives the measured
-route, a `kill` to JClaw's pid, with an unfenced control, and
-`onLinuxAFencedCommandCannotTkillJclawsVmThreadOnceItsSocketIsRemovedOutside` a `tkill` to the VM Thread's id (JF-706,
-run in the dev image with dash as `/bin/sh` and bwrap not setuid only),
+route, a `kill` to JClaw's pid, with an unfenced control,
+`SandboxJvmAttachTest.onLinuxAFencedCommandCannotTkillJclawsVmThreadOnceItsSocketIsRemovedOutside` drives a `tkill` to
+the VM Thread's id the same way (JF-706),
 `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
 makes one syscall for each check, `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheFence`,
 `onLinuxTheModelsShellOptionsRunNothingOutsideTheFence`, `onLinuxALoaderVariableTheCommandSharesWithJclawReachesItThroughASetuidBwrapToo`,
@@ -233,14 +234,15 @@ makes one syscall for each check, `ShellExecSandboxTest.onLinuxALibraryTheModelP
 `McpServerFenceTest.onLinuxAFencedServersPreloadedLibraryLoadsOnlyInsideTheFence` drive the environment and each
 refusal, and `MainFenceSignalFilterTest` pins the argv and runs the program for every ABI on any host. Green in the
 dev image (bubblewrap 0.11.1) as uid 1000 with dash, busybox ash and bash as `/bin/sh`, the last with bwrap setuid, with
-those tests, `SandboxJvmAttachTest`, `SandboxSameUserServiceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`.
+those tests, `SandboxJvmAttachTest`, `SandboxSameUserServiceTest`, `HarnessSandboxTest` and `OwnAttachListenerTest`,
+except the `tkill` test, which has run there only with dash as `/bin/sh` and bwrap not setuid.
 Each refusal's test failed with its check taken out, the preload tests under the setuid bwrap; with `-p`, busybox ash as
 `/bin/sh` refused every fenced start, and with a variable passed on only where its value differed from JClaw's, a setuid
 bwrap lost the one the command shared with JClaw. On Alpine 3.22 (busybox ash, bubblewrap 0.12.0) the fence's first
 steps, run by hand, loaded the program, set and unset the variables inside, and refused a SIGQUIT to the pid the program
 names while one to another process went through. The x86_64 tables have not run on a kernel.
 
-Left open (JF-686), documented by the same ruling:
+Left open, documented by the same ruling (JF-686) and, for the thread ids, the operator's ruling of 2026-12-07 (JF-706):
 - `kill` and `rt_sigqueueinfo` take the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signal the
   whole process, while the program knows only the pid, and JClaw's threads come and go after it is loaded. Measured as
   for `tkill` above (JF-706), inside the filtered fence: `kill` of the pid was refused, while `kill` and
