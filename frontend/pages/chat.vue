@@ -70,6 +70,8 @@ import { useChatOutline } from '~/composables/useChatOutline'
 import ChatBtwSection from '~/components/chat/panels/ChatBtwSection.vue'
 import { useChatBtw } from '~/composables/useChatBtw'
 import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
+import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import { runPlaces, useChatQueueActions } from '~/composables/useChatQueueActions'
 import { provideChatShell } from '~/composables/useChatShell'
 import { useChatChecklist } from '~/composables/useChatChecklist'
 import { useMcpElicitations } from '~/composables/useMcpElicitations'
@@ -346,6 +348,11 @@ const {
   queueSize,
   stopDropsQueue,
   pending: queuedMessages,
+  line: queueLine,
+  running: queueRunning,
+  limit: queueLimit,
+  channel: queueChannel,
+  timezone: queueTimezone,
   readQueue,
   showQueued,
   clearStoppable,
@@ -357,19 +364,52 @@ const stopLabel = computed(() => stopDrops.value
   ? `Stop and drop ${stopDrops.value} queued`
   : 'Stop generating')
 // A quoted reply waits with the quote the server folded into its text, which the row shows as ChatMessage does.
-const queuedRows = computed(() => queuedMessages.value.map(q => ({ ...q, quoted: splitQuotedReply(q.text) })))
+// Numbered as the Queue panel numbers them: among what will run, a paused one with no place to give.
+const queuedRows = computed(() => {
+  const places = runPlaces(queuedMessages.value)
+  return queuedMessages.value.map((q, k) => ({
+    ...q,
+    quoted: splitQuotedReply(q.text),
+    label: q.paused ? 'Paused' : `Queued, position ${places[k]}`,
+  }))
+})
 // The Queued row is outside the live region, so the region says where a send went; the next turn's start replaces it.
 const queuedAnnouncement = ref('')
 function showQueuedAndAnnounce(message: Parameters<typeof showQueued>[0]) {
   showQueued(message)
   checklistAnnouncement.value = null
-  queuedAnnouncement.value = `Queued, position ${message.position}`
+  // Said as its row says it: the server's place counts the paused requests ahead of it.
+  const row = queuedRows.value.findLast(r => r.position === message.position && (r.quoted?.reply ?? r.text) === message.text)
+  queuedAnnouncement.value = row?.label ?? `Queued, position ${message.position}`
 }
 // The checklist's start and finish (M1C's C8). Each holds the region until the progress label moves during the turn,
 // kept with the label it was said beside since a list and a phase change from one frame land in one tick, or until
 // the next turn starts: the turn's end, often the frame after the last step's, must not take the finish back unread.
-const checklistAnnouncement = ref<{ text: string, label: string } | null>(null)
+const checklistAnnouncement = ref<{ text: string, label: string, at: number } | null>(null)
+// Words a live region holds for only a frame or two may never be read, so a checklist start or finish keeps it this
+// long before a Queue outcome replaces it.
+const CHECKLIST_SAID_MS = 100
+let queueOutcomeTimer: ReturnType<typeof setTimeout> | undefined
+// The Queue panel speaks here too (M1 D53): its own region would sit in a body that folding hides, while its header's
+// actions work folded. Emptied first, so the same words said twice are said twice. Once said, the checklist's words
+// are not said again when the outcome's are cleared.
+function announceQueueOutcome(text: string) {
+  clearTimeout(queueOutcomeTimer)
+  queuedAnnouncement.value = ''
+  const say = () => {
+    const wait = checklistAnnouncement.value ? checklistAnnouncement.value.at + CHECKLIST_SAID_MS - Date.now() : 0
+    if (wait > 0) {
+      queueOutcomeTimer = setTimeout(say, wait)
+      return
+    }
+    checklistAnnouncement.value = null
+    queuedAnnouncement.value = text
+  }
+  void nextTick(say)
+}
+onBeforeUnmount(() => clearTimeout(queueOutcomeTimer))
 watch(selectedConvoId, () => {
+  clearTimeout(queueOutcomeTimer)
   queuedAnnouncement.value = ''
   checklistAnnouncement.value = null
 })
@@ -430,6 +470,34 @@ watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.val
   // The toggle shows one number, so when the work stands more than one way their sum leads the name (WCAG 2.5.3).
   chatShell.setBadge('background', n, parts.length > 1 ? `${n} in the background (${parts.join(', ')})` : parts[0] ?? '')
 })
+
+// The Queue section's reports to the frame, made here since the rail slot renders only while the rail shows: the rail
+// docks by itself only once a request waits, while its toggle stays on every web conversation so the empty Queue is
+// reachable (M1 D10). A channel conversation's line is its senders', which JF-690's read-only view shows.
+const queueIsOperators = computed(() => queueChannel.value === 'web')
+const queueActions = useChatQueueActions({
+  conversationId: selectedConvoId,
+  line: queueLine,
+  running: queueRunning,
+  reread: () => readQueue(),
+  announce: announceQueueOutcome,
+})
+const queueWaiting = computed(() => queueLine.value.filter(q => q.id != null).length)
+const queueArrivals = ref(0)
+// A conversation's first read is no arrival: only a read that lists more than the one before it on the same conversation.
+let lastQueueCount: { convo: number | null, waiting: number } = { convo: null, waiting: 0 }
+watch(queueLine, () => {
+  const convo = queueChannel.value == null ? null : selectedConvoId.value
+  if (convo != null && convo === lastQueueCount.convo && queueWaiting.value > lastQueueCount.waiting) queueArrivals.value++
+  lastQueueCount = { convo, waiting: queueWaiting.value }
+})
+// Once shown, the running request keeps the rail in place too, so a Run now on the last request shows it answering.
+const queueHasContent = computed(() => queueWaiting.value > 0 || (queueRunning.value != null && chatShell.rail.value.shown))
+watch([selectedConvoId, queueIsOperators, queueHasContent, queueWaiting], () => {
+  chatShell.setReachable('rail', queueIsOperators.value, 'queue')
+  chatShell.setAvailable('rail', queueIsOperators.value && queueHasContent.value, 'queue')
+  chatShell.setBadge('queue', queueIsOperators.value ? queueWaiting.value : 0, `${queueWaiting.value} waiting`)
+}, { immediate: true })
 
 // An MCP server's form waiting on the operator in this conversation, one at a time.
 const { current: mcpElicitation, remove: dropMcpElicitation } = useMcpElicitations(selectedConvoId)
@@ -852,7 +920,7 @@ const {
   shell: chatShell,
   announce: (text) => {
     queuedAnnouncement.value = ''
-    checklistAnnouncement.value = { text, label: streamProgressLabel.value }
+    checklistAnnouncement.value = { text, label: streamProgressLabel.value, at: Date.now() }
   },
 })
 watch(streamProgressLabel, (label) => {
@@ -1446,7 +1514,7 @@ function exportConversation() {
                 <span
                   data-testid="queued-label"
                   class="text-xs text-fg-muted"
-                >Queued, position {{ queued.position }}</span>
+                >{{ queued.label }}</span>
               </div>
             </div>
           </div>
@@ -2057,6 +2125,16 @@ function exportConversation() {
                 @leave="checklistLeave"
               />
             </Transition>
+          </template>
+          <template #queue>
+            <ChatQueueSection
+              v-if="selectedConvoId != null && queueIsOperators"
+              :actions="queueActions"
+              :running="queueRunning"
+              :limit="queueLimit"
+              :timezone="queueTimezone"
+              :arrivals="queueArrivals"
+            />
           </template>
           <template #btw>
             <ChatBtwSection

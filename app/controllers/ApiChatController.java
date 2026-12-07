@@ -277,7 +277,8 @@ public class ApiChatController extends Controller {
     }
 
     /**
-     * POST /api/chat/send — Send a message and get a synchronous response.
+     * POST /api/chat/send — Send a message and get a synchronous response. A send refused at the queue's limit answers
+     * 409 {@code queue_full}, as {@code /api/chat/turn} does (JF-228 D6).
      *
      * <p>{@code @NoTransaction}, as {@link #streamChat}: the turn's rows commit as it writes them, so a
      * subagent it starts on another thread can read its own run (JF-163).
@@ -320,6 +321,10 @@ public class ApiChatController extends Controller {
         var turnCancel = new AtomicBoolean(false);
         var result = McpElicitations.unwatched(turnCancel,
                 () -> AgentRunner.run(ctx.agent(), conversation, ctx.message(), ctx.attachments(), turnCancel));
+        if (result.queueFull()) {
+            ApiResponses.error(409, ApiResponses.QUEUE_FULL, AgentRunner.QUEUE_FULL_RESPONSE);
+            throw ApiResponses.unreachable();
+        }
 
         var resp = new HashMap<String, Object>();
         resp.put(KEY_CONVERSATION_ID, conversation.id);
@@ -380,6 +385,10 @@ public class ApiChatController extends Controller {
      * The turn is tied to this request; {@link #startTurn} starts one that is not (JF-202).
      * Its callers are the harness benchmark's JClaw adapter ({@code bench/harness-compare}) and the load test's
      * {@code stream} path, the run with no subscriber that the chat page's path is measured against (JF-211).
+     * A send that queues behind the running turn ends on a {@code complete} frame whose content is "Your message has
+     * been queued and will be processed shortly."; one refused because {@link services.ConversationQueue#MAX_QUEUE_SIZE}
+     * requests already wait ends on a {@code complete} frame whose content is {@link AgentRunner#QUEUE_FULL_RESPONSE},
+     * where {@link #startTurn} answers 409 {@code queue_full} (JF-228 D6).
      *
      * <p>JCLAW-199: {@code @NoTransaction} opts out of Play 1.x's per-request
      * JPA transaction wrapper. Without this, the framework's TransactionalFilter
@@ -500,6 +509,10 @@ public class ApiChatController extends Controller {
             case QUEUED -> {
                 answer.put(KEY_STATUS, "queued");
                 answer.put("position", start.position());
+            }
+            case QUEUE_FULL -> {
+                ApiResponses.error(409, ApiResponses.QUEUE_FULL, AgentRunner.QUEUE_FULL_RESPONSE);
+                throw ApiResponses.unreachable();
             }
             case NOT_FOUND -> {
                 notFound();

@@ -1,0 +1,1401 @@
+import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { readBody, setResponseStatus, type H3Event } from 'h3'
+import { computed, defineComponent, h, nextTick, ref } from 'vue'
+import { TooltipProvider } from 'reka-ui'
+import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
+import { useConfirm } from '~/composables/useConfirm'
+import { queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import { formatElapsed } from '~/composables/useStreamProgress'
+
+/**
+ * The Queue section (JF-228) against a fake of the server's line: each write goes to the route the server serves, and
+ * the section's own reread, as the chat page makes it, brings the line back through GET /queue.
+ */
+const CONVO = 7
+const BASE = `/api/conversations/${CONVO}/queue`
+
+interface Request { method: string, path: string, body: unknown }
+let requests: Request[]
+let line: QueuedMessageView[]
+let running: RunningRequestView | null
+let clears: number
+let unregister: Array<() => void> = []
+/** What the section handed the page's live region, in order. */
+let announced: string[]
+/** Reads the queue as another tab's write or the page's next read would. */
+let rereadNow: () => Promise<void>
+/** Per route, an answer that overrides the fake's own: a refusal or a held response. */
+let override: Record<string, (event: H3Event) => unknown>
+/** The zone the read says Settings shows times in. */
+let zone: string | undefined
+
+function item(id: number, text: string, extra: Partial<QueuedMessageView> = {}): QueuedMessageView {
+  return { id, text, attachmentNames: [], position: 0, paused: false, queuedAt: '2026-12-05T07:39:05Z', ...extra }
+}
+
+function renumber() {
+  line = line.map((q, i) => ({ ...q, position: i + 1 }))
+}
+
+function status(): ConversationQueueStatus {
+  return { busy: running != null, queueSize: line.length, stoppable: true, stopDropsQueue: false,
+    pending: line, clears, running, limit: 20, channel: 'web', ...(zone ? { timezone: zone } : {}) }
+}
+
+function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown) => unknown) {
+  const route = `${method} ${path}`
+  unregister.push(registerEndpoint(path, {
+    method,
+    handler: async (event: H3Event) => {
+      const body = method === 'POST' ? await readBody(event) : undefined
+      // registerEndpoint serves under its own /_ prefix.
+      requests.push({ method, path: event.path.replace(/^\/_/, ''), body })
+      if (override[route]) return override[route](event)
+      return act(body)
+    },
+  }))
+}
+
+function find(id: number) {
+  return line.find(q => q.id === id)
+}
+
+/** Registers the queue's routes for the items the line holds now. */
+function serveLine() {
+  serve(`${BASE}/pause`, 'POST', () => {
+    const changed = line.filter(q => !q.paused).length
+    line = line.map(q => ({ ...q, paused: true }))
+    return { changed }
+  })
+  serve(`${BASE}/resume`, 'POST', () => {
+    const changed = line.filter(q => q.paused).length
+    line = line.map(q => ({ ...q, paused: false }))
+    return { changed }
+  })
+  // One registration per URL: a second one for another method replaces the first.
+  unregister.push(registerEndpoint(BASE, async (event: H3Event) => {
+    if (event.method === 'GET') return status()
+    requests.push({ method: event.method, path: BASE, body: undefined })
+    const refused = override[`DELETE ${BASE}`]
+    if (refused) return refused(event)
+    const changed = line.length
+    line = []
+    clears++
+    return { changed }
+  }))
+  for (const q of [...line]) {
+    const id = q.id!
+    serve(`${BASE}/${id}/pause`, 'POST', () => {
+      find(id)!.paused = true
+      return { result: 'done' }
+    })
+    serve(`${BASE}/${id}/resume`, 'POST', () => {
+      find(id)!.paused = false
+      return { result: 'done' }
+    })
+    serve(`${BASE}/${id}`, 'DELETE', () => {
+      line = line.filter(x => x.id !== id)
+      clears++
+      renumber()
+      return { result: 'done' }
+    })
+    serve(`${BASE}/${id}/move`, 'POST', (body) => {
+      const { to } = body as { to: number }
+      const moving = find(id)!
+      line = line.filter(x => x.id !== id)
+      line.splice(to, 0, moving)
+      renumber()
+      return { result: 'done' }
+    })
+    serve(`${BASE}/${id}/run`, 'POST', () => {
+      const runs = find(id)!
+      line = line.filter(x => x.id !== id)
+      running = { turn: (running?.turn ?? 0) + 1, text: runs.text, attachmentNames: runs.attachmentNames,
+        startedAt: '2026-12-05T07:40:00Z' }
+      renumber()
+      return { result: 'stopped' }
+    })
+  }
+}
+
+/** Holds the section's actions as the chat page does, over the line its reread brings back. */
+const Host = defineComponent({
+  setup() {
+    const shown = ref<ConversationQueueStatus>(status())
+    async function reread() {
+      shown.value = await $fetch<ConversationQueueStatus>(BASE)
+    }
+    rereadNow = reread
+    const actions = useChatQueueActions({
+      conversationId: ref(CONVO),
+      line: computed(() => shown.value.pending ?? []),
+      running: computed(() => shown.value.running ?? null),
+      reread,
+      announce: text => announced.push(text),
+    })
+    return () => h(TooltipProvider, null, () => h(ChatQueueSection, {
+      actions,
+      running: shown.value.running ?? null,
+      limit: shown.value.limit ?? 20,
+      timezone: shown.value.timezone ?? null,
+    }))
+  },
+})
+
+/** A write and the reread after it each make a round trip through the in-process endpoint: a few ticks each. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await flushPromises()
+}
+
+/** Attached to the document where a test follows focus, which jsdom tracks only for attached nodes. */
+async function mountQueue({ attach = false } = {}) {
+  serveLine()
+  const wrapper = await mountSuspended(Host, attach ? { attachTo: document.body } : {})
+  await settle()
+  return wrapper
+}
+
+type Wrapper = Awaited<ReturnType<typeof mountQueue>>
+const button = (w: Wrapper, name: string) => {
+  const found = w.findAll('button').find(b => b.attributes('aria-label') === name)
+  if (!found) throw new Error(`no button named ${name}: ${w.findAll('button').map(b => b.attributes('aria-label')).join(' | ')}`)
+  return found
+}
+const texts = (w: Wrapper) => w.findAll('[data-item-id]').map(li => li.find('p').text())
+const live = () => announced.at(-1)
+
+beforeEach(() => {
+  localStorage.clear()
+  requests = []
+  announced = []
+  clears = 0
+  override = {}
+  zone = undefined
+  running = { turn: 41, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+  line = [
+    item(42, 'Compare these two nginx configs and tell me which one dropped the webhook location block',
+      { attachmentNames: ['nginx-before.conf', 'nginx-after.conf'] }),
+    item(43, 'Draft a short apology for the guests whose questions went unanswered overnight', { paused: true }),
+    item(44, 'Then open a JF ticket for the cert-renewal hook so this can\'t recur'),
+  ]
+  renumber()
+})
+enableAutoUnmount(afterEach)
+afterEach(() => {
+  unregister.forEach(off => off())
+  unregister = []
+  const { _state, _resolve } = useConfirm()
+  if (_state.open) _resolve(false)
+  vi.useRealTimers()
+})
+
+describe('ChatQueueSection: what it shows', () => {
+  it('lists the running request, then the waiting ones numbered among those that will run, a paused one in words', async () => {
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="chat-rail-section-queue-count"]').text()).toBe('3 waiting · 1 paused3 waiting')
+    expect(w.find('[data-testid="queue-limit"]').text()).toBe('3 of 20 waiting')
+    expect(w.find('[data-testid="queue-queued-toggle"]').text()).toBe('Queued 4')
+    expect(w.find('[data-testid="queue-running"] p').text()).toBe('Add the timeline as a table')
+    expect(texts(w)).toEqual([
+      'Compare these two nginx configs and tell me which one dropped the webhook location block',
+      'Draft a short apology for the guests whose questions went unanswered overnight',
+      'Then open a JF ticket for the cert-renewal hook so this can\'t recur',
+    ])
+    const marks = w.findAll('[data-item-id]').map(li => li.findAll('span').map(s => s.text()).find(t => /^(\d|Paused)/.test(t)))
+    expect(marks).toEqual(['1Runs next.', 'Paused.', '2Runs in position 2.'])
+    expect(w.find('[data-item-id="43"] [data-testid="queue-item-meta"]').text()).toBe('Paused')
+    expect(button(w, 'Resume: Draft a short apology for the…').exists()).toBe(true)
+    expect(button(w, 'Pause: Then open a JF ticket for…').exists()).toBe(true)
+  })
+
+  it('folds two or more attachments into one chip naming the first, its name listing every file', async () => {
+    const w = await mountQueue()
+
+    const chip = w.find('[data-item-id="42"] [data-testid="queue-item-attachments"]')
+    expect(chip.text()).toBe('nginx-before.conf+1')
+    // A name on a role-less span is prohibited (ARIA 1.2), and screen readers may drop it for the visible text.
+    expect(chip.attributes('role')).toBe('img')
+    expect(chip.attributes('aria-label')).toBe('2 attachments: nginx-before.conf, nginx-after.conf')
+    expect(chip.attributes('tabindex')).toBe('0')
+  })
+
+  it('shows the empty state with Pause all and Clear all unavailable, and a press on them sends nothing', async () => {
+    running = null
+    line = []
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-empty"]').text()).toBe('Nothing waiting. Messages you send while a reply runs wait here, '
+      + 'in order, and you can run, pause, reorder or cancel each one.')
+    expect(w.find('[data-testid="chat-rail-section-queue-count"]').exists()).toBe(false)
+    expect(w.find('[data-testid="queue-limit"]').text()).toBe('0 of 20 waiting')
+    for (const name of ['Pause all', 'Clear all']) {
+      expect(button(w, name).attributes('aria-disabled')).toBe('true')
+      expect(button(w, name).attributes('aria-description')).toBe('Unavailable: nothing is waiting')
+      await button(w, name).trigger('click')
+    }
+    await settle()
+    expect(requests).toEqual([])
+  })
+
+  it('says the limit in the warning color at 20 waiting, and not at 19', async () => {
+    line = Array.from({ length: 19 }, (_, i) => item(100 + i, `Msg ${i + 1}`))
+    renumber()
+    const under = await mountQueue()
+    expect(under.find('[data-testid="queue-limit"]').text()).toBe('19 of 20 waiting')
+    expect(under.find('[data-testid="queue-limit"]').classes()).not.toContain('text-warning')
+    under.unmount()
+    unregister.forEach(off => off())
+    unregister = []
+
+    line = Array.from({ length: 20 }, (_, i) => item(100 + i, `Msg ${i + 1}`))
+    renumber()
+    const at = await mountQueue()
+    expect(at.find('[data-testid="queue-limit"]').text())
+      .toBe('20 of 20 waiting: the limit. A new message is refused until one runs or is canceled.')
+    expect(at.find('[data-testid="queue-limit"]').classes()).toContain('text-warning')
+  })
+
+  it('folded, says what runs and what is next, and "All n paused" once every request is', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="chat-rail-section-queue-summary"]').findAll('span').map(s => s.text())).toEqual([
+      'Answering “Add the timeline as a table”',
+      'Next: Compare these two nginx configs and tell me which one dropped the webhook location block',
+    ])
+
+    await button(w, 'Pause all').trigger('click')
+    await settle()
+    expect(w.find('[data-testid="chat-rail-section-queue-summary"]').findAll('span').map(s => s.text())).toEqual([
+      'Answering “Add the timeline as a table”',
+      'All 3 paused',
+    ])
+    expect(w.find('[data-testid="chat-rail-section-queue-count"]').text()).toBe('3 paused')
+  })
+})
+
+describe('ChatQueueSection: its writes', () => {
+  it('pauses one request, which then reads paused, and resumes it', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/pause`, body: undefined }])
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).toBe('Paused')
+    expect(announced).toEqual(['Paused “Then open a JF ticket for…”'])
+
+    await button(w, 'Resume: Then open a JF ticket for…').trigger('click')
+    await settle()
+    expect(requests.at(-1)).toEqual({ method: 'POST', path: `${BASE}/44/resume`, body: undefined })
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).not.toBe('Paused')
+    expect(announced).toEqual(['Paused “Then open a JF ticket for…”', 'Resumed “Then open a JF ticket for…”'])
+  })
+
+  it('Pause all becomes Resume all once every request is paused, and each says what it did', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Pause all').trigger('click')
+    await settle()
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/pause`, body: undefined }])
+    expect(live()).toBe('Paused every waiting message.')
+
+    await button(w, 'Resume all').trigger('click')
+    await settle()
+    expect(requests.at(-1)).toEqual({ method: 'POST', path: `${BASE}/resume`, body: undefined })
+    expect(live()).toBe('Resumed every paused message.')
+    expect(button(w, 'Pause all').exists()).toBe(true)
+  })
+
+  it('Run now names the turn the page shows running, says "Sending…" until the server answers, then rereads', async () => {
+    let answer!: () => void
+    override[`POST ${BASE}/44/run`] = () => new Promise((resolve) => {
+      answer = () => {
+        line = line.filter(q => q.id !== 44)
+        resolve({ result: 'stopped' })
+      }
+    })
+    const w = await mountQueue()
+
+    await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+
+    expect(requests[0]).toEqual({ method: 'POST', path: `${BASE}/44/run`, body: { turn: 41 } })
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-sending"]').text()).toBe('Sending…')
+    const cancel = button(w, 'Cancel: Then open a JF ticket for…')
+    expect(cancel.attributes('aria-description')).toBe('Unavailable: it’s being sent now')
+    await cancel.trigger('click')
+    await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
+    expect(requests).toHaveLength(1)
+
+    expect(announced).toEqual([])
+
+    answer()
+    await settle()
+    expect(w.find('[data-item-id="44"]').exists()).toBe(false)
+    expect(announced).toEqual(['Running “Then open a JF ticket for…” now'])
+  })
+
+  it('Run now with nothing shown running names no turn', async () => {
+    running = null
+    const w = await mountQueue()
+
+    await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/run`, body: {} }])
+  })
+
+  it('Run now whose named turn had already ended says the request runs next', async () => {
+    override[`POST ${BASE}/44/run`] = () => {
+      line = line.filter(q => q.id !== 44)
+      line.unshift(item(44, 'Then open a JF ticket for the cert-renewal hook so this can\'t recur'))
+      renumber()
+      return { result: 'promoted' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
+    await settle()
+
+    expect(texts(w)[0]).toBe('Then open a JF ticket for the cert-renewal hook so this can\'t recur')
+    expect(announced).toEqual(['“Then open a JF ticket for…” runs next'])
+  })
+
+  it('cancels one request without asking', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Cancel: Draft a short apology for the…').trigger('click')
+    await settle()
+
+    expect(useConfirm()._state.open).toBe(false)
+    expect(requests).toEqual([{ method: 'DELETE', path: `${BASE}/43`, body: undefined }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '44'])
+    expect(live()).toBe('Canceled “Draft a short apology for the…”')
+  })
+
+  it('asks before Clear all when two or more wait, and canceling the confirmation clears nothing', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Clear all').trigger('click')
+    await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
+    expect(useConfirm()._state.message).toBe('Clear 3 waiting messages? They won’t run.')
+    useConfirm()._resolve(false)
+    await settle()
+
+    expect(requests).toEqual([])
+    expect(w.findAll('[data-item-id]')).toHaveLength(3)
+
+    await button(w, 'Clear all').trigger('click')
+    await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
+    useConfirm()._resolve(true)
+    await settle()
+
+    expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
+    expect(w.find('[data-testid="queue-empty"]').exists()).toBe(false)
+    expect(w.findAll('[data-item-id]')).toHaveLength(0)
+    expect(live()).toBe('Cleared 3 waiting messages.')
+  })
+
+  it('clears a single waiting request without asking', async () => {
+    line = [item(44, 'Then open a JF ticket')]
+    renumber()
+    const w = await mountQueue()
+
+    await button(w, 'Clear all').trigger('click')
+    await settle()
+
+    expect(useConfirm()._state.open).toBe(false)
+    expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
+    expect(live()).toBe('Cleared 1 waiting message.')
+  })
+})
+
+const menuLabel = (menu: HTMLElement) =>
+  [...menu.querySelectorAll<HTMLElement>('*')].find(e => !e.children.length && e.textContent?.trim().startsWith('Move, now'))
+    ?.textContent?.trim()
+
+describe('ChatQueueSection: moving', () => {
+  it('Alt+↓ on any control in an item moves it down one place, sending the line it saw, and announces it', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Compare these two nginx configs and…').trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 1, order: [42, 43, 44] } }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '42', '44'])
+    // M1-14: the row it lands on, the paused request it moved behind counted, though it still runs next.
+    expect(live()).toBe('Moved to position 2 of 3.')
+  })
+
+  it('Alt+↑ on the first request moves nothing', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Compare these two nginx configs and…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(requests).toEqual([])
+  })
+
+  it('runs two quick moves one after the other, the second against the line the first left', async () => {
+    const w = await mountQueue()
+    const pause = button(w, 'Pause: Then open a JF ticket for…')
+
+    await pause.trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([
+      { to: 1, order: [42, 43, 44] },
+      { to: 0, order: [42, 44, 43] },
+    ])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
+    expect(live()).toBe('Moved to position 1 of 3.')
+  })
+
+  it('a paused request moved says the row it lands on, as any other does', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Resume: Draft a short apology for the…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '42', '44'])
+    expect(live()).toBe('Moved to position 1 of 3.')
+  })
+
+  it('a move another tab overtook shows the server\'s order and says the line changed, with no Retry', async () => {
+    override[`POST ${BASE}/44/move`] = (event) => {
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'queue_line_changed', message: 'The line changed in another tab.' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').text())
+      .toBe('Couldn’t move it: the line changed in another tab. Nothing changed.')
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists()).toBe(false)
+  })
+
+  it('the Move menu says the row, offers only the moves that apply, and a choice moves it there', async () => {
+    const w = await mountQueue()
+
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+    const menu = document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!
+    const entries = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+
+    // M1-25: its row among every waiting request, the paused one ahead of it counted, as the moves count them.
+    expect(menuLabel(menu))
+      .toBe('Move, now 3 of 3')
+    // M1-14: the menu covers part of its item, so the item it moves is ringed while it is open.
+    const ringed = () => w.findAll('[data-item-id]').filter(li => li.classes('ring-1')).map(li => li.attributes('data-item-id'))
+    expect(ringed()).toEqual(['44'])
+    expect(entries.map(e => [e.textContent?.replace(/\s+/g, ' ').trim(), e.hasAttribute('data-disabled')])).toEqual([
+      ['Move to top', false], ['Move up Alt+↑', false], ['Move down Alt+↓', true], ['Move to bottom', true],
+    ])
+    // jsdom matches no :focus-visible, so the ring itself is the review driver's to see; here, that each item has it.
+    const ring = ['focus-visible:outline-solid', 'focus-visible:outline-2', 'focus-visible:outline-fg-strong']
+    expect(entries.map(e => ring.every(c => e.classList.contains(c)))).toEqual([true, true, true, true])
+
+    entries[0]!.click()
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
+    expect(live()).toBe('Moved to position 1 of 3.')
+    expect(ringed()).toEqual([])
+  })
+
+  it('the Move menu of a paused request says its row, as any other\'s does', async () => {
+    const w = await mountQueue()
+
+    await w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+    const menu = document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!
+
+    expect(menuLabel(menu))
+      .toBe('Move, now 2 of 3')
+  })
+
+  it('dragging the handle shows the drop line with the rank it would run at, and the drop moves it there', async () => {
+    const w = await mountQueue()
+    const rows = w.findAll('[data-item-id]')
+    rows.forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 70, height: 68, bottom: 168 + i * 70,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 70, toJSON: () => ({}) } as DOMRect)
+    })
+    const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]')
+
+    await handle.trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 272 }))
+    await settle()
+    expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(false)
+
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
+    await settle()
+    const lineBefore = w.find('[data-testid="queue-drop-line"]')
+    expect(lineBefore.exists()).toBe(true)
+    expect(lineBefore.text()).toBe('1Then open a JF ticket for the cert-renewal hook so this can\'t recur')
+    expect(w.findAll('li').map(li => li.attributes('data-testid')).filter(Boolean).slice(1, 3))
+      .toEqual(['queue-drop-line', 'queue-item-42'])
+
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 120 }))
+    // The item's handle is mounted again once the drag ends, and the click lands on that one before any timer runs, as
+    // a browser's click follows its pointerup.
+    await nextTick()
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+  })
+
+  it('Escape mid-drag puts the request back, and the release that follows moves nothing and opens no menu', async () => {
+    const w = await mountQueue()
+    const rows = w.findAll('[data-item-id]')
+    rows.forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 70, height: 68, bottom: 168 + i * 70,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 70, toJSON: () => ({}) } as DOMRect)
+    })
+    const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]')
+    const beyond = vi.fn()
+    window.addEventListener('keydown', beyond)
+    onTestFinished(() => window.removeEventListener('keydown', beyond))
+    await handle.trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
+    await settle()
+    expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await settle()
+    expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(false)
+    expect(beyond).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 120 }))
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+    expect(requests).toEqual([])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+  })
+
+  it('a drag Escape put back and the system then canceled leaves the next click on the handle opening its Move menu', async () => {
+    const w = await mountQueue()
+    const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]')
+    await handle.trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
+    await settle()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    window.dispatchEvent(new PointerEvent('pointercancel'))
+    await settle()
+
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 270 }))
+    // The item's handle is mounted again once the drag ends.
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+
+    expect(menuLabel(document.querySelector<HTMLElement>('[data-testid="queue-move-menu"]')!)).toBe('Move, now 3 of 3')
+    expect(requests).toEqual([])
+  })
+
+  it('Escape with no drag on is left to whatever else listens for it', async () => {
+    await mountQueue()
+    const beyond = vi.fn()
+    window.addEventListener('keydown', beyond)
+    onTestFinished(() => window.removeEventListener('keydown', beyond))
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+
+    expect(beyond).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ChatQueueSection: tooltips during a drag', () => {
+  const hover = async (el: Element) => {
+    el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    await settle()
+  }
+  const tooltips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+
+  it('a hover on a handle with no drag opens its tooltip', async () => {
+    const w = await mountQueue()
+
+    await hover(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element)
+
+    expect(tooltips()).toEqual(['Drag to reorder, or click for Move'])
+  })
+
+  it('a handle the drag passes over keeps its tooltip shut, so nothing covers the drop line', async () => {
+    const w = await mountQueue()
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
+    await settle()
+    expect(w.find('[data-testid="queue-drop-line"]').exists()).toBe(true)
+
+    await hover(w.find('[data-item-id="43"] [data-testid="queue-item-handle"]').element)
+
+    expect(tooltips()).toEqual([])
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 120 }))
+    await settle()
+  })
+})
+
+describe('ChatQueueSection: a write that fails', () => {
+  it('a request that ran meanwhile says so under it, with no Retry, and is announced with the reason', async () => {
+    override[`POST ${BASE}/43/resume`] = (event) => {
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'queue_item_gone', message: 'It\'s no longer waiting: it ran, or another tab canceled it.' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Resume: Draft a short apology for the…').trigger('click')
+    await settle()
+
+    expect(w.find('[data-item-id="43"] [data-testid="queue-item-note"]').text())
+      .toBe('Couldn’t resume it: it’s no longer waiting: it ran, or another tab canceled it. Nothing changed.')
+    expect(w.find('[data-item-id="43"] [data-testid="queue-item-retry"]').exists()).toBe(false)
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+    expect(live()).toBe('Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it ran, or another tab canceled it')
+  })
+
+  it('once the request it concerns leaves the line, its note stays in view under the header until the next write', async () => {
+    override[`POST ${BASE}/43/resume`] = (event) => {
+      line = line.filter(q => q.id !== 43)
+      renumber()
+      setResponseStatus(event, 409)
+      return { type: 'error', code: 'queue_item_gone', message: 'It\'s no longer waiting: it ran, or another tab canceled it.' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Resume: Draft a short apology for the…').trigger('click')
+    await settle()
+
+    expect(w.find('[data-item-id="43"]').exists()).toBe(false)
+    const note = w.find('[data-testid="queue-bulk-note"]')
+    expect(note.find('p').text())
+      .toBe('Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it ran, or another tab canceled it. Nothing changed.')
+    expect(note.find('button').exists()).toBe(false)
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
+    await settle()
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+  })
+
+  it('a request that left the line after a write failed for another reason takes that note with it', async () => {
+    override[`POST ${BASE}/44/pause`] = (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error', message: 'boom' }
+    }
+    const w = await mountQueue()
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
+    await settle()
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists()).toBe(true)
+
+    line = line.filter(q => q.id !== 44)
+    await rereadNow()
+    await settle()
+
+    expect(w.find('[data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+  })
+
+  it('a write the server failed to save offers Retry, which sends it again and clears the note', async () => {
+    let failures = 1
+    override[`POST ${BASE}/44/pause`] = (event) => {
+      if (failures-- > 0) {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal_error', message: 'boom' }
+      }
+      find(44)!.paused = true
+      return { result: 'done' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
+    await settle()
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"] p').text())
+      .toBe('Couldn’t pause it: JClaw couldn’t save it. Nothing changed.')
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').attributes('aria-label'))
+      .toBe('Retry: Then open a JF ticket for…')
+    expect(live()).toBe('Couldn’t pause “Then open a JF ticket for…”: JClaw couldn’t save it')
+
+    await w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').trigger('click')
+    await settle()
+
+    expect(requests.map(r => r.path)).toEqual([`${BASE}/44/pause`, `${BASE}/44/pause`])
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).toBe('Paused')
+  })
+
+  it('a failed Run now ends "Sending…" and says why under the request', async () => {
+    override[`POST ${BASE}/42/run`] = (event) => {
+      setResponseStatus(event, 503)
+      return { type: 'error', code: 'unavailable', message: 'down' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Run now: Compare these two nginx configs and…').trigger('click')
+    await settle()
+
+    expect(w.find('[data-item-id="42"] [data-testid="queue-item-sending"]').exists()).toBe(false)
+    expect(w.find('[data-item-id="42"] [data-testid="queue-item-note"] p').text())
+      .toBe('Couldn’t run it: JClaw couldn’t save it. Nothing changed.')
+    expect(w.find('[data-item-id="42"] [data-testid="queue-item-retry"]').exists()).toBe(true)
+  })
+})
+
+describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => {
+  const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element
+  async function pressFocused(w: Wrapper, name: string) {
+    const el = button(w, name)
+    ;(el.element as HTMLElement).focus()
+    await el.trigger('click')
+    await settle()
+    return el.element
+  }
+
+  it('Pause turns into Resume on the button pressed, which keeps focus, and back', async () => {
+    const w = await mountQueue({ attach: true })
+
+    const pressed = await pressFocused(w, 'Pause: Then open a JF ticket for…')
+    expect(document.activeElement).toBe(pressed)
+    expect(pressed.getAttribute('aria-label')).toBe('Resume: Then open a JF ticket for…')
+
+    await pressFocused(w, 'Resume: Then open a JF ticket for…')
+    expect(document.activeElement).toBe(pressed)
+    expect(pressed.getAttribute('aria-label')).toBe('Pause: Then open a JF ticket for…')
+  })
+
+  it('Pause all turns into Resume all on the button pressed, which keeps focus', async () => {
+    const w = await mountQueue({ attach: true })
+
+    const pressed = await pressFocused(w, 'Pause all')
+
+    expect(document.activeElement).toBe(pressed)
+    expect(pressed.getAttribute('aria-label')).toBe('Resume all')
+    expect(pressed.getAttribute('data-testid')).toBe('queue-resume-all')
+  })
+
+  it('a canceled request hands focus to the next one\'s handle', async () => {
+    const w = await mountQueue({ attach: true })
+
+    await pressFocused(w, 'Cancel: Draft a short apology for the…')
+
+    expect(document.activeElement).toBe(handle(w, 44))
+  })
+
+  it('the last request canceled hands focus to the one before it', async () => {
+    const w = await mountQueue({ attach: true })
+
+    await pressFocused(w, 'Cancel: Then open a JF ticket for…')
+
+    expect(document.activeElement).toBe(handle(w, 43))
+  })
+
+  it('the only request canceled hands focus to the Queued toggle', async () => {
+    line = [item(44, 'Then open a JF ticket')]
+    renumber()
+    const w = await mountQueue({ attach: true })
+
+    await pressFocused(w, 'Cancel: Then open a JF ticket')
+
+    expect(w.findAll('[data-item-id]')).toHaveLength(0)
+    expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
+  })
+
+  it('a request Run now started hands focus to its neighbor\'s handle', async () => {
+    const w = await mountQueue({ attach: true })
+
+    await pressFocused(w, 'Run now: Compare these two nginx configs and…')
+
+    expect(w.find('[data-testid="queue-running"] p').text())
+      .toBe('Compare these two nginx configs and tell me which one dropped the webhook location block')
+    expect(document.activeElement).toBe(handle(w, 43))
+  })
+
+  it('a Retry that worked hands focus to the control whose write it repeated', async () => {
+    let failures = 1
+    override[`POST ${BASE}/44/pause`] = (event) => {
+      if (failures-- > 0) {
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal_error', message: 'boom' }
+      }
+      find(44)!.paused = true
+      return { result: 'done' }
+    }
+    const w = await mountQueue({ attach: true })
+    const pause = await pressFocused(w, 'Pause: Then open a JF ticket for…')
+    expect(document.activeElement).toBe(pause)
+
+    await pressFocused(w, 'Retry: Then open a JF ticket for…')
+
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(pause)
+    expect(pause.getAttribute('aria-label')).toBe('Resume: Then open a JF ticket for…')
+  })
+
+  it('a move that changed nothing leaves focus where the operator takes it next, through later reads', async () => {
+    const w = await mountQueue({ attach: true })
+    const first = button(w, 'Cancel: Compare these two nginx configs and…').element as HTMLElement
+    first.focus()
+    await button(w, 'Cancel: Compare these two nginx configs and…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+    expect(requests).toEqual([])
+    const next = button(w, 'Cancel: Draft a short apology for the…').element as HTMLElement
+    next.focus()
+
+    find(44)!.paused = true
+    await rereadNow()
+    await settle()
+
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()).toBe('Paused')
+    expect(document.activeElement).toBe(next)
+  })
+
+  it('focus the operator took out of the section stays where they put it', async () => {
+    const w = await mountQueue({ attach: true })
+    const elsewhere = document.createElement('button')
+    document.body.appendChild(elsewhere)
+    ;(button(w, 'Cancel: Draft a short apology for the…').element as HTMLElement).focus()
+    elsewhere.focus()
+    await settle()
+
+    await button(w, 'Cancel: Draft a short apology for the…').trigger('click')
+    await settle()
+
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+})
+
+describe('ChatQueueSection: a header action that fails', () => {
+  it('a Pause all the server failed to save says so under the header, with a Retry that sends it again', async () => {
+    let failures = 1
+    override[`POST ${BASE}/pause`] = (event) => {
+      if (failures-- > 0) {
+        setResponseStatus(event, 503)
+        return { type: 'error', code: 'unavailable', message: 'down' }
+      }
+      line = line.map(q => ({ ...q, paused: true }))
+      return { changed: 2 }
+    }
+    const w = await mountQueue({ attach: true })
+
+    await button(w, 'Pause all').trigger('click')
+    await settle()
+
+    const note = w.find('[data-testid="queue-bulk-note"]')
+    expect(note.find('p').text()).toBe('Couldn’t pause them: JClaw couldn’t save them. Nothing changed.')
+    expect(live()).toBe('Couldn’t pause them: JClaw couldn’t save them. Nothing changed.')
+    const retry = w.find('[data-testid="queue-bulk-retry"]')
+    expect(retry.attributes('aria-label')).toBe('Retry: Pause all')
+
+    ;(retry.element as HTMLElement).focus()
+    await retry.trigger('click')
+    await settle()
+
+    expect(requests.map(r => r.path)).toEqual([`${BASE}/pause`, `${BASE}/pause`])
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+    expect(live()).toBe('Paused every waiting message.')
+    expect(document.activeElement).toBe(button(w, 'Resume all').element)
+  })
+
+  it('a Clear all pressed on the folded section shows its failure, which folding never hides, with no Retry for a refusal', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    line = [item(44, 'Then open a JF ticket')]
+    renumber()
+    override[`DELETE ${BASE}`] = (event) => {
+      setResponseStatus(event, 400)
+      return { type: 'error', code: 'invalid_request', message: 'A telegram conversation’s waiting messages are its senders’.' }
+    }
+    const w = await mountQueue({ attach: true })
+    expect(w.find('#chat-rail-queue-body').isVisible()).toBe(false)
+
+    await button(w, 'Clear all').trigger('click')
+    await settle()
+
+    const note = w.find('[data-testid="queue-bulk-note"]')
+    expect(note.isVisible()).toBe(true)
+    expect(note.find('p').text()).toBe('Couldn’t clear them: a telegram conversation’s waiting messages are its senders’. Nothing changed.')
+    expect(w.find('[data-testid="queue-bulk-retry"]').exists()).toBe(false)
+  })
+
+  it('a Clear all that worked on the folded section is announced, and leaves no note', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    line = [item(44, 'Then open a JF ticket')]
+    renumber()
+    const w = await mountQueue()
+
+    await button(w, 'Clear all').trigger('click')
+    await settle()
+
+    expect(announced).toEqual(['Cleared 1 waiting message.'])
+    expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
+  })
+})
+
+describe('ChatQueueSection: while a Run now is being sent (M1-77, F24)', () => {
+  async function sendingRunNow() {
+    let answer!: () => void
+    override[`POST ${BASE}/44/run`] = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'stopped' })
+    })
+    const w = await mountQueue({ attach: true })
+    await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    return { w, answer: () => answer() }
+  }
+
+  it('its handle says why it can\'t move and opens no Move menu', async () => {
+    const { w, answer } = await sendingRunNow()
+    const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]')
+
+    expect(handle.attributes('aria-disabled')).toBe('true')
+    expect(handle.attributes('aria-description')).toBe('Unavailable: it’s being sent now')
+    await handle.trigger('click')
+    await settle()
+
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+    expect([...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim()))
+      .toEqual(['Reorder: it’s being sent now'])
+    answer()
+    await settle()
+  })
+
+  it('Alt+↑ on it moves nothing, while the request beside it still moves', async () => {
+    const { w, answer } = await sendingRunNow()
+
+    await button(w, 'Cancel: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+    expect(requests.map(r => r.path)).toEqual([`${BASE}/44/run`])
+
+    await button(w, 'Pause: Compare these two nginx configs and…').trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await settle()
+    expect(requests.map(r => r.path)).toEqual([`${BASE}/44/run`, `${BASE}/42/move`])
+    answer()
+    await settle()
+  })
+})
+
+describe('ChatQueueSection: the Move menu from a click', () => {
+  it('opens on its first enabled move, as Enter does', async () => {
+    const w = await mountQueue({ attach: true })
+
+    await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
+    expect(document.activeElement?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Move down Alt+↓')
+  })
+
+  const tab = async (shiftKey = false) => {
+    const from = document.activeElement!
+    const press = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    from.dispatchEvent(press)
+    await settle()
+    return press.defaultPrevented
+  }
+
+  it('Tab closes it and goes on to the control after the handle, not to the page\'s start', async () => {
+    const w = await mountQueue({ attach: true })
+    await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
+
+    expect(await tab()).toBe(true)
+
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(w.find('[data-item-id="42"] [data-testid="queue-item-attachments"]').element)
+  })
+
+  it('Tab from the menu of a request with no file goes on to its sent time', async () => {
+    const w = await mountQueue({ attach: true })
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+
+    await tab()
+
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').element)
+  })
+
+  it('Shift+Tab closes it and goes back to the handle', async () => {
+    const w = await mountQueue({ attach: true })
+    const handle = w.find('[data-item-id="42"] [data-testid="queue-item-handle"]')
+    await handle.trigger('click')
+    await settle()
+
+    expect(await tab(true)).toBe(true)
+
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(handle.element)
+  })
+
+  it('Escape still closes it onto the handle', async () => {
+    const w = await mountQueue({ attach: true })
+    const handle = w.find('[data-item-id="42"] [data-testid="queue-item-handle"]')
+    await handle.trigger('click')
+    await settle()
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await settle()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(handle.element)
+  })
+})
+
+describe('ChatQueueSection: a subagent result waiting in line', () => {
+  // The server lists no item for it, but its positions count it: here it waits first, in place 1.
+  beforeEach(() => {
+    line = [item(42, 'Compare these two configs', { position: 2 }), item(44, 'Then open a ticket', { position: 3 })]
+  })
+
+  it('numbers each request by the place it runs in, the result counted ahead of them', async () => {
+    const w = await mountQueue()
+
+    const marks = w.findAll('[data-item-id]').map(li => li.findAll('span').map(s => s.text()).find(t => /^\d/.test(t)))
+    expect(marks).toEqual(['2Runs in position 2.', '3Runs in position 3.'])
+  })
+
+  it('folded, says the result runs next rather than the first request', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="chat-rail-section-queue-summary"]').findAll('span').map(s => s.text())).toEqual([
+      'Answering “Add the timeline as a table”',
+      'Next: a result the agent was waiting for',
+    ])
+  })
+
+  it('leaves a paused request unnumbered and numbers the next behind both', async () => {
+    line = [item(42, 'Compare these two configs', { position: 2, paused: true }), item(44, 'Then open a ticket', { position: 3 })]
+    const w = await mountQueue()
+
+    const marks = w.findAll('[data-item-id]').map(li => li.findAll('span').map(s => s.text()).find(t => /^(\d|Paused)/.test(t)))
+    expect(marks).toEqual(['Paused.', '2Runs in position 2.'])
+  })
+
+  it('numbers a request moved here before the server\'s next read by the place it moved to', async () => {
+    let answer!: () => void
+    override[`POST ${BASE}/44/move`] = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'done' })
+    })
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a ticket').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42'])
+    const marks = w.findAll('[data-item-id]').map(li => li.findAll('span').map(s => s.text()).find(t => /^\d/.test(t)))
+    expect(marks).toEqual(['2Runs in position 2.', '3Runs in position 3.'])
+    answer()
+    await settle()
+  })
+})
+
+describe('ChatQueueSection: a running turn with no text', () => {
+  it('describes it, folded and open, without quoting it as a request', async () => {
+    running = { turn: 41, text: null, attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="chat-rail-section-queue-summary"] span').text())
+      .toBe('Answering a result the agent was waiting for')
+    expect(w.find('[data-testid="queue-running"] p').text()).toBe('A result the agent was waiting for')
+  })
+
+  // fg-muted on the running item's blue tint measures 4.08:1 in the dark drawer, under 1.4.3's 4.5:1.
+  it('says it in the primary text color, which holds 4.5:1 on the running item\'s tint', async () => {
+    running = { turn: 41, text: null, attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+    const w = await mountQueue()
+
+    const said = w.find('[data-testid="queue-running"] p')
+    expect(said.classes()).toContain('text-fg-primary')
+    expect(said.classes()).not.toContain('text-fg-muted')
+  })
+})
+
+describe('ChatQueueSection: a request that replies to a message', () => {
+  // As QuotedReply.fold stores a Reply sent while a turn runs: the quote block first, the operator's words last.
+  const reply = (words: string) => `[Replying to the agent]\n> Sure, here is the plan for the rollout\n> in two steps\n\n${words}`
+  const QUOTE = 'Replying to the agent: Sure, here is the plan for the rollout in two steps'
+
+  it('shows the operator\'s own words, the quote on a line under them, and names its controls and outcomes by those words', async () => {
+    line = [item(45, reply('Ship the first step tonight')), item(46, reply('Hold the second step until Monday'))]
+    renumber()
+    const w = await mountQueue()
+
+    expect(texts(w)).toEqual(['Ship the first step tonight', 'Hold the second step until Monday'])
+    expect(w.findAll('[data-testid="queue-item-quote"]').map(q => q.text())).toEqual([QUOTE, QUOTE])
+    for (const verb of ['Run now', 'Pause', 'Cancel', 'Reorder']) {
+      expect(button(w, `${verb}: Ship the first step tonight`).exists()).toBe(true)
+      expect(button(w, `${verb}: Hold the second step until Monday`).exists()).toBe(true)
+    }
+
+    await button(w, 'Pause: Ship the first step tonight').trigger('click')
+    await settle()
+    expect(announced).toEqual(['Paused “Ship the first step tonight”'])
+  })
+
+  it('shows a quoted running request and a quoted next one by their own words, folded and open', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    running = { turn: 41, text: reply('Ship the first step tonight'), attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+    line = [item(46, reply('Hold the second step until Monday'))]
+    renumber()
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="chat-rail-section-queue-summary"]').findAll('span').map(s => s.text())).toEqual([
+      'Answering “Ship the first step tonight”',
+      'Next: Hold the second step until Monday',
+    ])
+    expect(w.find('[data-testid="queue-running"] [data-testid="queue-item-text"]').text()).toBe('Ship the first step tonight')
+    expect(w.find('[data-testid="queue-running"] [data-testid="queue-item-quote"]').text()).toBe(QUOTE)
+  })
+
+  it('with no words of its own, is named by its first attachment and shows only the quote', async () => {
+    line = [item(47, '[Replying to the agent]\n> The occupancy chart', { attachmentNames: ['chart.png'] })]
+    renumber()
+    const w = await mountQueue()
+
+    expect(w.find('[data-item-id="47"] [data-testid="queue-item-text"]').exists()).toBe(false)
+    expect(w.find('[data-item-id="47"] [data-testid="queue-item-quote"]').text())
+      .toBe('Replying to the agent: The occupancy chart')
+    expect(button(w, 'Pause: chart.png').exists()).toBe(true)
+  })
+
+  it('shows a running request sent with only a file by the file\'s name', async () => {
+    running = { turn: 41, text: '', attachmentNames: ['floorplan.pdf'], startedAt: '2026-12-05T07:38:48Z' }
+    const w = await mountQueue()
+
+    expect(w.find('[data-testid="queue-running"] [data-testid="queue-item-text"]').text()).toBe('floorplan.pdf')
+    expect(w.find('[data-testid="queue-running"] [data-testid="queue-item-quote"]').exists()).toBe(false)
+  })
+
+  it('leaves a request that only looks like a quote as it was typed', async () => {
+    line = [item(48, '[Replying to the agent] is how a quote starts')]
+    renumber()
+    const w = await mountQueue()
+
+    expect(texts(w)).toEqual(['[Replying to the agent] is how a quote starts'])
+    expect(w.find('[data-testid="queue-item-quote"]').exists()).toBe(false)
+  })
+})
+
+describe('ChatQueueSection: the sent time', () => {
+  it('is a tab stop on a waiting and on a paused request, as only its tooltip gives the full time', async () => {
+    const w = await mountQueue()
+
+    expect(w.findAll('[data-testid="queue-item-meta"]').map(m => [m.element.tagName, m.attributes('tabindex'), m.text()]))
+      .toEqual([['TIME', '0', expect.any(String)], ['SPAN', '0', 'Paused'], ['TIME', '0', expect.any(String)]])
+  })
+
+  const hoverTip = async (el: Element) => {
+    el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    await settle()
+    return [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+  }
+
+  // 07:39:05 UTC on 5 Dec is 3:39 pm in Kuala Lumpur and 2:39 am in New York: one browser zone cannot show both.
+  it.each([
+    ['Asia/Kuala_Lumpur', '3:39 pm', 'Sent Sat 5 Dec 2026 · 3:39:05 pm'],
+    ['America/New_York', '2:39 am', 'Sent Sat 5 Dec 2026 · 2:39:05 am'],
+  ])('shows it, and its tooltip the full time, in the zone Settings sets (%s)', async (setZone, compact, full) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00Z'))
+    zone = setZone
+    const w = await mountQueue()
+    const time = w.find('[data-item-id="44"] [data-testid="queue-item-meta"]')
+
+    expect(time.text()).toBe(compact)
+    expect(await hoverTip(time.element)).toEqual([full])
+  })
+})
+
+describe('ChatQueueSection: its tooltips', () => {
+  const described = (el: Element) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim()
+  const focusTip = async (el: Element) => {
+    ;(el as HTMLElement).focus()
+    await settle()
+  }
+
+  // reka copies a tip's text into the span aria-describedby names once, as it opens, and that description outranks
+  // aria-description, so a control that changes under focus would still be described by what it was.
+  it('a focused Pause that turns into Resume is described by its new tip', async () => {
+    const w = await mountQueue({ attach: true })
+    const pause = button(w, 'Pause: Then open a JF ticket for…')
+    await focusTip(pause.element)
+    expect(described(pause.element)).toBe('Pause')
+
+    await pause.trigger('click')
+    await settle()
+
+    expect(pause.attributes('aria-label')).toBe('Resume: Then open a JF ticket for…')
+    expect(described(pause.element)).toBe('Resume')
+  })
+
+  it('a focused Pause all that turns into Resume all is described by its new tip', async () => {
+    const w = await mountQueue({ attach: true })
+    const all = button(w, 'Pause all')
+    await focusTip(all.element)
+
+    await all.trigger('click')
+    await settle()
+
+    expect(described(all.element)).toBe('Resume all')
+  })
+
+  it('a focused Run now, and its item\'s handle, say why they wait while it is being sent', async () => {
+    let answer!: () => void
+    override[`POST ${BASE}/44/run`] = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'stopped' })
+    })
+    const w = await mountQueue({ attach: true })
+    const run = button(w, 'Run now: Then open a JF ticket for…')
+    await focusTip(run.element)
+    expect(described(run.element)).toBe('Run now (stops the current reply)')
+
+    await run.trigger('click')
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    await settle()
+
+    expect(described(run.element)).toBe('Run now (stops the current reply): it’s being sent now')
+    const handle = w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').element
+    await focusTip(handle)
+    expect(described(handle)).toBe('Reorder: it’s being sent now')
+    answer()
+    await settle()
+  })
+
+  /**
+   * reka 2.11 closes a tip once the pointer over it also lies over another tooltip's trigger, so a tip covering its
+   * neighbor's (the handle's over the item above, Run now's over the attachment chip) left under the pointer (1.4.13).
+   * jsdom lays nothing out, so the trigger under the tip is what elementsFromPoint answers.
+   */
+  async function moveOverTip(text: string, under: Element) {
+    const holder = [...document.querySelectorAll('[data-reka-popper-content-wrapper] *')]
+      .find(el => [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim() === text))!
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [holder, under] })
+    onTestFinished(() => {
+      delete (document as { elementsFromPoint?: unknown }).elementsFromPoint
+    })
+    holder.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: 5, clientY: 5 }))
+    await settle()
+  }
+  const open = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+
+  it('Run now\'s tip stays open while the pointer moves over it above the attachment chip', async () => {
+    const w = await mountQueue({ attach: true })
+    await focusTip(button(w, 'Run now: Compare these two nginx configs and…').element)
+
+    await moveOverTip('Run now (stops the current reply)', w.find('[data-item-id="42"] [data-testid="queue-item-attachments"]').element)
+
+    expect(open()).toEqual(['Run now (stops the current reply)'])
+  })
+
+  it('the handle\'s tip stays open while the pointer moves over it above the sent time of the request before it', async () => {
+    const w = await mountQueue({ attach: true })
+    await focusTip(w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').element)
+
+    await moveOverTip('Drag to reorder, or click for Move', w.find('[data-item-id="43"] [data-testid="queue-item-meta"]').element)
+
+    expect(open()).toEqual(['Drag to reorder, or click for Move'])
+  })
+})
+
+describe('ChatQueueSection: its clock', () => {
+  /** Each Intl.DateTimeFormat made while `act` runs: a list redrawn each second makes 2 to 4 per item. */
+  async function formattersMadeWhile(act: () => Promise<void>) {
+    const Real = Intl.DateTimeFormat
+    let made = 0
+    const Counting = function (this: unknown, ...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+      made++
+      return new Real(...args)
+    } as unknown as typeof Intl.DateTimeFormat
+    Object.assign(Counting, Real)
+    Intl.DateTimeFormat = Counting
+    try {
+      await act()
+    }
+    finally {
+      Intl.DateTimeFormat = Real
+    }
+    return made
+  }
+
+  it('counts the running request\'s time each second without formatting the sent times again', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-05T07:39:05Z'))
+    running = { turn: 41, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
+    const w = await mountQueue()
+    const elapsed = () => w.find('[data-testid="queue-running"] .tabular-nums').text()
+    expect(elapsed()).toBe(formatElapsed(17_000))
+
+    const made = await formattersMadeWhile(async () => {
+      vi.advanceTimersByTime(5000)
+      await settle()
+    })
+
+    expect(elapsed()).toBe(formatElapsed(22_000))
+    expect(made).toBe(0)
+  })
+
+  it('keeps no clock by the second while nothing runs, so it formats nothing within the minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-05T07:39:05Z'))
+    running = null
+    await mountQueue()
+
+    const made = await formattersMadeWhile(async () => {
+      vi.advanceTimersByTime(5000)
+      await settle()
+    })
+
+    expect(made).toBe(0)
+  })
+
+  it('moves a sent time from the clock to the date once the day turns', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-05T15:59:00Z'))
+    running = null
+    zone = 'Asia/Singapore'
+    const w = await mountQueue()
+    const time = () => w.find('[data-item-id="44"] [data-testid="queue-item-meta"]').text()
+    expect(time()).toBe('3:39 pm')
+
+    vi.advanceTimersByTime(120_000)
+    await settle()
+
+    expect(time()).toBe('5 Dec, 3:39 pm')
+  })
+})
+
+describe('queueWriteFailure', () => {
+  const details = (status: number | null, code: string | null = null, message = '') =>
+    ({ status, code, message, template: null, field: null })
+
+  it('offers Retry only where a second try can succeed', () => {
+    expect(queueWriteFailure(details(null), 'pause')).toEqual({ reason: 'JClaw didn’t answer', retry: true, gone: false })
+    expect(queueWriteFailure(details(500), 'pause')).toEqual({ reason: 'JClaw couldn’t save it', retry: true, gone: false })
+    expect(queueWriteFailure(details(503), 'run')).toEqual({ reason: 'JClaw couldn’t save it', retry: true, gone: false })
+    expect(queueWriteFailure(details(409, 'queue_item_gone'), 'cancel'))
+      .toEqual({ reason: 'it’s no longer waiting: it ran, or another tab canceled it', retry: false, gone: true })
+    expect(queueWriteFailure(details(404), 'resume'))
+      .toEqual({ reason: 'it’s no longer waiting: it ran, or another tab canceled it', retry: false, gone: true })
+    expect(queueWriteFailure(details(409, 'queue_line_changed'), 'move'))
+      .toEqual({ reason: 'the line changed in another tab', retry: false, gone: false })
+    expect(queueWriteFailure(details(400, 'invalid_request', 'A telegram conversation’s waiting messages are its senders’.'), 'pause'))
+      .toEqual({ reason: 'a telegram conversation’s waiting messages are its senders’', retry: false, gone: false })
+  })
+})

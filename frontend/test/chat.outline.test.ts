@@ -179,6 +179,10 @@ async function settle() {
 const shownRows = (component: VueWrapper) => component.findAll('[data-testid="chat-messages-scroll"] [data-message-id]')
   .map(r => Number(r.attributes('data-message-id')))
 
+// Loading every older page of the long conversation takes 2.2 s alone and 4.7 to 6.5 s beside the other chat test
+// files, past vitest's 5 s default.
+const EVERY_PAGE_MS = 15_000
+
 describe('Chat page — the outline (JF-232)', () => {
   it('lists the open conversation\'s prompts beside it once it holds 20', async () => {
     const component = await openConversation()
@@ -249,7 +253,7 @@ describe('Chat page — the outline (JF-232)', () => {
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 4 Dec 2024')
     expect(component.get('#chat-outline-panel [data-prompt-id="1001"]').attributes('aria-current')).toBe('location')
     expect(component.get('#chat-outline-panel [data-testid="chat-outline-latest"]').attributes('aria-current')).toBe('location')
-  })
+  }, EVERY_PAGE_MS)
 
   it('jumps to Latest\'s first row on Enter on its mark in the slim column beside a docked rail', async () => {
     longChecklist = [{ content: 'Run tests', status: 'in_progress', activeForm: 'Running tests' }]
@@ -269,7 +273,7 @@ describe('Chat page — the outline (JF-232)', () => {
       .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long prompt 1, 4 Dec 2024')
     expect(mark.attributes('aria-current')).toBe('location')
-  })
+  }, EVERY_PAGE_MS)
 
   it('goes to the beginning on a click of Beginning, every older page loaded, and highlights row 1', async () => {
     const component = await openConversation(LONG)
@@ -284,7 +288,7 @@ describe('Chat page — the outline (JF-232)', () => {
     expect([highlight.style.top, highlight.style.left, highlight.style.width, highlight.style.height])
       .toEqual(['-8px', '-12px', `${COLUMN_PX + 24}px`, `${ROW_PX + 16}px`])
     expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: the beginning of the conversation')
-  })
+  }, EVERY_PAGE_MS)
 
   it('counts a turn\'s prompt in Latest\'s rows as the turn starts, and its reply once it ends (D44)', async () => {
     const rows = structuredClone(ROWS)

@@ -1,0 +1,684 @@
+<script setup lang="ts">
+// M1-09..M1-16, M1-25..M1-28, M1-33, M1-67, M1-68, M1-77: the Activity rail's Queue section on a web conversation, its
+// Queued subpanel, and the place the Side subpanel (JF-233) fills. Every item action sits in the item's second line,
+// always rendered, so touch and keyboard users reach what hover shows.
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  ChevronDownIcon,
+  PaperAirplaneIcon,
+  PaperClipIcon,
+  PauseIcon,
+  PlayIcon,
+  QueueListIcon,
+  TrashIcon,
+  XMarkIcon,
+} from '@heroicons/vue/24/outline'
+import { TooltipProvider } from 'reka-ui'
+import { PauseCircleIcon } from '@heroicons/vue/16/solid'
+import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
+import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
+import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue'
+import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
+import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
+import type { RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import {
+  displayWords,
+  requestWords,
+  runPlaces,
+  subjectOf,
+  type MoveWhere,
+  type QueueLineItem,
+  type QueueVerb,
+  type UseChatQueueActions,
+} from '~/composables/useChatQueueActions'
+import type { QuotedReplyParts } from '~/utils/quoted-reply'
+import { formatElapsed } from '~/composables/useStreamProgress'
+import { compactTime, fullTime } from '~/utils/compact-time'
+
+const props = withDefaults(defineProps<{
+  /** The page's, over the line GET /api/conversations/{id}/queue last listed. */
+  actions: UseChatQueueActions
+  running: RunningRequestView | null
+  limit: number
+  /** The zone Settings shows times in; null, the browser's. */
+  timezone?: string | null
+  /** Bumped each time a request joins the line, for the section's unseen dot. */
+  arrivals?: number
+}>(), { arrivals: 0, timezone: null })
+
+const { items, notes, bulkNote, sending } = props.actions
+const actions = props.actions
+/** Each request with the words it is shown, named and announced by. */
+const rows = computed(() => items.value.map(item => ({ item, ...requestWords(item.text), subject: subjectOf(item) })))
+const runningSaid = computed(() => (props.running?.text != null ? requestWords(props.running.text) : null))
+/** A request sent with only a file goes by the file's name; one with only a quote shows just the quote. */
+const runningWords = computed(() => {
+  const said = runningSaid.value
+  if (!said || !props.running) return ''
+  return said.quote ? said.words : displayWords(props.running)
+})
+/** The quote's own lines run together: the line truncates, and the transcript shows the quote whole. */
+const quoteLine = (quote: QuotedReplyParts) => `${quote.label}: ${quote.quoted.replace(/\s+/g, ' ').trim()}`
+
+// Only the running request's elapsed time changes by the second; a sent time changes with the day, so its clock ticks
+// by the minute and its words are worked out once per tick, never on the second's redraw.
+const now = ref(Date.now())
+let secondTicker: ReturnType<typeof setInterval> | undefined
+watch(() => props.running != null, (on) => {
+  clearInterval(secondTicker)
+  secondTicker = undefined
+  if (!on) return
+  now.value = Date.now()
+  secondTicker = setInterval(() => {
+    now.value = Date.now()
+  }, 1000)
+}, { immediate: true })
+const today = ref(Date.now())
+const minuteTicker = setInterval(() => {
+  today.value = Date.now()
+}, 60_000)
+onBeforeUnmount(() => {
+  clearInterval(secondTicker)
+  clearInterval(minuteTicker)
+})
+const sentTimes = computed(() => new Map(items.value.map(item => [item.id, item.queuedAt
+  ? { short: compactTime(item.queuedAt, today.value, props.timezone), full: `Sent ${fullTime(item.queuedAt, props.timezone)}` }
+  : null])))
+
+const waitingCount = computed(() => items.value.length)
+const pausedCount = computed(() => items.value.filter(i => i.paused).length)
+const allPaused = computed(() => waitingCount.value > 0 && pausedCount.value === waitingCount.value)
+const atLimit = computed(() => waitingCount.value >= props.limit)
+/** Each request's place among those that will run, a waiting subagent result counted (0 for a paused one). */
+const places = computed(() => runPlaces(items.value))
+const firstUnpaused = computed(() => items.value.find(i => !i.paused) ?? null)
+/** Next to run once the running request is answered: a request, or a result the agent waits for, which is unlisted. */
+const nextUp = computed(() => {
+  const first = firstUnpaused.value
+  if (!first) return null
+  return places.value[items.value.indexOf(first)] === 1 ? displayWords(first) : 'a result the agent was waiting for'
+})
+// A turn with no text runs a result the agent was waiting for: nothing the operator typed, so it is never quoted.
+const runningSummary = computed(() => (props.running?.text != null
+  ? `Answering “${displayWords(props.running)}”`
+  : 'Answering a result the agent was waiting for'))
+// A paused request counts as waiting, as the limit counts it (F9).
+const sectionCount = computed(() => {
+  if (!waitingCount.value) return ''
+  if (allPaused.value) return `${waitingCount.value} paused`
+  return pausedCount.value ? `${waitingCount.value} waiting · ${pausedCount.value} paused` : `${waitingCount.value} waiting`
+})
+// In the 288 px rail the paused part goes first, so the title never truncates (F26); each paused item still says it.
+const sectionCountShort = computed(() => (allPaused.value || !pausedCount.value ? undefined : `${waitingCount.value} waiting`))
+const runOrder = (item: QueueLineItem) => places.value[items.value.indexOf(item)] ?? 0
+const busyReason = (item: QueueLineItem) => (sending.value.has(item.id) ? 'it’s being sent now' : undefined)
+/** The control a Retry hands focus to once it leaves with its note: the one whose write it repeats. */
+const itemAction = (verb: QueueVerb) => (verb === 'resume' ? 'pause' : verb === 'move' ? 'handle' : verb)
+const bulkAction = (verb: QueueVerb) => (verb === 'clear' ? 'clear-all' : 'pause-all')
+const bulkLabel = (verb: QueueVerb) => (verb === 'clear' ? 'Clear all' : verb === 'resume' ? 'Resume all' : 'Pause all')
+
+const queuedOpen = ref(true)
+const subHead = 'flex items-center gap-1 h-7 pl-1.5 pr-2 mt-1'
+const subBtn = 'flex flex-1 min-w-0 items-center gap-1.5 h-7 px-1.5 rounded-md text-left text-xs uppercase tracking-wider font-medium text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
+const itemRow = 'relative flex gap-1 rounded-md pl-1 pr-1.5 py-1.5'
+// 24 px tall with the ring inside. Its -ml-1 lines its text up with the column, and metaLine's -ml-1 pl-1 moves the
+// truncating line's clip edge (its padding edge) out with it, so neither clips the ring.
+const metaTrigger = 'inline-flex items-center h-6 px-1 -ml-1 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
+const metaLine = '-ml-1 pl-1 min-w-0 truncate text-xs text-fg-muted'
+
+// ── Moving ──
+const listEl = ref<HTMLElement | null>(null)
+/** The control focus goes back to once a move re-renders the line: a moved node drops focus in Chromium. */
+let refocus: { id: number, el: HTMLElement | null } | null = null
+watch(items, () => {
+  const want = refocus
+  if (!want) return
+  refocus = null
+  void nextTick(() => {
+    if (want.el?.isConnected && document.activeElement === want.el) return
+    const el = want.el?.isConnected
+      ? want.el
+      : listEl.value?.querySelector<HTMLElement>(`[data-item-id="${want.id}"] [data-testid="queue-item-handle"]`)
+    el?.focus()
+  })
+})
+function moveItem(item: QueueLineItem, where: MoveWhere | number, keep: HTMLElement | null = null) {
+  const mine = { id: item.id, el: keep }
+  refocus = mine
+  void actions.move(item, where).finally(() => {
+    // A move that changed nothing re-rendered nothing; left set, this would pull focus back on the next read's render.
+    if (refocus === mine) refocus = null
+  })
+}
+function onItemKey(e: KeyboardEvent) {
+  if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+  const id = Number((e.target as HTMLElement | null)?.closest<HTMLElement>('[data-item-id]')?.dataset.itemId)
+  const item = items.value.find(i => i.id === id)
+  if (!item) return
+  // Caught on the way down, so the handle's menu trigger never sees it: reka opens a menu on ArrowDown whatever the
+  // modifiers.
+  e.preventDefault()
+  e.stopPropagation()
+  if (busyReason(item)) return
+  moveItem(item, e.key === 'ArrowUp' ? 'up' : 'down', e.target as HTMLElement)
+}
+// Listened for on the list rather than bound on each item, which would make every item an interactive element.
+watch(listEl, (el, was) => {
+  was?.removeEventListener('keydown', onItemKey, true)
+  el?.addEventListener('keydown', onItemKey, true)
+})
+
+// ── Keeping focus (WCAG 2.4.3) ──
+// The line re-renders from the server's answer, so the control focus was on can leave with its item, its note or its
+// Retry, and focus would fall to the page. It goes to the nearest control that still means the same thing instead: the
+// same action on the same item, that item's handle, its neighbor's handle, then the Queued toggle.
+interface Focused { el: HTMLElement, id: number | null, action: string | null }
+let focused: Focused | null = null
+let sectionEl: HTMLElement | null = null
+let shownIds = items.value.map(i => i.id)
+function onFocusIn(e: FocusEvent) {
+  const el = e.target as HTMLElement
+  sectionEl = e.currentTarget as HTMLElement
+  const row = el.closest<HTMLElement>('[data-item-id]')
+  focused = { el, id: row ? Number(row.dataset.itemId) : null, action: el.dataset.then ?? el.dataset.action ?? null }
+}
+function onFocusOut(e: FocusEvent) {
+  const el = e.target as HTMLElement
+  // Focus the operator took elsewhere is theirs to place; only a control that left the page is followed.
+  queueMicrotask(() => {
+    if (focused?.el === el && el.isConnected) focused = null
+  })
+}
+function control(scope: ParentNode | null | undefined, action: string) {
+  return scope?.querySelector<HTMLElement>(`[data-action="${action}"]`) ?? null
+}
+function refocusNear(was: Focused, before: number[]) {
+  const row = (id: number) => listEl.value?.querySelector<HTMLElement>(`[data-item-id="${id}"]`)
+  let target: HTMLElement | null = null
+  if (was.id != null) {
+    target = (was.action ? control(row(was.id), was.action) : null) ?? control(row(was.id), 'handle')
+    if (!target) {
+      const at = before.indexOf(was.id)
+      const left = new Set(shownIds)
+      const near = before.slice(at + 1).find(id => left.has(id)) ?? before.slice(0, Math.max(at, 0)).reverse().find(id => left.has(id))
+      if (near != null) target = control(row(near), 'handle')
+    }
+  }
+  else if (was.action) {
+    target = control(sectionEl, was.action)
+  }
+  ;(target ?? control(sectionEl, 'queued'))?.focus()
+}
+watch([items, notes, bulkNote], () => {
+  const was = focused
+  const before = shownIds
+  shownIds = items.value.map(i => i.id)
+  if (!was || was.el.isConnected) return
+  if (document.activeElement && document.activeElement !== document.body) return
+  refocusNear(was, before)
+}, { flush: 'post' })
+
+// ── Dragging (M1-26) ──
+/** `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. */
+interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean }
+const drag = ref<Drag | null>(null)
+const DRAG_START_PX = 4
+
+function onDragStart(e: PointerEvent, item: QueueLineItem) {
+  if (e.button !== 0 || busyReason(item)) return
+  const row = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('[data-item-id]')
+  drag.value = { id: item.id, startY: e.clientY, active: false, before: null, height: row?.offsetHeight ?? 68 }
+  window.addEventListener('pointermove', onDragMove)
+  window.addEventListener('pointerup', onDragEnd)
+  window.addEventListener('pointercancel', onDragCancel)
+  window.addEventListener('keydown', onDragKey, true)
+}
+function dropBefore(y: number, draggedId: number): number | null {
+  const rows = listEl.value?.querySelectorAll<HTMLElement>('[data-item-id]') ?? []
+  for (const row of rows) {
+    const id = Number(row.dataset.itemId)
+    if (id === draggedId) continue
+    const box = row.getBoundingClientRect()
+    if (y < box.top + box.height / 2) return id
+  }
+  return null
+}
+function onDragMove(e: PointerEvent) {
+  const d = drag.value
+  if (!d || d.escaped) return
+  if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
+  d.active = true
+  d.before = dropBefore(e.clientY, d.id)
+}
+function stopListening() {
+  window.removeEventListener('pointermove', onDragMove)
+  window.removeEventListener('pointerup', onDragEnd)
+  window.removeEventListener('pointercancel', onDragCancel)
+  window.removeEventListener('keydown', onDragKey, true)
+}
+function onDragEnd() {
+  stopListening()
+  const d = drag.value
+  drag.value = null
+  if (!d || (!d.active && !d.escaped)) return
+  // The drag ends in a click on the handle, which would open its Move menu.
+  const list = listEl.value
+  list?.addEventListener('click', swallowClick, true)
+  setTimeout(() => list?.removeEventListener('click', swallowClick, true), 0)
+  if (!d.active) return
+  const item = items.value.find(i => i.id === d.id)
+  if (!item) return
+  const rest = items.value.filter(i => i.id !== d.id)
+  const at = d.before == null ? rest.length : rest.findIndex(i => i.id === d.before)
+  const handle = listEl.value?.querySelector<HTMLElement>(`[data-item-id="${d.id}"] [data-testid="queue-item-handle"]`) ?? null
+  if (at >= 0 && at !== items.value.indexOf(item)) moveItem(item, at, handle)
+}
+function onDragCancel() {
+  stopListening()
+  drag.value = null
+}
+// Escape puts the item back, and is spent on that: where focus stayed inside the rail's drawer, it would close it too.
+function onDragKey(e: KeyboardEvent) {
+  const d = drag.value
+  if (e.key !== 'Escape' || !d?.active) return
+  e.preventDefault()
+  e.stopPropagation()
+  drag.value = { ...d, active: false, before: null, escaped: true }
+}
+onBeforeUnmount(() => {
+  stopListening()
+  listEl.value?.removeEventListener('keydown', onItemKey, true)
+})
+function swallowClick(e: MouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+}
+const dragging = computed(() => (drag.value?.active ? drag.value : null))
+/** M1-14 highlighted: the Move menu covers part of its item, so the ring says which one it moves. */
+const menuFor = ref<number | null>(null)
+const draggedItem = computed(() => (dragging.value ? items.value.find(i => i.id === dragging.value?.id) ?? null : null))
+// Where the dragged request would run if dropped here: its place among those that will run in the new order (VA11).
+const draggedRank = computed(() => {
+  const d = dragging.value
+  const dragged = draggedItem.value
+  if (!d || !dragged) return 0
+  const rest = items.value.filter(i => i.id !== d.id)
+  const at = d.before == null ? rest.length : rest.findIndex(i => i.id === d.before)
+  const next = [...rest.slice(0, at), dragged, ...rest.slice(at)]
+  return runPlaces(next)[next.indexOf(dragged)] ?? 0
+})
+</script>
+
+<template>
+  <ChatRailSection
+    name="queue"
+    title="Queue"
+    :icon="QueueListIcon"
+    :count="sectionCount"
+    :count-short="sectionCountShort"
+    :arrivals="arrivals"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
+  >
+    <!-- M1-67 the folded Queue still says what runs and what is next, each on a line of its own (F25). -->
+    <template
+      v-if="running || nextUp || allPaused"
+      #summary
+    >
+      <span
+        v-if="running"
+        class="block truncate text-blue-700 dark:text-blue-300"
+      >{{ runningSummary }}</span>
+      <span
+        v-if="nextUp"
+        class="block truncate"
+      >Next: {{ nextUp }}</span>
+      <span
+        v-else-if="allPaused"
+        class="block truncate"
+      >All {{ waitingCount }} paused</span>
+    </template>
+    <!-- M1-09: Pause all becomes Resume all once every waiting request is paused, on the same button so focus stays. -->
+    <template #actions>
+      <ChatQueueIconButton
+        :label="allPaused ? 'Resume all' : 'Pause all'"
+        :icon="allPaused ? PlayIcon : PauseIcon"
+        :data-testid="allPaused ? 'queue-resume-all' : 'queue-pause-all'"
+        data-action="pause-all"
+        :disabled-reason="waitingCount ? undefined : 'nothing is waiting'"
+        @press="actions.setAllPaused(!allPaused)"
+      />
+      <ChatQueueIconButton
+        label="Clear all"
+        tip="Clear all waiting (asks first)"
+        tone="danger"
+        :icon="TrashIcon"
+        data-testid="queue-clear-all"
+        data-action="clear-all"
+        :disabled-reason="waitingCount ? undefined : 'nothing is waiting'"
+        @press="actions.clearAll()"
+      />
+    </template>
+    <template
+      v-if="bulkNote"
+      #notice
+    >
+      <ChatQueueNote
+        data-testid="queue-bulk-note"
+        :note="bulkNote"
+        :retry-label="`Retry: ${bulkLabel(bulkNote.verb)}`"
+        retry-testid="queue-bulk-retry"
+        :then="bulkAction(bulkNote.verb)"
+      />
+    </template>
+
+    <!-- M1-68 the limit (D6), shown before it bites. -->
+    <div class="flex items-center gap-1 pl-3 pr-3.5 pb-1 min-h-7">
+      <span
+        data-testid="queue-limit"
+        class="ml-auto text-xs tabular-nums whitespace-nowrap"
+        :class="atLimit ? 'font-medium text-warning' : 'text-fg-muted'"
+      >{{ waitingCount }} of {{ limit }} waiting<span
+        v-if="atLimit"
+        class="sr-only"
+      >: the limit. A new message is refused until one runs or is canceled.</span></span>
+    </div>
+
+    <!-- ── Queued subpanel (M1-12) ── -->
+    <div :class="subHead">
+      <h4 class="flex-1 min-w-0 flex">
+        <button
+          type="button"
+          data-testid="queue-queued-toggle"
+          data-action="queued"
+          :class="subBtn"
+          :aria-expanded="queuedOpen"
+          aria-controls="chat-rail-queued-list"
+          @click="queuedOpen = !queuedOpen"
+        >
+          <ChevronDownIcon
+            class="w-3 h-3 shrink-0"
+            :class="queuedOpen ? '' : '-rotate-90'"
+            aria-hidden="true"
+          />
+          Queued
+          <span class="tabular-nums normal-case tracking-normal">{{ (running ? 1 : 0) + items.length }}</span>
+        </button>
+      </h4>
+    </div>
+    <div
+      v-show="queuedOpen"
+      id="chat-rail-queued-list"
+      class="px-2"
+    >
+      <!-- M1-28 -->
+      <p
+        v-if="!running && !items.length"
+        data-testid="queue-empty"
+        class="mx-1 my-1 rounded-md border border-dashed border-neutral-300 dark:border-neutral-700 px-3 py-3 text-xs text-fg-muted"
+      >
+        Nothing waiting. Messages you send while a reply runs wait here, in order, and you can run, pause,
+        reorder or cancel each one.
+      </p>
+
+      <!-- A drag passes over other handles and buttons, whose tooltips would cover the drop line. -->
+      <TooltipProvider
+        v-else
+        :delay-duration="100"
+        :disabled="dragging != null"
+      >
+        <ol
+          ref="listEl"
+          aria-label="Queued requests"
+          class="space-y-0.5"
+        >
+          <!-- M1-13 -->
+          <li
+            v-if="running"
+            data-testid="queue-running"
+            class="relative rounded-md border-l-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-400/10 pl-2.5 pr-2 py-1.5"
+          >
+            <div class="flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-blue-300">
+              <span
+                aria-hidden="true"
+                class="w-3 h-3 shrink-0 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
+              />
+              Answering now
+              <span
+                aria-hidden="true"
+                class="ml-auto tabular-nums font-normal text-fg-primary"
+              >{{ formatElapsed(now - Date.parse(running.startedAt)) }}</span>
+            </div>
+            <!-- fg-muted on this tint is under 4.5:1 in the dark drawer, so the description and the quote use fg-primary. -->
+            <p
+              v-if="!runningSaid"
+              class="mt-0.5 text-sm line-clamp-2 break-words text-fg-primary"
+            >
+              A result the agent was waiting for
+            </p>
+            <template v-else>
+              <p
+                v-if="runningWords"
+                data-testid="queue-item-text"
+                class="mt-0.5 text-sm line-clamp-2 break-words text-fg-strong"
+              >
+                {{ runningWords }}
+              </p>
+              <p
+                v-if="runningSaid.quote"
+                data-testid="queue-item-quote"
+                class="mt-0.5 border-l-2 border-input pl-1.5 text-xs leading-4 text-fg-primary truncate"
+              >
+                {{ quoteLine(runningSaid.quote) }}
+              </p>
+            </template>
+          </li>
+
+          <template
+            v-for="({ item, words, quote, subject }, index) in rows"
+            :key="item.id"
+          >
+            <!-- M1-26 drop line: 2 px emerald (3:1 on both rail backgrounds), a node at its start, the lifted copy under it. -->
+            <li
+              v-if="dragging && dragging.before === item.id"
+              data-testid="queue-drop-line"
+              aria-hidden="true"
+              class="relative h-0 -my-px"
+            >
+              <span class="absolute left-1 right-1 -top-px h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-500" />
+              <span class="absolute left-0 -top-[4px] w-2 h-2 rounded-full border-2 border-emerald-600 dark:border-emerald-500 bg-(--rail-bg)" />
+              <div
+                v-if="draggedItem"
+                class="absolute z-[2] left-5 -right-1 top-1.5 flex gap-2 rounded-md bg-surface-elevated px-2 py-1.5 shadow-lg ring-1 ring-border rotate-[-1.5deg] pointer-events-none"
+              >
+                <span class="mt-0.5 w-5 h-5 shrink-0 inline-flex items-center justify-center rounded-full border border-border text-xs tabular-nums text-fg-muted">{{ draggedRank || '' }}</span>
+                <p class="min-w-0 text-sm leading-5 text-fg-primary line-clamp-2">
+                  {{ displayWords(draggedItem) }}
+                </p>
+              </div>
+            </li>
+
+            <!-- M1-14 waiting / M1-15 paused; while dragged, the gap it left. -->
+            <li
+              :data-item-id="item.id"
+              :data-testid="`queue-item-${item.id}`"
+              :class="dragging?.id === item.id
+                ? 'rounded-md border border-dashed border-border'
+                : [itemRow, dragging ? '' : 'hover:bg-muted/70 focus-within:bg-muted/70', menuFor === item.id ? 'bg-muted/70 ring-1 ring-border' : '']"
+              :style="dragging?.id === item.id ? { height: `${dragging.height}px` } : undefined"
+            >
+              <template v-if="dragging?.id !== item.id">
+                <ChatQueueMoveMenu
+                  :subject="subject"
+                  :position="index + 1"
+                  :total="items.length"
+                  :disabled-reason="busyReason(item)"
+                  :still="dragging != null"
+                  @move="moveItem(item, $event)"
+                  @dragstart="onDragStart($event, item)"
+                  @update:open="menuFor = $event ? item.id : menuFor === item.id ? null : menuFor"
+                />
+                <span
+                  v-if="item.paused"
+                  class="w-5 h-6 shrink-0 inline-flex items-center justify-center"
+                >
+                  <PauseCircleIcon
+                    class="w-5 h-5 text-warning"
+                    aria-hidden="true"
+                  />
+                  <span class="sr-only">Paused.</span>
+                </span>
+                <span
+                  v-else
+                  class="mt-0.5 w-5 h-5 shrink-0 inline-flex items-center justify-center rounded-full border border-border text-xs tabular-nums text-fg-muted"
+                ><span aria-hidden="true">{{ runOrder(item) }}</span><span class="sr-only">Runs {{ runOrder(item) === 1 ? 'next' : `in position ${runOrder(item)}` }}.</span></span>
+
+                <div class="ml-1 min-w-0 flex-1">
+                  <p
+                    v-if="words"
+                    data-testid="queue-item-text"
+                    class="text-sm leading-5 line-clamp-2 break-words"
+                    :class="item.paused ? 'text-fg-muted' : 'text-fg-primary'"
+                  >
+                    {{ words }}
+                  </p>
+                  <!-- A Reply's quote, under the words it was sent with, as the transcript's bubble marks it. -->
+                  <p
+                    v-if="quote"
+                    data-testid="queue-item-quote"
+                    class="border-l-2 border-input pl-1.5 text-xs leading-4 text-fg-muted truncate"
+                    :class="words ? 'mt-0.5' : 'mt-1'"
+                  >
+                    {{ quoteLine(quote) }}
+                  </p>
+                  <!-- M1-33 attachments fold to one chip, "first-name +N"; the focusable chip's tooltip lists every file. -->
+                  <div
+                    v-if="item.attachmentNames.length"
+                    class="mt-1 flex"
+                  >
+                    <ChatShellTip
+                      :text="item.attachmentNames.join(', ')"
+                      info
+                    >
+                      <span
+                        tabindex="0"
+                        role="img"
+                        data-testid="queue-item-attachments"
+                        data-action="attachments"
+                        :aria-label="`${item.attachmentNames.length} ${item.attachmentNames.length === 1 ? 'attachment' : 'attachments'}: ${item.attachmentNames.join(', ')}`"
+                        class="inline-flex items-center gap-1 max-w-full min-h-6 px-1.5 rounded bg-muted border border-input text-xs text-fg-primary
+                               focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
+                      >
+                        <PaperClipIcon
+                          class="w-3 h-3 shrink-0 text-fg-muted"
+                          aria-hidden="true"
+                        />
+                        <span class="truncate">{{ item.attachmentNames[0] }}</span>
+                        <span
+                          v-if="item.attachmentNames.length > 1"
+                          class="shrink-0 tabular-nums text-fg-muted"
+                        >+{{ item.attachmentNames.length - 1 }}</span>
+                      </span>
+                    </ChatShellTip>
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1">
+                    <!-- M1-77: Run now was pressed and the server has not answered; the words stay under reduced motion. -->
+                    <span
+                      v-if="sending.has(item.id)"
+                      data-testid="queue-item-sending"
+                      class="shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-fg-primary"
+                    >
+                      <span
+                        aria-hidden="true"
+                        class="w-3 h-3 shrink-0 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
+                      />
+                      Sending…
+                    </span>
+                    <span
+                      v-else-if="sentTimes.get(item.id)"
+                      :class="metaLine"
+                    >
+                      <!-- A paused item says so where its time was; its sent time moves to the word's tooltip (F9). Either is a
+                           tab stop, as the attachment chip is, since the sent time shows nowhere else. -->
+                      <ChatShellTip
+                        :text="sentTimes.get(item.id)!.full"
+                        info
+                      >
+                        <span
+                          v-if="item.paused"
+                          tabindex="0"
+                          data-testid="queue-item-meta"
+                          data-action="sent"
+                          :class="[metaTrigger, 'font-medium text-warning']"
+                        >Paused</span>
+                        <time
+                          v-else
+                          tabindex="0"
+                          data-testid="queue-item-meta"
+                          data-action="sent"
+                          :datetime="item.queuedAt"
+                          :class="[metaTrigger, 'tabular-nums']"
+                        >{{ sentTimes.get(item.id)!.short }}</time>
+                      </ChatShellTip>
+                    </span>
+                    <span class="ml-auto flex items-center gap-0.5">
+                      <ChatQueueIconButton
+                        :label="`Run now: ${subject}`"
+                        tip="Run now (stops the current reply)"
+                        tone="send"
+                        :icon="PaperAirplaneIcon"
+                        icon-class="w-4 h-4 -rotate-45"
+                        data-action="run"
+                        :disabled-reason="busyReason(item)"
+                        @press="actions.runNow(item)"
+                      />
+                      <!-- One button for both, so the one pressed keeps focus as it turns into the other. -->
+                      <ChatQueueIconButton
+                        :label="`${item.paused ? 'Resume' : 'Pause'}: ${subject}`"
+                        :tip="item.paused ? 'Resume' : 'Pause'"
+                        :icon="item.paused ? PlayIcon : PauseIcon"
+                        data-action="pause"
+                        :disabled-reason="busyReason(item)"
+                        @press="actions.setPaused(item, !item.paused)"
+                      />
+                      <ChatQueueIconButton
+                        :label="`Cancel: ${subject}`"
+                        tip="Cancel"
+                        tone="danger"
+                        :icon="XMarkIcon"
+                        data-action="cancel"
+                        :disabled-reason="busyReason(item)"
+                        @press="actions.cancel(item)"
+                      />
+                    </span>
+                  </div>
+                  <ChatQueueNote
+                    v-if="notes[item.id]"
+                    data-testid="queue-item-note"
+                    class="mt-1"
+                    :note="notes[item.id]!"
+                    :retry-label="`Retry: ${subject}`"
+                    retry-testid="queue-item-retry"
+                    :then="itemAction(notes[item.id]!.verb)"
+                  />
+                </div>
+              </template>
+            </li>
+          </template>
+          <li
+            v-if="dragging && dragging.before === null"
+            data-testid="queue-drop-line"
+            aria-hidden="true"
+            class="relative h-0 -my-px"
+          >
+            <span class="absolute left-1 right-1 -top-px h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-500" />
+            <span class="absolute left-0 -top-[4px] w-2 h-2 rounded-full border-2 border-emerald-600 dark:border-emerald-500 bg-(--rail-bg)" />
+          </li>
+        </ol>
+      </TooltipProvider>
+    </div>
+
+    <!-- The Side subpanel's place, which JF-233 fills. -->
+    <slot name="side" />
+  </ChatRailSection>
+</template>

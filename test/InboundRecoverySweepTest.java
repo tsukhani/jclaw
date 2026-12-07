@@ -796,6 +796,41 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aWebLineRunsAfterARestartInTheOrderTheOperatorLeftItAndAPausedRequestStaysPaused() throws Exception {
+        var agent = persistAgent();
+        var web = persistConversation(agent, "web", "admin");
+        commit();
+        hold(agent, web);
+        for (var text : List.of("first", "second", "third")) {
+            assertFalse(ConversationQueue.tryAcquire(web.id, channelMessage(agent, web, text)));
+        }
+        ConversationQueue.move(web.id, waitingId(web, "third"), 0, waitingIds(web));
+        ConversationQueue.setPaused(web.id, waitingId(web, "first"), true);
+        ConversationQueue.forgetForTest(web.id);
+        backdate(web);
+
+        assertEquals(3, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
+        awaitIdle(web);
+
+        assertEquals(List.of(new UserRow("third", List.of()), new UserRow("second", List.of())), userRows(web),
+                "the operator's order ran (JF-228 D5)");
+        var snapshot = ConversationQueue.snapshot(web.id, "web");
+        assertEquals(List.of("first"), snapshot.pending().stream().map(ConversationQueue.PendingView::text).toList());
+        assertTrue(snapshot.pending().getFirst().paused(), "the pause outlived the restart");
+        assertEquals(List.of("first"), pendingTexts(web), "the paused request is still stored");
+    }
+
+    private static long waitingId(Conversation convo, String text) {
+        return ConversationQueue.snapshot(convo.id, convo.channelType).pending().stream()
+                .filter(p -> p.text().equals(text)).findFirst().orElseThrow().id();
+    }
+
+    private static List<Long> waitingIds(Conversation convo) {
+        return ConversationQueue.snapshot(convo.id, convo.channelType).pending().stream()
+                .map(ConversationQueue.PendingView::id).toList();
+    }
+
+    @Test
     void overflowDropsTheOldestMessageAndItsStoredRow() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
@@ -886,6 +921,30 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertEquals(20, ConversationQueue.getQueueSize(roomy.id));
         assertEquals(roomyExpected, pendingTexts(roomy));
         assertEquals(roomyExpected, drainedTexts(roomy));
+    }
+
+    @Test
+    void aRestoredChatSendInAFullTelegramLineOfChatSendsIsTheOldestSoItIsDroppedWithItsRow() {
+        var agent = persistAgent();
+        var convo = persistConversation(agent, "telegram", "tg-228-" + UUID.randomUUID());
+        commit();
+        hold(agent, convo);
+        assertFalse(ConversationQueue.tryAcquire(convo.id, chatSend(agent, "sent from Chat before the restart")));
+        ConversationQueue.forgetForTest(convo.id);
+        backdate(convo);
+        hold(agent, convo);
+        var twenty = IntStream.range(0, 20).mapToObj(i -> "m" + i).toList();
+        for (var text : twenty) assertFalse(ConversationQueue.tryAcquire(convo.id, chatSend(agent, text)));
+
+        assertEquals(1, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
+
+        assertEquals(20, ConversationQueue.getQueueSize(convo.id));
+        assertEquals(twenty, pendingTexts(convo), "no Queue panel is offered here, so the oldest goes (JF-228 D6)");
+    }
+
+    /** The operator's message from Chat, which waits as "web" in whatever conversation it was sent into. */
+    private static ConversationQueue.QueuedMessage chatSend(Agent agent, String text) {
+        return new ConversationQueue.QueuedMessage(text, "web", "admin", agent);
     }
 
     @Test

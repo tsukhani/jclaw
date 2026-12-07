@@ -169,9 +169,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         streamOnChannel(convo, NEXT, queued);
         queued.awaitEnd();
 
-        assertEquals(new ConversationQueue.Snapshot(true, 1, true, false,
-                        List.of(new ConversationQueue.PendingView(NEXT, List.of(), 1)), 0),
-                ConversationQueue.snapshot(convo.id, "telegram"), "Stop shows, and keeps the message waiting");
+        assertEquals(QueueSnapshots.snapshot(true, 1, true, false,
+                        List.of(QueueSnapshots.view(NEXT, List.of(), 1)), 0),
+                QueueSnapshots.read(convo.id, "telegram"), "Stop shows, and keeps the message waiting");
         try {
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "telegram"));
         } finally {
@@ -485,9 +485,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                         answered.countDown();
                     }), null, null);
             assertTrue(answered.await(30, TimeUnit.SECONDS), "test precondition: the utterance queued");
-            assertEquals(new ConversationQueue.Snapshot(true, 1, true, true,
-                            List.of(new ConversationQueue.PendingView(NEXT, List.of(), 1)), 0),
-                    ConversationQueue.snapshot(convo.id, "voice"), "Stop shows, and says it drops the utterance");
+            assertEquals(QueueSnapshots.snapshot(true, 1, true, true,
+                            List.of(QueueSnapshots.view(NEXT, List.of(), 1)), 0),
+                    QueueSnapshots.read(convo.id, "voice"), "Stop shows, and says it drops the utterance");
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
         } finally {
             release.countDown();
@@ -1142,10 +1142,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         turn.get().awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING,
-                turnComplete(VOICE_TURN))), overlay.frames(), "the completion's reply is spoken though the deletion"
-                + " kept it from being saved, and the overlay then listens again rather than wait on a reply that"
-                + " never comes");
+        assertEquals(wireOf(List.of(heard(ASK), turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
+                overlay.frames(), "the deletion drops the utterance, so the overlay listens again at once rather than"
+                + " wait on a reply that never comes, and the completion's reply is still spoken, as a turn of its own,"
+                + " though the deletion kept it from being saved");
         assertTheOverlayListensAgain(overlay.frames());
         assertEquals(cancel, current.get(), "nothing stopped the turn: it ended");
         assertEquals(List.of(), rows(convo.id));
@@ -1995,10 +1995,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                     }), null, null);
             assertTrue(answered.await(30, TimeUnit.SECONDS), "test precondition: " + text + " queued");
         }
-        assertEquals(new ConversationQueue.Snapshot(true, 2, true, false, List.of(
-                        new ConversationQueue.PendingView(NEXT, List.of(), 1),
-                        new ConversationQueue.PendingView(THIRD, List.of(), 2)), 0),
-                ConversationQueue.snapshot(convo.id, "web"), "Stop shows, and keeps both messages waiting");
+        assertEquals(QueueSnapshots.snapshot(true, 2, true, false, List.of(
+                        QueueSnapshots.view(NEXT, List.of(), 1),
+                        QueueSnapshots.view(THIRD, List.of(), 2)), 0),
+                QueueSnapshots.read(convo.id, "web"), "Stop shows, and keeps both messages waiting");
         try {
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "web"));
         } finally {

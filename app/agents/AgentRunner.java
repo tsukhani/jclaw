@@ -85,6 +85,10 @@ public class AgentRunner {
     static final String QUEUED_MESSAGE_RESPONSE =
             "Your message has been queued and will be processed shortly.";
 
+    /** What a Chat send refused at the queue's limit answers (JF-228 D6). */
+    public static final String QUEUE_FULL_RESPONSE = "Not queued: %d messages are waiting. Cancel or run one first."
+            .formatted(ConversationQueue.MAX_QUEUE_SIZE);
+
     /** What the person on a channel is sent in place of a reply the operator stopped (JF-197b). */
     public static final String STOP_NOTICE = "This reply was stopped.";
 
@@ -130,6 +134,11 @@ public class AgentRunner {
             return YIELDED_RESPONSE.equals(response);
         }
 
+        /** True when a Chat send was refused at the queue's limit: {@link #response} is {@link #QUEUE_FULL_RESPONSE}. */
+        public boolean queueFull() {
+            return QUEUE_FULL_RESPONSE.equals(response);
+        }
+
         /** Whether the turn ended in a reply to send on to its destination: it neither yielded nor was stopped. */
         public boolean sendsReply() {
             return !yielded() && !stopped;
@@ -154,7 +163,7 @@ public class AgentRunner {
             var thrown = thrownBy(outcome);
             if (thrown != null) throw thrown;
             return switch (outcome.status()) {
-                case QUEUED, WITHDRAWN -> answering(outcome, conversation);
+                case QUEUED, REFUSED, WITHDRAWN -> answering(outcome, conversation);
                 case REPLIED, YIELDED, STOPPED, FAILED -> answering(outcome, refetched(conversation));
             };
         }
@@ -167,7 +176,7 @@ public class AgentRunner {
          */
         static @Nullable String sentOnEnd(TurnOutcome outcome) {
             return switch (outcome.status()) {
-                case QUEUED, WITHDRAWN -> null;
+                case QUEUED, REFUSED, WITHDRAWN -> null;
                 case REPLIED, YIELDED, STOPPED, FAILED ->
                         thrownBy(outcome) != null ? null : answering(outcome, null).channelText();
             };
@@ -183,7 +192,7 @@ public class AgentRunner {
                     yield failure instanceof RuntimeException unchecked ? unchecked
                             : new IllegalStateException(failure.getMessage(), failure);
                 }
-                case QUEUED, WITHDRAWN, REPLIED, YIELDED -> null;
+                case QUEUED, REFUSED, WITHDRAWN, REPLIED, YIELDED -> null;
             };
         }
 
@@ -191,6 +200,7 @@ public class AgentRunner {
         private static RunResult answering(TurnOutcome outcome, @Nullable Conversation conversation) {
             return switch (outcome.status()) {
                 case QUEUED -> new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
+                case REFUSED -> new RunResult(QUEUE_FULL_RESPONSE, conversation);
                 case WITHDRAWN -> new RunResult("", conversation);
                 case REPLIED -> new RunResult(outcome.reply(), conversation, outcome.truncated());
                 case YIELDED -> new RunResult(YIELDED_RESPONSE, conversation, false, outcome.yieldedRunIds());
@@ -295,11 +305,12 @@ public class AgentRunner {
     /**
      * How a turn {@link #startStreaming} started was taken in, known before the model is called (JF-202): it acquired
      * its conversation and saved the user's message, so its frames now reach the conversation's stream; it queued,
-     * {@code position} in line behind the turn running there; its conversation does not exist; or it failed first.
+     * {@code position} in line behind the turn running there; it was refused, {@link ConversationQueue#MAX_QUEUE_SIZE}
+     * requests already waiting (JF-228 D6); its conversation does not exist; or it failed first.
      */
     public record TurnStart(Outcome outcome, @Nullable Long conversationId, int position) {
 
-        public enum Outcome { STARTED, QUEUED, NOT_FOUND, FAILED }
+        public enum Outcome { STARTED, QUEUED, QUEUE_FULL, NOT_FOUND, FAILED }
 
         static final TurnStart NOT_FOUND = new TurnStart(Outcome.NOT_FOUND, null, 0);
         static final TurnStart FAILED = new TurnStart(Outcome.FAILED, null, 0);
@@ -310,6 +321,10 @@ public class AgentRunner {
 
         static TurnStart queued(Long conversationId, int position) {
             return new TurnStart(Outcome.QUEUED, conversationId, position);
+        }
+
+        static TurnStart queueFull(Long conversationId) {
+            return new TurnStart(Outcome.QUEUE_FULL, conversationId, 0);
         }
     }
 
@@ -446,10 +461,12 @@ public class AgentRunner {
                          @Nullable Consumer<String> reply) {
         var queueMsg = new ConversationQueue.QueuedMessage(
                 userMessage, conversation.channelType, conversation.peerId, agent, attachments);
-        long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, turnCancel, reply);
-        if (generation == ConversationQueue.NOT_ACQUIRED) {
-            if (reply != null) reply.accept(QUEUED_MESSAGE_RESPONSE);
-            return new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
+        long generation = ConversationQueue.tryAcquireOwnership(conversation.id, conversation.channelType, queueMsg,
+                turnCancel, reply);
+        if (generation < 0) {
+            var answer = generation == ConversationQueue.QUEUE_FULL ? QUEUE_FULL_RESPONSE : QUEUED_MESSAGE_RESPONSE;
+            if (reply != null) reply.accept(answer);
+            return new RunResult(answer, conversation);
         }
         return runAfterAcquire(agent, conversation, userMessage, attachments, false, null, generation, true, true,
                 List.of(), turnCancel, reply);

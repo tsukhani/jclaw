@@ -6,6 +6,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 import org.jspecify.annotations.Nullable;
@@ -16,6 +17,7 @@ import utils.AppClock;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A channel or web chat message waiting behind a busy turn, kept so a restart re-queues it (JCLAW-1521,
@@ -57,6 +59,15 @@ public class PendingInbound extends Model {
     @Column(name = "created_at", nullable = false, updatable = false)
     public Instant createdAt;
 
+    /** The operator paused it in Chat's Queue panel, so a restart keeps it from running (JF-228 D5). */
+    @ColumnDefault("false")
+    @Column(nullable = false)
+    public boolean paused;
+
+    /** Its place in line once the Queue panel last changed the line, 0 first; null until then (JF-228 D5). */
+    @Column(name = "queue_order")
+    public Integer queueOrder;
+
     @PrePersist
     void onCreate() {
         if (createdAt == null) createdAt = AppClock.now();
@@ -72,6 +83,17 @@ public class PendingInbound extends Model {
         if (ids.isEmpty()) return null;
         return JPA.em().createQuery("SELECT MIN(p.createdAt) FROM PendingInbound p WHERE p.id IN :ids", Instant.class)
                 .setParameter("ids", ids).getSingleResult();
+    }
+
+    /** A stored request's place in line and pause. */
+    public record LinePlace(int order, boolean paused) {}
+
+    /** Store each row's place and pause; a row already consumed is simply not there to update. */
+    public static void storeLine(Map<Long, LinePlace> places) {
+        var update = JPA.em().createQuery(
+                "UPDATE PendingInbound p SET p.queueOrder = :order, p.paused = :paused WHERE p.id = :id");
+        places.forEach((id, place) -> update.setParameter("order", place.order()).setParameter("paused", place.paused())
+                .setParameter("id", id).executeUpdate());
     }
 
     public static void deleteByIds(Collection<Long> ids) {

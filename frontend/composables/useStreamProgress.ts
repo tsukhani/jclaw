@@ -51,7 +51,7 @@ export interface UseStreamProgress {
 }
 
 /** Format a millisecond span as {@code m:ss} (7 200 → "0:07", 75 000 → "1:15"). */
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60

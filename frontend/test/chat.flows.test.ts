@@ -547,6 +547,42 @@ describe('Chat page — the checklist in the Activity rail (JCLAW-1569, JF-687)'
     }
   })
 
+  it('says a Queue write that lands as the list starts once the start has had its turn, not in its place', async () => {
+    serve99(undefined)
+    registerEndpoint('/api/conversations/99/queue', () => ({
+      busy: server.busy, queueSize: 1, stoppable: false, stopDropsQueue: false, clears: 0, running: null, limit: 20,
+      channel: 'web',
+      pending: [{ id: 91, text: 'Then open a ticket', attachmentNames: [], position: 1, paused: false,
+        queuedAt: '2026-10-18T10:00:02Z' }],
+    }))
+    registerEndpoint('/api/conversations/99/queue/91/pause', { method: 'POST', handler: () => ({ result: 'done' }) })
+    // The page's clock is held still, so the start's 100 ms run by it, not by how long this machine takes to get there.
+    const said = new Date(2026, 11, 5, 15, 44).getTime()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(said)
+    try {
+      const component = await open99(1440)
+      await startTurn(component)
+      await push(checklistCall(steps('in_progress', 'pending')))
+      expect(announced(component)).toBe('Checklist started: 2 steps')
+
+      await component.findAll('button').find(b => b.attributes('aria-label') === 'Pause: Then open a ticket')!.trigger('click')
+      await flushPromises()
+      vi.setSystemTime(said + 99)
+      await new Promise(resolve => setTimeout(resolve, 150))
+
+      expect(announced(component)).toBe('Checklist started: 2 steps')
+      vi.setSystemTime(said + 100)
+      await vi.waitFor(() => expect(announced(component)).toBe('Paused “Then open a ticket”'), { timeout: 1000 })
+      // The turn's end empties the region, and the start, already said, is not said again.
+      await push({ type: 'complete', content: 'Parser fixed.' })
+      expect(announced(component)).toBe('')
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps saying the list is done when the turn ends on the frame after it', async () => {
     serve99(steps('completed', 'in_progress'))
     const component = await open99()

@@ -434,21 +434,22 @@ class BackgroundCompletionTest extends UnitTest {
     }
 
     @Test
-    void aWakeDroppedFromAFullQueueLeavesItsNoticeForTheNextTurnWhereItWasSaved() {
+    void aWakeAheadOfTwentyChatSendsInAWebConversationKeepsItsPlaceAndIsReadFirst() {
         var chat = chat("overflow");
         var beta = run(chat, "beta", true);
         long held = hold(chat);
         complete(chat, beta, "beta");
-        // The wake first, then twenty: the queue holds twenty, so the twentieth message pushes the wake out.
+        // A web line drops nothing at the limit (JF-228 D6), and a wake is no request, so it takes none of the twenty.
         queueMessages(chat, 20);
-        assertEquals(20, ConversationQueue.getQueueSize(chat.conversationId()));
+        assertEquals(21, ConversationQueue.getQueueSize(chat.conversationId()), "the wake and twenty messages");
 
         release(chat, held);
-        awaitTurns(chat, 20);
+        awaitTurns(chat, 21);
 
         var notice = "user: " + announce(chat, "beta").content;
-        assertEquals(20, requests.size(), "a turn for each message, and none for the dropped wake");
-        assertEquals(List.of(notice, "user: message 1"), requests.getFirst());
+        assertEquals(21, requests.size(), "the wake's turn and one for each message");
+        assertEquals(List.of(notice), requests.getFirst());
+        assertEquals(List.of(notice, "assistant: reply 1", "user: message 1"), requests.get(1));
     }
 
     @Test
@@ -821,12 +822,16 @@ class BackgroundCompletionTest extends UnitTest {
         queueMessages(chat, 20);
     }
 
-    /** {@code count} messages, "message 1" first, queued behind the turn holding {@code chat}. */
+    /**
+     * {@code count} Chat sends, "message 1" first, queued behind the turn holding {@code chat} as the chat page's send
+     * queues them: under the conversation's own channel, which decides what a full line does (JF-228 D6).
+     */
     private static void queueMessages(Chat chat, int count) {
         var agent = agent(chat);
+        String channel = Tx.run(() -> ((Conversation) Conversation.findById(chat.conversationId())).channelType);
         for (int i = 1; i <= count; i++) {
             assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(chat.conversationId(),
-                    new ConversationQueue.QueuedMessage("message " + i, "web", chat.peer(), agent), null));
+                    channel, new ConversationQueue.QueuedMessage("message " + i, "web", chat.peer(), agent), null, null));
         }
     }
 

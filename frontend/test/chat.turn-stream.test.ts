@@ -103,11 +103,17 @@ const vmOf = (component: VueWrapper) => component.vm as unknown as ChatVm
 
 /** The chat page with conversation `convoId` open and its stream connected. */
 async function openConversation(convoId: number, attachTo?: HTMLElement): Promise<{ component: VueWrapper, stream: FakeEventSource }> {
+  const before = new Set(openStreamsOn(convoId))
   const component = await mountSuspended(Chat, attachTo ? { attachTo } : {})
   await flushPromises()
   await vmOf(component).loadConversation(convoId)
-  await flushPromises()
-  const stream = openStreamsOn(convoId).at(-1)!
+  // The page opens its stream only once a load lands its rows, which a run under load had not done by here (fewer
+  // streams open than tabs): this page's own, never the newest, which may be another tab's.
+  const stream = await vi.waitFor(() => {
+    const opened = openStreamsOn(convoId).find(s => !before.has(s))
+    if (!opened) throw new Error(`the page opened no stream on conversation ${convoId}`)
+    return opened
+  })
   stream.open()
   await flushPromises()
   return { component, stream }
@@ -278,10 +284,9 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     })
     const tabA = await openConversation(5)
     const tabB = await openConversation(5)
-    const [streamA, streamB] = openStreamsOn(5)
 
     await type(tabB.component, 'sent from tab B')
-    for (const stream of [streamA!, streamB!]) {
+    for (const { stream } of [tabA, tabB]) {
       stream.send({ type: 'init', conversationId: 5 })
       stream.send({ type: 'token', content: 'Both tabs see this' })
     }
@@ -364,6 +369,64 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(vmOf(component).messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(['long job', 'and one more thing'])
     // The drained message's turn replaces where the send went with what the turn is doing.
     expect(announcer(component).text()).toBe('Generating…')
+  })
+
+  it('a send refused because 20 wait shows why under it, as the user guide quotes it, and waits nowhere', async () => {
+    const twenty = Array.from({ length: 20 }, (_, k) => ({ id: 100 + k, text: `Waiting ${k + 1}`, attachmentNames: [],
+      position: k + 1 }))
+    serveConversation(5, [row(1, 'user', 'long job')])
+    serveQueue(5, { busy: true, stoppable: true, pending: twenty, queueSize: 20 })
+    registerEndpoint('/api/chat/turn', {
+      method: 'POST',
+      handler: async (event) => {
+        const { setResponseStatus } = await import('h3')
+        setResponseStatus(event, 409)
+        return { code: 'queue_full', message: 'Not queued: 20 messages are waiting. Cancel or run one first.' }
+      },
+    })
+    const { component, stream } = await openConversation(5)
+    stream.send({ type: 'init', conversationId: 5 })
+    stream.send({ type: 'token', content: 'Working on the long job' })
+    await vi.waitFor(() => expect(queuedRows(component)).toHaveLength(20))
+
+    await type(component, 'one too many')
+
+    await vi.waitFor(() => expect(shown(component)).toEqual(['user: long job', 'assistant: Working on the long job',
+      'user: one too many', 'assistant: Error: Not queued: 20 messages are waiting. Cancel or run one first.']))
+    expect(queuedRows(component)).toHaveLength(20)
+    expect(queuedRows(component).some(r => r.includes('one too many'))).toBe(false)
+  })
+
+  it('a send queued behind a paused request is announced, and numbered, by its place among those that will run', async () => {
+    const held = { id: 61, text: 'held back', attachmentNames: [], position: 1, paused: true }
+    serveConversation(5, [row(1, 'user', 'long job')])
+    serveQueue(5, { busy: true, stoppable: true, queueSize: 1, pending: [held] })
+    // Answered before any read lists it: the row shown is the send's own.
+    serveTurnStart(() => ({ status: 'queued', conversationId: 5, position: 2 }))
+    const { component } = await openConversation(5)
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused']))
+
+    await type(component, 'and one more thing')
+
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused', 'and one more thing | Queued, position 1']))
+    expect(announcer(component).text()).toBe('Queued, position 1')
+  })
+
+  it('a send a read listed before its answer came is announced by that row\'s place among those that will run', async () => {
+    const held = { id: 61, text: 'held back', attachmentNames: [], position: 1, paused: true }
+    serveConversation(5, [row(1, 'user', 'long job')])
+    serveQueue(5, { busy: true, stoppable: true, queueSize: 1, pending: [held] })
+    serveTurnStart(() => {
+      setQueue(5, { queueSize: 2, pending: [held, { id: 62, text: 'and one more thing', attachmentNames: [], position: 2 }] })
+      return { status: 'queued', conversationId: 5, position: 2 }
+    })
+    const { component } = await openConversation(5)
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused']))
+
+    await type(component, 'and one more thing')
+
+    await vi.waitFor(() => expect(queuedRows(component)).toEqual(['held back | Paused', 'and one more thing | Queued, position 1']))
+    expect(announcer(component).text()).toBe('Queued, position 1')
   })
 
   it('clears the announcement of a queued send when the operator switches conversations', async () => {

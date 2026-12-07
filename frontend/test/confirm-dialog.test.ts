@@ -303,6 +303,22 @@ describe('ConfirmDialog — focus goes back to what opened it', () => {
 
     expect(document.activeElement).toBe(opener)
   })
+
+  it('and, opened again, keeps Tab inside it again', async () => {
+    const { promise } = await openFrom('Clear all')
+    findButton('Cancel')!.click()
+    await promise
+    await closed()
+
+    void useConfirm().confirm({ message: 'proceed?', confirmText: 'Yes' })
+    await flushPromises()
+    const yes = findButton('Yes')!
+    expect(document.activeElement).toBe(yes)
+    yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    expect(document.activeElement).toBe(findButton('Cancel'))
+  })
 })
 
 describe('ConfirmDialog — Enter acts on the focused button', () => {

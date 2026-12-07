@@ -1,6 +1,7 @@
 package utils;
 
 import org.jspecify.annotations.Nullable;
+import services.ConversationQueue;
 
 import java.util.Locale;
 import java.util.Map;
@@ -250,6 +251,19 @@ public final class ApiErrorTemplates {
             e(ApiResponses.NOT_EXPORTABLE, "Claude would not accept this skill as it stands.",
                     "The response lists each problem Anthropic's skill validator finds in the SKILL.md frontmatter.",
                     "Fix the skill with the skill-creator skill, promote it again, then export it."),
+
+            // --- Chat's queue (JF-228) ---
+            e(ApiResponses.QUEUE_FULL, "The message was not queued: %d messages are already waiting."
+                            .formatted(ConversationQueue.MAX_QUEUE_SIZE),
+                    "A Chat conversation holds at most %d waiting messages, paused ones included."
+                            .formatted(ConversationQueue.MAX_QUEUE_SIZE),
+                    "Cancel or run a waiting message, then send again."),
+            e(ApiResponses.QUEUE_ITEM_GONE, "That message is no longer waiting.",
+                    "It ran, or another tab canceled it.",
+                    null),
+            e(ApiResponses.QUEUE_LINE_CHANGED, "The waiting messages changed in another tab.",
+                    "The list now shows the current order.",
+                    "Move the message again in the current order."),
 
             // --- upstream and capacity ---
             e(ApiResponses.RATE_LIMITED, "An upstream service is rate-limiting these requests.",

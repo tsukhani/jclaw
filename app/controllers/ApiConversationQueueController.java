@@ -1,0 +1,214 @@
+package controllers;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.parameters.RequestBody;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import models.ChannelType;
+import models.Conversation;
+import org.jspecify.annotations.Nullable;
+import play.db.jpa.NoTransaction;
+import play.mvc.Controller;
+import play.mvc.With;
+import services.ConversationQueue;
+import services.ConversationService;
+import services.Tx;
+import utils.ApiResponses;
+import utils.JsonArgs;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+import static controllers.AgentAccess.Level.OPERATOR_ONLY;
+import static utils.GsonHolder.GSON;
+
+/**
+ * Chat's Queue panel (JF-228): what the operator does to the requests waiting in a web conversation's line. Each write
+ * changes the server's line, so every tab open on the conversation reads the same one (the {@code conversation.busy}
+ * event cues their reads). A request a write names by its id that no longer waits answers 409
+ * {@link ApiResponses#QUEUE_ITEM_GONE} and changes nothing. Another channel's conversation answers 400: its waiting
+ * messages are its senders', not the operator's.
+ *
+ * <p>{@code @NoTransaction}: a write that runs the next request must not wait on a request transaction's commit, and
+ * each stores the line's order and pauses in a transaction of its own.
+ */
+@With(AuthCheck.class)
+public class ApiConversationQueueController extends Controller {
+
+    /** @param result what the write did: {@code done}, or for Run now {@code stopped}, {@code promoted} or {@code started} */
+    public record ResultResponse(String result) {}
+
+    /** @param changed how many requests the write changed */
+    public record ChangedResponse(int changed) {}
+
+    /** @param turn the id of the turn the page shows running, which Run now stops; omitted, nothing is stopped */
+    public record RunNowRequest(@Nullable Long turn) {}
+
+    /**
+     * @param to    the place to move it to, 0 first, among the requests {@code order} lists
+     * @param order the waiting requests' ids in the order the page shows them; another line than the one waiting now
+     *              refuses the move
+     */
+    public record MoveRequest(int to, List<Long> order) {}
+
+    /**
+     * POST /api/conversations/{id}/queue/{itemId}/run — Run now: the request runs next, and the turn the body names
+     * stops as the Stop button stops it (JF-228 Decided 3). A paused request runs too (D7).
+     */
+    @RequestBody(content = @Content(schema = @Schema(implementation = RunNowRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Run a waiting request now, stopping the reply that runs")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void runNow(Long id, @Nullable Long itemId) {
+        requireWebConversation(id);
+        long item = requireItemId(itemId);
+        var body = JsonBodyReader.readJsonBody();
+        var turn = body != null ? JsonArgs.optLong(body, "turn") : null;
+        var result = ConversationQueue.runNow(id, ChannelType.WEB.value, item, turn);
+        if (result == ConversationQueue.RunNow.GONE) gone();
+        renderJSON(GSON.toJson(new ResultResponse(result.name().toLowerCase(Locale.ROOT))));
+    }
+
+    /** POST /api/conversations/{id}/queue/{itemId}/pause — it keeps its place and is skipped until resumed. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Pause a waiting request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void pause(Long id, @Nullable Long itemId) {
+        setPaused(id, itemId, true);
+    }
+
+    /** POST /api/conversations/{id}/queue/{itemId}/resume — it runs from its place, at once when nothing runs. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Resume a paused request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void resume(Long id, @Nullable Long itemId) {
+        setPaused(id, itemId, false);
+    }
+
+    /** POST /api/conversations/{id}/queue/pause — Pause all. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ChangedResponse.class)))
+    @Operation(summary = "Pause every waiting request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void pauseAll(Long id) {
+        requireWebConversation(id);
+        renderJSON(GSON.toJson(new ChangedResponse(ConversationQueue.setAllPaused(id, true))));
+    }
+
+    /** POST /api/conversations/{id}/queue/resume — Resume all. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ChangedResponse.class)))
+    @Operation(summary = "Resume every paused request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void resumeAll(Long id) {
+        requireWebConversation(id);
+        renderJSON(GSON.toJson(new ChangedResponse(ConversationQueue.setAllPaused(id, false))));
+    }
+
+    /** POST /api/conversations/{id}/queue/{itemId}/move — drag-and-drop, the Move menu and Alt+arrows. */
+    @RequestBody(content = @Content(schema = @Schema(implementation = MoveRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Move a waiting request to another place in line")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void move(Long id, @Nullable Long itemId) {
+        requireWebConversation(id);
+        long item = requireItemId(itemId);
+        var move = readMove(JsonBodyReader.readJsonBody());
+        ConversationQueue.ItemChange change;
+        try {
+            change = ConversationQueue.move(id, item, move.to(), move.order());
+        } catch (IllegalArgumentException e) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, String.valueOf(e.getMessage()));
+            throw ApiResponses.unreachable();
+        }
+        if (change == ConversationQueue.ItemChange.GONE) gone();
+        if (change == ConversationQueue.ItemChange.LINE_CHANGED) {
+            ApiResponses.error(409, ApiResponses.QUEUE_LINE_CHANGED, "The line changed in another tab.");
+        }
+        done();
+    }
+
+    /** DELETE /api/conversations/{id}/queue/{itemId} — Cancel: it never runs, and the reply that runs carries on. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ResultResponse.class)))
+    @Operation(summary = "Cancel a waiting request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void cancel(Long id, @Nullable Long itemId) {
+        requireWebConversation(id);
+        if (ConversationQueue.cancel(id, requireItemId(itemId)) == ConversationQueue.ItemChange.GONE) gone();
+        done();
+    }
+
+    /** DELETE /api/conversations/{id}/queue — Clear all: every waiting request, paused ones too, never runs. */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ChangedResponse.class)))
+    @Operation(summary = "Cancel every waiting request")
+    @AgentAccess(value = OPERATOR_ONLY, reason = "the operator's Queue panel")
+    @NoTransaction
+    public static void clearAll(Long id) {
+        requireWebConversation(id);
+        renderJSON(GSON.toJson(new ChangedResponse(ConversationQueue.clearWaiting(id, null, null))));
+    }
+
+    private static void setPaused(Long id, @Nullable Long itemId, boolean paused) {
+        requireWebConversation(id);
+        if (ConversationQueue.setPaused(id, requireItemId(itemId), paused) == ConversationQueue.ItemChange.GONE) gone();
+        done();
+    }
+
+    private static MoveRequest readMove(@Nullable JsonObject body) {
+        var to = body != null ? JsonArgs.optInteger(body, "to") : null;
+        JsonElement order = body != null ? body.get("order") : null;
+        if (to == null || order == null || !order.isJsonArray()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "A move needs to and order.");
+            throw ApiResponses.unreachable();
+        }
+        var ids = new ArrayList<Long>();
+        for (JsonElement e : (JsonArray) order) {
+            if (!e.isJsonPrimitive() || !e.getAsJsonPrimitive().isNumber()) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "order lists request ids.");
+                throw ApiResponses.unreachable();
+            }
+            ids.add(e.getAsLong());
+        }
+        return new MoveRequest(to, ids);
+    }
+
+    private static void requireWebConversation(Long id) {
+        Conversation conversation = Tx.run(() -> ConversationService.findById(id));
+        if (conversation == null) {
+            notFound();
+            throw ApiResponses.unreachable();
+        }
+        if (!ChannelType.WEB.value.equals(conversation.channelType)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "A " + conversation.channelType + " conversation's waiting messages are its senders'.");
+        }
+    }
+
+    /** Play binds a path segment that is no number, as in {@code /queue/abc/pause}, to null. */
+    private static long requireItemId(@Nullable Long itemId) {
+        if (itemId == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "The request id is not a number.");
+            throw ApiResponses.unreachable();
+        }
+        return itemId;
+    }
+
+    private static void gone() {
+        ApiResponses.error(409, ApiResponses.QUEUE_ITEM_GONE,
+                "It's no longer waiting: it ran, or another tab canceled it.");
+    }
+
+    private static void done() {
+        renderJSON(GSON.toJson(new ResultResponse("done")));
+    }
+}

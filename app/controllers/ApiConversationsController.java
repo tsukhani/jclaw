@@ -36,6 +36,7 @@ import services.ConversationTurnStream;
 import services.EventLogger;
 import services.ModelOverrideResolver;
 import services.SideThreads;
+import services.TimezoneResolver;
 import services.Tx;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
@@ -199,12 +200,21 @@ public class ApiConversationsController extends Controller {
      * @param stopDropsQueue whether that Stop drops every queued message, as on a voice conversation, rather than running
      *                       the next, as on every other (JF-227)
      * @param pending        the queued messages the chat shows, in the order they run, each with its place in line
-     * @param clears         how many {@code /queue clear}s, or voice barge-ins over a waiting utterance, have dropped a
-     *                       queued message, so the chat drops its Queued rows at once rather than holding them as it
-     *                       does through a hand-over (JF-227, JF-702)
+     * @param clears         how many removals ({@code /queue clear}, the Queue panel's Cancel and Clear all, a voice
+     *                       barge-in over a waiting utterance) have dropped a queued message, so the chat drops its
+     *                       Queued rows at once rather than holding them as it does through a hand-over (JF-227, JF-702)
+     * @param running        the request the running turn answers, which the Queue panel marks; null while none runs
+     *                       (JF-228)
+     * @param limit          how many requests may wait; a Chat send past it is refused (JF-228 D6)
+     * @param channel        the conversation's channel: only a web conversation's waiting requests are the operator's
+     *                       to run, pause, move or cancel from the Queue panel
+     * @param timezone       the zone Settings shows times in ({@link TimezoneResolver#appZone}), which the Queue panel
+     *                       shows each request's sent time in (M1 D39)
      */
     public record QueueStatusResponse(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
-                                      List<ConversationQueue.PendingView> pending, int clears) {}
+                                      List<ConversationQueue.PendingView> pending, int clears,
+                                      ConversationQueue.@Nullable RunningView running, int limit, String channel,
+                                      String timezone) {}
 
     /** @param turn the id the turn's {@code init} carried; omitted, the stop stops whatever runs */
     public record StopTurnRequest(@Nullable Long turn) {}
@@ -881,7 +891,8 @@ public class ApiConversationsController extends Controller {
         var conversation = requireConversation(id);
         var queue = ConversationQueue.snapshot(id, conversation.channelType);
         renderJSON(gson.toJson(new QueueStatusResponse(queue.busy(), queue.queueSize(), queue.stoppable(),
-                queue.stopDropsQueue(), queue.pending(), queue.clears())));
+                queue.stopDropsQueue(), queue.pending(), queue.clears(), queue.running(), queue.limit(),
+                conversation.channelType, TimezoneResolver.appZone().getId())));
     }
 
     /** GET /api/conversations/{id}/background-work */

@@ -278,6 +278,6 @@ class GroupChatCommandsTest extends TransactionalUnitTest {
     }
 
     private static List<String> waitingTexts(Conversation convo) {
-        return ConversationQueue.waiting(convo.id, null, null).stream().map(QueuedMessage::text).toList();
+        return QueueSnapshots.waiting(convo.id).stream().map(QueuedMessage::text).toList();
     }
 }

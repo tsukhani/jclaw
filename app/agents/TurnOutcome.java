@@ -10,9 +10,9 @@ import java.util.List;
  *
  * @param status         how the turn ended
  * @param conversationId the conversation the turn ran in; null when it was not found
- * @param reply          what the turn ended on: the model's saved reply, the queued notice it returned without saving
- *                       a row, or the error reply a turn no reader is attached to saves for its failure; empty when
- *                       it ended on none
+ * @param reply          what the turn ended on: the model's saved reply, the queued notice or the refusal it
+ *                       returned without saving a row, or the error reply a turn no reader is attached to saves for its
+ *                       failure; empty when it ended on none
  * @param truncated      whether the model's reply was cut off at its output limit
  * @param yieldedRunIds  the subagent runs a yielded turn resumes after
  * @param failure        what ended a {@link Status#FAILED} turn, or the subagent or task kill
@@ -30,6 +30,8 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
         YIELDED,
         /** Another turn holds the conversation, and this message waits in its queue. */
         QUEUED,
+        /** Another turn holds the conversation and its line is full, so this message was neither queued nor saved. */
+        REFUSED,
         /**
          * A stop, a cancel or a kill ended the turn before its reply was saved, or the turn lost its conversation
          * first, as an inline child does whose parent is stopped.
@@ -55,6 +57,10 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
 
     static TurnOutcome queued(@Nullable Long conversationId, String notice) {
         return new TurnOutcome(Status.QUEUED, conversationId, notice, false, List.of(), null, false);
+    }
+
+    static TurnOutcome refused(@Nullable Long conversationId, String refusal) {
+        return new TurnOutcome(Status.REFUSED, conversationId, refusal, false, List.of(), null, false);
     }
 
     static TurnOutcome stopped(@Nullable Long conversationId, boolean stopNotice, @Nullable RunCancelledException kill) {

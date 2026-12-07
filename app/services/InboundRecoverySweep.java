@@ -51,8 +51,6 @@ public final class InboundRecoverySweep {
 
     private record Delivery(@Nullable Channel channel, String peerId, Agent agent) {}
 
-    private record Stored(Long conversationId, ConversationQueue.QueuedMessage message) {}
-
     /** A Telegram streaming placeholder the restart cut off, left for the asker's notice to be edited into. */
     public record Placeholder(String botToken, String chatId, int messageId) {
 
@@ -364,19 +362,25 @@ public final class InboundRecoverySweep {
         return request.messageKind == null && request.createdAt.isBefore(cutoff) && !request.createdAt.isBefore(since);
     }
 
+    /** One conversation's stored rows as their line, and the conversation's channel, which decides what overflow drops. */
+    private record RestoredLine(String channel, List<ConversationQueue.Restored> line) {}
+
     private static int requeueStored(Instant cutoff) {
-        List<Stored> stored = Tx.run(() -> PendingInbound.createdBefore(cutoff).stream()
-                .map(row -> new Stored(row.conversation.id, ConversationQueue.restore(row)))
-                .toList());
-        var byConversation = stored.stream().collect(Collectors.groupingBy(Stored::conversationId,
-                LinkedHashMap::new, Collectors.mapping(Stored::message, Collectors.toList())));
-        byConversation.forEach((conversationId, messages) -> {
-            // The first starts a turn unless one of this process holds the conversation.
-            long generation = ConversationQueue.tryAcquireRestored(conversationId, messages);
-            if (generation != ConversationQueue.NOT_ACQUIRED) {
-                QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(messages.getFirst()));
+        Map<Long, RestoredLine> byConversation = Tx.run(() -> {
+            Map<Long, List<PendingInbound>> rows = PendingInbound.createdBefore(cutoff).stream()
+                    .collect(Collectors.groupingBy(row -> row.conversation.id, LinkedHashMap::new, Collectors.toList()));
+            var lines = new LinkedHashMap<Long, RestoredLine>();
+            rows.forEach((conversationId, its) -> lines.put(conversationId,
+                    new RestoredLine(its.getFirst().conversation.channelType, ConversationQueue.restoreLine(its))));
+            return lines;
+        });
+        byConversation.forEach((conversationId, restored) -> {
+            // The first unpaused one starts a turn unless one of this process holds the conversation.
+            var started = ConversationQueue.tryAcquireRestoredLine(conversationId, restored.channel(), restored.line());
+            if (started != null) {
+                QueueDrainOrchestrator.runOwned(conversationId, started.generation(), List.of(started.message()));
             }
         });
-        return stored.size();
+        return byConversation.values().stream().mapToInt(r -> r.line().size()).sum();
     }
 }

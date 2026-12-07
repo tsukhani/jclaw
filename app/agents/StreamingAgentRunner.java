@@ -282,6 +282,7 @@ final class StreamingAgentRunner {
         private volatile TurnCancellation.Registration yieldKill = TurnCancellation.Registration.none();
         private volatile @Nullable Long conversationId;
         private volatile boolean queued;
+        private volatile boolean refused;
         private volatile boolean truncated;
         private volatile @Nullable List<Long> yieldedRunIds;
         private volatile @Nullable Exception failure;
@@ -318,6 +319,10 @@ final class StreamingAgentRunner {
 
         void queuing() {
             queued = true;
+        }
+
+        void refusing() {
+            refused = true;
         }
 
         void replying(boolean replyTruncated) {
@@ -368,6 +373,7 @@ final class StreamingAgentRunner {
             var runs = yieldedRunIds;
             var error = failure;
             if (queued) record(TurnOutcome.queued(id, content));
+            else if (refused) record(TurnOutcome.refused(id, content));
             else if (runs != null) record(TurnOutcome.yielded(id, runs));
             else if (error != null) record(TurnOutcome.failed(id, error, content));
             else record(TurnOutcome.replied(id, content, truncated));
@@ -688,10 +694,17 @@ final class StreamingAgentRunner {
 
         long generation = switch (turn.ownership()) {
             case TurnOwnership.Acquire acquire -> ConversationQueue.tryAcquireOwnership(conversation.id,
-                    queuedMessage(turn, acquire), isCancelled, turn.stopNotice());
+                    conversation.channelType, queuedMessage(turn, acquire), isCancelled, turn.stopNotice());
             case TurnOwnership.Owned owned -> owned.generation();
             case TurnOwnership.Inline _ -> ConversationQueue.currentGeneration(conversation.id);
         };
+        if (turn.ownership() instanceof TurnOwnership.Acquire && generation == ConversationQueue.QUEUE_FULL) {
+            if (admission != null) admission.complete(AgentRunner.TurnStart.queueFull(conversation.id));
+            terminal.refusing();
+            cb.onInit().accept(conversation);
+            cb.onComplete().accept(AgentRunner.QUEUE_FULL_RESPONSE);
+            return Optional.empty();
+        }
         if (turn.ownership() instanceof TurnOwnership.Acquire && generation == ConversationQueue.NOT_ACQUIRED) {
             if (admission != null) {
                 // Read after the enqueue, so the turn ahead may have taken the message already: it is next either way.

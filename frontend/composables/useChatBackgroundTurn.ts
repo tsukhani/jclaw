@@ -5,10 +5,24 @@ import { splitQuotedReply } from '~/utils/quoted-reply'
 
 /** A message waiting in the conversation's queue, as GET /api/conversations/{id}/queue lists it. */
 export interface QueuedMessageView {
+  /** The server's id for it, which the Queue panel's writes name (JF-228); absent on a send shown before a read lists it. */
+  id?: number
   text: string
   attachmentNames: string[]
   /** Its place in line, 1 for the next to run. */
   position: number
+  /** Held back until resumed: it keeps its place and the line runs on past it. */
+  paused?: boolean
+  queuedAt?: string
+}
+
+/** The request the running turn answers; `text` is null for a turn a subagent result started. */
+export interface RunningRequestView {
+  /** The id Run now names, so a turn that ended meanwhile is never the one stopped. */
+  turn: number
+  text: string | null
+  attachmentNames: string[]
+  startedAt: string
 }
 
 /** GET /api/conversations/{id}/queue. */
@@ -22,6 +36,13 @@ export interface ConversationQueueStatus {
   pending?: QueuedMessageView[]
   /** How many `/queue clear`s have dropped a queued message: a read after one lists fewer, as after a hand-over (JF-227). */
   clears?: number
+  running?: RunningRequestView | null
+  /** How many may wait, paused ones included; a Chat send past it is refused (JF-228 D6). */
+  limit?: number
+  /** The conversation's channel: only a web conversation's line is the operator's to change. */
+  channel?: string
+  /** The zone Settings shows times in (app.timezone, else the server's): the Queue panel's sent times use it (M1 D39). */
+  timezone?: string
 }
 
 export interface UseChatBackgroundTurnDeps {
@@ -45,6 +66,17 @@ export interface UseChatBackgroundTurn {
   stopDropsQueue: Ref<boolean>
   /** The queued messages, from the last read, or a send the server just answered queued. */
   pending: Ref<QueuedMessageView[]>
+  /**
+   * The line as the last read listed it, never held for a turn's init as `pending` is: the Queue panel shows the server's
+   * line, the running request apart from it.
+   */
+  line: Ref<QueuedMessageView[]>
+  running: Ref<RunningRequestView | null>
+  limit: Ref<number>
+  /** The open conversation's channel, from the last read; null until one lands. */
+  channel: Ref<string | null>
+  /** The zone Settings shows times in, from the last read; null, the browser's, until one lands. */
+  timezone: Ref<string | null>
   /**
    * Read the queue now: the server's answer, applied unless a newer read overtook it; null when the read failed or the
    * operator switched conversations meanwhile. `init` marks the read a turn's `init` makes once its rows are in, which
@@ -73,6 +105,11 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
   const queueSize = ref(0)
   const stopDropsQueue = ref(false)
   const pending = ref<QueuedMessageView[]>([])
+  const line = ref<QueuedMessageView[]>([])
+  const running = ref<RunningRequestView | null>(null)
+  const limit = ref(20)
+  const channel = ref<string | null>(null)
+  const timezone = ref<string | null>(null)
   const reads = useLatestRequest()
   /** The `clears` of the last read applied to this conversation; null until one is. */
   let appliedClears: number | null = null
@@ -87,6 +124,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
       queueSize.value = 0
       stopDropsQueue.value = false
       pending.value = []
+      forgetLine()
       return null
     }
     let status: ConversationQueueStatus | null
@@ -114,9 +152,20 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
         && clears === appliedClears
       if (!held) pending.value = next
       appliedClears = clears
+      line.value = next
+      running.value = status.running ?? null
+      limit.value = status.limit ?? 20
+      channel.value = status.channel ?? null
+      timezone.value = status.timezone ?? null
     }
     if (unseenRows && busy === false) void fetchNewRows()
     return status
+  }
+
+  function forgetLine() {
+    line.value = []
+    running.value = null
+    channel.value = null
   }
 
   function reread() {
@@ -129,6 +178,7 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     queueSize.value = 0
     stopDropsQueue.value = false
     pending.value = []
+    forgetLine()
     appliedClears = null
     reread()
   }, { immediate: true })
@@ -160,6 +210,11 @@ export function useChatBackgroundTurn(deps: UseChatBackgroundTurnDeps): UseChatB
     queueSize,
     stopDropsQueue,
     pending,
+    line,
+    running,
+    limit,
+    channel,
+    timezone,
     readQueue: opts => refresh(false, opts?.init === true),
     showQueued,
     clearStoppable: () => {

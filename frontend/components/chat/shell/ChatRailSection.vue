@@ -143,6 +143,15 @@ defineExpose({
         <slot name="actions" />
       </div>
     </div>
+    <!-- What the header's actions report: they work folded too, so it stays out of the body that folding hides. Its
+         top padding keeps a note's Retry, which overhangs its line, clear of the sticky header painted over it. -->
+    <div
+      v-if="$slots.notice"
+      :data-testid="`chat-rail-section-${name}-notice`"
+      class="pl-3 pr-3.5 pt-1.5 pb-1.5"
+    >
+      <slot name="notice" />
+    </div>
     <div
       v-show="isOpen"
       :id="`chat-rail-${name}-body`"

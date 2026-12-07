@@ -265,6 +265,28 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void aChatSendIntoAWebConversationWithTwentyWaitingEndsRefusedNotReplied() {
+        script.add(json(reply("Not this.")));
+        var convo = seedConversation("web");
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Ahead", "web", convo.peerId, convo.agent), new AtomicBoolean());
+        for (int i = 1; i <= ConversationQueue.MAX_QUEUE_SIZE; i++) {
+            ConversationQueue.tryAcquire(convo.id, new ConversationQueue.QueuedMessage("Msg " + i, "web", convo.peerId,
+                    convo.agent));
+        }
+        var tab = new Tab();
+
+        var outcome = runOnCallerThread(convo, "One more", acquire(), tab, true);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REFUSED, convo.id, AgentRunner.QUEUE_FULL_RESPONSE, false,
+                List.of(), null, false), outcome);
+        assertEquals(AgentRunner.QUEUE_FULL_RESPONSE, tab.completed.get());
+        assertEquals(0, bodies.size());
+        assertEquals(List.of(), rows(convo.id));
+        assertEquals(ConversationQueue.MAX_QUEUE_SIZE, ConversationQueue.getQueueSize(convo.id), "nothing was queued");
+    }
+
+    @Test
     void aStopThatLandsAtTheRepliesCommitEndsTheTurnStoppedWithItsReplyUnsaved() throws Exception {
         var convo = seedConversation("web");
         var reached = new CountDownLatch(1);

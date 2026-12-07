@@ -855,7 +855,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     private static List<String> waitingTexts(models.Conversation convo) {
-        return services.ConversationQueue.waiting(convo.id, null, null).stream()
+        return QueueSnapshots.waiting(convo.id).stream()
                 .map(services.ConversationQueue.QueuedMessage::text).toList();
     }
 
@@ -911,6 +911,25 @@ class SlashCommandsTest extends TransactionalUnitTest {
         runningWith(convo, "first", "second");
         try {
             assertEquals("2 messages are waiting, answered in this order:\n1. first\n2. second",
+                    Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", convo, null, true).responseText());
+        } finally {
+            services.ConversationQueue.forgetForTest(convo.id);
+        }
+    }
+
+    @Test
+    void aChatQueueMarksAPausedRequestAndPromisesTheOrderOnlyToTheOthers() {
+        // Chat's Queue panel pauses a request in its place (JF-228); it runs only once resumed.
+        var convo = ConversationService.findOrCreate(agent, "web", "admin");
+        runningWith(convo, "first", "second", "third");
+        var second = services.ConversationQueue.snapshot(convo.id, "web").pending().get(1).id();
+        services.ConversationQueue.setPaused(convo.id, second, true);
+        try {
+            assertEquals("""
+                    3 messages are waiting. A paused one runs only once you resume it; the others are answered in this order:
+                    1. first
+                    - second (paused)
+                    2. third""",
                     Commands.execute(Commands.Command.QUEUE, agent, "web", "admin", convo, null, true).responseText());
         } finally {
             services.ConversationQueue.forgetForTest(convo.id);

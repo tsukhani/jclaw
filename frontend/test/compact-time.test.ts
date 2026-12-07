@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compactTime } from '~/utils/compact-time'
+import { compactTime, fullTime } from '~/utils/compact-time'
 
 const SGT = 'Asia/Singapore'
 const NEW_YORK = 'America/New_York'
@@ -41,7 +41,28 @@ describe('compactTime (M1 D39)', () => {
     expect(compactTime('2026-12-05T03:00:00Z', NOW, SGT)).toBe('11 am')
   })
 
+  it('reads midnight as 12 am, and a year\'s last second and first second on either side of the year', () => {
+    expect(compactTime('2026-12-04T16:00:00Z', NOW, SGT)).toBe('12 am')
+    expect(compactTime('2025-12-31T15:59:59Z', NOW, SGT)).toBe('31 Dec 2025')
+    expect(compactTime('2025-12-31T16:00:00Z', NOW, SGT)).toBe('1 Jan, 12 am')
+  })
+
   it('echoes a time it cannot read', () => {
     expect(compactTime('not a time', NOW, SGT)).toBe('not a time')
+    expect(compactTime('', NOW, SGT)).toBe('')
+  })
+})
+
+describe('fullTime', () => {
+  it('gives the weekday, the date and the clock with its seconds', () => {
+    expect(fullTime('2026-12-05T07:39:05Z', SGT)).toBe('Sat 5 Dec 2026 · 3:39:05 pm')
+  })
+
+  it('reads the weekday in the zone it is given', () => {
+    expect(fullTime('2026-12-05T03:00:00Z', NEW_YORK)).toBe('Fri 4 Dec 2026 · 10 pm')
+  })
+
+  it('echoes a time it cannot read', () => {
+    expect(fullTime('not a time', SGT)).toBe('not a time')
   })
 })

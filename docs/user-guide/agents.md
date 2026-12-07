@@ -24,6 +24,7 @@ The table covers `jclaw_api` only. An agent also works through its other tools. 
 | Read, rename, star or pin conversations | All | Every agent's | Its own |
 | Change a conversation's model or thinking level | Yes | Yes | No |
 | Delete a conversation or a message, stop a running reply, or send a chat message through the API | Yes | No | No |
+| Run now, pause, resume, reorder or cancel the messages waiting in a conversation's Queue | Yes | No | No |
 | Create, change, run, pause or delete tasks, and read their runs | All | Every agent's | Its own, without choosing the model |
 | Mark a task as trusted, or clear the task run history | Yes | No | No |
 | Subagent runs, scrape jobs and background programs: read, stop or delete | All | Every agent's | Its own |

@@ -310,6 +310,15 @@ DELETE  /api/conversations/{id}/btw             ApiConversationsController.dismi
 DELETE  /api/conversations/{id}/messages/{mid}  ApiConversationsController.deleteMessage
 GET     /api/conversations/{id}/queue           ApiConversationsController.getQueueStatus
 GET     /api/conversations/{id}/background-work ApiConversationsController.getBackgroundWork
+# Chat's Queue panel (JF-228)
+DELETE  /api/conversations/{id}/queue           ApiConversationQueueController.clearAll
+POST    /api/conversations/{id}/queue/pause     ApiConversationQueueController.pauseAll
+POST    /api/conversations/{id}/queue/resume    ApiConversationQueueController.resumeAll
+POST    /api/conversations/{id}/queue/{itemId}/run    ApiConversationQueueController.runNow
+POST    /api/conversations/{id}/queue/{itemId}/pause  ApiConversationQueueController.pause
+POST    /api/conversations/{id}/queue/{itemId}/resume ApiConversationQueueController.resume
+POST    /api/conversations/{id}/queue/{itemId}/move   ApiConversationQueueController.move
+DELETE  /api/conversations/{id}/queue/{itemId}  ApiConversationQueueController.cancel
 GET     /api/conversations/{id}/stream          ApiConversationsController.stream
 POST    /api/conversations/{id}/stop            ApiConversationsController.stopTurn
 GET     /api/conversations/{id}                 ApiConversationsController.getConversation

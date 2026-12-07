@@ -12,6 +12,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 class ConversationQueueTest extends TransactionalUnitTest {
 
@@ -110,20 +111,20 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void queueCapDropsOldest() {
-        var msg1 = new QueuedMessage("Acquired", "web", "admin", agent);
+    void aChannelQueueAtItsCapDropsTheOldest() {
+        var msg1 = new QueuedMessage("Acquired", "telegram", "peer", agent);
         ConversationQueue.tryAcquire(1004L, msg1);
 
         // Fill queue to cap (20)
         for (int i = 0; i < 20; i++) {
             ConversationQueue.tryAcquire(1004L,
-                    new QueuedMessage("Msg " + i, "web", "admin", agent));
+                    new QueuedMessage("Msg " + i, "telegram", "peer", agent));
         }
         assertEquals(20, ConversationQueue.getQueueSize(1004L));
 
         // One more should drop the oldest
         ConversationQueue.tryAcquire(1004L,
-                new QueuedMessage("Overflow", "web", "admin", agent));
+                new QueuedMessage("Overflow", "telegram", "peer", agent));
         assertEquals(20, ConversationQueue.getQueueSize(1004L));
 
         // Drain and verify oldest was dropped
@@ -413,13 +414,19 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theTwentyFirstWaitingMessageDropsTheOldest() {
+    void theTwentyFirstWaitingChatMessageIsRefusedAndTheOldestStays() {
         long convId = 5110L;
-        ConversationQueue.tryAcquire(convId, from("running", "web", null, true));
-        for (int i = 1; i <= 21; i++) ConversationQueue.tryAcquire(convId, from("m" + i, "web", null, true));
+        try {
+            ConversationQueue.tryAcquire(convId, from("running", "web", null, true));
+            for (int i = 1; i <= 21; i++) ConversationQueue.tryAcquire(convId, from("m" + i, "web", null, true));
 
-        assertEquals(20, ConversationQueue.getQueueSize(convId));
-        assertEquals(List.of("m2"), texts(ConversationQueue.drain(convId)));
+            assertEquals(20, ConversationQueue.getQueueSize(convId));
+            assertEquals(List.of("m1"), texts(ConversationQueue.drain(convId)));
+            assertEquals("m20", QueueSnapshots.waiting(convId).getLast().text(),
+                    "m21 was refused (JF-228 D6)");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
     }
 
     @Test
@@ -431,7 +438,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 ConversationQueue.tryAcquire(convId, new QueuedMessage(text, "web", "admin", agent));
             }
 
-            assertEquals(List.of("B", "C", "D"), texts(ConversationQueue.waiting(convId, null, null)));
+            assertEquals(List.of("B", "C", "D"), texts(QueueSnapshots.waiting(convId)));
             assertEquals(3, ConversationQueue.clearWaiting(convId, null, null));
             assertEquals(List.of(), ConversationQueue.drain(convId, gen), "nothing is left to run");
         } finally {
@@ -818,14 +825,14 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = -12013L;
         try {
             // Three members' messages, so the drain hands them on one at a time rather than as one sender's batch.
-            var gen = ConversationQueue.tryAcquireRestored(convId, List.of(from("R1", "telegram", "m1", false),
+            var gen = QueueSnapshots.restore(convId, "telegram", List.of(from("R1", "telegram", "m1", false),
                     from("R2", "telegram", "m2", false), from("R3", "telegram", "m3", false)));
             assertNotEquals(ConversationQueue.NOT_ACQUIRED, gen, "test precondition: R1 takes the conversation");
 
             assertTrue(ConversationQueue.stop(convId), "a restored message's run holds a flag of its own");
 
             // R2's run finds no conversation behind this id and only releases it, so R3 stays where it waits.
-            assertEquals(List.of("R3"), texts(ConversationQueue.waiting(convId, null, null)), "R2 took the conversation");
+            assertEquals(List.of("R3"), texts(QueueSnapshots.waiting(convId)), "R2 took the conversation");
             assertTrue(ConversationQueue.drain(convId, gen).isEmpty(), "the stopped run's late drain runs nothing");
         } finally {
             forgetOnceReleased(convId);
@@ -1494,7 +1501,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
             assertTrue(flag.get(), "A was told to stop");
             // B's run finds no conversation behind this id and only releases it, so C stays where it waits.
-            assertEquals(List.of("C"), texts(ConversationQueue.waiting(convId, null, null)), "B took the conversation");
+            assertEquals(List.of("C"), texts(QueueSnapshots.waiting(convId)), "B took the conversation");
         } finally {
             forgetOnceReleased(convId);
         }
@@ -1512,7 +1519,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var drained = ConversationQueue.ownerCancel(convId, gen);
             ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "telegram", "peer", agent));
 
-            var heard = busyAnnouncedWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
+            var heard = BusyAnnouncements.heardWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
                     ConversationQueue.stopOperatorTurn(convId, "telegram")));
 
             assertTrue(drained.get(), "the drained turn was told to stop");
@@ -1521,7 +1528,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             // C takes the conversation once the notice is sent, off the stop's thread.
             for (int i = 0; i < 200 && ConversationQueue.getQueueSize(convId) > 0; i++) sleep(50);
             assertEquals(0, ConversationQueue.getQueueSize(convId), "C took the conversation");
-            assertEquals(busy(convId, true), heard.getFirst(), "the conversation stayed busy with C: " + heard);
+            assertEquals(BusyAnnouncements.busy(convId, true), heard.getFirst(), "the conversation stayed busy with C: " + heard);
             assertSame(drained, ConversationQueue.ownerCancel(convId, gen),
                     "a run the stop overtook reads the flag the stop set");
         } finally {
@@ -1567,13 +1574,13 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.tryAcquire(voice, new QueuedMessage("B", "voice", "admin", agent));
             ConversationQueue.tryAcquireOwnership(app, new QueuedMessage("A", "app", "app-user", agent), appFlag);
 
-            var heard = busyAnnouncedWhile(voice, () -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
+            var heard = BusyAnnouncements.heardWhile(voice, () -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
                     ConversationQueue.stopOperatorTurn(voice, "voice")));
             assertEquals(ConversationQueue.OperatorStop.UNSTOPPABLE, ConversationQueue.stopOperatorTurn(app, "app"));
 
             assertTrue(voiceFlag.get());
             assertNull(ConversationQueue.channelStop(voiceFlag), "the voice overlay ends its own turn");
-            assertEquals(List.of(busy(voice, false)), heard, "B was dropped, not handed the conversation");
+            assertEquals(List.of(BusyAnnouncements.busy(voice, false)), heard, "B was dropped, not handed the conversation");
             assertEquals(0, ConversationQueue.getQueueSize(voice));
             assertFalse(ConversationQueue.isBusy(voice));
             assertFalse(appFlag.get());
@@ -1597,7 +1604,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertEquals(ConversationQueue.OperatorStop.STOPPED, ConversationQueue.stopOperatorTurn(convId, "web"));
 
             assertTrue(flag.get());
-            assertEquals(List.of("C", "D"), texts(ConversationQueue.waiting(convId, null, null)), "B took the conversation");
+            assertEquals(List.of("C", "D"), texts(QueueSnapshots.waiting(convId)), "B took the conversation");
         } finally {
             forgetOnceReleased(convId);
         }
@@ -1669,7 +1676,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var b = ConversationQueue.ownerTurn(convId, gen);
             assertEquals("C", ConversationQueue.drain(convId, gen).getFirst().text());
             var c = ConversationQueue.ownerTurn(convId, gen);
-            var restoredGen = ConversationQueue.tryAcquireRestored(restoredId,
+            var restoredGen = QueueSnapshots.restore(restoredId, "web",
                     List.of(new QueuedMessage("R", "web", "admin", agent)));
             var r = ConversationQueue.ownerTurn(restoredId, restoredGen);
             assertEquals(List.of(), ConversationQueue.drain(convId, gen));
@@ -1729,7 +1736,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var bFlag = ConversationQueue.ownerCancel(convId, gen);
             running = services.ConversationTurnStream.begin(convId, gen);
 
-            var heard = busyAnnouncedWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.IDLE,
+            var heard = BusyAnnouncements.heardWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.IDLE,
                     ConversationQueue.stopOperatorTurn(convId, "telegram", true, a)));
 
             assertFalse(bFlag.get(), "B was not told to stop");
@@ -1768,7 +1775,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
                     ConversationQueue.stopOperatorTurn(unnamed, "web", true, null));
 
             for (var conv : List.of(named, unnamed)) {
-                assertEquals(List.of("C"), texts(ConversationQueue.waiting(conv, null, null)), "B took the conversation");
+                assertEquals(List.of("C"), texts(QueueSnapshots.waiting(conv)), "B took the conversation");
             }
             assertTrue(namedFlag.get());
             assertTrue(unnamedFlag.get());
@@ -1784,8 +1791,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var sending = new CountDownLatch(1);
         var sent = new CountDownLatch(1);
         try {
-            var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent),
-                    new AtomicBoolean(), _ -> {
+            var gen = ConversationQueue.tryAcquireOwnership(convId, "telegram",
+                    new QueuedMessage("A", "telegram", "peer", agent), new AtomicBoolean(), _ -> {
                         sending.countDown();
                         try {
                             sent.await(10, TimeUnit.SECONDS);
@@ -1820,18 +1827,18 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.tryAcquire(convId, new QueuedMessage("[subagent result]", "web", "admin", agent, true));
             ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "web", "admin", agent));
 
-            var pending = List.of(new ConversationQueue.PendingView("B", List.of("report.pdf", "image"), 1),
-                    new ConversationQueue.PendingView("C", List.of(), 3));
-            assertEquals(new ConversationQueue.Snapshot(true, 3, true, false, pending, 0),
-                    ConversationQueue.snapshot(convId, "web"));
-            assertEquals(new ConversationQueue.Snapshot(true, 3, true, false, pending, 0),
-                    ConversationQueue.snapshot(convId, "telegram"));
-            assertEquals(new ConversationQueue.Snapshot(true, 3, true, true, pending, 0),
-                    ConversationQueue.snapshot(convId, "voice"));
-            assertEquals(new ConversationQueue.Snapshot(true, 3, false, false, pending, 0),
-                    ConversationQueue.snapshot(convId, "app"));
-            assertEquals(new ConversationQueue.Snapshot(false, 0, false, false, List.of(), 0),
-                    ConversationQueue.snapshot(17007L, "web"));
+            var pending = List.of(QueueSnapshots.view("B", List.of("report.pdf", "image"), 1),
+                    QueueSnapshots.view("C", List.of(), 3));
+            assertEquals(QueueSnapshots.snapshot(true, 3, true, false, pending, 0),
+                    QueueSnapshots.read(convId, "web"));
+            assertEquals(QueueSnapshots.snapshot(true, 3, true, false, pending, 0),
+                    QueueSnapshots.read(convId, "telegram"));
+            assertEquals(QueueSnapshots.snapshot(true, 3, true, true, pending, 0),
+                    QueueSnapshots.read(convId, "voice"));
+            assertEquals(QueueSnapshots.snapshot(true, 3, false, false, pending, 0),
+                    QueueSnapshots.read(convId, "app"));
+            assertEquals(QueueSnapshots.snapshot(false, 0, false, false, List.of(), 0),
+                    QueueSnapshots.read(17007L, "web"));
         } finally {
             ConversationQueue.forgetForTest(convId);
         }
@@ -1856,9 +1863,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.tryAcquire(convId, new QueuedMessage("[subagent result]", "web", "admin", agent, true));
             ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "web", "admin", agent));
 
-            assertEquals(List.of("B", "C"), texts(ConversationQueue.waiting(convId, null, null)));
+            assertEquals(List.of("B", "C"), texts(QueueSnapshots.waiting(convId)));
             assertEquals(3, ConversationQueue.getQueueSize(convId), "listing changes nothing");
-            assertEquals(List.of(), ConversationQueue.waiting(18099L, null, null), "a conversation the queue holds nothing for");
+            assertEquals(List.of(), QueueSnapshots.waiting(18099L), "a conversation the queue holds nothing for");
         } finally {
             ConversationQueue.forgetForTest(convId);
         }
@@ -1908,11 +1915,11 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertFalse(ConversationQueue.dropWaiting(70203L, sender.flag), "a conversation the queue holds nothing for");
 
             var dropped = new boolean[1];
-            var heard = busyAnnouncedWhile(convId, () -> dropped[0] = ConversationQueue.dropWaiting(convId, sender.flag));
+            var heard = BusyAnnouncements.heardWhile(convId, () -> dropped[0] = ConversationQueue.dropWaiting(convId, sender.flag));
 
             assertTrue(dropped[0]);
-            assertEquals(List.of(busy(convId, true)), heard, "every open tab re-reads the queue");
-            assertEquals(List.of("C"), texts(ConversationQueue.waiting(convId, null, null)));
+            assertEquals(List.of(BusyAnnouncements.busy(convId, true)), heard, "every open tab re-reads the queue");
+            assertEquals(List.of("C"), texts(QueueSnapshots.waiting(convId)));
             assertEquals(1, ConversationQueue.snapshot(convId, "web").clears(), "the chat drops its Queued row at once");
             assertTrue(sender.flag.get(), "the sender's turn is canceled");
             assertEquals(1, sender.ends.get());
@@ -1930,20 +1937,22 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void theOverflowThatPushesOutAWaitedOnMessageCancelsItAndEndsIt() {
         long convId = 70204L;
         var sender = new Sender();
+        // Chat sends into the overlay's voice conversation: only a web conversation refuses the 21st (JF-228 D6).
+        Consumer<QueuedMessage> arrives = m -> ConversationQueue.tryAcquireOwnership(convId, "voice", m, null, null);
         try {
-            ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
-            ConversationQueue.tryAcquire(convId, sender.says("oldest", agent));
+            arrives.accept(new QueuedMessage("A", "web", "admin", agent));
+            arrives.accept(sender.says("oldest", agent));
             for (int i = 1; i < 20; i++) {
-                ConversationQueue.tryAcquire(convId, new QueuedMessage("Msg " + i, "web", "admin", agent));
+                arrives.accept(new QueuedMessage("Msg " + i, "web", "admin", agent));
             }
             assertEquals(20, ConversationQueue.getQueueSize(convId), "test precondition: the queue is full");
             assertFalse(sender.flag.get(), "a full queue drops nothing");
             assertEquals(0, sender.ends.get());
 
-            ConversationQueue.tryAcquire(convId, new QueuedMessage("Overflow", "web", "admin", agent));
+            arrives.accept(new QueuedMessage("Overflow", "web", "admin", agent));
 
             assertEquals(20, ConversationQueue.getQueueSize(convId));
-            assertEquals("Msg 1", ConversationQueue.waiting(convId, null, null).getFirst().text());
+            assertEquals("Msg 1", QueueSnapshots.waiting(convId).getFirst().text());
             assertTrue(sender.flag.get(), "the sender's turn is canceled");
             assertEquals(1, sender.ends.get());
         } finally {
@@ -1974,11 +1983,11 @@ class ConversationQueueTest extends TransactionalUnitTest {
             ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "web", "admin", agent));
 
             var dropped = new int[1];
-            var heard = busyAnnouncedWhile(convId, () -> dropped[0] = ConversationQueue.clearWaiting(convId, null, null));
+            var heard = BusyAnnouncements.heardWhile(convId, () -> dropped[0] = ConversationQueue.clearWaiting(convId, null, null));
 
             assertEquals(2, dropped[0]);
-            assertEquals(List.of(busy(convId, true)), heard, "every open tab re-reads the queue");
-            assertEquals(List.of(), ConversationQueue.waiting(convId, null, null));
+            assertEquals(List.of(BusyAnnouncements.busy(convId, true)), heard, "every open tab re-reads the queue");
+            assertEquals(List.of(), QueueSnapshots.waiting(convId));
             assertFalse(flag.get(), "the running turn was not told to stop");
             assertEquals(gen, ConversationQueue.currentGeneration(convId), "and still owns the conversation");
             var next = ConversationQueue.drain(convId, gen);
@@ -1997,7 +2006,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
             ConversationQueue.tryAcquire(convId, new QueuedMessage("[subagent result]", "web", "admin", agent, true));
 
-            var heard = busyAnnouncedWhile(convId, () -> assertEquals(0, ConversationQueue.clearWaiting(convId, null, null)));
+            var heard = BusyAnnouncements.heardWhile(convId, () -> assertEquals(0, ConversationQueue.clearWaiting(convId, null, null)));
 
             assertEquals(List.of(), heard);
             assertEquals(1, ConversationQueue.getQueueSize(convId), "the subagent result keeps its place");
@@ -2052,24 +2061,24 @@ class ConversationQueueTest extends TransactionalUnitTest {
         try {
             ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
             ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "web", "admin", agent));
-            assertEquals(new ConversationQueue.Snapshot(true, 1, true, false,
-                            List.of(new ConversationQueue.PendingView("B", List.of(), 1)), 0),
-                    ConversationQueue.snapshot(convId, "web"));
+            assertEquals(QueueSnapshots.snapshot(true, 1, true, false,
+                            List.of(QueueSnapshots.view("B", List.of(), 1)), 0),
+                    QueueSnapshots.read(convId, "web"));
 
             assertEquals(1, ConversationQueue.clearWaiting(convId, null, null));
-            assertEquals(new ConversationQueue.Snapshot(true, 0, true, false, List.of(), 1),
-                    ConversationQueue.snapshot(convId, "web"));
+            assertEquals(QueueSnapshots.snapshot(true, 0, true, false, List.of(), 1),
+                    QueueSnapshots.read(convId, "web"));
 
             assertEquals(0, ConversationQueue.clearWaiting(convId, null, null));
             ConversationQueue.tryAcquire(convId, new QueuedMessage("[subagent result]", "web", "admin", agent, true));
             assertEquals(0, ConversationQueue.clearWaiting(convId, null, null));
-            assertEquals(new ConversationQueue.Snapshot(true, 1, true, false, List.of(), 1),
-                    ConversationQueue.snapshot(convId, "web"), "a clear that dropped nothing is not counted");
+            assertEquals(QueueSnapshots.snapshot(true, 1, true, false, List.of(), 1),
+                    QueueSnapshots.read(convId, "web"), "a clear that dropped nothing is not counted");
 
             ConversationQueue.tryAcquire(convId, new QueuedMessage("C", "web", "admin", agent));
             assertEquals(1, ConversationQueue.clearWaiting(convId, null, null));
-            assertEquals(new ConversationQueue.Snapshot(true, 1, true, false, List.of(), 2),
-                    ConversationQueue.snapshot(convId, "web"));
+            assertEquals(QueueSnapshots.snapshot(true, 1, true, false, List.of(), 2),
+                    QueueSnapshots.read(convId, "web"));
         } finally {
             ConversationQueue.forgetForTest(convId);
         }
@@ -2081,10 +2090,10 @@ class ConversationQueueTest extends TransactionalUnitTest {
     void aTurnTakingAnIdleConversationAnnouncesItBusy() {
         long convId = 16001L;
         var gen = new long[1];
-        var heard = busyAnnouncedWhile(convId, () -> gen[0] = ConversationQueue.tryAcquireOwnership(convId,
+        var heard = BusyAnnouncements.heardWhile(convId, () -> gen[0] = ConversationQueue.tryAcquireOwnership(convId,
                 new QueuedMessage("A", "web", "admin", agent), null));
 
-        assertEquals(List.of(busy(convId, true)), heard);
+        assertEquals(List.of(BusyAnnouncements.busy(convId, true)), heard);
         ConversationQueue.releaseOwnership(convId, gen[0]);
     }
 
@@ -2094,10 +2103,10 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = 16002L;
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
 
-        var heard = busyAnnouncedWhile(convId, () -> assertFalse(ConversationQueue.tryAcquire(convId,
+        var heard = BusyAnnouncements.heardWhile(convId, () -> assertFalse(ConversationQueue.tryAcquire(convId,
                 new QueuedMessage("B", "web", "admin", agent))));
 
-        assertEquals(List.of(busy(convId, true)), heard);
+        assertEquals(List.of(BusyAnnouncements.busy(convId, true)), heard);
         ConversationQueue.drain(convId, gen);
         ConversationQueue.drain(convId, gen);
     }
@@ -2108,7 +2117,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
         ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "web", "admin", agent));
 
-        var heard = busyAnnouncedWhile(convId,
+        var heard = BusyAnnouncements.heardWhile(convId,
                 () -> assertEquals("B", ConversationQueue.drain(convId, gen).getFirst().text()));
 
         assertEquals(List.of(), heard);
@@ -2121,9 +2130,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = 16004L;
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
 
-        var heard = busyAnnouncedWhile(convId, () -> assertEquals(List.of(), ConversationQueue.drain(convId, gen)));
+        var heard = BusyAnnouncements.heardWhile(convId, () -> assertEquals(List.of(), ConversationQueue.drain(convId, gen)));
 
-        assertEquals(List.of(busy(convId, false)), heard);
+        assertEquals(List.of(BusyAnnouncements.busy(convId, false)), heard);
     }
 
     @Test
@@ -2131,13 +2140,13 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = 16005L;
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
 
-        var heard = busyAnnouncedWhile(convId, () -> {
+        var heard = BusyAnnouncements.heardWhile(convId, () -> {
             ConversationQueue.releaseOwnership(convId, gen);
             ConversationQueue.releaseOwnership(convId, gen);
             ConversationQueue.drain(convId, gen);
         });
 
-        assertEquals(List.of(busy(convId, false)), heard);
+        assertEquals(List.of(BusyAnnouncements.busy(convId, false)), heard);
     }
 
     @Test
@@ -2148,7 +2157,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.stop(convId);
         var fresh = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("B", "web", "admin", agent), null);
 
-        var heard = busyAnnouncedWhile(convId, () -> {
+        var heard = BusyAnnouncements.heardWhile(convId, () -> {
             ConversationQueue.drain(convId, stale);
             ConversationQueue.releaseOwnership(convId, stale);
         });
@@ -2163,16 +2172,16 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = 16007L;
         var appTurn = ConversationQueue.tryAcquireOwnership(convId,
                 new QueuedMessage("A", "app", "app-user", agent), null);
-        var refused = busyAnnouncedWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.UNSTOPPABLE,
+        var refused = BusyAnnouncements.heardWhile(convId, () -> assertEquals(ConversationQueue.OperatorStop.UNSTOPPABLE,
                 ConversationQueue.stopOperatorTurn(convId, "app")));
         ConversationQueue.releaseOwnership(convId, appTurn);
         ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("B", "web", "admin", agent),
                 new AtomicBoolean());
 
-        var stopped = busyAnnouncedWhile(convId, () -> assertTrue(ConversationQueue.stop(convId)));
+        var stopped = BusyAnnouncements.heardWhile(convId, () -> assertTrue(ConversationQueue.stop(convId)));
 
         assertEquals(List.of(), refused);
-        assertEquals(List.of(busy(convId, false)), stopped);
+        assertEquals(List.of(BusyAnnouncements.busy(convId, false)), stopped);
     }
 
     @Test
@@ -2183,11 +2192,11 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var restored = List.of(new QueuedMessage("R", "telegram", "peer", agent));
         var gen = new long[1];
 
-        var heardIdle = busyAnnouncedWhile(idle, () -> gen[0] = ConversationQueue.tryAcquireRestored(idle, restored));
-        var heardHeld = busyAnnouncedWhile(held, () -> assertEquals(ConversationQueue.NOT_ACQUIRED,
-                ConversationQueue.tryAcquireRestored(held, restored)));
+        var heardIdle = BusyAnnouncements.heardWhile(idle, () -> gen[0] = QueueSnapshots.restore(idle, "telegram", restored));
+        var heardHeld = BusyAnnouncements.heardWhile(held, () -> assertEquals(ConversationQueue.NOT_ACQUIRED,
+                QueueSnapshots.restore(held, "telegram", restored)));
 
-        assertEquals(List.of(busy(idle, true)), heardIdle);
+        assertEquals(List.of(BusyAnnouncements.busy(idle, true)), heardIdle);
         assertEquals(List.of(), heardHeld);
         ConversationQueue.releaseOwnership(idle, gen[0]);
         ConversationQueue.drain(held, heldGen);
@@ -2263,25 +2272,6 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
     private static List<String> texts(List<QueuedMessage> messages) {
         return messages.stream().map(QueuedMessage::text).toList();
-    }
-
-    /** The {@code conversation.busy} payloads published for {@code convId} while {@code body} runs. */
-    private static List<java.util.Map<String, Object>> busyAnnouncedWhile(long convId, Runnable body) {
-        var heard = new CopyOnWriteArrayList<java.util.Map<String, Object>>();
-        var unsubscribe = services.NotificationBus.subscribeEvents((type, data) -> {
-            if (services.NotificationBus.BUS_CONVERSATION_BUSY.equals(type)
-                    && Long.valueOf(convId).equals(data.get("conversationId"))) heard.add(data);
-        });
-        try {
-            body.run();
-        } finally {
-            unsubscribe.run();
-        }
-        return List.copyOf(heard);
-    }
-
-    private static java.util.Map<String, Object> busy(long convId, boolean busy) {
-        return java.util.Map.of("conversationId", convId, "busy", busy);
     }
 
     /**

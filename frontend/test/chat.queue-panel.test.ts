@@ -1,0 +1,355 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { enableAutoUnmount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { setResponseStatus, type H3Event } from 'h3'
+import Chat from '~/pages/chat.vue'
+import type { ConversationQueueStatus, QueuedMessageView } from '~/composables/useChatBackgroundTurn'
+import { serveConversation } from './conversation-endpoint'
+import { fakeConversationStreams } from './conversation-stream'
+
+/** The chat page's Queue section (JF-228): where the rail shows it, and what the rail's toggle says about it. */
+vi.mock('~/composables/useEventBus', () => ({
+  useEventBus: () => ({ on: () => {}, off: () => {}, onEvent: () => {}, onOpen: () => {} }),
+}))
+
+// jsdom lays nothing out, so the frame's ResizeObserver is fed the sizes a browser would measure.
+const observers: Array<{ callback: ResizeObserverCallback, targets: Element[] }> = []
+class ResizeObserverStub {
+  private readonly entry: { callback: ResizeObserverCallback, targets: Element[] }
+  constructor(callback: ResizeObserverCallback) {
+    this.entry = { callback, targets: [] }
+    observers.push(this.entry)
+  }
+
+  observe(target: Element) {
+    this.entry.targets.push(target)
+  }
+
+  unobserve() {}
+  disconnect() {
+    this.entry.targets = []
+  }
+}
+
+async function resize(width: number) {
+  for (const { callback, targets } of observers) {
+    const entries = targets.map((target) => {
+      const rect = (target as HTMLElement).dataset.testid === 'chat-shell' ? { width, height: 800 } : { width, height: 600 }
+      return { target, contentRect: rect } as unknown as ResizeObserverEntry
+    })
+    callback(entries, {} as ResizeObserver)
+  }
+  await flushPromises()
+}
+
+enableAutoUnmount(afterEach)
+afterAll(() => {
+  for (const level of ['error', 'warn', 'log'] as const) vi.spyOn(console, level).mockImplementation(() => {})
+})
+
+/** `position` is its place in the server's line, which counts a subagent result it lists no row for. */
+function waiting(id: number, text: string, position = 1): QueuedMessageView {
+  return { id, text, attachmentNames: [], position, paused: false, queuedAt: '2026-12-05T07:39:05Z' }
+}
+
+function serveQueue(convoId: number, status: Partial<ConversationQueueStatus>) {
+  registerEndpoint(`/api/conversations/${convoId}/queue`, () => ({
+    busy: false, queueSize: 0, stoppable: false, stopDropsQueue: false, pending: [], clears: 0, running: null, limit: 20,
+    channel: 'web', ...status,
+  }))
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+  fakeConversationStreams()
+  localStorage.clear()
+  clearNuxtData()
+  registerEndpoint('/api/agents', () => [
+    { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+      enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+  ])
+  registerEndpoint('/api/config', () => ({ entries: [] }))
+  registerEndpoint('/api/conversations', () => [])
+  registerEndpoint('/api/subagent-runs', () => [])
+  registerEndpoint('/api/mcp-servers/elicitations', () => [])
+})
+
+afterEach(() => {
+  observers.length = 0
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function openConversation(convoId: number, width: number) {
+  serveConversation(convoId, [{ id: 1, role: 'user', content: 'hello', createdAt: '2026-12-05T07:30:00Z' }])
+  const page = await mountSuspended(Chat)
+  await flushPromises()
+  await (page.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(convoId)
+  await flushPromises()
+  await resize(width)
+  return page
+}
+
+const queueSection = (page: VueWrapper) => page.find('[data-testid="chat-rail-section-queue"]')
+const railToggle = (page: VueWrapper) => page.find('[data-testid="chat-rail-toggle"]')
+const named = (page: VueWrapper, name: string) => page.findAll('button').find(b => b.attributes('aria-label') === name)!
+
+describe('Chat page — the Queue section', () => {
+  it('docks the rail by itself once a request waits on a web conversation, its Queue listing what waits', async () => {
+    serveQueue(5, {
+      busy: true,
+      queueSize: 2,
+      pending: [waiting(51, 'Compare these two configs'), waiting(52, 'Then open a ticket', 2)],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' },
+    })
+
+    const page = await openConversation(5, 1440)
+
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+    expect(page.find('[data-testid="chat-rail-section-queue-count"]').text()).toBe('2 waiting')
+    expect(page.find('[data-testid="queue-running"] p').text()).toBe('Add the timeline as a table')
+    expect(page.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['51', '52'])
+  })
+
+  it('badges the closed rail\'s toggle with the requests waiting', async () => {
+    serveQueue(5, { busy: true, queueSize: 2, pending: [waiting(51, 'One'), waiting(52, 'Two', 2)] })
+
+    const page = await openConversation(5, 700)
+
+    await vi.waitFor(() => expect(page.find('[data-testid="chat-rail-badge"]').exists()).toBe(true), { timeout: 3000 })
+    expect(page.find('[data-testid="chat-rail-badge"]').text()).toBe('2')
+    expect(railToggle(page).attributes('aria-label')).toBe('Show activity: 2 waiting')
+  })
+
+  it('keeps the rail\'s toggle on an idle web conversation without docking it, and the toggle opens the empty Queue', async () => {
+    serveQueue(5, {})
+
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(railToggle(page).exists()).toBe(true), { timeout: 3000 })
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await flushPromises()
+    expect(queueSection(page).exists()).toBe(false)
+    expect(page.find('[data-testid="chat-rail-badge"]').exists()).toBe(false)
+
+    await railToggle(page).trigger('click')
+    await flushPromises()
+
+    expect(queueSection(page).exists()).toBe(true)
+    expect(page.find('[data-testid="queue-empty"]').exists()).toBe(true)
+  })
+
+  it('says what a folded Queue\'s Clear all did through the page\'s live region, which folding never hides', async () => {
+    localStorage.setItem('jclaw-chat-rail-sections', JSON.stringify({ queue: 'closed' }))
+    let pending = [waiting(51, 'Compare these two configs')]
+    const deletes: string[] = []
+    registerEndpoint('/api/conversations/5/queue', (event) => {
+      if (event.method === 'DELETE') {
+        deletes.push(event.path)
+        const changed = pending.length
+        pending = []
+        return { changed }
+      }
+      return { busy: true, queueSize: pending.length, stoppable: true, stopDropsQueue: false, pending, clears: 0,
+        running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' },
+        limit: 20, channel: 'web' }
+    })
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+    expect(page.find('#chat-rail-queue-body').attributes('style')).toBe('display: none;')
+
+    await page.findAll('button').find(b => b.attributes('aria-label') === 'Clear all')!.trigger('click')
+
+    const announcer = page.find('[data-testid="chat-progress-announcer"]')
+    await vi.waitFor(() => expect(announcer.text()).toBe('Cleared 1 waiting message.'), { timeout: 3000 })
+    expect(deletes).toHaveLength(1)
+    expect(announcer.attributes('role')).toBe('status')
+    expect(announcer.element.closest('[style*="display: none"]')).toBeNull()
+  })
+
+  it('labels a paused request Paused under the reply, and numbers the rest among those that will run', async () => {
+    serveQueue(5, {
+      busy: true,
+      queueSize: 3,
+      pending: [waiting(51, 'One'), { ...waiting(52, 'Two', 2), paused: true }, waiting(53, 'Three', 3)],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' },
+    })
+
+    const page = await openConversation(5, 1440)
+
+    await vi.waitFor(() => expect(page.findAll('[data-testid="queued-label"]')).toHaveLength(3), { timeout: 3000 })
+    expect(page.findAll('[data-testid="queued-label"]').map(l => l.text()))
+      .toEqual(['Queued, position 1', 'Paused', 'Queued, position 2'])
+  })
+
+  it('counts a subagent result waiting ahead, which it lists no row for, in each row\'s place', async () => {
+    serveQueue(5, {
+      busy: true,
+      queueSize: 4,
+      pending: [{ ...waiting(52, 'Two', 2), paused: true }, waiting(53, 'Three', 3), waiting(54, 'Four', 4)],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' },
+    })
+
+    const page = await openConversation(5, 1440)
+
+    await vi.waitFor(() => expect(page.findAll('[data-testid="queued-label"]')).toHaveLength(3), { timeout: 3000 })
+    expect(page.findAll('[data-testid="queued-label"]').map(l => l.text()))
+      .toEqual(['Paused', 'Queued, position 2', 'Queued, position 3'])
+  })
+
+  it('keeps the rail it docked while the request Run now started runs, though nothing waits', async () => {
+    let status: Partial<ConversationQueueStatus> = {
+      busy: true, queueSize: 1, pending: [waiting(51, 'Compare these two configs')],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' },
+    }
+    registerEndpoint('/api/conversations/5/queue', () => ({ stoppable: true, stopDropsQueue: false, clears: 0, limit: 20,
+      channel: 'web', ...status }))
+    registerEndpoint('/api/conversations/5/queue/51/run', {
+      method: 'POST',
+      handler: () => {
+        status = { busy: true, queueSize: 0, pending: [],
+          running: { turn: 10, text: 'Compare these two configs', attachmentNames: [], startedAt: '2026-12-05T07:40:00Z' } }
+        return { result: 'stopped' }
+      },
+    })
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+
+    await page.findAll('button').find(b => b.attributes('aria-label') === 'Run now: Compare these two configs')!.trigger('click')
+
+    await vi.waitFor(() => expect(page.find('[data-testid="queue-running"] p').text()).toBe('Compare these two configs'),
+      { timeout: 3000 })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    await flushPromises()
+    expect(queueSection(page).exists()).toBe(true)
+    expect(page.find('[data-testid="chat-progress-announcer"]').text()).toBe('Running “Compare these two configs” now')
+  })
+
+  it('lets the rail it docked go once nothing waits and nothing runs', async () => {
+    let pending = [waiting(51, 'Compare these two configs')]
+    registerEndpoint('/api/conversations/5/queue', () => ({ busy: false, queueSize: pending.length, stoppable: false,
+      stopDropsQueue: false, pending, clears: 0, running: null, limit: 20, channel: 'web' }))
+    registerEndpoint('/api/conversations/5/queue/51', {
+      method: 'DELETE',
+      handler: () => {
+        pending = []
+        return { result: 'done' }
+      },
+    })
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+
+    await page.findAll('button').find(b => b.attributes('aria-label') === 'Cancel: Compare these two configs')!.trigger('click')
+
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(false), { timeout: 3000 })
+  })
+
+  // The section unmounts with the rail, so what its writes owe the operator lives with the page.
+  it('shows a write\'s failure that lands while the rail is closed once it opens again, and says it as it lands', async () => {
+    serveQueue(5, { busy: true, queueSize: 2, pending: [waiting(51, 'Compare these two configs'), waiting(52, 'Then open a ticket', 2)],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' } })
+    let answer!: () => void
+    registerEndpoint('/api/conversations/5/queue/52/pause', {
+      method: 'POST',
+      handler: (event: H3Event) => new Promise((resolve) => {
+        answer = () => {
+          setResponseStatus(event, 500)
+          resolve({ type: 'error', code: 'internal_error', message: 'boom' })
+        }
+      }),
+    })
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+
+    await named(page, 'Pause: Then open a ticket').trigger('click')
+    await flushPromises()
+    await railToggle(page).trigger('click')
+    await flushPromises()
+    expect(queueSection(page).exists()).toBe(false)
+
+    answer()
+    const announcer = page.find('[data-testid="chat-progress-announcer"]')
+    await vi.waitFor(() => expect(announcer.text()).toBe('Couldn’t pause “Then open a ticket”: JClaw couldn’t save it'),
+      { timeout: 3000 })
+
+    await railToggle(page).trigger('click')
+    await flushPromises()
+    expect(page.find('[data-item-id="52"] [data-testid="queue-item-note"] p').text())
+      .toBe('Couldn’t pause it: JClaw couldn’t save it. Nothing changed.')
+    expect(page.find('[data-item-id="52"] [data-testid="queue-item-retry"]').attributes('aria-label'))
+      .toBe('Retry: Then open a ticket')
+  })
+
+  it('says what a write that lands while the rail is closed did', async () => {
+    serveQueue(5, { busy: true, queueSize: 1, pending: [waiting(51, 'Compare these two configs')],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' } })
+    let answer!: () => void
+    registerEndpoint('/api/conversations/5/queue/51/pause', {
+      method: 'POST',
+      handler: () => new Promise((resolve) => {
+        answer = () => resolve({ result: 'done' })
+      }),
+    })
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+
+    await named(page, 'Pause: Compare these two configs').trigger('click')
+    await flushPromises()
+    await railToggle(page).trigger('click')
+    await flushPromises()
+    answer()
+
+    await vi.waitFor(() => expect(page.find('[data-testid="chat-progress-announcer"]').text())
+      .toBe('Paused “Compare these two configs”'), { timeout: 3000 })
+  })
+
+  it('keeps "Sending…" on a Run now still unanswered when the rail closes and opens again, and a second press sends nothing', async () => {
+    serveQueue(5, { busy: true, queueSize: 1, pending: [waiting(51, 'Compare these two configs')],
+      running: { turn: 9, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' } })
+    const writes: string[] = []
+    let answer!: () => void
+    for (const verb of ['run', 'pause', 'move']) {
+      registerEndpoint(`/api/conversations/5/queue/51/${verb}`, {
+        method: 'POST',
+        handler: () => {
+          writes.push(verb)
+          if (verb !== 'run') return { result: 'done' }
+          return new Promise((resolve) => {
+            answer = () => resolve({ result: 'stopped' })
+          })
+        },
+      })
+    }
+    const page = await openConversation(5, 1440)
+    await vi.waitFor(() => expect(queueSection(page).exists()).toBe(true), { timeout: 3000 })
+
+    await named(page, 'Run now: Compare these two configs').trigger('click')
+    await vi.waitFor(() => expect(writes).toEqual(['run']), { timeout: 3000 })
+    await railToggle(page).trigger('click')
+    await flushPromises()
+    expect(queueSection(page).exists()).toBe(false)
+    await railToggle(page).trigger('click')
+    await flushPromises()
+
+    expect(page.find('[data-item-id="51"] [data-testid="queue-item-sending"]').text()).toBe('Sending…')
+    for (const verb of ['Run now', 'Pause', 'Cancel']) {
+      expect(named(page, `${verb}: Compare these two configs`).attributes('aria-description'))
+        .toBe('Unavailable: it’s being sent now')
+    }
+    await named(page, 'Run now: Compare these two configs').trigger('click')
+    await named(page, 'Pause: Compare these two configs').trigger('click')
+    await flushPromises()
+    expect(writes).toEqual(['run'])
+    answer()
+  })
+
+  it('offers no Queue and no rail toggle for it on a channel conversation, whose waiting messages are its senders\'', async () => {
+    serveQueue(6, { busy: true, queueSize: 1, pending: [waiting(61, 'from telegram')], channel: 'telegram' })
+
+    const page = await openConversation(6, 1440)
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await flushPromises()
+
+    expect(railToggle(page).exists()).toBe(false)
+    expect(queueSection(page).exists()).toBe(false)
+  })
+})

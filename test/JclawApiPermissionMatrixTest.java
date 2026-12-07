@@ -59,6 +59,8 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
                 "PUT", "/api/conversations/" + NO_SUCH_ID + "/model-override", "{}");
         pin("Delete a conversation or a message, stop a running reply, or send a chat message through the API",
                 "Yes", "No", "No", "DELETE", "/api/conversations/" + NO_SUCH_ID, null);
+        pin("Run now, pause, resume, reorder or cancel the messages waiting in a conversation's Queue", "Yes", "No",
+                "No", "POST", "/api/conversations/" + NO_SUCH_ID + "/queue/1/pause", "{}");
         pin("Create, change, run, pause or delete tasks, and read their runs", "All", "Every agent's",
                 "Its own, without choosing the model", "GET", "/api/tasks", null);
         pin("Mark a task as trusted, or clear the task run history", "Yes", "No", "No",

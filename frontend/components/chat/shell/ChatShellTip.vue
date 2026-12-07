@@ -90,22 +90,33 @@ function onOpenChange(open: boolean) {
       <slot />
     </TooltipTrigger>
     <TooltipPortal>
-      <!-- reka reads the hidden copy a screen reader hears from the tip's text once, so a text that changes (Copy, then
-           Copied) is handed to it as the label. -->
+      <!-- reka copies the tip's text into the span aria-describedby names once, as it opens, so a text that changes under
+           focus (Copy into Copied, Pause into Resume) is handed to it as the label. -->
       <TooltipContent
         :side="side"
         :align="align"
-        :side-offset="4"
+        :side-offset="0"
         :collision-padding="8"
         :collision-boundary="boundary"
         :sticky="within === 'host' ? 'always' : 'partial'"
         :aria-label="$slots.content ? undefined : text || undefined"
-        class="z-50 rounded-md px-2.5 py-1.5 bg-muted border border-input text-xs leading-5 text-fg-primary shadow-xl"
+        class="group z-50"
         :class="contentClass"
       >
-        <slot name="content">
-          {{ text }}
-        </slot>
+        <!-- reka 2.11 closes a tip once the pointer over it also lies over another tooltip's trigger, so a tip covering
+             a neighbor's trigger closed under the pointer (WCAG 1.4.13); it listens on the content, which this box
+             fills. Its transparent padding is the gap to the trigger, since a gap of bare page hands the tip to any
+             trigger in it, as a queued item's attachment chip lies above its time and its Run now. -->
+        <div
+          class="group-data-[side=top]:pb-1 group-data-[side=bottom]:pt-1 group-data-[side=left]:pr-1 group-data-[side=right]:pl-1"
+          @pointermove.stop
+        >
+          <div class="rounded-md px-2.5 py-1.5 bg-muted border border-input text-xs leading-5 text-fg-primary shadow-xl">
+            <slot name="content">
+              {{ text }}
+            </slot>
+          </div>
+        </div>
       </TooltipContent>
     </TooltipPortal>
   </TooltipRoot>

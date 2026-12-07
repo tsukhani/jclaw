@@ -104,6 +104,14 @@ public final class ApiResponses {
     /** 422 — the skill would fail Anthropic's skill validator, so it is not exported. */
     public static final String NOT_EXPORTABLE = "not_exportable";
 
+    // Chat's queue (JF-228).
+    /** 409 — a Chat send found the queue at its limit: nothing was queued and nothing dropped. */
+    public static final String QUEUE_FULL = "queue_full";
+    /** 409 — the request a Queue panel action names no longer waits: it ran, or another tab canceled it. */
+    public static final String QUEUE_ITEM_GONE = "queue_item_gone";
+    /** 409 — a move named another line than the one waiting now: another tab changed it. */
+    public static final String QUEUE_LINE_CHANGED = "queue_line_changed";
+
     // Upstream, capacity and I/O.
     public static final String RATE_LIMITED = "rate_limited";
     public static final String UPSTREAM_ERROR = "upstream_error";

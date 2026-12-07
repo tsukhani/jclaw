@@ -1452,9 +1452,9 @@ class ApiChatControllerTest extends FunctionalTest {
 
                 assertEquals(stopReply(chat.conversationId(), "Stopped."), flat(answer));
                 sink.awaitData(STOPPED);
-                assertEquals(new ConversationQueue.Snapshot(true, 1, true, false,
-                                List.of(new ConversationQueue.PendingView("And later?", List.of(), 1)), 0),
-                        ConversationQueue.snapshot(chat.conversationId(), "web"),
+                assertEquals(QueueSnapshots.snapshot(true, 1, true, false,
+                                List.of(QueueSnapshots.view("And later?", List.of(), 1)), 0),
+                        QueueSnapshots.read(chat.conversationId(), "web"),
                         "the first queued message took the conversation, and the second waits behind it");
             } finally {
                 model.release();
@@ -1690,9 +1690,9 @@ class ApiChatControllerTest extends FunctionalTest {
                         "/stop with no current conversation", null)), heard);
                 assertEquals(JsonParser.parseString("{\"status\":\"command\",\"conversationId\":null,"
                         + "\"content\":\"No active conversation. Nothing to stop.\",\"saved\":false}"), answer[0]);
-                assertEquals(new ConversationQueue.Snapshot(true, 1, true, false,
-                                List.of(new ConversationQueue.PendingView("running", List.of(), 1)), 0),
-                        ConversationQueue.snapshot(chat.conversationId(), "web"));
+                assertEquals(QueueSnapshots.snapshot(true, 1, true, false,
+                                List.of(QueueSnapshots.view("running", List.of(), 1)), 0),
+                        QueueSnapshots.read(chat.conversationId(), "web"));
                 assertFalse(flag.get(), "the running turn was not told to stop");
             } finally {
                 ConversationQueue.forgetForTest(chat.conversationId());

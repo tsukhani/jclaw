@@ -748,7 +748,7 @@ public final class Commands {
             var plural = dropped == 1 ? "" : "s";
             reply = dropped == 0 ? NOTHING_WAITING : "Dropped %d waiting message%s.".formatted(dropped, plural);
         } else {
-            reply = renderWaiting(ConversationQueue.waiting(current.id, senderChannel, peerId, own),
+            reply = renderWaiting(ConversationQueue.waitingLine(current.id, senderChannel, peerId, own),
                     ConversationQueue.EXTERNAL_CHANNELS.contains(current.channelType));
         }
         EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
@@ -759,22 +759,32 @@ public final class Commands {
 
     /**
      * The waiting list, numbered in the order it runs. On a Telegram, Slack or WhatsApp conversation one person's messages
-     * in a row run as one turn with one reply (JF-245), so the header says so rather than promise a reply each.
+     * in a row run as one turn with one reply (JF-245), so the header says so rather than promise a reply each. A request
+     * paused in Chat's Queue keeps its place but runs only once resumed (JF-228), so the header promises the order only
+     * to the others.
      */
-    private static String renderWaiting(List<ConversationQueue.QueuedMessage> waiting, boolean batchedBySender) {
+    private static String renderWaiting(List<ConversationQueue.WaitingRequest> waiting, boolean batchedBySender) {
         if (waiting.isEmpty()) return NOTHING_WAITING;
+        boolean anyPaused = waiting.stream().anyMatch(ConversationQueue.WaitingRequest::paused);
         String header;
         if (waiting.size() == 1) {
             header = "1 message is waiting:";
         } else if (batchedBySender) {
             header = waiting.size() + " messages are waiting, in the order they will be answered. Messages one"
                     + " person sent in a row get a single reply:";
+        } else if (anyPaused) {
+            header = waiting.size() + " messages are waiting. A paused one runs only once you resume it; the others are"
+                    + " answered in this order:";
         } else {
             header = waiting.size() + " messages are waiting, answered in this order:";
         }
         var sb = new StringBuilder(header);
-        for (int i = 0; i < waiting.size(); i++) {
-            sb.append('\n').append(i + 1).append(". ").append(excerpt(waiting.get(i)));
+        // A number is a place in the order the header promises, which a paused request holds no place in.
+        int place = 0;
+        for (var request : waiting) {
+            sb.append('\n');
+            if (request.paused()) sb.append("- ").append(excerpt(request.message())).append(" (paused)");
+            else sb.append(++place).append(". ").append(excerpt(request.message()));
         }
         return sb.toString();
     }

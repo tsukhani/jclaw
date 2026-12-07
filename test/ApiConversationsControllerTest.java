@@ -20,6 +20,7 @@ import services.ConversationService;
 import services.Tx;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -675,8 +676,10 @@ class ApiConversationsControllerTest extends FunctionalTest {
         login();
         var response = GET("/api/conversations/" + seededConversationId() + "/queue");
         assertIsOk(response);
-        assertEquals(JsonParser.parseString("{\"busy\":false,\"queueSize\":0,\"stoppable\":false,"
-                        + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0}"),
+        // With no zone set in Settings, times show in the server's.
+        assertEquals(JsonParser.parseString(("{\"busy\":false,\"queueSize\":0,\"stoppable\":false,"
+                        + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0,\"running\":null,\"limit\":20,\"channel\":\"web\","
+                        + "\"timezone\":\"%s\"}").formatted(ZoneId.systemDefault().getId())),
                 JsonParser.parseString(getContent(response)));
     }
 
@@ -687,10 +690,27 @@ class ApiConversationsControllerTest extends FunctionalTest {
     private static final String BUSY_WEB = "{\"busy\":true,\"queueSize\":0,\"stoppable\":true,"
             + "\"stopDropsQueue\":false,\"pending\":[],\"clears\":0}";
 
+    /**
+     * The queue read, less what these tests leave to ApiConversationQueueControllerTest (JF-228): each request's id
+     * and queued time, an unpaused request's pause, the running request, the zone, the limit and the channel, the last
+     * two checked here.
+     */
     private static void assertQueue(String expected, Long convId) {
         var response = GET("/api/conversations/" + convId + "/queue");
         assertIsOk(response);
-        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(getContent(response)));
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals(20, body.remove("limit").getAsInt());
+        assertEquals(Tx.run(() -> ((Conversation) Conversation.findById(convId)).channelType),
+                body.remove("channel").getAsString());
+        body.remove("running");
+        body.remove("timezone");
+        for (var item : body.getAsJsonArray("pending")) {
+            var request = item.getAsJsonObject();
+            request.remove("id");
+            Instant.parse(request.remove("queuedAt").getAsString());
+            if (!request.get("paused").getAsBoolean()) request.remove("paused");
+        }
+        assertEquals(JsonParser.parseString(expected), body);
     }
 
     private static QueuedMessage queued(Conversation convo, String text) {
@@ -816,7 +836,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     void queueStatusReportsARestoredTurnStoppable() {
         login();
         var convo = seedConversation("jf197-stoppable-restored", "web");
-        ConversationQueue.tryAcquireRestored(convo.id, List.of(queued(convo, "kept across a restart")));
+        QueueSnapshots.restore(convo.id, "web", List.of(queued(convo, "kept across a restart")));
         try {
             assertQueue(BUSY_WEB, convo.id);
         } finally {

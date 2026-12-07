@@ -60,9 +60,10 @@ public final class AgentDeletionCascade {
      *   <li>{@link DangerousActionGate}'s in-process grant cache, which the gate ORs
      *       against the cascaded {@code tool_approval_grant} rows;</li>
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
-     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread and
-     *       what {@link ConversationTopics} keeps of its outline, of each conversation the delete takes, another agent's
-     *       child of one included, once the delete commits.</li>
+     *   <li>the {@link ConversationTurnStream} state, its turn and open streams, the {@link SideThreads} thread, what
+     *       {@link ConversationTopics} keeps of its outline and the {@link ConversationQueue} line, its paused requests
+     *       included, of each conversation the delete takes, another agent's child of one included, once the delete
+     *       commits.</li>
      * </ul>
      *
      * <p>Workspace directories are removed last, after DB state is clean, so a
@@ -133,6 +134,8 @@ public final class AgentDeletionCascade {
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTurnStream::forget));
         Tx.afterCommit(() -> SideThreads.forget(deletedConversationIds));
         Tx.afterCommit(() -> deletedConversationIds.forEach(ConversationTopics::forget));
+        // Requests the operator paused in Chat's Queue never drain, so they would wait in memory until a restart.
+        Tx.afterCommit(() -> ConversationQueue.forgetDeleted(deletedConversationIds));
 
         // Workspace dirs last, after DB state is clean. One per subtree node.
         for (var name : names) {

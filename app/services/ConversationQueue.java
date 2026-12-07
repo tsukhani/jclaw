@@ -18,10 +18,12 @@ import utils.AppClock;
 import utils.GsonHolder;
 
 import java.lang.reflect.Type;
-import java.util.ArrayDeque;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -53,13 +55,21 @@ public class ConversationQueue {
     private static final String QUEUE = "queue";
 
     private static final ConcurrentHashMap<Long, QueueState> queues = new ConcurrentHashMap<>();
-    private static final int MAX_QUEUE_SIZE = 20;
+    /**
+     * How many requests may wait. In a web conversation a Chat send past it is refused, so the operator chooses in the
+     * Queue panel what goes (JF-228 D6). In any other conversation, which has no Queue panel, an arrival past it drops
+     * the oldest it {@link Waiting#droppable may} (JF-245), a Chat send into it included.
+     */
+    public static final int MAX_QUEUE_SIZE = 20;
     // Process-wide so a state evicted and recreated under a still-running stopped turn never reissues its generation.
     private static final AtomicLong GENERATIONS = new AtomicLong();
     // Not the generation: a drain hands the next message over under the same one, so two turns would share it. Seeded
     // from the boot time, as ConversationTurnStream's event ids are, so an id a page kept from before a restart names no
     // turn after it; about 1.8e15 now, under 2^53, so JavaScript reads it exactly.
     private static final AtomicLong TURNS = new AtomicLong(AppClock.now().toEpochMilli() * 1_000L);
+    // A waiting request's id, which the chat page's Queue panel names (JF-228); seeded as TURNS, so an id a page kept
+    // from before a restart names no request after it.
+    private static final AtomicLong ITEMS = new AtomicLong(AppClock.now().toEpochMilli() * 1_000L);
 
     /**
      * @param skipUserAppend JCLAW-273: this message's content is already a persisted
@@ -214,8 +224,41 @@ public class ConversationQueue {
     /** The generation a stop ended and the flag it set. */
     private record StoppedOwner(long generation, AtomicBoolean flag) {}
 
+    /** A request waiting in line, as the chat page's Queue panel names, pauses and moves it (JF-228). */
+    static final class Waiting {
+        final long id = ITEMS.incrementAndGet();
+        final QueuedMessage message;
+        final Instant queuedAt;
+        /** Skipped by every hand-over until resumed; it keeps its place in line meanwhile. Guarded by the state's lock. */
+        boolean paused;
+
+        Waiting(QueuedMessage message, Instant queuedAt, boolean paused) {
+            this.message = message;
+            this.queuedAt = queuedAt;
+            this.paused = paused;
+        }
+
+        Waiting(QueuedMessage message) {
+            this(message, AppClock.now(), false);
+        }
+
+        /** Whether the Queue panel lists it: a yield resume's announce is already a saved row, and no one's request. */
+        boolean listed() {
+            return !message.skipUserAppend();
+        }
+
+        /**
+         * Whether a full channel line may drop it: a message, or a wake, whose notice is then released and sent on
+         * (JF-206). Not a yield resume's announce, which nothing else would bring to the agent.
+         */
+        boolean droppable() {
+            return listed() || message.notice() != null;
+        }
+    }
+
     static class QueueState {
-        final ArrayDeque<QueuedMessage> pending = new ArrayDeque<>();
+        /** In run order, paused requests in their places; guarded by this state's lock. */
+        final List<Waiting> pending = new ArrayList<>();
         boolean processing = false; // all reads/writes guarded by synchronized(this)
         /**
          * The flag a Telegram, Slack or WhatsApp turn streams on ({@link #cancellationFlag}): a {@link #stop} of that
@@ -239,6 +282,10 @@ public class ConversationQueue {
         @Nullable String ownerSender;
         /** Whether the owner's message has yet to be saved as its USER row, so its reply cannot have been saved. */
         boolean ownerRequestPending;
+        /** The message the owner answers, which the Queue panel shows running (JF-228); null while no turn owns it. */
+        @Nullable QueuedMessage ownerMessage;
+        /** When the owner took the conversation; null while no turn owns it. */
+        @Nullable Instant ownerStartedAt;
         /**
          * Whether that USER row is written in a transaction still open (JF-225): a stop reads committed rows only, so it
          * cannot mark the row itself.
@@ -259,6 +306,10 @@ public class ConversationQueue {
          * fewer messages while busy, as one after a hand-over does, and the chat page tells the two apart by this count.
          */
         int clears;
+        /** Counts the lines {@link #takeLine} took to store, so {@link #storeLine} writes only the newest. */
+        final AtomicLong linesTaken = new AtomicLong();
+        /** Orders the line's stores, which run outside this state's lock (JF-228 D5). */
+        final Object lineStores = new Object();
         /**
          * Wall-clock ms of the last activity that touched this state (tryAcquire / drain /
          * releaseOwnership). Used by {@link #evictIdle} to skip recently-active entries.
@@ -279,7 +330,26 @@ public class ConversationQueue {
             ownerRequestPending = false;
             ownerRequestWriting = false;
             ownerReplySaved = false;
+            ownerMessage = null;
+            ownerStartedAt = null;
             return wasProcessing;
+        }
+
+        /** Whether a hand-over has something to run: a paused request never runs by itself (JF-228). */
+        boolean hasRunnable() {
+            for (var waiting : pending) if (!waiting.paused) return true;
+            return false;
+        }
+
+        int listedCount() {
+            int n = 0;
+            for (var waiting : pending) if (waiting.listed()) n++;
+            return n;
+        }
+
+        @Nullable Waiting find(long id) {
+            for (var waiting : pending) if (waiting.id == id) return waiting;
+            return null;
         }
 
         synchronized boolean isProcessing() {
@@ -289,6 +359,12 @@ public class ConversationQueue {
 
     /** Returned by {@link #tryAcquireOwnership} when the message was queued instead of acquiring. */
     public static final long NOT_ACQUIRED = -1L;
+
+    /**
+     * Returned by {@link #tryAcquireOwnership} when a Chat send found {@link #MAX_QUEUE_SIZE} requests waiting in a web
+     * conversation: nothing was queued and nothing dropped (JF-228 D6).
+     */
+    public static final long QUEUE_FULL = -2L;
 
     /**
      * Try to acquire the conversation for processing.
@@ -301,30 +377,36 @@ public class ConversationQueue {
      *         in line (JF-245)
      */
     public static boolean tryAcquire(Long conversationId, QueuedMessage message) {
-        return tryAcquireOwnership(conversationId, message, null) != NOT_ACQUIRED;
+        return tryAcquireOwnership(conversationId, message, null) >= 0;
     }
 
     /**
      * {@link #tryAcquire} that returns the ownership generation the caller must pass to
-     * {@link #drain(Long, long)} / {@link #releaseOwnership(Long, long)}.
+     * {@link #drain(Long, long)} / {@link #releaseOwnership(Long, long)}, for a message sent on its conversation's own
+     * channel.
      *
      * @param ownerCancel the turn's own cancel flag, which {@link #stop} flips; null registers a fresh one, which
      *                    {@link #ownerCancel} hands the turn (JF-197)
-     * @return the acquired generation (non-negative), or {@link #NOT_ACQUIRED} when queued
+     * @return the acquired generation (non-negative), {@link #NOT_ACQUIRED} when queued, or {@link #QUEUE_FULL} when a
+     *         Chat send was refused
      */
     public static long tryAcquireOwnership(Long conversationId, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel) {
-        return tryAcquireOwnership(conversationId, message, ownerCancel, null);
+        return tryAcquireOwnership(conversationId, message.channelType(), message, ownerCancel, null);
     }
 
     /**
      * {@link #tryAcquireOwnership(Long, QueuedMessage, AtomicBoolean)} whose turn's reply goes to {@code ownerNotice},
      * where a stop sends its notice itself (JF-197b); null leaves the notice to the stopped turn.
+     *
+     * @param conversationChannel the conversation's own channel, which decides what a full line does (D6). Not the
+     *                            message's: a Chat send is "web" whatever conversation it goes into.
      */
-    public static long tryAcquireOwnership(Long conversationId, QueuedMessage message,
+    public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
                                            @Nullable Consumer<String> ownerNotice) {
         var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
+        boolean refusedWhenFull = refusedWhenFull(conversationChannel, message);
 
         // All processing-flag + queue decisions must be atomic to prevent
         // TOCTOU races where two threads both believe they acquired the conversation.
@@ -332,7 +414,7 @@ public class ConversationQueue {
         // + a batched DB flush) happen AFTER releasing it, mirroring the "Message queued"
         // log below — never hold the ingress lock across that I/O.
         boolean droppedOverflow = false;
-        var dropped = new ArrayList<QueuedMessage>();
+        var dropped = new ArrayList<Waiting>();
         @Nullable RuntimeException storeFailure = null;
         long acquired = NOT_ACQUIRED;
         List<QueuedMessage> handed = List.of();
@@ -355,7 +437,7 @@ public class ConversationQueue {
                         storeFailure = e;
                     }
                 }
-                state.pending.addLast(queued);
+                state.pending.add(new Waiting(queued));
                 handed = handOver(state);
             } else if (!state.processing) {
                 state.processing = true;
@@ -366,18 +448,28 @@ public class ConversationQueue {
                 state.ownerRequestPending = !message.skipUserAppend();
                 state.ownerRequestWriting = false;
                 state.ownerReplySaved = false;
+                state.ownerMessage = message;
+                state.ownerStartedAt = AppClock.now();
                 state.generation = GENERATIONS.incrementAndGet();
                 acquired = state.generation;
+            } else if (refusedWhenFull && state.listedCount() >= MAX_QUEUE_SIZE) {
+                return QUEUE_FULL;
             } else {
                 markQueued(message);
-                if (state.pending.size() >= MAX_QUEUE_SIZE) {
-                    var oldest = state.pending.pollFirst();
-                    if (oldest != null) dropped.add(oldest);
-                    droppedOverflow = true;
+                // A Chat send into a web conversation is refused above, and an announce never displaces a request (D6).
+                // A Telegram, Slack or WhatsApp conversation keeps JF-245's oldest-first drop, a Chat send into it
+                // included: the Queue panel is not offered there, so a refusal would leave only /queue clear.
+                if (!message.skipUserAppend() && !refusedWhenFull && state.pending.size() >= MAX_QUEUE_SIZE) {
+                    var oldest = state.pending.stream().filter(Waiting::droppable).findFirst();
+                    if (oldest.isPresent()) {
+                        state.pending.remove(oldest.get());
+                        dropped.add(oldest.get());
+                        droppedOverflow = true;
+                    }
                 }
                 // Written under the lock, so no drain can take the message before its row commits.
                 var queued = message;
-                discardPending(pendingIdsOf(dropped));
+                discardPending(waitingPendingIds(dropped));
                 if (isStored(message)) {
                     try {
                         queued = message.withPendingId(insertPending(conversationId, message));
@@ -385,7 +477,7 @@ public class ConversationQueue {
                         storeFailure = e;
                     }
                 }
-                state.pending.addLast(queued);
+                state.pending.add(new Waiting(queued));
             }
         }
 
@@ -418,47 +510,75 @@ public class ConversationQueue {
     }
 
     /**
-     * {@link #tryAcquireOwnership} for the stored messages a restart left on one conversation (JCLAW-1521).
-     * They predate everything this process received, so none interrupts: the first acquires
-     * when no turn holds the conversation, and the rest queue ahead of the messages that arrived since the
-     * restart, in their own order. Overflow drops the oldest, as for any arrival; none is stored again.
-     *
-     * @param restored the conversation's {@link #restore restored} messages, oldest first; not empty
-     * @return the generation when the first acquired and the caller must run it, or {@link #NOT_ACQUIRED}
-     *         when every message was queued
+     * A stored message a restart left, with the pause it was saved with, and when it was first queued (JF-228 D5).
      */
-    public static long tryAcquireRestored(Long conversationId, List<QueuedMessage> restored) {
+    public record Restored(QueuedMessage message, boolean paused, Instant queuedAt) {}
+
+    /** What {@link #tryAcquireRestoredLine} started: the message the caller must run under {@code generation}. */
+    public record RestoredStart(long generation, QueuedMessage message) {}
+
+    /**
+     * {@link #tryAcquireOwnership} for the stored messages a restart left on one conversation (JCLAW-1521).
+     * They predate everything this process received, so none interrupts: the first unpaused one acquires
+     * when no turn holds the conversation, and the rest queue ahead of the messages that arrived since the
+     * restart, in their own order, the paused ones still paused (JF-228 D5). Past the limit, a web conversation drops
+     * nothing (D6), and any other drops its oldest, as for any arrival; none is stored again.
+     *
+     * @param conversationChannel the conversation's own channel, as {@link #tryAcquireOwnership(Long, String,
+     *                            QueuedMessage, AtomicBoolean, Consumer)} takes it
+     * @param restored            the conversation's {@link #restoreLine restored} messages, in line order; not empty
+     * @return what the caller must run, or null when every message was queued
+     */
+    public static @Nullable RestoredStart tryAcquireRestoredLine(Long conversationId, String conversationChannel,
+                                                                 List<Restored> restored) {
         var state = queues.computeIfAbsent(conversationId, _ -> new QueueState());
-        var first = restored.getFirst();
-        long acquired = NOT_ACQUIRED;
-        var dropped = new ArrayList<QueuedMessage>();
+        var first = restored.getFirst().message();
+        @Nullable RestoredStart started = null;
+        var dropped = new ArrayList<Waiting>();
+        boolean busy;
         synchronized (state) {
-            var queued = restored;
-            if (!state.processing) {
-                state.processing = true;
-                state.ownerCancel = new AtomicBoolean(false);
-                state.ownerTurn = TURNS.incrementAndGet();
-                state.ownerNotice = replyTarget(first);
-                state.ownerSender = first.senderId();
-                state.ownerRequestPending = true;
-                state.ownerRequestWriting = false;
-                state.ownerReplySaved = false;
-                state.generation = GENERATIONS.incrementAndGet();
-                acquired = state.generation;
-                queued = restored.subList(1, restored.size());
+            var queued = new ArrayList<Waiting>();
+            for (var r : restored) {
+                if (started == null && !state.processing && !r.paused()) {
+                    var message = r.message();
+                    state.processing = true;
+                    state.ownerCancel = new AtomicBoolean(false);
+                    state.ownerTurn = TURNS.incrementAndGet();
+                    state.ownerNotice = replyTarget(message);
+                    state.ownerSender = message.senderId();
+                    state.ownerRequestPending = true;
+                    state.ownerRequestWriting = false;
+                    state.ownerReplySaved = false;
+                    state.ownerMessage = message;
+                    state.ownerStartedAt = AppClock.now();
+                    state.generation = GENERATIONS.incrementAndGet();
+                    started = new RestoredStart(state.generation, message);
+                } else {
+                    queued.add(new Waiting(r.message(), r.queuedAt(), r.paused()));
+                }
             }
-            for (var message : queued.reversed()) state.pending.addFirst(message);
-            while (state.pending.size() > MAX_QUEUE_SIZE) dropped.add(state.pending.removeFirst());
+            state.pending.addAll(0, queued);
+            // A web conversation never drops a waiting request (D6), one the operator paused least of all: its line may
+            // run over the limit until the operator runs or cancels one.
+            while (!ChannelType.WEB.value.equals(conversationChannel) && state.pending.size() > MAX_QUEUE_SIZE) {
+                var oldest = state.pending.stream().filter(Waiting::droppable).findFirst();
+                if (oldest.isEmpty()) break;
+                state.pending.remove(oldest.get());
+                dropped.add(oldest.get());
+            }
+            busy = state.processing;
         }
         if (!dropped.isEmpty()) {
-            discardPending(pendingIdsOf(dropped));
+            discardPending(waitingPendingIds(dropped));
             dropWaiters(conversationId, dropped);
             EventLogger.warn(QUEUE, first.agent().name, first.channelType(),
                     "Queue overflow for conversation %d, dropped %d oldest message(s)"
                             .formatted(conversationId, dropped.size()));
         }
-        if (acquired != NOT_ACQUIRED) announceBusy(conversationId, true);
-        return acquired;
+        if (started != null) announceBusy(conversationId, true);
+        // Paused ones only: nothing runs, but an open chat page lists them.
+        else if (!busy) announceBusy(conversationId, false);
+        return started;
     }
 
     /**
@@ -697,7 +817,7 @@ public class ConversationQueue {
     }
 
     /** What a stop's release did with the conversation: the messages it handed on, at which generation, and dropped. */
-    private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<QueuedMessage> dropped) {}
+    private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<Waiting> dropped) {}
 
     /**
      * Under the state lock, once a stop has set its turn's flag: hold the conversation for the stop's notice and owed
@@ -718,15 +838,18 @@ public class ConversationQueue {
             state.ownerRequestPending = false;
             state.ownerRequestWriting = false;
             state.ownerReplySaved = false;
-            var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<QueuedMessage>of();
+            state.ownerMessage = null;
+            state.ownerStartedAt = null;
+            var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<Waiting>of();
             return new StopRelease(List.of(), handedGeneration, dropped);
         }
-        if (!stopDropsQueue(channelType) && !state.pending.isEmpty()) {
+        if (!stopDropsQueue(channelType) && state.hasRunnable()) {
             // JCLAW-117: the next message takes the conversation under this lock, so no arrival overtakes it.
             var handed = handOver(state);
             return new StopRelease(handed, state.generation, List.of());
         }
-        var dropped = dropAll(state);
+        // Paused requests stay: a stop runs only what the operator has not held back (JF-228).
+        var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<Waiting>of();
         state.finishProcessing();
         return new StopRelease(List.of(), 0, dropped);
     }
@@ -774,6 +897,8 @@ public class ConversationQueue {
             state.ownerSender = null;
             state.ownerRequestPending = false;
             state.ownerRequestWriting = false;
+            state.ownerMessage = null;
+            state.ownerStartedAt = null;
             state.generation = GENERATIONS.incrementAndGet();
             held = state.generation;
         }
@@ -1043,8 +1168,8 @@ public class ConversationQueue {
             if (state.cancelled.get()) state.cancelled = new AtomicBoolean(false);
             state.lastActivityMs = System.currentTimeMillis();
 
-            if (!state.pending.isEmpty()) return handOver(state);
-            // Nothing to do — release ownership. The next inbound message will re-acquire via tryAcquire.
+            if (state.hasRunnable()) return handOver(state);
+            // Nothing to do, or only paused requests — release ownership. The next inbound message will re-acquire via tryAcquire.
             released = state.finishProcessing();
         }
         if (released) announceBusy(conversationId, false);
@@ -1061,13 +1186,16 @@ public class ConversationQueue {
     private static List<QueuedMessage> handOver(QueueState state) {
         state.ownerTurn = TURNS.incrementAndGet();
         List<QueuedMessage> handed;
-        var first = state.pending.removeFirst();
+        int at = 0;
+        while (state.pending.get(at).paused) at++;
+        var first = state.pending.remove(at).message;
         var waiter = first.waiter();
         state.ownerCancel = waiter != null ? waiter.cancel() : new AtomicBoolean(false);
         if (batchesBySender(first)) {
             handed = new ArrayList<>(List.of(first));
-            while (!state.pending.isEmpty() && sameSendersRun(first, state.pending.peekFirst())) {
-                handed.add(state.pending.removeFirst());
+            while (at < state.pending.size() && !state.pending.get(at).paused
+                    && sameSendersRun(first, state.pending.get(at).message)) {
+                handed.add(state.pending.remove(at).message);
             }
         } else {
             handed = List.of(first);
@@ -1078,6 +1206,8 @@ public class ConversationQueue {
         state.ownerRequestPending = handed.stream().anyMatch(m -> !m.skipUserAppend());
         state.ownerRequestWriting = false;
         state.ownerReplySaved = false;
+        state.ownerMessage = handed.getFirst();
+        state.ownerStartedAt = AppClock.now();
         return handed;
     }
 
@@ -1131,6 +1261,27 @@ public class ConversationQueue {
         releaseOwnership(conversationId, currentGeneration(conversationId));
     }
 
+    /**
+     * Drops what deleted conversations still hold waiting, paused requests included, which nothing would run or evict
+     * any more; their stored rows went with them. A turn still running keeps its conversation's state until it ends,
+     * and {@link #evictIdle} takes it from there. Each dropped message ends as the drain ends one on finding the
+     * conversation gone: a sender waiting on it is told its turn ended, with nothing stopped, so the voice overlay
+     * listens again (JF-702), and the notice a wake was to read is released, so its result is still sent on (JF-206).
+     */
+    public static void forgetDeleted(Collection<Long> conversationIds) {
+        var dropped = new HashMap<Long, List<Waiting>>();
+        for (var id : conversationIds) {
+            var state = queues.get(id);
+            if (state == null) continue;
+            synchronized (state) {
+                if (!state.pending.isEmpty()) dropped.put(id, List.copyOf(state.pending));
+                state.pending.clear();
+                if (!state.processing) queues.remove(id, state);
+            }
+        }
+        dropped.forEach((id, unrun) -> endUnrun(id, unrun, false));
+    }
+
     /** Drops the conversation's in-memory state as a restart does, its owner and pending messages included; tests only. */
     public static void forgetForTest(Long conversationId) {
         queues.remove(conversationId);
@@ -1149,6 +1300,18 @@ public class ConversationQueue {
 
     public static List<Long> pendingIdsOf(List<QueuedMessage> messages) {
         return messages.stream().map(QueuedMessage::pendingId).filter(Objects::nonNull).toList();
+    }
+
+    private static List<Long> waitingPendingIds(Collection<Waiting> waiting) {
+        return waiting.stream().map(w -> w.message.pendingId()).filter(Objects::nonNull).toList();
+    }
+
+    /** Under the state lock: every waiting message leaves the queue unrun, with the rows that would run it again. */
+    private static List<Waiting> dropAll(QueueState state) {
+        var dropped = List.copyOf(state.pending);
+        discardPending(waitingPendingIds(dropped));
+        state.pending.clear();
+        return dropped;
     }
 
     /**
@@ -1171,6 +1334,57 @@ public class ConversationQueue {
                 ? List.of() : GsonHolder.GSON.fromJson(row.attachments, ATTACHMENT_LIST);
         return new QueuedMessage(row.text, row.channelType, row.peerId, row.agent, false, attachments, row.id, false,
                 row.senderId);
+    }
+
+    /**
+     * One conversation's stored rows as the line they were (JF-228 D5): in the order the Queue panel last left them,
+     * then any queued since in arrival order, each with its pause.
+     */
+    public static List<Restored> restoreLine(List<PendingInbound> rows) {
+        return rows.stream()
+                .sorted(Comparator.comparing((PendingInbound r) -> r.queueOrder == null ? Integer.MAX_VALUE : r.queueOrder)
+                        .thenComparing(r -> r.id))
+                .map(r -> new Restored(restore(r), r.paused, r.createdAt))
+                .toList();
+    }
+
+    /** Each stored request's place and pause as {@link #takeLine} found them; {@code taken} orders the takes. */
+    private record LineStore(long taken, Map<Long, PendingInbound.LinePlace> places) {}
+
+    /** Under the state lock: the line to {@link #storeLine} once the lock is let go; null when none of it is stored. */
+    private static @Nullable LineStore takeLine(QueueState state) {
+        var places = new HashMap<Long, PendingInbound.LinePlace>();
+        int order = 0;
+        for (var waiting : state.pending) {
+            var id = waiting.message.pendingId();
+            if (id != null) places.put(id, new PendingInbound.LinePlace(order, waiting.paused));
+            order++;
+        }
+        return places.isEmpty() ? null : new LineStore(state.linesTaken.incrementAndGet(), places);
+    }
+
+    /**
+     * Store each request's place and pause, so a restart keeps both (JF-228 D5). Never under the state lock, which a
+     * row-lock wait here would hold for H2's lock timeout against the conversation's Stop, sends and reads. A line
+     * taken after this one holds the whole line as it stands, so this one is skipped once another was taken.
+     */
+    private static void storeLine(Long conversationId, QueueState state, @Nullable LineStore line) {
+        if (line == null) return;
+        synchronized (state.lineStores) {
+            if (line.taken() != state.linesTaken.get()) return;
+            try {
+                Tx.run(() -> PendingInbound.storeLine(line.places()));
+            } catch (RuntimeException e) {
+                EventLogger.warn(QUEUE, "Queue order of conversation %d not stored; a restart restores the order before: %s"
+                        .formatted(conversationId, e.getMessage()));
+            }
+        }
+    }
+
+    /** The operator's Chat send into a web conversation, whose Queue panel lets them choose what goes instead (D6). */
+    private static boolean refusedWhenFull(String conversationChannel, QueuedMessage message) {
+        return ChannelType.WEB.value.equals(conversationChannel) && ChannelType.WEB.value.equals(message.channelType())
+                && !message.skipUserAppend();
     }
 
     private static boolean isStored(QueuedMessage message) {
@@ -1220,10 +1434,23 @@ public class ConversationQueue {
     /**
      * A message waiting in a conversation's queue, as the chat page shows it.
      *
+     * @param id              what the Queue panel names it by (JF-228)
      * @param attachmentNames each attachment's original file name, or its kind when it came without one
-     * @param position        its place in line, 1 for the next to run
+     * @param position        its place in line, 1 for the next to run, paused requests counted where they stand
+     * @param paused          skipped until resumed
+     * @param queuedAt        when it was sent, ISO-8601
      */
-    public record PendingView(String text, List<String> attachmentNames, int position) {}
+    public record PendingView(long id, String text, List<String> attachmentNames, int position, boolean paused,
+                              String queuedAt) {}
+
+    /**
+     * The request the running turn answers, as the Queue panel marks it (JF-228).
+     *
+     * @param turn      the turn's id, which Run now names (JF-226)
+     * @param text      the request; null when the turn runs a subagent's result, which is no one's request
+     * @param startedAt when the turn took the conversation, ISO-8601
+     */
+    public record RunningView(long turn, @Nullable String text, List<String> attachmentNames, String startedAt) {}
 
     /**
      * A conversation's queue as the chat page reads it, taken under one lock so its parts agree.
@@ -1235,56 +1462,66 @@ public class ConversationQueue {
      * @param pending        the waiting messages in the order they run; one that is already a saved row (a yield
      *                       resume's announce) is left out, since the conversation shows it, but keeps its place in
      *                       line
-     * @param clears         how many {@code /queue clear}s, or voice barge-ins over a waiting utterance, have dropped a
-     *                       message from this queue, so a reader can tell a shorter list that a clear left from one a
-     *                       hand-over left
+     * @param clears         how many removals ({@code /queue clear}, the Queue panel's Cancel and Clear all, a voice
+     *                       barge-in over a waiting utterance) have dropped a message from this queue, so a reader can
+     *                       tell a shorter list that one left from one a hand-over left
+     * @param running        the request the running turn answers; null while no turn runs
+     * @param limit          how many requests may wait ({@link #MAX_QUEUE_SIZE})
      */
     public record Snapshot(boolean busy, int queueSize, boolean stoppable, boolean stopDropsQueue,
-                           List<PendingView> pending, int clears) {}
+                           List<PendingView> pending, int clears, @Nullable RunningView running, int limit) {}
 
     public static Snapshot snapshot(Long conversationId, @Nullable String channelType) {
         var state = queues.get(conversationId);
-        if (state == null) return new Snapshot(false, 0, false, stopDropsQueue(channelType), List.of(), 0);
+        if (state == null) {
+            return new Snapshot(false, 0, false, stopDropsQueue(channelType), List.of(), 0, null, MAX_QUEUE_SIZE);
+        }
         var views = new ArrayList<PendingView>();
         synchronized (state) {
             int position = 0;
-            for (var message : state.pending) {
+            for (var waiting : state.pending) {
                 position++;
-                if (message.skipUserAppend()) continue;
-                views.add(new PendingView(message.text(), message.attachmentNames(), position));
+                if (!waiting.listed()) continue;
+                var message = waiting.message;
+                views.add(new PendingView(waiting.id, message.text(), message.attachmentNames(), position,
+                        waiting.paused, waiting.queuedAt.toString()));
+            }
+            @Nullable RunningView running = null;
+            var owner = state.ownerMessage;
+            if (state.processing && state.ownerCancel != null && owner != null && state.ownerStartedAt != null) {
+                running = new RunningView(state.ownerTurn, owner.skipUserAppend() ? null : owner.text(),
+                        owner.attachmentNames(), state.ownerStartedAt.toString());
             }
             return new Snapshot(state.processing, state.pending.size(), operatorStoppable(state, channelType),
-                    stopDropsQueue(channelType), views, state.clears);
+                    stopDropsQueue(channelType), views, state.clears, running, MAX_QUEUE_SIZE);
         }
     }
+
+    /** A message {@link #waitingLine} lists, with the pause Chat's Queue panel gave it (JF-228). */
+    public record WaitingRequest(QueuedMessage message, boolean paused) {}
 
     /**
      * The messages waiting in the queue of {@code conversationId}, in the order they run, as {@code /queue} lists them
      * (JF-227): those {@code peerId} sent on {@code channelType}, or with a null {@code channelType} every sender's, as
      * Chat's {@code /queue} lists them. A subagent result waiting to wake the agent is no sender's message, so it is
-     * left out.
+     * left out. Given {@code ownMessageOnly}, only the messages that member sent (JF-237): in a group chat
+     * {@code peerId} names the chat, so the sender is what makes a message theirs, and a message with no sender
+     * recorded is no member's.
      */
-    public static List<QueuedMessage> waiting(Long conversationId, @Nullable String channelType,
-                                              @Nullable String peerId) {
-        return waiting(conversationId, channelType, peerId, null);
-    }
-
-    /**
-     * {@link #waiting(Long, String, String)} narrowed, given {@code ownMessageOnly}, to the messages that member sent
-     * (JF-237): in a group chat {@code peerId} names the chat, so the sender is what makes a message theirs. A message
-     * with no sender recorded is no member's.
-     */
-    public static List<QueuedMessage> waiting(Long conversationId, @Nullable String channelType,
-                                              @Nullable String peerId, @Nullable OwnMessageOnly ownMessageOnly) {
+    public static List<WaitingRequest> waitingLine(Long conversationId, @Nullable String channelType,
+                                                   @Nullable String peerId, @Nullable OwnMessageOnly ownMessageOnly) {
         var state = queues.get(conversationId);
         if (state == null) return List.of();
         synchronized (state) {
-            return state.pending.stream().filter(m -> isWaitingFrom(m, channelType, peerId, ownMessageOnly)).toList();
+            return state.pending.stream()
+                    .filter(w -> isWaitingFrom(w.message, channelType, peerId, ownMessageOnly))
+                    .map(w -> new WaitingRequest(w.message, w.paused))
+                    .toList();
         }
     }
 
     /**
-     * {@code /queue clear} (JF-227): drop the {@link #waiting} messages, and the rows that would run them again after a
+     * {@code /queue clear} (JF-227): drop the {@link #waitingLine} messages, and the rows that would run them again after a
      * restart. The running turn carries on, and a subagent result waiting behind it keeps its place, as does every
      * other sender's message.
      *
@@ -1294,7 +1531,7 @@ public class ConversationQueue {
         return clearWaiting(conversationId, channelType, peerId, null);
     }
 
-    /** {@link #clearWaiting(Long, String, String)} of one member's messages only, as {@link #waiting(Long, String, String, OwnMessageOnly)}. */
+    /** {@link #clearWaiting(Long, String, String)} of one member's messages only, as {@link #waitingLine} lists them. */
     public static int clearWaiting(Long conversationId, @Nullable String channelType, @Nullable String peerId,
                                    @Nullable OwnMessageOnly ownMessageOnly) {
         return dropMatching(conversationId, m -> isWaitingFrom(m, channelType, peerId, ownMessageOnly)).size();
@@ -1317,20 +1554,22 @@ public class ConversationQueue {
      *
      * @return the messages dropped
      */
-    private static List<QueuedMessage> dropMatching(Long conversationId, Predicate<QueuedMessage> drop) {
+    private static List<Waiting> dropMatching(Long conversationId, Predicate<QueuedMessage> drop) {
         var state = queues.get(conversationId);
         if (state == null) return List.of();
-        List<QueuedMessage> dropped;
+        List<Waiting> dropped;
+        boolean busy;
         synchronized (state) {
-            dropped = state.pending.stream().filter(drop).toList();
+            dropped = state.pending.stream().filter(w -> drop.test(w.message)).toList();
             if (dropped.isEmpty()) return dropped;
-            state.pending.removeIf(drop);
+            state.pending.removeAll(dropped);
             state.clears++;
-            discardPending(pendingIdsOf(dropped));
+            discardPending(waitingPendingIds(dropped));
+            busy = state.processing;
         }
         dropWaiters(conversationId, dropped);
-        // Something was queued, so a turn still holds the conversation; every tab open on it reads the queue again.
-        announceBusy(conversationId, true);
+        // Every tab open on the conversation reads the queue again; paused requests may wait with no turn running.
+        announceBusy(conversationId, busy);
         return dropped;
     }
 
@@ -1339,7 +1578,7 @@ public class ConversationQueue {
         var state = queues.get(conversationId);
         if (state == null) return false;
         synchronized (state) {
-            return state.pending.stream().anyMatch(m -> waitsOn(m, flag));
+            return state.pending.stream().anyMatch(w -> waitsOn(w.message, flag));
         }
     }
 
@@ -1356,22 +1595,24 @@ public class ConversationQueue {
         waiter.onQueued.run();
     }
 
-    /** Under the state lock: every waiting message leaves the queue unrun, with the rows that would run it again. */
-    private static List<QueuedMessage> dropAll(QueueState state) {
-        var dropped = List.copyOf(state.pending);
-        discardPending(pendingIdsOf(dropped));
-        state.pending.clear();
-        return dropped;
+    /** Outside the state lock: {@link #endUnrun} for messages a stop, a clear or an overflow took out of the line. */
+    private static void dropWaiters(Long conversationId, Collection<Waiting> dropped) {
+        endUnrun(conversationId, dropped, true);
     }
 
     /**
-     * Outside the state lock: each {@link Waiter} on a dropped message learns that it will never run, and the notice a
-     * dropped wake was to read is {@link BackgroundCompletion#release released}.
+     * Outside the state lock: each {@link Waiter} on a message that will never run learns its turn ended, its cancel
+     * flag set first when {@code canceled}, and the notice a wake was to read is
+     * {@link BackgroundCompletion#release released}.
      */
-    private static void dropWaiters(Long conversationId, List<QueuedMessage> dropped) {
-        for (var message : dropped) {
+    private static void endUnrun(Long conversationId, Collection<Waiting> unrun, boolean canceled) {
+        for (var waiting : unrun) {
+            var message = waiting.message;
             var waiter = message.waiter();
-            if (waiter != null) waiter.dropped();
+            if (waiter != null) {
+                if (canceled) waiter.dropped();
+                else waiter.ended();
+            }
             var notice = message.notice();
             if (notice != null) BackgroundCompletion.release(conversationId, notice);
         }
@@ -1382,10 +1623,206 @@ public class ConversationQueue {
         var state = queues.get(conversationId);
         if (state == null) return;
         boolean removed;
+        boolean busy;
         synchronized (state) {
-            removed = state.pending.removeIf(m -> notice.equals(m.notice()));
+            removed = state.pending.removeIf(w -> notice.equals(w.message.notice()));
+            busy = state.processing;
         }
-        if (removed) announceBusy(conversationId, true);
+        if (removed) announceBusy(conversationId, busy);
+    }
+
+    /** What a Queue panel action on one waiting request found (JF-228). */
+    public enum ItemChange {
+        DONE,
+        /** It no longer waits: it ran, or another tab canceled it. Nothing changed. */
+        GONE,
+        /** A move named another line than the one waiting now: another tab changed it. Nothing changed. */
+        LINE_CHANGED
+    }
+
+    /** What Run now did (JF-228 Decided 3, D7). */
+    public enum RunNow {
+        /** The turn it named was stopped, and the request runs in its place. */
+        STOPPED,
+        /** It runs next: the turn it named had already ended, or none was named. */
+        PROMOTED,
+        /** Nothing ran, so it started at once. */
+        STARTED,
+        /** It no longer waits. Nothing changed. */
+        GONE
+    }
+
+    /** A turn {@link #startIdle} gave the conversation to, which the caller runs once it has let the lock go. */
+    private record Handed(long generation, List<QueuedMessage> messages) {
+        static final Handed NONE = new Handed(0, List.of());
+    }
+
+    /** Under the state lock, with no turn owning the conversation: hand it to the first unpaused request, if any. */
+    private static Handed startIdle(QueueState state) {
+        if (state.processing || !state.hasRunnable()) return Handed.NONE;
+        // No lastActivityMs stamp: evictIdle never takes a processing state, and the drain that ends this turn stamps it.
+        state.processing = true;
+        state.generation = GENERATIONS.incrementAndGet();
+        return new Handed(state.generation, handOver(state));
+    }
+
+    /**
+     * After the lock: have every tab open on the conversation read its queue again, then run what was handed. In that
+     * order, as {@link #tryAcquireOwnership} does, so the run's own release, announced on its thread, comes last.
+     */
+    private static void afterChange(Long conversationId, boolean busy, Handed handed) {
+        announceBusy(conversationId, busy || !handed.messages().isEmpty());
+        if (!handed.messages().isEmpty()) QueueDrainOrchestrator.runOwned(conversationId, handed.generation(), handed.messages());
+    }
+
+    /**
+     * Pause or resume one waiting request (JF-228 Decided 6): a paused one is skipped, and a resumed one runs from the
+     * place it kept, at once when nothing runs. The pause is stored with its row, so a restart keeps it (D5).
+     */
+    public static ItemChange setPaused(Long conversationId, long itemId, boolean paused) {
+        var state = queues.get(conversationId);
+        if (state == null) return ItemChange.GONE;
+        Handed handed;
+        boolean busy;
+        LineStore line;
+        synchronized (state) {
+            var waiting = state.find(itemId);
+            if (waiting == null || !waiting.listed()) return ItemChange.GONE;
+            waiting.paused = paused;
+            line = takeLine(state);
+            handed = paused ? Handed.NONE : startIdle(state);
+            busy = state.processing;
+        }
+        storeLine(conversationId, state, line);
+        afterChange(conversationId, busy, handed);
+        return ItemChange.DONE;
+    }
+
+    /**
+     * Pause or resume every waiting request (Pause all, Resume all).
+     *
+     * @return how many changed
+     */
+    public static int setAllPaused(Long conversationId, boolean paused) {
+        var state = queues.get(conversationId);
+        if (state == null) return 0;
+        Handed handed;
+        boolean busy;
+        LineStore line;
+        int changed = 0;
+        synchronized (state) {
+            for (var waiting : state.pending) {
+                if (waiting.listed() && waiting.paused != paused) {
+                    waiting.paused = paused;
+                    changed++;
+                }
+            }
+            if (changed == 0) return 0;
+            line = takeLine(state);
+            handed = paused ? Handed.NONE : startIdle(state);
+            busy = state.processing;
+        }
+        storeLine(conversationId, state, line);
+        afterChange(conversationId, busy, handed);
+        return changed;
+    }
+
+    /**
+     * Move one waiting request to place {@code to} among the listed ones (drag-and-drop, the Move menu, Alt+arrows).
+     * A yield resume's announce keeps its own place. Refused unless {@code seen}, the listed ids in order, is the line
+     * waiting now, so a move made against a line another tab changed moves nothing.
+     *
+     * @param to 0-based
+     * @throws IllegalArgumentException when {@code to} is outside the line {@code seen} names
+     */
+    public static ItemChange move(Long conversationId, long itemId, int to, List<Long> seen) {
+        var state = queues.get(conversationId);
+        if (state == null) return ItemChange.GONE;
+        boolean busy;
+        LineStore stored;
+        synchronized (state) {
+            var waiting = state.find(itemId);
+            if (waiting == null || !waiting.listed()) return ItemChange.GONE;
+            var line = new ArrayList<>(state.pending.stream().filter(Waiting::listed).toList());
+            if (!line.stream().map(w -> w.id).toList().equals(seen)) return ItemChange.LINE_CHANGED;
+            if (to < 0 || to >= line.size()) {
+                throw new IllegalArgumentException("to must be from 0 to " + (line.size() - 1));
+            }
+            line.remove(waiting);
+            line.add(to, waiting);
+            var next = line.iterator();
+            for (int i = 0; i < state.pending.size(); i++) {
+                if (state.pending.get(i).listed()) state.pending.set(i, next.next());
+            }
+            stored = takeLine(state);
+            busy = state.processing;
+        }
+        storeLine(conversationId, state, stored);
+        announceBusy(conversationId, busy);
+        return ItemChange.DONE;
+    }
+
+    /**
+     * Cancel one waiting request (JF-228 Decided 8): it leaves the line and its stored row goes, so a restart cannot run
+     * it. The running reply carries on.
+     */
+    public static ItemChange cancel(Long conversationId, long itemId) {
+        var state = queues.get(conversationId);
+        if (state == null) return ItemChange.GONE;
+        boolean busy;
+        Waiting waiting;
+        synchronized (state) {
+            waiting = state.find(itemId);
+            if (waiting == null || !waiting.listed()) return ItemChange.GONE;
+            state.pending.remove(waiting);
+            state.clears++;
+            discardPending(waitingPendingIds(List.of(waiting)));
+            busy = state.processing;
+        }
+        dropWaiters(conversationId, List.of(waiting));
+        announceBusy(conversationId, busy);
+        return ItemChange.DONE;
+    }
+
+    /**
+     * Run now (JF-228 Decided 3, D7, Notes 1): the request goes to the front of the line, its pause cleared, and the
+     * turn named {@code turn} is stopped as the operator's Stop stops it, so the request runs next; the rest keep their
+     * order behind it and nothing is dropped. When that turn has already ended, or none is named, nothing is stopped.
+     * When nothing runs, the request starts at once.
+     *
+     * @param turn the {@link #ownerTurn id} of the turn the page showed running; null stops nothing
+     */
+    public static RunNow runNow(Long conversationId, @Nullable String channelType, long itemId, @Nullable Long turn) {
+        var state = queues.get(conversationId);
+        if (state == null) return RunNow.GONE;
+        Handed handed;
+        boolean stopNamed;
+        String agentName;
+        LineStore line;
+        synchronized (state) {
+            var waiting = state.find(itemId);
+            if (waiting == null || !waiting.listed()) return RunNow.GONE;
+            agentName = waiting.message.agent().name;
+            waiting.paused = false;
+            state.pending.remove(waiting);
+            state.pending.addFirst(waiting);
+            line = takeLine(state);
+            handed = startIdle(state);
+            stopNamed = handed == Handed.NONE && turn != null && state.ownerTurn == turn;
+        }
+        storeLine(conversationId, state, line);
+        if (handed != Handed.NONE) {
+            afterChange(conversationId, true, handed);
+            return RunNow.STARTED;
+        }
+        // Outside the lock, as the operator's Stop runs it: the stop hands the conversation to the front request.
+        if (stopNamed && stopOperatorTurn(conversationId, channelType, true, turn) == OperatorStop.STOPPED) {
+            EventLogger.info(QUEUE, agentName, channelType,
+                    "Run now stopped the turn in conversation %d to run a waiting request next".formatted(conversationId));
+            return RunNow.STOPPED;
+        }
+        announceBusy(conversationId, true);
+        return RunNow.PROMOTED;
     }
 
     // A Chat send into a channel conversation waits as "web" from the operator, never as the channel's sender.
