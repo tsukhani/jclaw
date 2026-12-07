@@ -625,6 +625,36 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
+    void aTaskRunAnnouncedFromInsideATransactionIsReadOnlyOnceThatTransactionCommits() {
+        var agent = agent("bw-task-bus-tx");
+        var chat = chat(agent, "web", null);
+        var heard = listen(Set.of(chat));
+        try {
+            var rolledBack = taskRun(task(agent, "rolled-back", null, null), r -> r.ranFromConversationId = chat);
+            assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
+                BackgroundWork.announceTaskRun(rolledBack);
+                throw new IllegalStateException("the caller's write fails");
+            }));
+
+            // As the operator's cancel asks it, inside the request's transaction, which writes after the ask.
+            var canceled = taskRun(task(agent, "canceled", null, null), r -> r.ranFromConversationId = chat);
+            Tx.run(() -> {
+                BackgroundWork.announceTaskRun(canceled);
+                TaskRun row = TaskRun.findById(canceled);
+                row.status = TaskRun.Status.CANCELLED;
+                row.outputSummary = "Canceled by operator";
+                row.save();
+            });
+            await(() -> !heard.events().isEmpty(), "the cancel is announced");
+
+            assertEquals(List.of(chat + " TASK " + canceled + " STOPPED"), heard.events(),
+                    "the cancel is announced as it committed, and the transaction that rolled back announces nothing");
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
     void aScrapeJobNoCrawlHoldsIsAnnouncedPausedThenStopped() {
         var agent = agent("bw-scrape-idle");
         var chat = chat(agent, "web", null);

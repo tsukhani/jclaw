@@ -165,13 +165,21 @@ public final class BackgroundWork {
     }
 
     /**
-     * Announce a task run's change to every conversation it is background work of. Never throws: a missed
-     * announcement costs a page a refresh, while a failure here would fail the run's own close.
+     * Announce a task run's change to every conversation it is background work of. Never throws, and never reads in
+     * the caller's transaction, where a failed lookup would mark it rollback-only and undo the change it announces: a
+     * missed announcement costs a page a refresh, while a failure here would lose the run's close or the operator's
+     * cancel. Called inside a transaction, it reads the run once that commits.
      */
     public static void announceTaskRun(Long runId) {
         // Nothing is left to hear it, and the database may already be closing.
         if (EventLogger.isShuttingDown()) return;
         try {
+            if (JPA.isInsideTransaction()) {
+                // A commit callback is no place to open the next transaction.
+                Tx.afterCommit(() -> Thread.ofVirtual().name("background-work-announce")
+                        .inheritInheritableThreadLocals(false).start(() -> announceTaskRun(runId)));
+                return;
+            }
             Tx.run(() -> {
                 TaskRun run = TaskRun.findById(runId);
                 if (run == null || run.task == null) return null;
