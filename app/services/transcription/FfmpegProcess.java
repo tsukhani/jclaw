@@ -9,10 +9,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The one way JClaw starts {@code ffmpeg} and {@code ffprobe}, which parse media a sender on any channel supplies, a
+ * How JClaw starts every {@code ffmpeg} and {@code ffprobe} run over media, which a sender on any channel supplies, a
  * guest's included: the child gets JClaw's environment without what {@link SubprocessEnv#isSensitive} names, so a
  * parser defect a crafted file reaches finds no {@code PLAY_SECRET} or {@code JCLAW_ADMIN_PASSWORD} to leak. The
- * {@code shell.sandbox} wrap hides {@code certs/} but hands its child whatever environment it was started with.
+ * {@code shell.sandbox} wrap hides {@code certs/} but hands its child whatever environment it was started with. The
+ * {@code ffmpeg -version} probe ({@link FfmpegProbe}) starts through {@link services.ExecutableProbeSupport} instead,
+ * which applies the same filter.
  */
 public final class FfmpegProcess {
 

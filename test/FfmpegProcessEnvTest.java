@@ -19,6 +19,8 @@ import services.tts.VoiceNoteEncoder;
 import services.video.FrameSampler;
 import tools.DiarizeAudioTool;
 import tools.HarnessSandbox;
+import utils.SandboxHiddenRoots;
+import utils.TestJvm;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +54,7 @@ class FfmpegProcessEnvTest extends UnitTest {
     private static final Pattern ENV_LINE = Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*)=(.*)$");
     private static final long TRANSCODE_THRESHOLD_BYTES = 6L * 1024 * 1024;
 
+    private final ScrapeConfigGuard config = new ScrapeConfigGuard();
     private Path dir;
 
     @BeforeEach
@@ -62,6 +65,7 @@ class FfmpegProcessEnvTest extends UnitTest {
 
     @AfterEach
     void removeStandInFolder() throws IOException {
+        config.restore();
         ShellSandboxDefaults.reset();
         try (var paths = Files.walk(dir)) {
             for (var p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
@@ -73,7 +77,7 @@ class FfmpegProcessEnvTest extends UnitTest {
     @Test
     void anAudioAttachmentOverTheThresholdIsTranscodedByAnFfmpegGivenNoSecrets() throws Exception {
         var ffmpeg = standIn("ffmpeg", "for a in \"$@\"; do out=$a; done\nprintf transcoded > \"$out\"");
-        var source = audioOfSize(TRANSCODE_THRESHOLD_BYTES + 1);
+        var source = audioOfSize("voice.wav", TRANSCODE_THRESHOLD_BYTES + 1);
 
         var prepared = FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
                 () -> LlmAudio.prepare(source, "audio/wav"));
@@ -85,7 +89,7 @@ class FfmpegProcessEnvTest extends UnitTest {
     @Test
     void anAudioAttachmentAtTheThresholdReachesTheModelWithoutAnFfmpegRun() throws Exception {
         var ffmpeg = standIn("ffmpeg", "exit 0");
-        var source = audioOfSize(TRANSCODE_THRESHOLD_BYTES);
+        var source = audioOfSize("voice.wav", TRANSCODE_THRESHOLD_BYTES);
 
         var prepared = FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
                 () -> LlmAudio.prepare(source, "audio/wav"));
@@ -99,48 +103,82 @@ class FfmpegProcessEnvTest extends UnitTest {
     void aTranscodeTheShellSandboxConfinesIsGivenNoSecretsEither() throws Exception {
         var availability = HarnessSandbox.availability();
         assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());
-        var hidden = Play.applicationPath.toPath().resolve("certs/.env");
-        assumeTrue(Files.isRegularFile(hidden), "no certs/.env to show the sandbox hides it");
-        var verdict = dir.resolve("certs-read");
-        var ffmpeg = standIn("ffmpeg", "if cat '" + hidden + "' > /dev/null 2>&1; then printf readable > '" + verdict
-                + "'; else printf hidden > '" + verdict + "'; fi\nfor a in \"$@\"; do out=$a; done\n"
-                + "printf transcoded > \"$out\"");
-        var source = audioOfSize(TRANSCODE_THRESHOLD_BYTES + 1);
-        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        // A file of the test's own in a folder every sandbox hides, so the case runs wherever the suite does, a host
+        // with no certs/.env included.
+        var hiddenRoot = Play.applicationPath.toPath().resolve("logs");
+        assertTrue(SandboxHiddenRoots.current().contains(SandboxHiddenRoots.canonical(hiddenRoot)),
+                hiddenRoot + " is one of the folders a sandbox hides");
+        Files.createDirectories(hiddenRoot);
+        var hidden = hiddenRoot.resolve("jf738-hidden-" + TestJvm.number() + "-" + System.nanoTime());
+        Files.writeString(hidden, "jf738");
+        try {
+            var verdict = dir.resolve("hidden-read");
+            var ffmpeg = standIn("ffmpeg", "if cat '" + hidden + "' > /dev/null 2>&1; then printf readable > '"
+                    + verdict + "'; else printf hidden > '" + verdict + "'; fi\nfor a in \"$@\"; do out=$a; done\n"
+                    + "printf transcoded > \"$out\"");
 
-        var prepared = FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
-                () -> LlmAudio.prepare(source, "audio/wav"));
+            var unconfined = FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
+                    () -> LlmAudio.prepare(audioOfSize("unconfined.wav", TRANSCODE_THRESHOLD_BYTES + 1), "audio/wav"));
+            assertEquals(new LlmAudio.Prepared(base64("transcoded"), "mp3"), unconfined);
+            assertEquals("readable", Files.readString(verdict), "what the unconfined control read of the file");
 
-        assertEquals(new LlmAudio.Prepared(base64("transcoded"), "mp3"), prepared);
-        assertEquals("hidden", Files.readString(verdict), "what the confined run read of certs/.env");
-        assertRunsGotNoSecrets(runs("ffmpeg"), 1);
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+            var confined = FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
+                    () -> LlmAudio.prepare(audioOfSize("confined.wav", TRANSCODE_THRESHOLD_BYTES + 1), "audio/wav"));
+
+            assertEquals(new LlmAudio.Prepared(base64("transcoded"), "mp3"), confined);
+            assertEquals("hidden", Files.readString(verdict), "what the confined run read of the file");
+            assertRunsGotNoSecrets(runs("ffmpeg"), 2);
+        } finally {
+            Files.deleteIfExists(hidden);
+        }
     }
 
     // --- DiarizeAudioTool: a voice enrollment ---
 
     @Test
-    void enrollingAVoiceRunsAnFfmpegGivenNoSecrets() throws Exception {
+    void enrollingAVoiceSavesTheSampleAnFfmpegGivenNoSecretsExtracted() throws Exception {
+        var ffmpeg = standIn("ffmpeg", "for a in \"$@\"; do out=$a; done\nprintf voice-sample > \"$out\"");
+        var speaker = "Jf738 Probe " + System.nanoTime();
+        var sample = DiarizeAudioTool.voiceRefsDir().resolve(speaker + ".mp3");
+        var seeded = seedAudioConversation();
+        try {
+            var result = enrollVoice(seeded, speaker, ffmpeg);
+
+            assertEquals("Enrolled " + speaker + "'s voice (first 8 seconds of the recording). Future diarized "
+                    + "transcripts will label this voice by name. Note: the sample is sent to the configured cloud "
+                    + "model with each diarization.", result);
+            assertArrayEquals("voice-sample".getBytes(StandardCharsets.UTF_8), Files.readAllBytes(sample));
+            assertRunsGotNoSecrets(runs("ffmpeg"), 1);
+        } finally {
+            Files.deleteIfExists(sample);
+            Tx.run(() -> AgentService.delete(Agent.findById(seeded.agentId())));
+        }
+    }
+
+    @Test
+    void anEnrollmentWhoseFfmpegFailsSavesNoSampleAndItsRunGotNoSecrets() throws Exception {
         var ffmpeg = standIn("ffmpeg", "printf refused\nexit 1");
         var speaker = "Jf738 Probe " + System.nanoTime();
         var seeded = seedAudioConversation();
-        ConfigService.set(DiarizeAudioTool.PROVIDER_KEY, "jf738-provider");
-        ConfigService.set(DiarizeAudioTool.MODEL_KEY, "jf738-model");
-        ConfigService.set("provider.jf738-provider.baseUrl", "http://127.0.0.1:1");
         try {
-            // A failing stand-in, so no sample lands in data/voice-refs, which a live instance in this checkout reads.
-            var result = FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
-                    () -> ToolContext.withConversation(seeded.conversationId(), () -> new DiarizeAudioTool().execute(
-                            "{\"action\":\"enroll_voice\",\"speaker_name\":\"" + speaker + "\"}", null)));
+            var result = enrollVoice(seeded, speaker, ffmpeg);
 
             assertEquals("Error: could not extract a voice sample (refused).", result);
-            assertFalse(Files.exists(Path.of("data", "voice-refs", speaker + ".mp3")));
+            assertFalse(Files.exists(DiarizeAudioTool.voiceRefsDir().resolve(speaker + ".mp3")));
             assertRunsGotNoSecrets(runs("ffmpeg"), 1);
         } finally {
-            ConfigService.delete(DiarizeAudioTool.PROVIDER_KEY);
-            ConfigService.delete(DiarizeAudioTool.MODEL_KEY);
-            ConfigService.delete("provider.jf738-provider.baseUrl");
             Tx.run(() -> AgentService.delete(Agent.findById(seeded.agentId())));
         }
+    }
+
+    private String enrollVoice(Seeded seeded, String speaker, Path ffmpeg) throws Exception {
+        config.set(DiarizeAudioTool.PROVIDER_KEY, "jf738-provider");
+        config.set(DiarizeAudioTool.MODEL_KEY, "jf738-model");
+        config.set("provider.jf738-provider.baseUrl", "http://127.0.0.1:1");
+        return FfmpegProcess.callWithStandInsForTest(Map.of("ffmpeg", ffmpeg), HOST_VARIABLES,
+                () -> ToolContext.withConversation(seeded.conversationId(), () -> new DiarizeAudioTool().execute(
+                        "{\"action\":\"enroll_voice\",\"speaker_name\":\"" + speaker + "\"}", null)));
     }
 
     // --- VoiceNoteEncoder: a spoken reply ---
@@ -196,14 +234,12 @@ class FfmpegProcessEnvTest extends UnitTest {
         var previous = FfmpegProbe.lastResult();
         FfmpegProbe.setForTest(new FfmpegProbe.ProbeResult(true, "available"));
         // Pinned so 20 s comes to exactly two frames, whatever an earlier class left in this JVM's config.
-        ConfigService.set("video.secondsPerFrame", "10");
-        ConfigService.set("video.sampleFrames", "8");
+        config.set("video.secondsPerFrame", "10");
+        config.set("video.sampleFrames", "8");
         try {
             return FfmpegProcess.callWithStandInsForTest(Map.of("ffprobe", ffprobe, "ffmpeg", ffmpeg),
                     HOST_VARIABLES, () -> FrameSampler.sample(attachment));
         } finally {
-            ConfigService.delete("video.secondsPerFrame");
-            ConfigService.delete("video.sampleFrames");
             FfmpegProbe.setForTest(previous);
             Files.deleteIfExists(video);
             Files.deleteIfExists(video.getParent());
@@ -242,8 +278,12 @@ class FfmpegProcessEnvTest extends UnitTest {
         return seeded;
     }
 
-    private Path audioOfSize(long bytes) throws IOException {
-        var source = dir.resolve("voice.wav");
+    /**
+     * A recording in a folder of its own: a sandboxed transcode gets the source's folder read-only, and on Linux that
+     * mount would cover the stand-ins' dumps were the source in {@link #dir}.
+     */
+    private Path audioOfSize(String name, long bytes) throws IOException {
+        var source = Files.createDirectories(dir.resolve("source")).resolve(name);
         try (var out = Files.newOutputStream(source)) {
             out.write(new byte[Math.toIntExact(bytes)]);
         }

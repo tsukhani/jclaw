@@ -4,12 +4,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Capture-and-restore for the runtime config keys the scrape suites move.
+ * Capture-and-restore for the runtime config keys a test moves, first written for the scrape suites.
  *
  * <p>{@link ConfigService#set} persists, so an {@code @AfterEach} that writes a hardcoded
  * default leaves the key materialised at a value the test invented rather than at what
- * the install had. Every scrape key reads a compiled-in default when absent, so restoring
- * a key that was absent means deleting it, not writing today's default back.
+ * the install had. A key absent reads its compiled-in default, so restoring a key that
+ * was absent means deleting it, not writing today's default back.
  *
  * <p>Capture-and-restore is right only while no other guard moves the same key between this
  * one's capture and its restore, which would leave this one restoring the other's temporary

@@ -8,6 +8,7 @@ import play.test.UnitTest;
 import services.RestartService;
 import services.SystemEvents;
 import services.TailscaleFunnel;
+import tools.DiarizeAudioTool;
 import utils.TestJvm;
 
 import java.nio.file.Path;
@@ -33,6 +34,7 @@ class TestJvmPathsTest extends UnitTest {
         assertEquals("tmp/test-skills/" + n, Play.configuration.getProperty("jclaw.skills.path"));
         assertEquals("tmp/test-skill-kept/" + n, Play.configuration.getProperty("jclaw.skills.keptPath"));
         assertEquals("tmp/test-graph-eval/" + n, Play.configuration.getProperty("grapheval.root"));
+        assertEquals("tmp/test-voice-refs/" + n, Play.configuration.getProperty("jclaw.voiceRefs.path"));
     }
 
     @Test
@@ -44,6 +46,7 @@ class TestJvmPathsTest extends UnitTest {
         assertEquals(Path.of("data", "aot-test", n), relative(RestartService.aotDir()));
         assertEquals(Path.of("tmp", "test-funnel", n, "tailscale-funnel.kept"), relative(TailscaleFunnel.keptFile()));
         assertEquals(Path.of("data", "memory-graph-test", n), relative(GraphStore.get().root()));
+        assertEquals(Path.of("tmp", "test-voice-refs", n), DiarizeAudioTool.voiceRefsDir());
     }
 
     @Test

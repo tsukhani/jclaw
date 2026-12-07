@@ -15,6 +15,7 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import play.Play;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
@@ -106,6 +107,8 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
     /** Reference clips capped to keep the multi-audio request bounded. */
     private static final int MAX_REFERENCE_CLIPS = 8;
     private static final int REFERENCE_SECONDS = 8;
+    public static final String VOICE_REFS_PROPERTY = "jclaw.voiceRefs.path";
+    private static final String DEFAULT_VOICE_REFS = "data/voice-refs";
 
     /** Diarization output-token ceiling and per-call deadline for the audio LLM. */
     private static final int MAX_OUTPUT_TOKENS = 8192;
@@ -467,9 +470,13 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
         }
     }
 
-    /** Where the named reference clips live: data/voice-refs/<Name>.mp3. */
-    static Path voiceRefsDir() {
-        return Path.of("data", "voice-refs");
+    /**
+     * Where the named reference clips live, one {@code <Name>.mp3} each: {@value #VOICE_REFS_PROPERTY}, by default
+     * {@code data/voice-refs}, relative to the working directory, where H2's {@code ./data/jclaw} also resolves.
+     */
+    public static Path voiceRefsDir() {
+        var configured = Play.configuration.getProperty(VOICE_REFS_PROPERTY, "").strip();
+        return Path.of(configured.isEmpty() ? DEFAULT_VOICE_REFS : configured);
     }
 
     /** Save a short mono MP3 sample of the attachment as <name>'s voice. */
@@ -485,7 +492,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
             var tmp = Files.createTempFile("jclaw-voice-ref-", ".mp3");
             try {
                 // JCLAW-1153: ffmpeg writes only the temp file, so that directory is the
-                // sole write grant — data/voice-refs is written by the JVM's Files.move
+                // sole write grant — voiceRefsDir() is written by the JVM's Files.move
                 // below, outside the sandbox. The workspace root rides along as an
                 // allowance because bwrap masks $HOME with a tmpfs, which would otherwise
                 // hide the input recording from the confined process. toRealPath is
