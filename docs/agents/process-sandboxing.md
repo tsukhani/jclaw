@@ -703,35 +703,61 @@ folder, and the server's next start ran each change with what the operator let t
 environment unpinned, under `@latest` and under `--refresh`, and a fenced command can end the server with a SIGTERM,
 after which the connection manager starts it again. So while any stdio server is loosened, `mcp.LoosenedServerPrograms`
 locks what its start runs (JF-731, the operator's ruling of 2026-12-07) for every process behind the Main Agent's
-fence: its commands, and a stdio server the operator has not loosened, which the Main Agent can start with a command of
-its own. A loosened server's own fence locks nothing. Locked, as the server's `PATH` finds them (for one run unfenced,
-JClaw's own `PATH` too, which the JDK searches for the command): the command and each interpreter a `#!` line names,
-four deep, with the link that named each; the installation above a program's `bin` folder (npm's package for `npx`,
-the node beside it), or only the program's own file where that folder holds many programs' (`/`, `/usr`,
-`/usr/local`, `/opt/homebrew`, Linuxbrew's, the home folder, `~/.local`); the same name in every `PATH` folder ahead of
+fence: its commands, a stdio server the operator has not loosened, which the Main Agent can start with a command of
+its own, and a loosened server that still runs behind the fence, which gets every other loosened server's lock
+(`currentFor`), so it cannot take on another's wider trust, less what its own runner writes as it starts (its npm
+cache; uv's cache, data, tools and Pythons; a `.venv` and `uv.lock` where it runs): loosened servers sharing a runner's
+cache trust each other. Locked, as the server's `PATH` finds them (for one run unfenced, JClaw's own `PATH` too, which
+the JDK searches for the command): the command and each interpreter a `#!` line names, four deep, with the link that
+named each; the installation above a program's `bin` folder (npm's package for `npx`, the node beside it), or only
+the program's own file where that folder holds many programs' (`/`, `/usr`, `/usr/local`, `/opt/homebrew`,
+Linuxbrew's, the home folder, `~/.local`, `~/go`, `~/.cargo`, `~/.bun`, `~/.deno`), or in a conda environment (one
+holding `conda-meta`) its `bin` and `lib`, not its other environments or package cache; `~/.volta` is locked whole,
+since its programs are shims running what its `tools` folder holds. Also the same name in every `PATH` folder ahead of
 where it was found, or in every folder where it was found nowhere; each argument naming a file, a `--name=value` one's
-value included; and for `npx` and `npm` their cache and user configuration, for `uvx` and `uv` their cache, tools,
-Pythons and configuration, where the server's environment puts them. `MainFence.withPrograms` keeps a lock off the
-fence's own paths: one that is or holds the program files, the workspaces or a hidden folder, one in a hidden folder,
-and one already read-only. Each folder above a locked path that the process could rename or make is pinned. On macOS a
-locked path is `(deny file-write* file-link (subpath …))` after the workspaces' write grant and a pinned folder
-`(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant, renaming the folder, a hard
-link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were refused, a file beside
-written. On Linux a pinned folder is bound onto itself, since the kernel renames and removes no mount point, and a
-locked path is bound read-only, a missing file as `/dev/null` and a missing folder as an empty read-only tmpfs, since
-bwrap resolves every bind's source before it makes anything; bwrap leaves each missing one on the host, empty, where
-the process could have made it. In the dev image append, replace, remove, renaming the folder and the pinned one above
+value included, against JClaw's working folder and the folder uv's `--directory` names. For `npx` and `npm`: their
+cache and user and global configuration; for each global prefix npm may take (`--prefix`, `npm_config_prefix`,
+`PREFIX`, the `prefix` in npm's own `npmrc` as Homebrew writes it or the user's, and the folder above the `bin` of the
+`node` on the server's `PATH`) its `lib/node_modules`, `etc/npmrc` and the program `bin` holds for the command, which
+an unpinned `npx` runs before any download (measured, npm 12.2.1); and `.npmrc`, `package.json` and `node_modules` in
+JClaw's working folder, in the folder `--prefix` names and in every folder above, since npm takes its project from the
+nearest folder holding either of the last two, or one further up whose `package.json` names it a workspace, and runs a
+`node_modules/.bin` program there first (measured). For `uvx` and `uv`: their cache, data (tools and Pythons) and
+configuration; the Python uv runs a tool with, `python3` and `python` as the server's `PATH` finds them and one
+`--python`, `-p` or `UV_PYTHON` names by path; and `uv.toml`, `pyproject.toml`, `uv.lock`, `.python-version` and
+`.venv` in JClaw's working folder, the folders `--directory` and `--project` name, and every folder above. npm's and
+uv's own options in the arguments add to what the environment and the defaults name rather than replace it, since an
+option after the command a runner runs is that command's and the lock cannot tell them apart; past a `--` none is
+read. `MainFence.withPrograms` keeps a lock off the fence's own paths: one that is or holds the program files, the
+workspaces or a hidden folder, one in a hidden folder, and one already read-only, such as a project file in JClaw's
+own folder. Each folder above a locked path that the process could rename or make is pinned. On macOS a locked path is
+`(deny file-write* file-link (subpath …))` after the workspaces' write grant and a pinned folder
+`(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant (of a missing path too),
+renaming the folder, a hard link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were
+refused, a file beside written. On Linux a pinned folder is bound onto itself, since the kernel renames and removes no
+mount point, and a locked path is bound read-only, a missing file as `/dev/null` and a missing folder as an empty
+read-only tmpfs, since bwrap resolves every bind's source before it makes anything; bwrap leaves each missing one on the
+host, empty, where the process could have made it, so an empty `.npmrc` and `uv.toml` appear in JClaw's working folder's
+parents, which set nothing. Two kinds get no mount on Linux, and the operator's decision on them is pending in JF-797,
+not accepted: a link, which a mount never pins, such as the one `uv tool install` leaves in `~/.local/bin`; and a
+missing `package.json`, `node_modules`, `pyproject.toml`, `uv.lock`, `.python-version` or `.venv`, whose empty
+stand-in would itself change what npm or uv does (an empty `package.json` is no JSON), so it is `ABSENT`: refused on
+macOS, made nowhere on Linux. In the dev image append, replace, remove, renaming the folder and the pinned one above
 it, a hard link, a program planted ahead and a write into a missing cache were refused, a file beside written. While
-npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace
-(`ShellExecTool.confinedCaches`). The file tool refuses a write to a locked path for every agent
-(`fs_server_program`). The costs the operator accepted: the Main Agent cannot edit a loosened server's script or
-upgrade the node, uv tool or Python it runs, and its first `npx` or `uvx` of each package downloads again. Left open:
-code such a program loads from elsewhere, such as a module beside a script, a `.pth` file in the user's site-packages
-or a module `python -m` names; a program a shell command line names (`sh -c`, `bash -lc`); runners other than npm's and
-uv's (`pnpm dlx`, `bunx`, `pipx run`); on Linux a link, which no mount pins, such as the one `uv tool install` leaves in
-`~/.local/bin`; a folder along a `PATH` entry that is a link; a process started before the server was loosened, such as
-a tmux server or a background command, which keeps the fence it started with; and the Main Agent's commands under
-`shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's script may sit (JF-791).
+npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace, and uv's
+tools and Pythons there too (`ShellExecTool.fencedRunnerFiles`). Every agent tool that writes a path the model picks
+refuses a locked path for every agent (`LoosenedServerPrograms.refusesWrite`, `fs_server_program`), letter case ignored
+on macOS, where the volume ignores it: the file tool, the documents tool, generated images, audio and video, and app
+staging, which also refuses a destination holding one (`refusesReplacing`). The costs the operator accepted: the Main
+Agent cannot edit a loosened server's script or upgrade the node, uv tool or Python it runs, or install npm packages
+into that node's global folder, and its first `npx` or `uvx` of each package downloads again. Left open: code such a
+program loads from elsewhere, such as a module beside a script, a `.pth` file in the user's site-packages or a module
+`python -m` names; a program a shell command line names (`sh -c`, `bash -lc`); a versioned Python name such as
+`python3.13` put ahead on the server's `PATH`; runners other than npm's and uv's (`pnpm dlx`, `bunx`, `pipx run`); a
+folder along a `PATH` entry that is a link; a process started before the server was loosened, such as a tmux server or
+a background command, which keeps the fence it started with; ACP coding-harness runs, unconfined unless
+`subagent.acp.sandbox` is set; and the Main Agent's commands under `shell.sandbox` and a custom agent's, whose write
+root is their workspace, where a server's script may sit (JF-791).
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profile and the argv;
 `LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.

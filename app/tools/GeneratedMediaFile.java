@@ -1,7 +1,9 @@
 package tools;
 
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import services.WorkspaceFiles;
+import utils.ToolErrorTemplates;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -52,6 +54,9 @@ public final class GeneratedMediaFile {
     public static String write(String agentName, String relativePath, byte[] bytes) {
         try {
             var target = WorkspaceFiles.acquireWorkspacePath(agentName, relativePath);
+            if (LoosenedServerPrograms.refusesWrite(target)) {
+                throw new IllegalArgumentException(ToolErrorTemplates.fsServerProgram(relativePath).whatBroke());
+            }
             var parent = target.getParent();
             if (parent != null) Files.createDirectories(parent);
             // Write-then-rename, so the file never exists in a half-written state. A

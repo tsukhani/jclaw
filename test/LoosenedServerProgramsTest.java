@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,9 @@ import java.util.Map;
  * ahead, each argument naming a file, and npm's and uv's caches and configuration for their runners.
  */
 class LoosenedServerProgramsTest extends UnitTest {
+
+    /** The start of a compiled program: no {@code #!} line to follow. */
+    private static final String ELF = "\u007fELF";
 
     private Path root;
     private Path home;
@@ -84,6 +88,43 @@ class LoosenedServerProgramsTest extends UnitTest {
         return lock.pinned().stream().filter(p -> p.startsWith(root)).toList();
     }
 
+    /** The locked paths inside this test's tree, for the same reason. */
+    private List<LockedPath> lockedHere(ProgramLock lock) {
+        return lock.locked().stream().filter(l -> l.path().startsWith(root)).toList();
+    }
+
+    /** The locked paths directly in {@code folder}. */
+    private static List<LockedPath> lockedIn(ProgramLock lock, Path folder) {
+        return lock.locked().stream().filter(l -> folder.equals(l.path().getParent())).toList();
+    }
+
+    private static LockedPath missingFile(Path path) {
+        return new LockedPath(path, Shape.MISSING_FILE);
+    }
+
+    private static LockedPath absent(Path path) {
+        return new LockedPath(path, Shape.ABSENT);
+    }
+
+    /** npm's project files in {@code folder} where none is there. */
+    private static List<LockedPath> npmProjectAbsent(Path folder) {
+        return List.of(missingFile(folder.resolve(".npmrc")), absent(folder.resolve("package.json")),
+                absent(folder.resolve("node_modules")));
+    }
+
+    /** uv's project files in {@code folder} where none is there. */
+    private static List<LockedPath> uvProjectAbsent(Path folder) {
+        return List.of(missingFile(folder.resolve("uv.toml")), absent(folder.resolve("pyproject.toml")),
+                absent(folder.resolve("uv.lock")), absent(folder.resolve(".python-version")),
+                absent(folder.resolve(".venv")));
+    }
+
+    private static List<LockedPath> concat(List<LockedPath> first, List<LockedPath> second) {
+        var all = new ArrayList<>(first);
+        all.addAll(second);
+        return all;
+    }
+
     /**
      * {@code npx} as nvm installs it: a link in the node installation's {@code bin} to npm's script, whose {@code #!}
      * line has {@code env} find {@code node}. The node installation holds npm, so it is locked whole; the names are
@@ -93,36 +134,111 @@ class LoosenedServerProgramsTest extends UnitTest {
     void anNpxServerLocksTheNodeInstallationItsEnvTheNamesAheadAndNpmsFiles() throws IOException {
         var ahead = Files.createDirectories(root.resolve("ahead"));
         var node = root.resolve("node");
-        executable(node.resolve("bin/node"), "\u007fELF");
+        executable(node.resolve("bin/node"), ELF);
         var npxScript = executable(node.resolve("lib/node_modules/npm/bin/npx-cli.js"),
                 "#!" + root.resolve("sys/bin/env") + " node\nrequire('../lib/cli.js')\n");
         Files.createSymbolicLink(node.resolve("bin/npx"), npxScript);
-        var env = executable(root.resolve("sys/bin/env"), "\u007fELF");
+        var env = executable(root.resolve("sys/bin/env"), ELF);
 
         var lock = lock("npx", List.of("-y", "cowsay@1.6.0"), Map.of("PATH", ahead + ":" + node.resolve("bin")));
 
-        assertEquals(List.of(new LockedPath(ahead.resolve("npx"), Shape.MISSING_FILE), present(root.resolve("sys")),
+        assertEquals(concat(List.of(new LockedPath(ahead.resolve("npx"), Shape.MISSING_FILE), present(root.resolve("sys")),
                         new LockedPath(ahead.resolve("node"), Shape.MISSING_FILE), present(node),
                         new LockedPath(home.resolve(".npm"), Shape.MISSING_FOLDER),
-                        new LockedPath(home.resolve(".npmrc"), Shape.MISSING_FILE)),
-                lock.locked());
+                        new LockedPath(home.resolve(".npmrc"), Shape.MISSING_FILE)), npmProjectAbsent(root)),
+                lockedHere(lock));
         assertTrue(lock.covers(npxScript) && lock.covers(env), "npm's script and env lie in what is locked");
         assertEquals(List.of(root, ahead, home), pinnedHere(lock));
         assertTrue(lock.ownCaches());
+    }
+
+    /**
+     * npm takes its project from the nearest folder at or above its working folder that holds a package.json or a
+     * node_modules, reads that folder's .npmrc, and npx runs a node_modules/.bin program there before any it downloads;
+     * past a package.json, npm still looks above for a workspace root that names it (each measured with npm 12.2.1).
+     * So those names are locked in the working folder and every folder above it: one there as it is, a missing .npmrc
+     * as a missing file, which on Linux is made empty, and a missing package.json or node_modules as absent, made
+     * nowhere, since an empty one would change what npm does.
+     */
+    @Test
+    void anNpxServerLocksNpmsProjectFilesInItsWorkingFolderAndEveryFolderAbove() throws IOException {
+        var app = Files.createDirectories(root.resolve("jclaw/app"));
+        var project = Files.writeString(root.resolve("jclaw/package.json"), "{}");
+        executable(root.resolve("n/bin/npx"), ELF);
+
+        var lock = LoosenedServerPrograms.lockFor(List.of(new Start("npx", List.of("-y", "cowsay"),
+                Map.of("PATH", root.resolve("n/bin").toString()), false)), new Host(home, "/nonexistent-jf731", app));
+
+        assertEquals(npmProjectAbsent(app), lockedIn(lock, app));
+        assertEquals(List.of(missingFile(root.resolve("jclaw/.npmrc")), present(project),
+                absent(root.resolve("jclaw/node_modules"))), lockedIn(lock, root.resolve("jclaw")));
+        assertEquals(concat(List.of(present(root.resolve("n"))), npmProjectAbsent(root)), lockedIn(lock, root));
+    }
+
+    /**
+     * npx runs a package installed in npm's global folder, through the program the global bin folder has for it, before
+     * any it downloads (measured with npm 12.2.1), and npm reads settings from the prefix's etc/npmrc: all three are
+     * locked for the prefix npm's own npmrc names, as Homebrew's node has it, and for one the environment names.
+     */
+    @Test
+    void anNpxServerLocksNpmsGlobalPackagesSettingsAndTheCommandsGlobalProgram() throws IOException {
+        var npm = root.resolve("cellar/node/lib/node_modules/npm");
+        var npxScript = executable(npm.resolve("bin/npx-cli.js"), ELF);
+        var brew = root.resolve("brew");
+        Files.writeString(npm.resolve("npmrc"), "prefix = " + brew + "\n");
+        Files.createSymbolicLink(Files.createDirectories(brew.resolve("bin")).resolve("npx"), npxScript);
+        var global = Files.createDirectories(brew.resolve("lib/node_modules"));
+        var other = root.resolve("other");
+
+        var lock = lock("npx", List.of("--yes", "@scope/cowsay@1.6.0", "--quiet"),
+                Map.of("PATH", brew.resolve("bin").toString(), "npm_config_prefix", other.toString()));
+
+        assertEquals(List.of(new LockedPath(brew.resolve("bin/npx"), Shape.LINK), present(npm),
+                        new LockedPath(other.resolve("lib/node_modules"), Shape.MISSING_FOLDER),
+                        missingFile(other.resolve("etc/npmrc")), absent(other.resolve("bin/cowsay")),
+                        present(global), missingFile(brew.resolve("etc/npmrc")), absent(brew.resolve("bin/cowsay"))),
+                lockedHere(lock).stream().filter(l -> !l.path().startsWith(home) && !root.equals(l.path().getParent()))
+                        .toList());
+    }
+
+    /**
+     * npm's own options in the server's arguments move its files, and the lock follows them: the defaults stay locked
+     * too, since one after the package npx runs is the package's own, which this reading cannot tell apart. Past a
+     * {@code --} every word is the command's, and moves nothing.
+     */
+    @Test
+    void npmsFilesAreLockedWhereTheServersArgumentsPutThem() throws IOException {
+        executable(root.resolve("n/bin/npm"), ELF);
+        var cache = Files.createDirectories(root.resolve("npm-cache"));
+        var prefix = Files.createDirectories(root.resolve("project"));
+        var userconfig = Files.writeString(root.resolve("npmrc"), "");
+        var commands = Files.createDirectories(root.resolve("commands-cache"));
+
+        var lock = lock("npm", List.of("exec", "--cache", cache.toString(), "--prefix=" + prefix,
+                "--userconfig", userconfig.toString(), "--", "x", "--cache", commands.toString()),
+                Map.of("PATH", root.resolve("n/bin").toString()));
+
+        assertTrue(lock.locked().contains(present(cache)), "the cache --cache names");
+        assertTrue(lock.locked().contains(present(userconfig)), "the settings --userconfig names");
+        assertTrue(lock.covers(home.resolve(".npm/_npx")) && lock.covers(home.resolve(".npmrc")), "the defaults");
+        assertEquals(npmProjectAbsent(prefix), lockedIn(lock, prefix));
+        assertEquals(List.of(new LockedPath(prefix.resolve("bin/x"), Shape.ABSENT)), lockedIn(lock, prefix.resolve("bin")),
+                "the command's program in the prefix --prefix names");
+        assertFalse(lock.covers(commands), "an option past -- is the command's");
     }
 
     /** {@code uvx} from its own installation: that, and uv's cache, tools and Pythons, and configuration. */
     @Test
     void aUvxServerLocksUvsInstallationCachesDataAndConfiguration() throws IOException {
         var uv = root.resolve("uv");
-        executable(uv.resolve("bin/uvx"), "\u007fELF");
+        executable(uv.resolve("bin/uvx"), ELF);
 
         var lock = lock("uvx", List.of("workspace-mcp", "--tool-tier", "complete"), Map.of("PATH", uv.resolve("bin").toString()));
 
-        assertEquals(List.of(present(uv), new LockedPath(home.resolve(".cache/uv"), Shape.MISSING_FOLDER),
+        assertEquals(concat(List.of(present(uv), new LockedPath(home.resolve(".cache/uv"), Shape.MISSING_FOLDER),
                         new LockedPath(home.resolve(".local/share/uv"), Shape.MISSING_FOLDER),
-                        new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER)),
-                lock.locked());
+                        new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER)), uvProjectAbsent(root)),
+                lockedHere(lock));
         assertEquals(List.of(root, home, home.resolve(".cache"), home.resolve(".config"), home.resolve(".local"),
                 home.resolve(".local/share")), pinnedHere(lock), "each folder above a lock, made or not");
         assertTrue(lock.ownCaches());
@@ -132,23 +248,87 @@ class LoosenedServerProgramsTest extends UnitTest {
     @Test
     void theRunnersFilesAreLockedWhereTheServersEnvironmentPutsThem() throws IOException {
         var uv = root.resolve("uv");
-        executable(uv.resolve("bin/uv"), "\u007fELF");
+        executable(uv.resolve("bin/uv"), ELF);
         var cache = Files.createDirectories(root.resolve("uv-cache"));
         var settings = Map.of("PATH", uv.resolve("bin").toString(), "UV_CACHE_DIR", cache.toString(),
                 "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString(),
                 "UV_TOOL_DIR", root.resolve("tools").toString());
 
-        assertEquals(List.of(present(uv), present(cache), new LockedPath(root.resolve("tools"), Shape.MISSING_FOLDER),
+        assertEquals(concat(List.of(present(uv), present(cache), new LockedPath(root.resolve("tools"), Shape.MISSING_FOLDER),
                         new LockedPath(root.resolve("data/uv"), Shape.MISSING_FOLDER),
-                        new LockedPath(root.resolve("config/uv"), Shape.MISSING_FOLDER)),
-                lock("uv", List.of("tool", "run", "x"), settings).locked());
+                        new LockedPath(root.resolve("config/uv"), Shape.MISSING_FOLDER)), uvProjectAbsent(root)),
+                lockedHere(lock("uv", List.of("tool", "run", "x"), settings)));
 
         var npm = Files.createDirectories(root.resolve("npm-cache"));
         var npmrc = Files.writeString(root.resolve("npmrc"), "");
-        executable(root.resolve("n/bin/npm"), "\u007fELF");
-        assertEquals(List.of(present(root.resolve("n")), present(npm), present(npmrc)),
-                lock("npm", List.of("exec", "x"), Map.of("PATH", root.resolve("n/bin").toString(),
-                        "npm_config_cache", npm.toString(), "npm_config_userconfig", npmrc.toString())).locked());
+        executable(root.resolve("n/bin/npm"), ELF);
+        assertEquals(concat(List.of(present(root.resolve("n")), present(npm), present(npmrc)), npmProjectAbsent(root)),
+                lockedHere(lock("npm", List.of("exec", "x"), Map.of("PATH", root.resolve("n/bin").toString(),
+                        "npm_config_cache", npm.toString(), "npm_config_userconfig", npmrc.toString()))));
+    }
+
+    /**
+     * uv's --directory runs it in that folder, against which a relative argument is found and in which uv finds its
+     * project. So the MCP quickstart's form, uv --directory <folder> run weather.py, locks the script, and uv's project
+     * files in that folder and every folder above it, its environment and lock file included. JClaw's working folder
+     * counts as well, since an option after the command uv runs is that command's, which this reading cannot tell apart.
+     */
+    @Test
+    void uvsQuickstartFormLocksTheScriptAndTheProjectInTheFolderItsDirectoryOptionNames() throws IOException {
+        var weather = Files.createDirectories(root.resolve("weather"));
+        var script = Files.writeString(weather.resolve("weather.py"), "print('weather')\n");
+        var venv = Files.createDirectories(weather.resolve(".venv"));
+        var pyproject = Files.writeString(weather.resolve("pyproject.toml"), "[project]\nname = 'weather'\n");
+        var uvLock = Files.writeString(weather.resolve("uv.lock"), "");
+        executable(root.resolve("uv/bin/uv"), ELF);
+        var app = Files.createDirectories(root.resolve("app"));
+
+        var lock = LoosenedServerPrograms.lockFor(List.of(new Start("uv", List.of("--directory", weather.toString(), "run",
+                "weather.py"), Map.of("PATH", root.resolve("uv/bin").toString()), false)), new Host(home, "/nonexistent-jf731", app));
+
+        assertEquals(List.of(present(script), missingFile(weather.resolve("uv.toml")), present(pyproject), present(uvLock),
+                absent(weather.resolve(".python-version")), present(venv)), lockedIn(lock, weather));
+        assertEquals(uvProjectAbsent(app), lockedIn(lock, app));
+    }
+
+    /** uv's own options in the server's arguments move its files and pick its Python, and the lock follows them. */
+    @Test
+    void uvsFilesAreLockedWhereTheServersArgumentsPutThem() throws IOException {
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var python = executable(root.resolve("py/bin/python3"), ELF);
+        var named = executable(root.resolve("named/bin/python3"), ELF);
+        var cache = Files.createDirectories(root.resolve("uv-cache"));
+        var config = Files.writeString(root.resolve("uv-settings.toml"), "");
+        var project = Files.createDirectories(root.resolve("project"));
+
+        var lock = lock("uvx", List.of("--cache-dir=" + cache, "--config-file", config.toString(), "--project",
+                project.toString(), "--python", python.toString(), "tool"), Map.of("PATH", root.resolve("uv/bin").toString(),
+                "UV_PYTHON", named.toString()));
+
+        assertTrue(lock.locked().contains(present(cache)), "the cache --cache-dir names");
+        assertTrue(lock.locked().contains(present(config)), "the settings --config-file names");
+        assertTrue(lock.locked().contains(present(root.resolve("py"))), "the Python --python names, installation and all");
+        assertTrue(lock.locked().contains(present(root.resolve("named"))), "the Python UV_PYTHON names");
+        assertTrue(lock.covers(home.resolve(".cache/uv")), "the default, which a command's own option cannot move");
+        assertEquals(uvProjectAbsent(project), lockedIn(lock, project));
+    }
+
+    /**
+     * The Python uv runs a tool with, where it has none of its own: python3 or python as the server's PATH finds them,
+     * with the installation around it, and those names in every folder ahead, as for the command.
+     */
+    @Test
+    void aUvxServerLocksThePythonItsPathFinds() throws IOException {
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        executable(root.resolve("py/bin/python3"), ELF);
+
+        var lock = lock("uvx", List.of("tool"), Map.of("PATH", ahead + ":" + root.resolve("uv/bin") + ":"
+                + root.resolve("py/bin")));
+
+        assertEquals(List.of(missingFile(ahead.resolve("uvx")), missingFile(ahead.resolve("python3")),
+                missingFile(ahead.resolve("python"))), lockedIn(lock, ahead));
+        assertTrue(lock.locked().contains(present(root.resolve("py"))), lock.toString());
     }
 
     /**
@@ -158,7 +338,7 @@ class LoosenedServerProgramsTest extends UnitTest {
      */
     @Test
     void aScriptItsInterpreterAndEachFileArgumentAreLocked() throws IOException {
-        var interpreter = executable(root.resolve("python/bin/python3"), "\u007fELF");
+        var interpreter = executable(root.resolve("python/bin/python3"), ELF);
         var script = executable(root.resolve("srv/server.py"), "#!" + interpreter + " -u\nprint('serving')\n");
         var config = Files.writeString(root.resolve("srv/config.json"), "{}");
         var data = Files.writeString(root.resolve("srv/data.db"), "");
@@ -178,7 +358,7 @@ class LoosenedServerProgramsTest extends UnitTest {
     void aLinkAndItsTargetAreBothLocked() throws IOException {
         var target = Files.writeString(Files.createDirectories(root.resolve("real")).resolve("server.js"), "");
         var link = Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("server.js"), target);
-        executable(root.resolve("node/bin/node"), "\u007fELF");
+        executable(root.resolve("node/bin/node"), ELF);
 
         var lock = lock("node", List.of(link.toString()), Map.of("PATH", root.resolve("node/bin").toString()));
 
@@ -192,11 +372,42 @@ class LoosenedServerProgramsTest extends UnitTest {
      */
     @Test
     void aProgramInASharedFolderLocksOnlyItsOwnFile() throws IOException {
-        var local = executable(home.resolve(".local/bin/workspace-mcp"), "\u007fELF");
-        var own = executable(home.resolve("bin/tool"), "\u007fELF");
+        var local = executable(home.resolve(".local/bin/workspace-mcp"), ELF);
+        var own = executable(home.resolve("bin/tool"), ELF);
 
         assertEquals(List.of(present(local)), lock(local.toString(), List.of(), Map.of()).locked());
         assertEquals(List.of(present(own)), lock(own.toString(), List.of(), Map.of()).locked());
+    }
+
+    /**
+     * Go's, Cargo's, Bun's and Deno's folders in the home folder keep many programs and the caches the Main Agent's
+     * builds use; their programs are single files, so one there locks only itself.
+     */
+    @Test
+    void aProgramInAToolchainsHomeFolderLocksOnlyItsOwnFile() throws IOException {
+        for (var toolchain : List.of("go", ".cargo", ".bun", ".deno")) {
+            var program = executable(home.resolve(toolchain + "/bin/server"), ELF);
+            Files.createDirectories(home.resolve(toolchain + "/pkg"));
+
+            assertEquals(List.of(present(program)), lock(program.toString(), List.of(), Map.of()).locked(), toolchain);
+        }
+    }
+
+    /**
+     * A conda installation's programs and the Python and libraries they run are locked, its bin and lib folders,
+     * but not its other environments or its package cache, which the Main Agent's own conda work writes.
+     */
+    @Test
+    void aCondaInstallationLocksItsProgramsAndLibrariesOnly() throws IOException {
+        var conda = home.resolve("miniconda3");
+        Files.createDirectories(conda.resolve("conda-meta"));
+        Files.createDirectories(conda.resolve("lib/python3.13"));
+        Files.createDirectories(conda.resolve("envs/other/bin"));
+        var python = executable(conda.resolve("bin/python3"), ELF);
+        var server = executable(conda.resolve("bin/mcp-server"), "#!" + python + "\n");
+
+        assertEquals(List.of(present(conda.resolve("bin")), present(conda.resolve("lib"))),
+                lock(server.toString(), List.of(), Map.of()).locked());
     }
 
     /** A name already in a folder ahead, but not executable, is locked as it is, so it cannot be made so. */
@@ -204,7 +415,7 @@ class LoosenedServerProgramsTest extends UnitTest {
     void aNameAheadThatIsNoProgramIsLockedAsItIs() throws IOException {
         var ahead = Files.createDirectories(root.resolve("ahead"));
         var plain = Files.writeString(ahead.resolve("tool"), "not a program");
-        var tool = executable(root.resolve("bin/tool"), "\u007fELF");
+        var tool = executable(root.resolve("bin/tool"), ELF);
 
         assertEquals(List.of(present(plain), present(tool)),
                 lock("tool", List.of(), Map.of("PATH", ahead + ":" + root.resolve("bin"))).locked());
@@ -224,8 +435,8 @@ class LoosenedServerProgramsTest extends UnitTest {
     /** A server run unfenced has the JDK find its command through JClaw's own {@code PATH} too. */
     @Test
     void anUnfencedServersCommandIsFoundThroughJclawsPathToo() throws IOException {
-        executable(root.resolve("server-path/bin/tool"), "\u007fELF");
-        executable(root.resolve("jclaw-path/bin/tool"), "\u007fELF");
+        executable(root.resolve("server-path/bin/tool"), ELF);
+        executable(root.resolve("jclaw-path/bin/tool"), ELF);
         var both = new Host(home, root.resolve("jclaw-path/bin").toString(), root);
         var env = Map.of("PATH", root.resolve("server-path/bin").toString());
 
@@ -238,13 +449,32 @@ class LoosenedServerProgramsTest extends UnitTest {
     /** The home folder, and every folder holding it, is never locked, whatever a setting points at. */
     @Test
     void theHomeFolderIsNeverLocked() throws IOException {
-        executable(root.resolve("n/bin/npx"), "\u007fELF");
+        executable(root.resolve("n/bin/npx"), ELF);
 
         for (var cache : List.of(home, root)) {
-            assertEquals(List.of(present(root.resolve("n")), new LockedPath(home.resolve(".npmrc"), Shape.MISSING_FILE)),
-                    lock("npx", List.of(), Map.of("PATH", root.resolve("n/bin").toString(), "npm_config_cache",
-                            cache.toString())).locked(), cache.toString());
+            assertEquals(concat(List.of(present(root.resolve("n")), new LockedPath(home.resolve(".npmrc"), Shape.MISSING_FILE)),
+                    npmProjectAbsent(root)), lockedHere(lock("npx", List.of(), Map.of("PATH", root.resolve("n/bin").toString(),
+                            "npm_config_cache", cache.toString()))), cache.toString());
         }
+    }
+
+    /**
+     * On a volume that ignores letter case, as macOS's does, a case variant of a locked path is that path whether it
+     * exists or not: Seatbelt matches it so, and the in-process check must too.
+     */
+    @Test
+    void aLetterCaseVariantIsCoveredOnlyWhereCaseIsIgnored() {
+        var lock = new ProgramLock(List.of(missingFile(Path.of("/Users/op/.npmrc")),
+                new LockedPath(Path.of("/Users/op/.config/uv"), Shape.MISSING_FOLDER)), List.of(), true);
+
+        assertTrue(lock.covers(Path.of("/Users/op/.NPMRC"), true));
+        assertTrue(lock.covers(Path.of("/Users/op/.Config/UV/uv.toml"), true));
+        assertFalse(lock.covers(Path.of("/Users/op/.NPMRC"), false));
+        assertFalse(lock.covers(Path.of("/Users/op/.npmrc.bak"), true));
+        assertFalse(lock.covers(Path.of("/Users/op/.config"), true), "a folder above a locked path is not in it");
+        assertTrue(lock.reaches(Path.of("/Users/op/.CONFIG"), true), "but replacing it whole would change one");
+        assertFalse(lock.reaches(Path.of("/Users/op/.CONFIG"), false));
+        assertFalse(lock.reaches(Path.of("/Users/op/.cache"), true));
     }
 
     /** No loosened server, no lock. */

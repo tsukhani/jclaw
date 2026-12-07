@@ -6,7 +6,6 @@ import models.Agent;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import utils.ErrorTemplate;
-import utils.SandboxHiddenRoots;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
@@ -60,8 +59,7 @@ final class FsPaths {
     static TargetPath resolvePath(Agent agent, String path, boolean mutating) {
         var resolved = resolveUnlocked(agent, path, mutating);
         // JF-731: what a loosened stdio MCP server's start runs is as read-only here as behind the Main Agent's fence.
-        if (mutating && resolved.error() == null
-                && LoosenedServerPrograms.current().covers(SandboxHiddenRoots.canonical(resolved.resolvedTarget()))) {
+        if (mutating && resolved.error() == null && LoosenedServerPrograms.refusesWrite(resolved.resolvedTarget())) {
             return TargetPath.err(ToolErrorTemplates.fsServerProgram(path));
         }
         return resolved;

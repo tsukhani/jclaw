@@ -4,6 +4,7 @@ import agents.ToolAction;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import models.VideoGenerationJob;
 import services.Tx;
@@ -12,7 +13,9 @@ import services.videogen.VideoGenerationJobService;
 import services.videogen.VideoGenerationRouter;
 import services.videogen.VideoGenerationService.VideoGenRequest;
 import utils.JsonArgs;
+import utils.ToolErrorTemplates;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -130,13 +133,17 @@ public class GenerateVideoTool implements ToolRegistry.Tool {
         var saveTo = JsonArgs.optString(args, ARG_SAVE_TO);
         String savedPath = null;
         if (saveTo != null && !saveTo.isBlank()) {
+            Path saveTarget;
             try {
-                savedPath = WorkspaceFiles.acquireWorkspacePath(agent.name, saveTo.trim())
-                        .toAbsolutePath().toString();
+                saveTarget = WorkspaceFiles.acquireWorkspacePath(agent.name, saveTo.trim());
             } catch (SecurityException _) {
                 return ToolRegistry.ToolResult.text(
                         "Error: '" + saveTo + "' resolves outside the agent workspace.");
             }
+            if (LoosenedServerPrograms.refusesWrite(saveTarget)) {
+                return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsServerProgram(saveTo.trim()));
+            }
+            savedPath = saveTarget.toAbsolutePath().toString();
         }
 
         final var requestedPath = saveTo == null || saveTo.isBlank() ? null : saveTo.trim();

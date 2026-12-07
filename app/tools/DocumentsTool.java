@@ -4,6 +4,7 @@ import agents.GeneratedAttachment;
 import agents.ToolAction;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import org.apache.tika.exception.TikaConfigException;
 import org.apache.tika.exception.TikaException;
@@ -166,6 +167,9 @@ public class DocumentsTool implements ToolRegistry.Tool {
         var workspace = AgentService.workspacePath(agent.name);
         if (WorkspacePathGuard.isInSkillCredentials(workspace, target)) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsCredentials(relativePath));
+        }
+        if (!ACTION_READ.equals(action) && LoosenedServerPrograms.refusesWrite(target)) {
+            return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsServerProgram(relativePath));
         }
 
         return switch (action) {

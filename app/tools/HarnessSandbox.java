@@ -37,6 +37,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -830,18 +831,49 @@ public final class HarnessSandbox {
 
         /** Whether {@code canonical} is a locked path or lies in one. */
         public boolean covers(Path canonical) {
-            return locked.stream().anyMatch(l -> canonical.startsWith(l.path()));
+            return covers(canonical, false);
+        }
+
+        /**
+         * {@link #covers(Path)}, each name compared ignoring letter case where {@code ignoreCase}: on such a volume a
+         * case variant of a missing locked path is that path, which canonicalizing leaves as typed and Seatbelt refuses
+         * (measured on APFS).
+         */
+        public boolean covers(Path canonical, boolean ignoreCase) {
+            return locked.stream().anyMatch(l -> within(canonical, l.path(), ignoreCase));
+        }
+
+        /** Whether {@code canonical} is covered or holds a locked path, so replacing it whole changes one. */
+        public boolean reaches(Path canonical, boolean ignoreCase) {
+            return locked.stream().anyMatch(l -> within(canonical, l.path(), ignoreCase)
+                    || within(l.path(), canonical, ignoreCase));
+        }
+
+        private static boolean within(Path path, Path folder, boolean ignoreCase) {
+            if (!ignoreCase) return path.startsWith(folder);
+            if (path.isAbsolute() != folder.isAbsolute() || path.getNameCount() < folder.getNameCount()) return false;
+            for (int i = 0; i < folder.getNameCount(); i++) {
+                if (!folded(path.getName(i)).equals(folded(folder.getName(i)))) return false;
+            }
+            return true;
+        }
+
+        // APFS also takes a name in either Unicode normal form as the same name.
+        private static String folded(Path name) {
+            return Normalizer.normalize(name.toString(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
         }
     }
 
     /**
      * A {@link ProgramLock} path and what stood there when the lock was made. On Linux bwrap makes a mount's missing
      * destination on the host, so a missing path is made, empty and read-only to the process, only where the process
-     * could make it; and a mount lands where a link leads, never on the link, so a {@link Shape#LINK} is locked on macOS
-     * alone (its target is a path of the lock's own).
+     * could make it; a mount lands where a link leads, never on the link, so a {@link Shape#LINK} is locked on macOS
+     * alone (its target is a path of the lock's own); and an {@link Shape#ABSENT} path, one whose empty stand-in would
+     * itself change what a runner does, as an empty {@code package.json} would, is refused on macOS and made nowhere on
+     * Linux.
      */
     public record LockedPath(Path path, Shape shape) {
-        public enum Shape { PRESENT, LINK, MISSING_FILE, MISSING_FOLDER }
+        public enum Shape { PRESENT, LINK, MISSING_FILE, MISSING_FOLDER, ABSENT }
     }
 
     /**
@@ -1683,7 +1715,7 @@ public final class HarnessSandbox {
             var p = l.path().toString();
             out.addAll(switch (l.shape()) {
                 case PRESENT -> List.of("--ro-bind", p, p);
-                case LINK -> List.<String>of();
+                case LINK, ABSENT -> List.<String>of();
                 case MISSING_FILE -> List.of("--ro-bind", "/dev/null", p);
                 case MISSING_FOLDER -> List.of("--tmpfs", p, "--remount-ro", p);
             });

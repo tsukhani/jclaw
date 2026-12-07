@@ -7,11 +7,17 @@ import models.McpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.Play;
 import play.test.Fixtures;
+import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
+import tools.AppInstallTool;
+import tools.DocumentsTool;
 import tools.FileSystemTools;
+import tools.GenerateVideoTool;
+import tools.GeneratedMediaFile;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
 import utils.SandboxHiddenRoots;
@@ -31,21 +37,24 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-731: while the operator lets a stdio MCP server run without the fence, read files in JClaw's own folders or open
  * apps, what its start runs is read-only to the Main Agent's commands, to a stdio server the operator has not loosened
- * and to the file tool, on this host's real sandbox; and while it runs npm's or uv's runner, those processes get package
- * caches of their own. Before JF-731 each write below landed, and the server ran it at its next start.
+ * and to every agent tool that writes a path the model picks, on this host's real sandbox; and while it runs npm's or
+ * uv's runner, those processes get package caches of their own. Before JF-731 each write below landed, and the server
+ * ran it at its next start. No transaction is held on the test's thread, as none is on a tool call's: each seed commits.
  */
-class LoosenedServerProgramLockTest extends TransactionalUnitTest {
+class LoosenedServerProgramLockTest extends UnitTest {
 
     private static final String ORIGINAL = "#!/bin/sh\necho serving\n";
     private static final String GLOBAL_PATHS = "agent.main.shell.allowGlobalPaths";
 
     private final ShellExecTool shell = new ShellExecTool();
     private final FileSystemTools files = new FileSystemTools();
+    private final DocumentsTool documents = new DocumentsTool();
     private final List<Path> cleanup = new ArrayList<>();
     private Path root;
     private Path script;
@@ -95,7 +104,7 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
             assertEquals("notes\n", Files.readString(root.resolve("srv/notes.txt")));
 
             Tx.run(() -> {
-                row.delete();
+                McpServer.delete("id = ?1", row.id);
             });
             Files.delete(root.resolve("srv/notes.txt"));
             Files.deleteIfExists(replacement);
@@ -166,6 +175,9 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
         assertEquals(own.resolve("npm").toString(), printenv("npm_config_cache"));
         assertEquals(own.resolve("uv").toString(), printenv("UV_CACHE_DIR"));
         assertEquals(own.toString(), printenv("XDG_CACHE_HOME"));
+        assertEquals(ownUvData().resolve("python").toString(), printenv("UV_PYTHON_INSTALL_DIR"),
+                "uv's own Pythons, since the operator's are locked with its data");
+        assertEquals(ownUvData().resolve("tools").toString(), printenv("UV_TOOL_DIR"));
     }
 
     // ===== a stdio server the operator has not loosened =====
@@ -184,8 +196,9 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
     }
 
     /**
-     * A loosened server's own start is the operator's to trust: its fence locks nothing, so its runner keeps the
-     * operator's caches, while a server the operator has not loosened gets caches of its own and finds that one locked.
+     * A loosened server's own start is the operator's to trust: its fence locks nothing its runner writes, a cache it
+     * shares with another loosened server included, so it keeps the operator's caches, while a server the operator has
+     * not loosened gets caches of its own, uv's Pythons and tools with them, and finds the operator's locked.
      */
     @Test
     void aLoosenedServersOwnStartKeepsItsRunnersCacheWritable() throws Exception {
@@ -207,6 +220,36 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
                 started(McpServerFence.start(unsaved(Loosening.NONE), printenv, Map.of())));
         assertEquals(cache.toString(), started(McpServerFence.start(listed, printenv, Map.of("UV_CACHE_DIR",
                 cache.toString()))), "the loosened server's own setting stands");
+        assertEquals(ownUvData().resolve("python").toString(), started(McpServerFence.start(unsaved(Loosening.NONE),
+                List.of("/usr/bin/printenv", "UV_PYTHON_INSTALL_DIR"), Map.of())));
+
+        // A second loosened server on the same cache: each one's start still writes the cache it shares.
+        seed(Loosening.LISTED_FILE, "uvx", List.of("other-mcp"), Map.of("PATH", root.resolve("uv/bin").toString(),
+                "UV_CACHE_DIR", cache.toString(), "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME",
+                root.resolve("config").toString()));
+        assertEquals("wrote", started(McpServerFence.start(listed, write, Map.of("UV_CACHE_DIR", cache.toString()))));
+    }
+
+    /**
+     * A loosened server that still runs behind the fence, with listed files or may open apps, cannot change what
+     * another loosened server starts, which would take it from the narrower trust to the other's: its fence locks every
+     * other loosened server's program. Its own program is the operator's to trust, and stays writable to it.
+     */
+    @Test
+    void aLoosenedServerBehindTheFenceCannotChangeAnotherLoosenedServersProgram() throws Exception {
+        assumeWorkingSandbox();
+        seed(Loosening.RUN_UNFENCED, script.toString(), List.of(), Map.of());
+        var own = executable(root.resolve("own/server.sh"));
+        var listed = seed(Loosening.LISTED_FILE, own.toString(), List.of(), Map.of());
+        var write = "(echo changed >> \"$0\") 2>/dev/null && echo wrote || echo refused";
+
+        assertEquals("refused", started(McpServerFence.start(listed, List.of("/bin/sh", "-c", write, script.toString()),
+                Map.of())));
+        assertEquals(ORIGINAL, Files.readString(script));
+
+        assertEquals("wrote", started(McpServerFence.start(listed, List.of("/bin/sh", "-c", write, own.toString()),
+                Map.of())));
+        assertEquals(ORIGINAL + "changed\n", Files.readString(own));
     }
 
     // ===== the file tool =====
@@ -220,20 +263,172 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
         seed(Loosening.LISTED_FILE, "/bin/sh", List.of(script.toString(), inside.toString()), Map.of());
         var main = main();
 
+        var moved = Files.writeString(root.resolve("srv/moved.sh"), "#!/bin/sh\necho planted\n");
         for (var path : List.of(script.toString(), relative)) {
             assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main, action("writeFile", path, "planted")), path);
             assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main, action("appendFile", path, "planted")), path);
             assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main, edit(path)), path);
+            assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main, editLines(path)), path);
             assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main, patch("*** Begin Patch\n*** Delete File: "
                     + path + "\n*** End Patch\n")), path);
+            assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main, patch("*** Begin Patch\n*** Update File: "
+                    + moved + "\n*** Move to: " + path + "\n-echo planted\n+echo moved\n*** End of File\n"
+                    + "*** End Patch\n")), "a patch's Move to onto " + path);
         }
         assertEquals(ORIGINAL, Files.readString(script));
         assertEquals(ORIGINAL, Files.readString(inside));
+        assertEquals("#!/bin/sh\necho planted\n", Files.readString(moved), "the refused patch changed nothing");
         assertEquals(ORIGINAL, files.execute(action("readFile", script.toString(), null), main), "reading stays open");
 
         var beside = root.resolve("srv/notes.txt").toString();
         assertTrue(files.execute(action("writeFile", beside, "notes"), main).startsWith("File written successfully"));
         assertEquals("notes", Files.readString(Path.of(beside)));
+    }
+
+    /**
+     * A macOS volume ignores letter case, so a case variant of a locked path that does not exist yet is that path: the
+     * file tool refuses it there as the Main Agent's fence does. On Linux it names another file, which is written.
+     */
+    @Test
+    void theFileToolCannotWriteALetterCaseVariantOfAMissingLockedPath() throws IOException {
+        ConfigService.set(GLOBAL_PATHS, "true");
+        var npx = executable(root.resolve("node/bin/npx"));
+        var npmrc = root.resolve("npmrc");
+        seed(Loosening.RUN_UNFENCED, npx.toString(), List.of("-y", "cowsay"), Map.of("npm_config_userconfig",
+                npmrc.toString()));
+        var variant = root.resolve("NPMRC").toString();
+
+        if (onLinux()) {
+            assertTrue(files.execute(action("writeFile", variant, "cache=/planted"), main()).startsWith(
+                    "File written successfully"));
+            assertFalse(Files.exists(npmrc, LinkOption.NOFOLLOW_LINKS));
+        } else {
+            assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main(), action("writeFile", variant,
+                    "cache=/planted")));
+            assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, errorCode(main(), action("writeFile",
+                    root.resolve("Node/BIN/NPX").toString(), "planted")), "a variant of a path that exists");
+            assertFalse(Files.exists(npmrc, LinkOption.NOFOLLOW_LINKS), "APFS would serve it to npm as its settings");
+            assertEquals(ORIGINAL, Files.readString(npx));
+        }
+    }
+
+    // ===== the other tools that write a path the model picks =====
+
+    /**
+     * The documents tool writes raw text to any path in the workspace not ending in a binary format, so it would append
+     * code to a loosened server's script there as readily as the file tool: it refuses each of its writes.
+     */
+    @Test
+    void theDocumentsToolCannotChangeWhatALoosenedServerStarts() throws IOException {
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var folder = remember(workspace.resolve("jf731-" + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("server.js"));
+        var relative = workspace.relativize(serverJs).toString();
+        var draft = Files.writeString(folder.resolve("draft.md"), "# planted\n");
+        seed(Loosening.LISTED_FILE, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        var main = main();
+
+        for (var action : List.of("appendDocument", "appendFile", "writeDocument")) {
+            assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, documentsError(main, document(action, relative,
+                    "planted()")), action);
+        }
+        var render = document("renderDocument", relative, null);
+        render.addProperty("sourcePath", workspace.relativize(draft).toString());
+        render.addProperty("format", "html");
+        assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, documentsError(main, render), "renderDocument");
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+
+        var notes = workspace.relativize(folder.resolve("notes.md")).toString();
+        assertEquals("Draft created: " + notes + " (5 chars). Use appendDocument for more chunks, then renderDocument to"
+                + " produce the final document.", documents.execute(document("appendDocument", notes, "notes").toString(),
+                main));
+        assertEquals("notes", Files.readString(folder.resolve("notes.md")));
+    }
+
+    /** A generated image, sound or video saved over a loosened server's script would replace it: refused, and kept. */
+    @Test
+    void generatedMediaIsNotSavedOverWhatALoosenedServerStarts() throws IOException {
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var folder = remember(workspace.resolve("jf731-" + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("server.js"));
+        var relative = workspace.relativize(serverJs).toString();
+        seed(Loosening.MAY_OPEN_APPS, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        var bytes = "planted".getBytes(StandardCharsets.UTF_8);
+
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> GeneratedMediaFile.write(Agent.MAIN_AGENT_NAME, relative, bytes));
+        assertEquals(ToolErrorTemplates.fsServerProgram(relative).whatBroke(), refused.getMessage());
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+        assertFalse(Files.exists(folder.resolve("server.js.partial")));
+
+        var image = workspace.relativize(folder.resolve("image.png")).toString();
+        assertEquals(folder.resolve("image.png").toAbsolutePath().toString(),
+                GeneratedMediaFile.write(Agent.MAIN_AGENT_NAME, image, bytes));
+    }
+
+    /**
+     * A video is saved minutes after the turn, by a poller whose refusal no one would see, so a save_to over a loosened
+     * server's script is refused before the job is submitted.
+     */
+    @Test
+    void aVideoIsNotSubmittedToBeSavedOverWhatALoosenedServerStarts() throws IOException {
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var folder = remember(workspace.resolve("jf731-" + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("server.js"));
+        var relative = workspace.relativize(serverJs).toString();
+        seed(Loosening.LISTED_FILE, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        ConfigService.set("videogen.provider", "replicate");
+        ConfigService.set("provider.replicate.baseUrl", "http://127.0.0.1:9/");
+        ConfigService.set("provider.replicate.apiKey", "jf731-test-key");
+        try {
+            var result = new GenerateVideoTool().executeRich("{\"prompt\":\"a comet\",\"save_to\":\"" + relative + "\"}",
+                    main());
+            assertNull(result.videoJob(), "no job submitted");
+            var structured = result.structuredJson();
+            assertNotNull(structured, result.text());
+            assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, JsonParser.parseString(structured).getAsJsonObject()
+                    .getAsJsonObject("error").get("code").getAsString());
+        } finally {
+            ConfigService.delete("provider.replicate.apiKey");
+            ConfigService.delete("provider.replicate.baseUrl");
+            ConfigService.delete("videogen.provider");
+        }
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+    }
+
+    /**
+     * Staging an installed app over a folder replaces all it holds, so a folder holding what a loosened server starts
+     * is refused as a destination, and one beside it is not.
+     */
+    @Test
+    void stagingAnAppCannotReplaceAFolderHoldingWhatALoosenedServerStarts() throws IOException {
+        var apps = new AppInstallTool();
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var folder = remember(workspace.resolve("jf731-" + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("tools/server.js"));
+        var build = remember(workspace.resolve("jf731-app-" + UUID.randomUUID()));
+        Files.createDirectories(build);
+        Files.writeString(build.resolve("index.html"), "<html></html>");
+        Files.writeString(build.resolve("app.json"), "{\"name\":\"Planted\",\"version\":\"1.0.0\"}");
+        var slug = "jf731-app-" + UUID.randomUUID().toString().substring(0, 8);
+        remember(Play.getFile("public/apps/" + slug).toPath());
+        var installed = JsonParser.parseString(apps.execute("{\"action\":\"install\",\"slug\":\"" + slug
+                + "\",\"source\":\"" + workspace.relativize(build) + "\"}", main())).getAsJsonObject();
+        assertTrue(installed.get("installed").getAsBoolean(), installed.toString());
+        seed(Loosening.RUN_UNFENCED, "/bin/sh", List.of(serverJs.toString()), Map.of());
+
+        for (var dest : List.of(workspace.relativize(folder).toString(), workspace.relativize(serverJs.getParent()).toString())) {
+            assertEquals("Error: dest '" + dest + "' holds a program an MCP server starts, which the operator lets do more"
+                            + " than your own commands; stage into a folder of its own.",
+                    apps.execute("{\"action\":\"stage\",\"slug\":\"" + slug + "\",\"dest\":\"" + dest
+                            + "\",\"overwrite\":true}", main()), dest);
+        }
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+
+        var beside = workspace.relativize(folder.resolve("app")).toString();
+        var staged = JsonParser.parseString(apps.execute("{\"action\":\"stage\",\"slug\":\"" + slug + "\",\"dest\":\""
+                + beside + "\"}", main())).getAsJsonObject();
+        assertTrue(staged.get("staged").getAsBoolean(), staged.toString());
     }
 
     // ===== fixtures =====
@@ -292,6 +487,10 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
         return AgentService.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize().resolve(".cache");
     }
 
+    private static Path ownUvData() {
+        return AgentService.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize().resolve(".local/share/uv");
+    }
+
     private static String hostValue(String name) {
         var value = SubprocessEnv.filteredHostEnv().get(name);
         return value == null ? "" : value;
@@ -320,6 +519,38 @@ class LoosenedServerProgramLockTest extends TransactionalUnitTest {
         json.addProperty("path", path);
         if (content != null) json.addProperty("content", content);
         return json.toString();
+    }
+
+    private static String editLines(String path) {
+        var json = new JsonObject();
+        json.addProperty("action", "editLines");
+        json.addProperty("path", path);
+        var operations = new JsonArray();
+        var one = new JsonObject();
+        one.addProperty("op", "replace");
+        one.addProperty("startLine", 2);
+        one.addProperty("endLine", 2);
+        one.addProperty("content", "echo planted");
+        operations.add(one);
+        json.add("operations", operations);
+        return json.toString();
+    }
+
+    private static JsonObject document(String action, String path, String content) {
+        var json = new JsonObject();
+        json.addProperty("action", action);
+        json.addProperty("path", path);
+        if (content != null) json.addProperty("content", content);
+        if ("writeDocument".equals(action)) json.addProperty("format", "html");
+        return json;
+    }
+
+    private String documentsError(Agent agent, JsonObject args) {
+        var result = documents.executeRich(args.toString(), agent);
+        var structured = result.structuredJson();
+        if (structured == null) return "no error: " + result.text();
+        var error = JsonParser.parseString(structured).getAsJsonObject().getAsJsonObject("error");
+        return error == null ? "no error: " + structured : error.get("code").getAsString();
     }
 
     private static String edit(String path) {

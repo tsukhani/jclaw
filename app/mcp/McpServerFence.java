@@ -41,12 +41,17 @@ public final class McpServerFence {
      */
     public static HarnessSandbox.FencedStart start(McpServer server, List<String> argv, Map<String, String> env) {
         if (server.runUnfenced) return new HarnessSandbox.FencedStart(argv, env);
-        // A server whose fence the operator has not loosened is one the Main Agent can start with a command of its own.
-        var programs = loosened(server) ? HarnessSandbox.ProgramLock.NONE : LoosenedServerPrograms.current();
         var whole = SubprocessEnv.filteredHostEnv();
-        if (programs.ownCaches()) {
-            whole.putAll(ShellExecTool.confinedCaches(
-                    WorkspaceFiles.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize()));
+        HarnessSandbox.ProgramLock programs;
+        if (loosened(server)) {
+            programs = LoosenedServerPrograms.currentFor(server);
+        } else {
+            // A server whose fence the operator has not loosened is one the Main Agent can start with a command of its own.
+            programs = LoosenedServerPrograms.current();
+            if (programs.ownCaches()) {
+                whole.putAll(ShellExecTool.fencedRunnerFiles(
+                        WorkspaceFiles.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath().normalize()));
+            }
         }
         whole.putAll(env);
         try {

@@ -822,7 +822,11 @@ public class ShellExecTool implements ToolRegistry.Tool {
         var programs = confinement == Confinement.FENCE ? LoosenedServerPrograms.current() : HarnessSandbox.ProgramLock.NONE;
         // The fence leaves the home folder writable, so a fenced command keeps the operator's caches unless a loosened
         // server's start runs from them (JF-731).
-        if (confinement != Confinement.FENCE || programs.ownCaches()) environment.putAll(confinedCaches(workspace));
+        if (confinement != Confinement.FENCE) {
+            environment.putAll(confinedCaches(workspace));
+        } else if (programs.ownCaches()) {
+            environment.putAll(fencedRunnerFiles(workspace));
+        }
         if (confinement == Confinement.CUSTOM_AGENT) environment.putAll(customAgentConfig(workspace));
         environment.put(OUTPUT_ENV, output.toString());
         // Wrapped with the whole environment: the process a sandbox starts with gets only part of it.
@@ -861,10 +865,22 @@ public class ShellExecTool implements ToolRegistry.Tool {
     }
 
     /**
+     * What a fenced process's runners write instead while a loosened stdio MCP server's start runs from the operator's
+     * caches, which its fence then locks (JF-731): {@link #confinedCaches}, and the tools and Pythons uv keeps in its
+     * data folder, which is locked with them.
+     */
+    public static Map<String, String> fencedRunnerFiles(Path workspace) {
+        var files = new LinkedHashMap<>(confinedCaches(workspace));
+        var uvData = workspace.resolve(".local/share/uv");
+        files.put("UV_TOOL_DIR", uvData.resolve("tools").toString());
+        files.put("UV_PYTHON_INSTALL_DIR", uvData.resolve("python").toString());
+        return files;
+    }
+
+    /**
      * Package caches for a confined run. The sandbox refuses writes to {@code ~/.cache} and
      * {@code ~/.npm}, and bwrap gives {@code /tmp} a fresh tmpfs per run, so the workspace is the
-     * one writable place a cache outlives the run. A fenced process gets them too while a loosened
-     * stdio MCP server's start runs from the operator's caches, which its fence then locks (JF-731).
+     * one writable place a cache outlives the run.
      */
     public static Map<String, String> confinedCaches(Path workspace) {
         var cache = workspace.resolve(".cache");

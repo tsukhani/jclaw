@@ -4,6 +4,7 @@ import agents.ToolAction;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
 import play.Play;
@@ -224,6 +225,10 @@ public class AppInstallTool implements ToolRegistry.Tool {
         if (WorkspacePathGuard.reachesSkillCredentials(WorkspaceFiles.workspacePath(agent.name), dest)) {
             return err("dest '" + shown(agent, dest) + "' would replace a skill's credentials or saved state;"
                     + " stage into a folder of its own.");
+        }
+        if (LoosenedServerPrograms.refusesReplacing(dest)) {
+            return err("dest '" + shown(agent, dest) + "' holds a program an MCP server starts, which the operator lets"
+                    + " do more than your own commands; stage into a folder of its own.");
         }
         boolean overwrite = JsonArgs.optBool(args, PARAM_OVERWRITE);
         boolean present = Files.isDirectory(dest);

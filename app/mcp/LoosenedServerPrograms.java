@@ -1,5 +1,6 @@
 package mcp;
 
+import com.google.gson.JsonParser;
 import models.JsonCredential;
 import models.McpServer;
 import org.jspecify.annotations.Nullable;
@@ -24,7 +25,9 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -34,16 +37,20 @@ import java.util.TreeSet;
  * but the files it starts from may sit where the Main Agent's commands write: a command that changed them would have
  * the server run its code, at the next start, with what the operator let the server do (measured on macOS and Linux).
  * The operator's ruling (JF-731, 2026-12-07) locks them for every process behind the Main Agent's fence: its commands,
- * and a stdio server the operator has not loosened, which the Main Agent can start with a command of its own.
+ * a stdio server the operator has not loosened, which the Main Agent can start with a command of its own, and a loosened
+ * server still behind the fence, for every other loosened server's program; and every agent tool that writes a path
+ * the model picks refuses them ({@link #refusesWrite}).
  *
  * <p>Locked: the command and each interpreter a {@code #!} line names, as the server's {@code PATH} finds them (for a
  * server run unfenced, JClaw's own too, which the JDK searches for the command), the link that named each, and the same
  * name in every {@code PATH} folder ahead of where it was found, so no program of a command's own comes first; a program
  * in a {@code bin} folder locks the installation above it, unless that holds many programs' ({@link #SHARED_PREFIXES},
- * the home folder, {@code ~/.local}); each argument naming a file; and for npm's and uv's runners their caches and
- * configuration. Not locked, and so left open: code such a program loads from elsewhere, such as a module beside a
- * script, a {@code .pth} file in the user's site-packages or a module {@code python -m} names, and a program a shell
- * command line names.
+ * {@link #SHARED_IN_HOME}, the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument
+ * naming a file; and for npm's and uv's runners their caches, settings and project files, npm's global packages and
+ * the Python uv runs a tool with.
+ * Not locked, and so left open: code such a program loads from elsewhere, such as a module beside a script, a
+ * {@code .pth} file in the user's site-packages or a module {@code python -m} names, and a program a shell command line
+ * names.
  */
 public final class LoosenedServerPrograms {
 
@@ -66,8 +73,55 @@ public final class LoosenedServerPrograms {
     private static final Set<String> SHARED_PREFIXES =
             Set.of("/", "/usr", "/usr/local", "/opt/homebrew", "/home/linuxbrew/.linuxbrew");
 
+    /**
+     * The same in the home folder: {@code ~/.local}, and Go's, Cargo's, Bun's and Deno's folders, which keep each
+     * program in one file beside the packages and caches the Main Agent's own builds write. Volta's is not one: its
+     * programs are shims that run what its {@code tools} folder holds, so it is locked whole.
+     */
+    private static final List<String> SHARED_IN_HOME = List.of(".local", "go", ".cargo", ".bun", ".deno");
+
+    /**
+     * What every conda environment holds; its programs and the libraries they run are in its {@code bin} and
+     * {@code lib}, and its other folders are other environments and the package cache, which conda writes for the Main
+     * Agent's own work too.
+     */
+    private static final String CONDA_META = "conda-meta";
+
     /** env's options that take the next word as their value, which is then no program name. */
     private static final Set<String> ENV_OPTIONS_WITH_VALUE = Set.of("-u", "--unset", "-C", "--chdir", "-P");
+
+    /** npm's options that take the next word as their value, which is then no package. */
+    private static final Set<String> NPM_OPTIONS_WITH_VALUE = Set.of("--cache", "--prefix", "--userconfig",
+            "--globalconfig", "-p", "--package", "-c", "--call", "--registry", "-w", "--workspace", "--loglevel");
+
+    /**
+     * npm's files in a project folder (npm 12.2.1): it takes the nearest folder at or above where it runs holding a
+     * {@code package.json} or {@code node_modules} as the project, or one further up whose {@code package.json} names
+     * that one a workspace, reads its {@code .npmrc}, and npx runs a {@code node_modules/.bin} program there before any
+     * it downloads. An empty {@code .npmrc} sets nothing, while an empty {@code package.json} or {@code node_modules}
+     * would make its folder the project, so those two are made nowhere ({@link Shape#ABSENT}).
+     */
+    private static final List<Map.Entry<String, Shape>> NPM_PROJECT_FILES = List.of(Map.entry(".npmrc", Shape.MISSING_FILE),
+            Map.entry("package.json", Shape.ABSENT), Map.entry("node_modules", Shape.ABSENT));
+
+    /**
+     * uv's files in a project folder: {@code uv run} takes its settings from the nearest {@code uv.toml} or
+     * {@code pyproject.toml} at or above where it runs, its Python from a {@code .python-version} there, and runs the
+     * project's {@code .venv} as its {@code uv.lock} pins it. An empty {@code uv.toml} sets nothing.
+     */
+    private static final List<Map.Entry<String, Shape>> UV_PROJECT_FILES = List.of(Map.entry("uv.toml", Shape.MISSING_FILE),
+            Map.entry("pyproject.toml", Shape.ABSENT), Map.entry("uv.lock", Shape.ABSENT),
+            Map.entry(".python-version", Shape.ABSENT), Map.entry(".venv", Shape.ABSENT));
+
+    /** What {@code uv run} writes in its project as it starts. */
+    private static final List<String> UV_PROJECT_WRITES = List.of(".venv", "uv.lock");
+
+    /**
+     * Whether this host's volumes take a name in any letter case as the same name, as macOS's do unless made otherwise;
+     * on a Mac volume that does not, a case variant is refused needlessly, never let through.
+     */
+    private static final boolean CASE_INSENSITIVE =
+            System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
 
     private LoosenedServerPrograms() {}
 
@@ -99,28 +153,65 @@ public final class LoosenedServerPrograms {
      * server on, kept as the Main Agent's fence keeps them ({@link HarnessSandbox.MainFence#withPrograms}).
      */
     public static ProgramLock current() {
-        var starts = Tx.run(LoosenedServerPrograms::loosenedStarts);
+        var starts = Tx.run(() -> loosenedStarts(null));
         if (starts.isEmpty()) return ProgramLock.NONE;
-        return HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile())
-                .withPrograms(lockFor(starts, Host.current())).programs();
+        return fenced(lockFor(starts, Host.current()));
     }
 
-    private static List<Start> loosenedStarts() {
+    /**
+     * The lock a loosened server that still runs behind the fence starts under: every other loosened server's, so it
+     * cannot take on another's wider trust, but for what its own runner writes as it starts, a cache it shares with
+     * another included, and with its own caches kept, since the operator trusts its start.
+     */
+    public static ProgramLock currentFor(McpServer server) {
+        var others = Tx.run(() -> loosenedStarts(server.id));
+        if (others.isEmpty()) return ProgramLock.NONE;
+        var host = Host.current();
+        var own = startOf(server);
+        var writes = own == null ? List.<Path>of() : runnerWrites(own, host);
+        var lock = lockFor(others, host);
+        var kept = lock.locked().stream()
+                .filter(l -> writes.stream().noneMatch(w -> w.startsWith(l.path()) || l.path().startsWith(w))).toList();
+        return fenced(new ProgramLock(kept, lock.pinned(), false));
+    }
+
+    /**
+     * Whether an agent tool refuses to write {@code target}: it is, or lies in, what a loosened server's start runs,
+     * letter case ignored where the volume ignores it.
+     */
+    public static boolean refusesWrite(Path target) {
+        return current().covers(SandboxHiddenRoots.canonical(target), CASE_INSENSITIVE);
+    }
+
+    /** Whether an agent tool refuses to replace {@code folder} whole: it is, lies in or holds a locked path. */
+    public static boolean refusesReplacing(Path folder) {
+        return current().reaches(SandboxHiddenRoots.canonical(folder), CASE_INSENSITIVE);
+    }
+
+    private static ProgramLock fenced(ProgramLock lock) {
+        return HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).withPrograms(lock).programs();
+    }
+
+    private static List<Start> loosenedStarts(@Nullable Long excluded) {
         List<McpServer> rows = McpServer.find("transport = ?1", McpServer.Transport.STDIO).fetch();
         var starts = new ArrayList<Start>();
         for (var row : rows) {
-            // A configuration JClaw cannot read starts nothing.
-            if (!McpServerFence.loosened(row) || JsonCredential.MCP_SERVER.unreadableReason(row.configJson) != null) {
-                continue;
-            }
-            var cfg = McpServerService.explodeConfigJson(row.transport, row.configJson);
-            var command = cfg.command();
-            if (command == null || command.isBlank()) continue;
-            var env = SubprocessEnv.filteredHostEnv();
-            env.putAll(cfg.env());
-            starts.add(new Start(command, cfg.args(), env, row.runUnfenced));
+            if (!McpServerFence.loosened(row) || Objects.equals(row.id, excluded)) continue;
+            var start = startOf(row);
+            if (start != null) starts.add(start);
         }
         return starts;
+    }
+
+    /** {@code row}'s start, or null where it starts nothing: a configuration JClaw cannot read, or no command. */
+    private static @Nullable Start startOf(McpServer row) {
+        if (JsonCredential.MCP_SERVER.unreadableReason(row.configJson) != null) return null;
+        var cfg = McpServerService.explodeConfigJson(row.transport, row.configJson);
+        var command = cfg.command();
+        if (command == null || command.isBlank()) return null;
+        var env = SubprocessEnv.filteredHostEnv();
+        env.putAll(cfg.env());
+        return new Start(command, cfg.args(), env, row.runUnfenced);
     }
 
     /** The lock for {@code starts} on {@code host}, before a fence keeps what it may; public so a test can pin it. */
@@ -130,9 +221,17 @@ public final class LoosenedServerPrograms {
         return collector.build();
     }
 
+    /** What {@code start}'s npm or uv runner writes as it starts: its caches, uv's data and a project's environment. */
+    static List<Path> runnerWrites(Start start, Host host) {
+        var collector = new Collector(host);
+        collector.add(start);
+        return List.copyOf(collector.writes);
+    }
+
     private static final class Collector {
         private final Host host;
         private final Map<Path, Shape> locked = new LinkedHashMap<>();
+        private final Set<Path> writes = new LinkedHashSet<>();
         private boolean ownCaches;
 
         Collector(Host host) {
@@ -140,118 +239,265 @@ public final class LoosenedServerPrograms {
         }
 
         void add(Start start) {
-            var paths = new LinkedHashSet<String>();
-            paths.add(start.env().getOrDefault("PATH", DEFAULT_PATH));
-            if (start.runUnfenced()) paths.add(host.jclawPath());
-            program(start.command(), List.copyOf(paths), 0);
-            for (var arg : start.args()) fileArgument(arg);
+            var pathSet = new LinkedHashSet<String>();
+            pathSet.add(start.env().getOrDefault("PATH", DEFAULT_PATH));
+            if (start.runUnfenced()) pathSet.add(host.jclawPath());
+            var paths = List.copyOf(pathSet);
+            var command = program(start.command(), paths, 0);
             var runner = baseName(start.command());
-            if (NPM_RUNNERS.contains(runner)) npmFiles(start.env());
-            if (UV_RUNNERS.contains(runner)) uvFiles(start.env());
+            var folders = new ArrayList<Path>();
+            folders.add(host.workingFolder());
+            // uv runs in the folder --directory names; and since an option after the command it runs is that
+            // command's, which this reading cannot tell apart, both folders count.
+            if (UV_RUNNERS.contains(runner)) folders.addAll(pathsOf(options(start.args(), "--directory"), host.workingFolder()));
+            for (var arg : start.args()) fileArgument(arg, folders);
+            if (NPM_RUNNERS.contains(runner)) npmFiles(start, runner, paths, command, folders);
+            if (UV_RUNNERS.contains(runner)) uvFiles(start, paths, folders);
         }
 
-        /** {@code name} as execvp finds it: a path as given, or the first executable file in a {@code PATH} folder. */
-        private void program(String name, List<String> paths, int depth) {
-            if (name.isBlank() || depth > INTERPRETER_DEPTH) return;
+        /**
+         * {@code name} as execvp finds it: a path as given, or the first executable file in a {@code PATH} folder; returns
+         * what it leads to, or null where it is found nowhere.
+         */
+        private @Nullable Path program(String name, List<String> paths, int depth) {
+            if (name.isBlank() || depth > INTERPRETER_DEPTH) return null;
             if (name.contains("/")) {
-                var given = pathOf(name);
-                if (given != null) executable(given, paths, depth);
-                return;
+                var given = pathOf(name, host.workingFolder());
+                return given == null ? null : executable(given, paths, depth);
             }
+            Path found = null;
             for (var pathEnv : paths) {
                 for (var dir : pathEnv.split(":", -1)) {
-                    var folder = dir.isEmpty() ? host.workingFolder() : pathOf(dir);
+                    var folder = dir.isEmpty() ? host.workingFolder() : pathOf(dir, host.workingFolder());
                     if (folder == null) continue;
                     var candidate = folder.resolve(name);
                     if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
-                        executable(candidate, paths, depth);
+                        var real = executable(candidate, paths, depth);
+                        if (found == null) found = real;
                         break;
                     }
                     // Ahead of the one found, or in every folder where none is: a program the command left here would
                     // come first.
-                    put(entry(candidate), false);
+                    put(entry(candidate), Shape.MISSING_FILE);
                 }
             }
+            return found;
         }
 
-        private void executable(Path file, List<String> paths, int depth) {
-            var real = linkAndTarget(file, false);
-            put(installation(real), false);
+        private Path executable(Path file, List<String> paths, int depth) {
+            var real = linkAndTarget(file, Shape.MISSING_FILE);
+            for (var part : installation(real)) put(part, Shape.MISSING_FOLDER);
             var interpreter = interpreter(real);
-            if (interpreter.isEmpty()) return;
-            program(interpreter.getFirst(), paths, depth + 1);
-            if (interpreter.size() > 1) program(interpreter.get(1), paths, depth + 1);
+            if (!interpreter.isEmpty()) {
+                program(interpreter.getFirst(), paths, depth + 1);
+                if (interpreter.size() > 1) program(interpreter.get(1), paths, depth + 1);
+            }
+            return real;
         }
 
         /**
-         * The folder above {@code real}'s {@code bin} folder, where its installation keeps the rest of it (npm's package
-         * for {@code npx}, {@code lib/node_modules} beside {@code node}), unless that folder holds many programs'.
+         * Where {@code real}'s installation keeps the rest of it, npm's package for {@code npx} or
+         * {@code lib/node_modules} beside {@code node}: the folder above its {@code bin} folder, unless that holds many
+         * programs', or for a conda environment that {@code bin} and {@code lib}.
          */
-        private Path installation(Path real) {
+        private List<Path> installation(Path real) {
             var folder = real.getParent();
             if (folder == null || folder.getFileName() == null || !"bin".equals(folder.getFileName().toString())) {
-                return real;
+                return List.of(real);
             }
             var prefix = folder.getParent();
-            if (prefix == null) return real;
-            var shared = SHARED_PREFIXES.contains(prefix.toString()) || host.home().startsWith(prefix)
-                    || prefix.equals(host.home().resolve(".local"));
-            return shared ? real : prefix;
+            if (prefix == null || shared(prefix)) return List.of(real);
+            if (Files.isDirectory(prefix.resolve(CONDA_META))) return List.of(folder, prefix.resolve("lib"));
+            return List.of(prefix);
         }
 
-        private void fileArgument(String arg) {
+        private boolean shared(Path prefix) {
+            return SHARED_PREFIXES.contains(prefix.toString()) || host.home().startsWith(prefix)
+                    || SHARED_IN_HOME.stream().anyMatch(name -> prefix.equals(host.home().resolve(name)));
+        }
+
+        /** {@code arg}, and the value of an {@code --option=value}, where it names a file, against each folder. */
+        private void fileArgument(String arg, List<Path> folders) {
             var values = new ArrayList<>(List.of(arg));
             var equals = arg.indexOf('=');
             if (arg.startsWith("-") && equals > 0) values.add(arg.substring(equals + 1));
             for (var value : values) {
-                var path = value.isEmpty() ? null : pathOf(value);
-                if (path != null && Files.isRegularFile(path)) linkAndTarget(path, false);
+                if (value.isEmpty()) continue;
+                for (var folder : folders) {
+                    var path = pathOf(value, folder);
+                    if (path != null && Files.isRegularFile(path)) linkAndTarget(path, Shape.MISSING_FILE);
+                }
             }
         }
 
-        private void npmFiles(Map<String, String> env) {
+        /**
+         * npm's cache and settings, those the server's arguments name as well as those its environment or npm's defaults
+         * do, since an option after the package npx runs is the package's own; the global prefix's packages and settings,
+         * and the program npx runs from its {@code bin} for the command, for each prefix npm may take; and its project
+         * files in each folder it may start from and every one above ({@link #NPM_PROJECT_FILES}).
+         */
+        private void npmFiles(Start start, String runner, List<String> paths, @Nullable Path command, List<Path> folders) {
             ownCaches = true;
-            lockFolder(setting(env, "npm_config_cache", "NPM_CONFIG_CACHE"), host.home().resolve(".npm"));
-            var userConfig = setting(env, "npm_config_userconfig", "NPM_CONFIG_USERCONFIG");
-            var config = userConfig == null ? null : pathOf(userConfig);
-            linkAndTarget(config == null ? host.home().resolve(".npmrc") : config, false);
+            var env = start.env();
+            var args = start.args();
+            var base = host.workingFolder();
+            var caches = new ArrayList<>(pathsOf(options(args, "--cache"), base));
+            caches.add(settingPath(env, host.home().resolve(".npm"), "npm_config_cache", "NPM_CONFIG_CACHE"));
+            for (var cache : caches) {
+                linkAndTarget(cache, Shape.MISSING_FOLDER);
+                writes.add(cache);
+            }
+            var userConfigs = new ArrayList<>(pathsOf(options(args, "--userconfig"), base));
+            userConfigs.add(settingPath(env, host.home().resolve(".npmrc"), "npm_config_userconfig", "NPM_CONFIG_USERCONFIG"));
+            var configs = new ArrayList<>(userConfigs);
+            configs.addAll(pathsOf(options(args, "--globalconfig"), base));
+            var globalConfig = setting(env, "npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG");
+            if (globalConfig != null) configs.addAll(pathsOf(List.of(globalConfig), base));
+            for (var config : configs) linkAndTarget(config, Shape.MISSING_FILE);
+
+            var cliPrefixes = pathsOf(options(args, "--prefix"), base);
+            var prefixes = new LinkedHashSet<>(cliPrefixes);
+            for (var name : List.of("npm_config_prefix", "NPM_CONFIG_PREFIX", "PREFIX")) {
+                var value = setting(env, name);
+                if (value != null) prefixes.addAll(pathsOf(List.of(value), base));
+            }
+            // npm's own npmrc, beside its package.json, is where Homebrew's node names its prefix.
+            if (command != null && command.getParent() != null && command.getParent().getParent() != null
+                    && "bin".equals(String.valueOf(command.getParent().getFileName()))) {
+                addPrefix(prefixes, command.getParent().getParent().resolve("npmrc"));
+            }
+            for (var config : userConfigs) addPrefix(prefixes, config);
+            var node = find("node", paths);
+            if (node != null) {
+                var bin = SandboxHiddenRoots.canonical(node).getParent();
+                if (bin != null && bin.getParent() != null) prefixes.add(bin.getParent());
+            }
+            var specs = npmPackages(runner, args);
+            for (var prefix : prefixes) {
+                var global = prefix.resolve("lib/node_modules");
+                linkAndTarget(global, Shape.MISSING_FOLDER);
+                linkAndTarget(prefix.resolve("etc/npmrc"), Shape.MISSING_FILE);
+                var bins = new LinkedHashSet<String>();
+                for (var spec : specs) {
+                    var name = packageName(spec);
+                    var bin = programName(name);
+                    if (bin != null) bins.add(bin);
+                    if (!name.isEmpty() && !name.contains("..")) bins.addAll(binNames(global.resolve(name)));
+                }
+                for (var bin : bins) linkAndTarget(prefix.resolve("bin").resolve(bin), Shape.ABSENT);
+            }
+            var projects = new ArrayList<>(folders);
+            projects.addAll(cliPrefixes);
+            for (var folder : projects) projectFiles(folder, NPM_PROJECT_FILES);
         }
 
-        private void uvFiles(Map<String, String> env) {
+        private void addPrefix(Set<Path> prefixes, Path npmrc) {
+            var value = npmrcValue(npmrc, "prefix");
+            if (value == null) return;
+            var expanded = value.startsWith("~/") ? host.home().resolve(value.substring(2)).toString() : value;
+            prefixes.addAll(pathsOf(List.of(expanded), host.workingFolder()));
+        }
+
+        /**
+         * uv's cache, the data folder holding its tools and Pythons, and its settings, as for npm those the arguments
+         * name as well; the Python it runs a tool with where it has none of its own, as the server's {@code PATH}
+         * finds it or as the arguments or {@code UV_PYTHON} name it; and its project files in each folder it may start
+         * from, or that {@code --project} names, and every one above ({@link #UV_PROJECT_FILES}).
+         */
+        private void uvFiles(Start start, List<String> paths, List<Path> folders) {
             ownCaches = true;
-            lockFolder(setting(env, "UV_CACHE_DIR"), xdg(env, "XDG_CACHE_HOME", ".cache").resolve("uv"));
-            lockFolder(setting(env, "UV_TOOL_DIR"), null);
-            lockFolder(setting(env, "UV_PYTHON_INSTALL_DIR"), null);
-            lockFolder(null, xdg(env, "XDG_DATA_HOME", ".local/share").resolve("uv"));
-            lockFolder(null, xdg(env, "XDG_CONFIG_HOME", ".config").resolve("uv"));
+            var env = start.env();
+            var args = start.args();
+            var base = folders.getLast();
+            var caches = new ArrayList<>(pathsOf(options(args, "--cache-dir"), base));
+            caches.add(settingPath(env, xdg(env, "XDG_CACHE_HOME", ".cache").resolve("uv"), "UV_CACHE_DIR"));
+            for (var cache : caches) {
+                linkAndTarget(cache, Shape.MISSING_FOLDER);
+                writes.add(cache);
+            }
+            var data = xdg(env, "XDG_DATA_HOME", ".local/share").resolve("uv");
+            for (var name : List.of("UV_TOOL_DIR", "UV_PYTHON_INSTALL_DIR")) {
+                var folder = settingPath(env, data, name);
+                linkAndTarget(folder, Shape.MISSING_FOLDER);
+                writes.add(folder);
+            }
+            linkAndTarget(data, Shape.MISSING_FOLDER);
+            writes.add(data);
+            linkAndTarget(xdg(env, "XDG_CONFIG_HOME", ".config").resolve("uv"), Shape.MISSING_FOLDER);
+            var configFiles = new ArrayList<>(pathsOf(options(args, "--config-file"), base));
             var configFile = setting(env, "UV_CONFIG_FILE");
-            var file = configFile == null ? null : pathOf(configFile);
-            if (file != null) linkAndTarget(file, false);
+            if (configFile != null) configFiles.addAll(pathsOf(List.of(configFile), base));
+            for (var file : configFiles) linkAndTarget(file, Shape.MISSING_FILE);
+
+            program("python3", paths, 0);
+            program("python", paths, 0);
+            var pythons = new ArrayList<>(options(args, "--python", "-p"));
+            var uvPython = setting(env, "UV_PYTHON");
+            if (uvPython != null) pythons.add(uvPython);
+            for (var python : pythons) {
+                // Otherwise a version request, which uv meets from what PATH and its own data hold.
+                if (python.contains("/")) program(python, paths, 0);
+            }
+
+            var projects = new ArrayList<>(folders);
+            projects.addAll(pathsOf(options(args, "--project"), base));
+            for (var folder : projects) {
+                projectFiles(folder, UV_PROJECT_FILES);
+                for (var name : UV_PROJECT_WRITES) writes.add(folder.resolve(name));
+            }
+        }
+
+        /** {@code names} in {@code folder} and every folder above it, so far as each folder is there. */
+        private void projectFiles(Path folder, List<Map.Entry<String, Shape>> names) {
+            for (var at = folder; at != null; at = at.getParent()) {
+                if (!Files.isDirectory(at)) continue;
+                for (var name : names) linkAndTarget(at.resolve(name.getKey()), name.getValue());
+            }
+        }
+
+        private @Nullable Path find(String name, List<String> paths) {
+            for (var pathEnv : paths) {
+                for (var dir : pathEnv.split(":", -1)) {
+                    var folder = dir.isEmpty() ? host.workingFolder() : pathOf(dir, host.workingFolder());
+                    var candidate = folder == null ? null : folder.resolve(name);
+                    if (candidate != null && Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
+                }
+            }
+            return null;
         }
 
         private Path xdg(Map<String, String> env, String variable, String fallback) {
-            var set = setting(env, variable);
-            var path = set == null ? null : pathOf(set);
-            return path != null ? path : host.home().resolve(fallback);
+            return settingPath(env, host.home().resolve(fallback), variable);
         }
 
-        private void lockFolder(@Nullable String setting, @Nullable Path fallback) {
-            var path = setting == null ? fallback : pathOf(setting);
-            if (path != null) linkAndTarget(path, true);
+        /** The path the first of {@code names} set in {@code env} names, or {@code fallback}. */
+        private Path settingPath(Map<String, String> env, Path fallback, String... names) {
+            var value = setting(env, names);
+            var path = value == null ? null : pathOf(value, host.workingFolder());
+            return path == null ? fallback : path;
+        }
+
+        private List<Path> pathsOf(List<String> values, Path base) {
+            var paths = new ArrayList<Path>();
+            for (var value : values) {
+                var path = value.isBlank() ? null : pathOf(value, base);
+                if (path != null) paths.add(path);
+            }
+            return paths;
         }
 
         /** {@code path}'s own entry, where it is a link, and what it leads to; returns the latter. */
-        private Path linkAndTarget(Path path, boolean folder) {
+        private Path linkAndTarget(Path path, Shape missing) {
             var entry = entry(path);
             var real = SandboxHiddenRoots.canonical(path);
-            if (!real.equals(entry)) put(entry, false);
-            put(real, folder);
+            if (!real.equals(entry)) put(entry, Shape.MISSING_FILE);
+            put(real, missing);
             return real;
         }
 
-        private void put(Path path, boolean folder) {
+        private void put(Path path, Shape missing) {
             if (host.home().startsWith(path) || locked.containsKey(path)) return;
-            var shape = shapeOf(path, folder);
+            var shape = shapeOf(path, missing);
             if (shape != null) locked.put(path, shape);
         }
 
@@ -280,11 +526,11 @@ public final class LoosenedServerPrograms {
             return parent != null && Files.isWritable(parent);
         }
 
-        /** A path, absolute and normalized: as given, or against the working folder. */
-        private @Nullable Path pathOf(String value) {
+        /** A path, absolute and normalized: as given, or against {@code base}. */
+        private static @Nullable Path pathOf(String value, Path base) {
             try {
                 var path = Path.of(value);
-                return (path.isAbsolute() ? path : host.workingFolder().resolve(path)).normalize();
+                return (path.isAbsolute() ? path : base.resolve(path)).normalize();
             } catch (InvalidPathException _) {
                 return null;
             }
@@ -292,14 +538,98 @@ public final class LoosenedServerPrograms {
     }
 
     /**
-     * What {@code path}'s locked form needs on Linux: a link, which no mount pins; something there, bound read-only; or
-     * nothing there, made first where the process could make it, and otherwise left, since it can make nothing there.
+     * The values {@code args} gives {@code names}, as {@code name value} or {@code name=value}, up to a {@code --}, past
+     * which every word is the command's.
      */
-    private static @Nullable Shape shapeOf(Path path, boolean folder) {
+    private static List<String> options(List<String> args, String... names) {
+        var values = new ArrayList<String>();
+        for (int i = 0; i < args.size() && !"--".equals(args.get(i)); i++) {
+            var arg = args.get(i);
+            for (var name : names) {
+                if (arg.equals(name) && i + 1 < args.size()) {
+                    values.add(args.get(i + 1));
+                } else if (arg.startsWith(name + "=")) {
+                    values.add(arg.substring(name.length() + 1));
+                }
+            }
+        }
+        return values;
+    }
+
+    /** The packages npm runs: the first word that is no option, after {@code npm}'s own subcommand, and each {@code --package}. */
+    private static List<String> npmPackages(String runner, List<String> args) {
+        var specs = new ArrayList<>(options(args, "-p", "--package"));
+        var skip = "npm".equals(runner) ? 1 : 0;
+        for (int i = 0; i < args.size(); i++) {
+            var arg = args.get(i);
+            if (arg.startsWith("-")) {
+                if (NPM_OPTIONS_WITH_VALUE.contains(arg)) i++;
+                continue;
+            }
+            if (skip-- > 0) continue;
+            specs.add(arg);
+            break;
+        }
+        return specs;
+    }
+
+    /** {@code spec}'s package name: {@code @scope/name} or {@code name}, with no version. */
+    private static String packageName(String spec) {
+        var at = spec.indexOf('@', spec.startsWith("@") ? 1 : 0);
+        return at < 0 ? spec : spec.substring(0, at);
+    }
+
+    /** The program npx looks for under a package's name: the name without its scope, where it can be a file's name. */
+    private static @Nullable String programName(String packageName) {
+        var name = packageName.substring(packageName.lastIndexOf('/') + 1);
+        name = name.substring(name.lastIndexOf(':') + 1);
+        return name.isEmpty() || ".".equals(name) || "..".equals(name) ? null : name;
+    }
+
+    /** The programs an installed package names in its {@code package.json}'s {@code bin}. */
+    private static List<String> binNames(Path packageFolder) {
+        var manifest = packageFolder.resolve("package.json");
+        if (!Files.isRegularFile(manifest)) return List.of();
+        try {
+            var json = JsonParser.parseString(Files.readString(manifest)).getAsJsonObject();
+            var bin = json.get("bin");
+            var names = new ArrayList<String>();
+            if (bin != null && bin.isJsonObject()) {
+                names.addAll(bin.getAsJsonObject().keySet());
+            } else if (bin != null && bin.isJsonPrimitive() && json.has("name") && json.get("name").isJsonPrimitive()) {
+                names.add(json.get("name").getAsString());
+            }
+            return names.stream().map(LoosenedServerPrograms::programName).filter(Objects::nonNull).toList();
+        } catch (IOException | RuntimeException _) {
+            return List.of();
+        }
+    }
+
+    /** {@code key}'s value in the npmrc {@code file}, or null. */
+    private static @Nullable String npmrcValue(Path file, String key) {
+        if (!Files.isRegularFile(file)) return null;
+        try {
+            for (var line : Files.readAllLines(file)) {
+                var text = line.strip();
+                if (!text.startsWith(key)) continue;
+                var rest = text.substring(key.length()).strip();
+                if (rest.startsWith("=") && !rest.substring(1).isBlank()) return rest.substring(1).strip();
+            }
+        } catch (IOException _) {
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * What {@code path}'s locked form needs on Linux: a link, which no mount pins; something there, bound read-only; or
+     * nothing there, {@code missing}, where the process could make it, and otherwise left, since it can make nothing
+     * there.
+     */
+    private static @Nullable Shape shapeOf(Path path, Shape missing) {
         if (Files.isSymbolicLink(path)) return Shape.LINK;
         if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return Shape.PRESENT;
-        if (!creatable(path)) return null;
-        return folder ? Shape.MISSING_FOLDER : Shape.MISSING_FILE;
+        return creatable(path) ? missing : null;
     }
 
     private static boolean creatable(Path path) {
