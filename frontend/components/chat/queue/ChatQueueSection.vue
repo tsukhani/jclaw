@@ -33,7 +33,7 @@ import {
   type UseChatQueueActions,
 } from '~/composables/useChatQueueActions'
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
-import { formatElapsed } from '~/composables/useStreamProgress'
+import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
 import { fullTime } from '~/utils/outline-time'
 
@@ -230,7 +230,8 @@ function onDragStart(e: PointerEvent, item: QueueLineItem) {
   if (e.button !== 0 || busyReason(item)) return
   const row = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('[data-item-id]')
   drag.value = { id: item.id, startY: e.clientY, active: false, before: null, height: row?.offsetHeight ?? 68 }
-  window.addEventListener('pointermove', onDragMove)
+  // Captured: an open tip's box stops the moves over it from bubbling (ChatShellTip), which would freeze the drop line.
+  window.addEventListener('pointermove', onDragMove, true)
   window.addEventListener('pointerup', onDragEnd)
   window.addEventListener('pointercancel', onDragCancel)
   window.addEventListener('keydown', onDragKey, true)
@@ -253,7 +254,7 @@ function onDragMove(e: PointerEvent) {
   d.before = dropBefore(e.clientY, d.id)
 }
 function stopListening() {
-  window.removeEventListener('pointermove', onDragMove)
+  window.removeEventListener('pointermove', onDragMove, true)
   window.removeEventListener('pointerup', onDragEnd)
   window.removeEventListener('pointercancel', onDragCancel)
   window.removeEventListener('keydown', onDragKey, true)

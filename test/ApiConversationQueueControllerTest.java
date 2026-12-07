@@ -195,12 +195,12 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aMoveAgainstALineAnotherTabChangedIs409AndMovesNothing() {
+    void aMoveAgainstALineThatChangedIs409AndMovesNothing() {
         var convo = seed("jf228-move-stale", "web");
         busyWith(convo, "A", "B", "C");
         var stale = "[%d,%d]".formatted(id(convo, "C"), id(convo, "B"));
 
-        assertError(409, "queue_line_changed", "The line changed in another tab.",
+        assertError(409, "queue_line_changed", "The waiting messages are no longer in the order the move named.",
                 POST(itemPath(convo, "C", "move"), "application/json", "{\"to\":0,\"order\":" + stale + "}"));
         assertEquals(List.of("B", "C"), line(convo));
     }

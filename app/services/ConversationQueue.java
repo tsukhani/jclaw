@@ -456,10 +456,11 @@ public class ConversationQueue {
                 return QUEUE_FULL;
             } else {
                 markQueued(message);
-                // A Chat send into a web conversation is refused above, and an announce never displaces a request (D6).
-                // A Telegram, Slack or WhatsApp conversation keeps JF-245's oldest-first drop, a Chat send into it
-                // included: the Queue panel is not offered there, so a refusal would leave only /queue clear.
-                if (!message.skipUserAppend() && !refusedWhenFull && state.pending.size() >= MAX_QUEUE_SIZE) {
+                // A web conversation never drops a waiting request (D6): a Chat send is refused above, and anything else
+                // runs its line over the limit, as a restore does. Any other conversation keeps JF-245's oldest-first
+                // drop, a Chat send into it included: no Queue panel is offered there, so a refusal would leave only
+                // /queue clear.
+                if (!ChannelType.WEB.value.equals(conversationChannel) && state.pending.size() >= MAX_QUEUE_SIZE) {
                     var oldest = state.pending.stream().filter(Waiting::droppable).findFirst();
                     if (oldest.isPresent()) {
                         state.pending.remove(oldest.get());
@@ -1637,7 +1638,10 @@ public class ConversationQueue {
         DONE,
         /** It no longer waits: it ran, or another tab canceled it. Nothing changed. */
         GONE,
-        /** A move named another line than the one waiting now: another tab changed it. Nothing changed. */
+        /**
+         * A move named another line than the one waiting now: a turn took its first request, or another write changed it.
+         * Nothing changed.
+         */
         LINE_CHANGED
     }
 
@@ -1731,7 +1735,7 @@ public class ConversationQueue {
     /**
      * Move one waiting request to place {@code to} among the listed ones (drag-and-drop, the Move menu, Alt+arrows).
      * A yield resume's announce keeps its own place. Refused unless {@code seen}, the listed ids in order, is the line
-     * waiting now, so a move made against a line another tab changed moves nothing.
+     * waiting now, so a move made against a line that changed since the page read it moves nothing.
      *
      * @param to 0-based
      * @throws IllegalArgumentException when {@code to} is outside the line {@code seen} names

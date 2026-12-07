@@ -109,7 +109,7 @@ public final class ApiResponses {
     public static final String QUEUE_FULL = "queue_full";
     /** 409 — the request a Queue panel action names no longer waits: it ran, or another tab canceled it. */
     public static final String QUEUE_ITEM_GONE = "queue_item_gone";
-    /** 409 — a move named another line than the one waiting now: another tab changed it. */
+    /** 409 — a move named another line than the one waiting now: a turn took a request, or another write changed it. */
     public static final String QUEUE_LINE_CHANGED = "queue_line_changed";
 
     // Upstream, capacity and I/O.

@@ -570,6 +570,37 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     @Test
+    void aWebConversationsFullLineDropsNoRequestForAMessageFromAnotherChannel() {
+        long convId = conversation(22824L);
+        busyWith(convId, "A");
+        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, web("Msg " + i));
+        ConversationQueue.setPaused(convId, id(convId, "Msg 1"), true);
+
+        assertEquals(ConversationQueue.NOT_ACQUIRED,
+                ConversationQueue.tryAcquireOwnership(convId, "web", telegram("From elsewhere"), null, null));
+
+        var shown = line(convId);
+        assertEquals(21, shown.size());
+        assertEquals("Msg 1 (paused)", shown.getFirst(), "the request the operator paused stays");
+        assertEquals("From elsewhere", shown.getLast());
+    }
+
+    @Test
+    void aResultArrivingAtAChannelConversationsFullLineDropsItsOldestMessage() {
+        long convId = conversation(22849L);
+        assertTrue(ConversationQueue.tryAcquireOwnership(convId, telegram("T0"), new AtomicBoolean()) >= 0);
+        for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convId, telegram("T" + i));
+
+        assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convId,
+                new QueuedMessage("", "telegram", "4242", agent, true), null));
+
+        assertEquals(20, ConversationQueue.getQueueSize(convId), "the line stays at the limit");
+        var shown = line(convId);
+        assertEquals(19, shown.size());
+        assertEquals("T2", shown.getFirst(), "T1 was dropped, as JF-245 drops a channel conversation's oldest");
+    }
+
+    @Test
     void aChatSendIntoAChannelConversationsFullLineDropsItsOldestMessageRatherThanBeRefused() {
         long convId = conversation(22840L);
         assertTrue(ConversationQueue.tryAcquireOwnership(convId, telegram("T0"), new AtomicBoolean()) >= 0);

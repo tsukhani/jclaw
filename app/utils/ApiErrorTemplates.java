@@ -261,7 +261,7 @@ public final class ApiErrorTemplates {
             e(ApiResponses.QUEUE_ITEM_GONE, "That message is no longer waiting.",
                     "It ran, or another tab canceled it.",
                     null),
-            e(ApiResponses.QUEUE_LINE_CHANGED, "The waiting messages changed in another tab.",
+            e(ApiResponses.QUEUE_LINE_CHANGED, "The waiting messages are no longer in the order the move named.",
                     "The list now shows the current order.",
                     "Move the message again in the current order."),
 

@@ -8,7 +8,6 @@ import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import { useConfirm } from '~/composables/useConfirm'
 import { queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
-import { formatElapsed } from '~/composables/useStreamProgress'
 
 /**
  * The Queue section (JF-228) against a fake of the server's line: each write goes to the route the server serves, and
@@ -26,7 +25,7 @@ let unregister: Array<() => void> = []
 /** What the section handed the page's live region, in order. */
 let announced: string[]
 /** Reads the queue as another tab's write or the page's next read would. */
-let rereadNow: () => Promise<void>
+let rereadNow: () => Promise<unknown>
 /** Per route, an answer that overrides the fake's own: a refusal or a held response. */
 let override: Record<string, (event: H3Event) => unknown>
 /** The zone the read says Settings shows times in. */
@@ -45,7 +44,7 @@ function status(): ConversationQueueStatus {
     pending: line, clears, running, limit: 20, channel: 'web', ...(zone ? { timezone: zone } : {}) }
 }
 
-function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown) => unknown) {
+function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown, event: H3Event) => unknown) {
   const route = `${method} ${path}`
   unregister.push(registerEndpoint(path, {
     method,
@@ -54,9 +53,22 @@ function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown) => 
       // registerEndpoint serves under its own /_ prefix.
       requests.push({ method, path: event.path.replace(/^\/_/, ''), body })
       if (override[route]) return override[route](event)
-      return act(body)
+      return act(body, event)
     },
   }))
+}
+
+function refuse(event: H3Event, code: 'queue_item_gone' | 'queue_line_changed') {
+  setResponseStatus(event, 409)
+  return { type: 'error', code, message: code === 'queue_item_gone'
+    ? 'It\'s no longer waiting: it ran, or another tab canceled it.'
+    : 'The waiting messages are no longer in the order the move named.' }
+}
+
+/** A turn ended and the drain took the first request, which the page has not read yet. */
+function drainFirst() {
+  line = line.slice(1)
+  renumber()
 }
 
 function find(id: number) {
@@ -77,7 +89,10 @@ function serveLine() {
   })
   // One registration per URL: a second one for another method replaces the first.
   unregister.push(registerEndpoint(BASE, async (event: H3Event) => {
-    if (event.method === 'GET') return status()
+    if (event.method === 'GET') {
+      const read = override[`GET ${BASE}`]
+      return read ? read(event) : status()
+    }
     requests.push({ method: event.method, path: BASE, body: undefined })
     const refused = override[`DELETE ${BASE}`]
     if (refused) return refused(event)
@@ -102,9 +117,11 @@ function serveLine() {
       renumber()
       return { result: 'done' }
     })
-    serve(`${BASE}/${id}/move`, 'POST', (body) => {
-      const { to } = body as { to: number }
-      const moving = find(id)!
+    serve(`${BASE}/${id}/move`, 'POST', (body, event) => {
+      const { to, order } = body as { to: number, order: number[] }
+      const moving = find(id)
+      if (!moving) return refuse(event, 'queue_item_gone')
+      if (order.join() !== line.map(q => q.id).join()) return refuse(event, 'queue_line_changed')
       line = line.filter(x => x.id !== id)
       line.splice(to, 0, moving)
       renumber()
@@ -125,8 +142,16 @@ function serveLine() {
 const Host = defineComponent({
   setup() {
     const shown = ref<ConversationQueueStatus>(status())
+    // As the page's readQueue: the server's answer, or null when the read failed.
     async function reread() {
-      shown.value = await $fetch<ConversationQueueStatus>(BASE)
+      try {
+        const read = await $fetch<ConversationQueueStatus>(BASE)
+        shown.value = read
+        return read
+      }
+      catch {
+        return null
+      }
     }
     rereadNow = reread
     const actions = useChatQueueActions({
@@ -483,22 +508,122 @@ describe('ChatQueueSection: moving', () => {
     expect(live()).toBe('Moved to position 1 of 3.')
   })
 
-  it('a move another tab overtook shows the server\'s order and says the line changed, with no Retry', async () => {
+  it('a move the drain overtook is sent once more against the line read back, ahead of the request it was put ahead of', async () => {
+    const w = await mountQueue()
+    drainFirst()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(requests).toEqual([
+      { method: 'POST', path: `${BASE}/44/move`, body: { to: 1, order: [42, 43, 44] } },
+      { method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [43, 44] } },
+    ])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '43'])
+    expect(w.find('[data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(announced).toEqual(['Moved to position 1 of 2.'])
+  })
+
+  it('a move to the top the drain overtook goes to the top of the line read back', async () => {
+    const w = await mountQueue()
+    drainFirst()
+
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('click')
+    await settle()
+    document.querySelector<HTMLElement>('[data-testid="queue-move-menu"] [role="menuitem"]')!.click()
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 0, order: [42, 43, 44] }, { to: 0, order: [43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '43'])
+    expect(announced).toEqual(['Moved to position 1 of 2.'])
+  })
+
+  it('a move the line read back already holds where it was asked sends nothing more and says where it is', async () => {
+    const w = await mountQueue()
+    drainFirst()
+
+    await button(w, 'Resume: Draft a short apology for the…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 0, order: [42, 43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '44'])
+    expect(w.find('[data-testid="queue-item-note"]').exists()).toBe(false)
+    expect(announced).toEqual(['Moved to position 1 of 2.'])
+  })
+
+  it('a move whose request left the line before the read back is not sent again, and says so under the header', async () => {
     override[`POST ${BASE}/44/move`] = (event) => {
-      setResponseStatus(event, 409)
-      return { type: 'error', code: 'queue_line_changed', message: 'The line changed in another tab.' }
+      line = line.filter(q => q.id !== 42 && q.id !== 44)
+      renumber()
+      return refuse(event, 'queue_line_changed')
     }
     const w = await mountQueue()
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
     await settle()
 
-    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 1, order: [42, 43, 44] } }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43'])
+    const note = w.find('[data-testid="queue-bulk-note"]')
+    expect(note.find('p').text())
+      .toBe('Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it ran, or another tab canceled it. Nothing changed.')
+    expect(note.find('button').exists()).toBe(false)
+    expect(announced)
+      .toEqual(['Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it ran, or another tab canceled it'])
+  })
+
+  it('a resend the line overtook again says the line kept changing, with no Retry, and claims no other tab', async () => {
+    override[`POST ${BASE}/44/move`] = (event) => {
+      drainFirst()
+      return refuse(event, 'queue_line_changed')
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }, { to: 0, order: [43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44'])
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').text())
-      .toBe('Couldn’t move it: the line changed in another tab. Nothing changed.')
+      .toBe('Couldn’t move it: the line kept changing. Nothing changed.')
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists()).toBe(false)
     // The move it shows at once is never said: the live region holds only the refusal.
-    expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: the line changed in another tab'])
+    expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: the line kept changing'])
+  })
+
+  it('resends a refused move once, never again, however often the server refuses it', async () => {
+    override[`POST ${BASE}/44/move`] = event => refuse(event, 'queue_line_changed')
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }, { to: 1, order: [42, 43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').text())
+      .toBe('Couldn’t move it: the line kept changing. Nothing changed.')
+  })
+
+  it('a refused move whose line cannot be read back says JClaw didn\'t answer, offers Retry, and sends nothing more', async () => {
+    override[`POST ${BASE}/44/move`] = (event) => {
+      override[`GET ${BASE}`] = (read) => {
+        setResponseStatus(read, 503)
+        return { type: 'error', code: 'internal_error', message: 'Unavailable.' }
+      }
+      return refuse(event, 'queue_line_changed')
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(requests.map(r => r.body)).toEqual([{ to: 1, order: [42, 43, 44] }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"] p').text())
+      .toBe('Couldn’t move it: JClaw didn’t answer. Nothing changed.')
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists()).toBe(true)
+    expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: JClaw didn’t answer'])
   })
 
   it('says a move only once the server took it', async () => {
@@ -722,6 +847,27 @@ describe('ChatQueueSection: tooltips during a drag', () => {
     expect(tooltips()).toEqual([])
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 120 }))
     await settle()
+  })
+
+  it('follows the pointer across a header tooltip open under it, whose box keeps its moves from reka', async () => {
+    const w = await mountQueue()
+    w.findAll('[data-item-id]').forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 70, height: 68, bottom: 168 + i * 70,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 70, toJSON: () => ({}) } as DOMRect)
+    })
+    await w.find('[data-item-id="44"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 270 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 120 }))
+    await settle()
+    await hover(w.find('[data-testid="queue-clear-all"]').element)
+    expect(tooltips()).toEqual(['Clear all waiting (asks first)'])
+    const tipBox = document.querySelector('[role="tooltip"]')!.closest('[data-side]')!.firstElementChild!
+
+    tipBox.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientY: 200, pointerType: 'mouse' }))
+    await settle()
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 1, order: [42, 43, 44] } }])
   })
 })
 
@@ -1416,14 +1562,14 @@ describe('ChatQueueSection: its clock', () => {
     running = { turn: 41, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
     const w = await mountQueue()
     const elapsed = () => w.find('[data-testid="queue-running"] .tabular-nums').text()
-    expect(elapsed()).toBe(formatElapsed(17_000))
+    expect(elapsed()).toBe('0:17')
 
     const made = await formattersMadeWhile(async () => {
       vi.advanceTimersByTime(5000)
       await settle()
     })
 
-    expect(elapsed()).toBe(formatElapsed(22_000))
+    expect(elapsed()).toBe('0:22')
     expect(made).toBe(0)
   })
 
@@ -1470,7 +1616,7 @@ describe('queueWriteFailure', () => {
     expect(queueWriteFailure(details(404), 'resume'))
       .toEqual({ reason: 'it’s no longer waiting: it ran, or another tab canceled it', retry: false, gone: true })
     expect(queueWriteFailure(details(409, 'queue_line_changed'), 'move'))
-      .toEqual({ reason: 'the line changed in another tab', retry: false, gone: false })
+      .toEqual({ reason: 'the line kept changing', retry: false, gone: false })
     expect(queueWriteFailure(details(400, 'invalid_request', 'A telegram conversation’s waiting messages are its senders’.'), 'pause'))
       .toEqual({ reason: 'a telegram conversation’s waiting messages are its senders’', retry: false, gone: false })
   })

@@ -132,7 +132,7 @@ public class ApiConversationQueueController extends Controller {
         }
         if (change == ConversationQueue.ItemChange.GONE) gone();
         if (change == ConversationQueue.ItemChange.LINE_CHANGED) {
-            ApiResponses.error(409, ApiResponses.QUEUE_LINE_CHANGED, "The line changed in another tab.");
+            ApiResponses.error(409, ApiResponses.QUEUE_LINE_CHANGED, "The waiting messages are no longer in the order the move named.");
         }
         done();
     }

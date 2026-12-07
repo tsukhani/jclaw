@@ -1,7 +1,7 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useApiMutation } from '~/composables/useApiMutation'
 import { useConfirm } from '~/composables/useConfirm'
-import type { QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
 import type { ApiErrorDetails } from '~/types/api'
 import { splitQuotedReply, type QuotedReplyParts } from '~/utils/quoted-reply'
 
@@ -28,8 +28,11 @@ export interface UseChatQueueActionsDeps {
   /** The server's line, from the last read. */
   line: Ref<QueuedMessageView[]>
   running: Ref<RunningRequestView | null>
-  /** Reads the queue again; every other tab reads it on the `conversation.busy` event each write publishes. */
-  reread: () => unknown
+  /**
+   * Reads the queue again: the server's answer, or null when the read failed. Every other tab reads it on the
+   * `conversation.busy` event each write publishes.
+   */
+  reread: () => Promise<ConversationQueueStatus | null>
   /** Says it through the page's polite live region (D53), which stays mounted while the rail folds or closes. */
   announce: (text: string) => void
 }
@@ -51,7 +54,8 @@ export interface UseChatQueueActions {
   clearAll: () => Promise<void>
   /**
    * To a named place or a 0-based index in the line. Moves run one after another, each against the line the one before
-   * it left.
+   * it left. A move the line overtook is sent once more against the line read back, ahead of the request it was put
+   * ahead of (M1-27).
    */
   move: (item: QueueLineItem, where: MoveWhere | number) => Promise<void>
 }
@@ -100,8 +104,25 @@ export function runPlaces(line: readonly { position: number, paused?: boolean }[
 }
 
 /** A move said by the row it lands on among every waiting request, as the Move menu counts them (M1-14, M1-25). */
-function movedTo(line: readonly QueueLineItem[], id: number): string {
-  return `Moved to position ${line.findIndex(q => q.id === id) + 1} of ${line.length}.`
+function movedTo(ids: readonly number[], id: number): string {
+  return `Moved to position ${ids.indexOf(id) + 1} of ${ids.length}.`
+}
+
+function moved(ids: readonly number[], id: number, to: number): number[] {
+  const next = ids.filter(other => other !== id)
+  next.splice(to, 0, id)
+  return next
+}
+
+/**
+ * Where a move the line overtook goes in the line read back: ahead of the first request it was put ahead of that still
+ * waits, else last. Most often the drain took the first request meanwhile, so a place counted from the top would land
+ * one too far down.
+ */
+function placeIn(fresh: readonly number[], asked: readonly number[], id: number): number {
+  const rest = fresh.filter(other => other !== id)
+  const ahead = asked.slice(asked.indexOf(id) + 1).find(other => rest.includes(other))
+  return ahead == null ? rest.length : rest.indexOf(ahead)
 }
 
 const GONE = 'it’s no longer waiting: it ran, or another tab canceled it'
@@ -114,7 +135,8 @@ export function queueWriteFailure(details: ApiErrorDetails | null, verb: QueueVe
   const status = details?.status ?? null
   if (status == null) return { reason: 'JClaw didn’t answer', retry: true, gone: false }
   if (status >= 500) return { reason: `JClaw couldn’t save ${them ? 'them' : 'it'}`, retry: true, gone: false }
-  if (verb === 'move' && details?.code === 'queue_line_changed') return { reason: 'the line changed in another tab', retry: false, gone: false }
+  // Only a resend's refusal reaches here: the first one is sent again against the line read back.
+  if (verb === 'move' && details?.code === 'queue_line_changed') return { reason: 'the line kept changing', retry: false, gone: false }
   if (status === 404 || status === 409) return { reason: GONE, retry: false, gone: true }
   const message = (details?.message ?? '').replace(/\.$/, '')
   return { reason: message ? message.charAt(0).toLowerCase() + message.slice(1) : 'JClaw refused it', retry: false, gone: false }
@@ -186,6 +208,13 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     announce(`${subject}: ${reason}`)
   }
 
+  /** A write on a request the line no longer lists: said under the header, as a note that lost its item is. */
+  function failGone(item: QueueLineItem, verb: QueueVerb) {
+    const subject = `Couldn’t ${verb} “${subjectOf(item)}”: ${GONE}`
+    bulkNote.value = { tone: 'danger', text: `${subject}. Nothing changed.`, verb }
+    announce(subject)
+  }
+
   /** One write against the conversation the panel showed when it was pressed. */
   async function write<T>(path: string, method: 'POST' | 'DELETE', body?: Record<string, unknown>) {
     const convoId = conversationId.value
@@ -197,20 +226,22 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     return { ok: true as const, answer, stale }
   }
 
+  /** One write on one request, whose failure is the caller's to say. */
+  async function itemSend(item: QueueLineItem, path: string, method: 'POST' | 'DELETE', body?: Record<string, unknown>) {
+    clearNote(item.id)
+    bulkNote.value = null
+    return write<{ result?: string }>(`/${item.id}${path}`, method, body)
+  }
+
   /** @returns the server's answer, or null when the write failed or the operator switched conversations meanwhile */
   async function itemWrite(item: QueueLineItem, verb: QueueVerb, path: string, method: 'POST' | 'DELETE',
     again: () => void, body?: Record<string, unknown>) {
-    clearNote(item.id)
-    bulkNote.value = null
-    const result = await write<{ result?: string }>(`/${item.id}${path}`, method, body)
+    const result = await itemSend(item, path, method, body)
     if (result.stale) return null
-    if (!result.ok) {
-      fail(item, verb, result.details, again)
-      void reread()
-      return null
-    }
     void reread()
-    return result.answer
+    if (result.ok) return result.answer
+    fail(item, verb, result.details, again)
+    return null
   }
 
   async function runNow(item: QueueLineItem) {
@@ -293,25 +324,61 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
     return from + (where === 'up' ? -1 : 1)
   }
 
+  /** Sends one move, and once more against the line read back if the line overtook it; never a third time. */
+  async function sendMove(item: QueueLineItem, seen: number[], to: number, again: () => void) {
+    const convoId = conversationId.value
+    let landed = moved(seen, item.id, to)
+    order.value = landed
+    let result = await itemSend(item, '/move', 'POST', { to, order: seen })
+    if (!result.ok && !result.stale && result.details?.code === 'queue_line_changed') {
+      const status = await reread()
+      if (conversationId.value !== convoId) return
+      if (status == null) {
+        order.value = null
+        fail(item, 'move', null, again)
+        return
+      }
+      const fresh = (status.pending ?? []).flatMap(q => (typeof q.id === 'number' ? [q.id] : []))
+      if (!fresh.includes(item.id)) {
+        order.value = null
+        failGone(item, 'move')
+        return
+      }
+      const place = placeIn(fresh, landed, item.id)
+      if (place === fresh.indexOf(item.id)) {
+        // The line read back already holds it where it was asked to go.
+        order.value = null
+        announce(movedTo(fresh, item.id))
+        return
+      }
+      landed = moved(fresh, item.id, place)
+      order.value = landed
+      result = await itemSend(item, '/move', 'POST', { to: place, order: fresh })
+    }
+    if (result.stale) return
+    void reread()
+    // Said only once the server took it: a refusal said a tick after a success can go unheard.
+    if (result.ok) {
+      announce(movedTo(landed, item.id))
+      return
+    }
+    order.value = null
+    fail(item, 'move', result.details, again)
+  }
+
   function move(item: QueueLineItem, where: MoveWhere | number) {
     const run = async () => {
       const seen = items.value.map(q => q.id)
       const from = seen.indexOf(item.id)
       const to = target(seen, from, where)
       if (from < 0 || to < 0 || to >= seen.length || to === from) return
-      const next = [...seen]
-      next.splice(from, 1)
-      next.splice(to, 0, item.id)
-      order.value = next
-      // Said only once the server took it: a refusal said a tick after a success can go unheard.
-      const moved = movedTo(items.value, item.id)
       movesInFlight++
-      const ok = await itemWrite(item, 'move', '/move', 'POST', () => void move(item, where), { to, order: seen })
-        .finally(() => {
-          movesInFlight--
-        })
-      if (ok) announce(moved)
-      else order.value = null
+      try {
+        await sendMove(item, seen, to, () => void move(item, where))
+      }
+      finally {
+        movesInFlight--
+      }
     }
     const queued = moveChain.then(run)
     moveChain = queued.catch(() => {})
