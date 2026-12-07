@@ -440,7 +440,7 @@ async function saveSubagentModel(value: string) {
               label="About wakeOnCompletion"
               content-class="w-72 font-mono"
             >
-              On: a subagent or coding run the agent did not wait for with subagent_yield wakes it when the run ends, as one it waited for does. The agent reads the result as its next message and replies in the chat. Off: the result shows in the chat's subagent list, and arrives as a message on Telegram, Slack or WhatsApp. The agent reads it as its own earlier reply, and nothing wakes it.
+              On: a subagent or coding run the agent did not wait for with subagent_yield wakes it when the run ends, as one it waited for does. The agent reads the result as its next message and replies in the chat. Off: the result shows in the chat's Background section and as a card in the chat, and arrives as a message on Telegram, Slack or WhatsApp. The agent reads it as its own earlier reply, and nothing wakes it.
             </InfoTip>
           </span>
           <button
