@@ -196,6 +196,21 @@ describe('ChatBackgroundSection — the list', () => {
     expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').exists()).toBe(false)
   })
 
+  // jsdom lays nothing out, so this pins the classes the review's browser run measured: in the 288 px rail under
+  // WCAG 1.4.12's text spacing, an unwrapped 'Subagent · Running 0:50 Stop' ran 11 px past the edge and cut Stop.
+  it('lets a row\'s status line wrap, so its Stop moves to the next line rather than past the rail\'s edge', async () => {
+    serve([research, crawl, hook])
+    const w = await mountSection()
+
+    for (const key of ['SUBAGENT#41', 'SCRAPE#7', 'CODING#418']) {
+      const meta = row(w, key).find('.pl-6')
+      expect(meta.classes()).toEqual(expect.arrayContaining(['flex', 'flex-wrap']))
+      const stop = meta.find('[data-testid="chat-background-stop"]')
+      expect(stop.element).toBe(meta.element.lastElementChild)
+      expect(stop.classes()).toContain('ml-auto')
+    }
+  })
+
   it('links each kind\'s own page, the subagent runs filtered to this conversation', async () => {
     serve([research])
     const w = await mountSection()

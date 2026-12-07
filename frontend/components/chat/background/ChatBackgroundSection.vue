@@ -248,7 +248,8 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
             </button>
           </ChatShellTip>
         </div>
-        <div class="mt-0.5 pl-6 flex items-center gap-1.5 text-xs">
+        <!-- Wraps: under WCAG 1.4.12's text spacing the 288 px rail had no room for Stop on this line, and cut it. -->
+        <div class="mt-0.5 pl-6 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
           <span class="text-fg-muted">{{ KIND_WORD[row.kind] }}</span>
           <span
             class="text-fg-muted"
