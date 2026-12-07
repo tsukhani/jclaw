@@ -75,7 +75,8 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
   const changes = ref(0)
   const changedWhileHidden = ref(false)
 
-  function noteDone(id: number | null, list: readonly ChecklistItem[] | null, isOpen: boolean) {
+  function noteDone(id: number | null, list: readonly ChecklistItem[] | null) {
+    const isOpen = hasOpenItem(list)
     if (list?.length && !isOpen) lastDone.value = { id, items: list }
     else if (isOpen && o.live.value) lastDone.value = null
   }
@@ -100,7 +101,7 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
     const shownBefore = hasOpenItem(listBefore) ? listBefore : held.value?.items ?? null
     const wasOpen = hasOpenItem(listBefore)
     const isOpen = hasOpenItem(list)
-    noteDone(id, list, isOpen)
+    noteDone(id, list)
     if (id !== idBefore || replaying.value) {
       // A conversation loading or opening with a list, or the replay of its running turn's past, is no list starting
       // or changing: nothing to announce, hold or count (C4). A list done by the end of the replay was done at load.
