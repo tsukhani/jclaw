@@ -37,18 +37,24 @@ import static utils.GsonHolder.GSON;
  * never comes back out, to the operator included. A setting (JF-357) is not secret, so its value is listed. A value
  * can come from a file an update kept (JF-352). A kept file goes once each name it assigns that the skill declares
  * has a value, however that value was stored. A renewed secret (JF-374) carries the operator's capture rule, under
- * which the secrets proxy also stores its value from a sign-in answer; the operator may still type one here. Every
- * route is the operator's alone.
+ * which the secrets proxy also stores its value from a sign-in answer; the operator may still type one here. A cookie
+ * jar (JF-376) takes the operator's paste of a browser's cookie export, and the proxy keeps it from then on; its
+ * cookies are listed by name, never by value. Every route is the operator's alone.
  */
 @With(AuthCheck.class)
 public class ApiSkillSecretsController extends Controller {
 
     /**
      * {@code hasValue} is false for a renewed secret the proxy has not filled yet; {@code renewedAt} is when it last
-     * stored a value under {@code capture} (JF-374).
+     * stored a value under {@code capture} (JF-374), or a cookie in the jar. A {@code jar}'s {@code cookies} (JF-376)
+     * are what it holds now, null for any other secret.
      */
     public record SecretView(String name, List<String> hosts, String setAt, boolean hasValue,
-                             @Nullable CaptureView capture, @Nullable String renewedAt) {}
+                             @Nullable CaptureView capture, @Nullable String renewedAt, boolean jar,
+                             @Nullable List<CookieView> cookies) {}
+
+    /** A cookie of a jar, never its value: {@code expiresAt} is null for one kept until the site replaces it. */
+    public record CookieView(String name, String domain, String path, @Nullable String expiresAt) {}
 
     /**
      * A capture rule (JF-374): {@code from} is {@code json} or {@code header}; {@code credential} is the skill's secret
@@ -76,7 +82,8 @@ public class ApiSkillSecretsController extends Controller {
      */
     public record ExpectedView(String name, String description, List<String> exampleHosts, boolean optional,
                                boolean set, @Nullable String setIn, @Nullable String setInState, boolean filledBySignIn,
-                               boolean renewed, @Nullable CaptureView suggested, @Nullable String unreadableSuggestion) {}
+                               boolean renewed, @Nullable CaptureView suggested, @Nullable String unreadableSuggestion,
+                               boolean jar) {}
 
     public record SettingView(String name, String value, String setAt) {}
 
@@ -101,10 +108,12 @@ public class ApiSkillSecretsController extends Controller {
      * {@code value} may be left out to keep the stored one and change only {@code hosts}. {@code fromKept}, in place of
      * {@code value}, takes it from a kept file (JF-352): the secret's {@code NAME=value} line when the file holds such
      * lines, else the whole file trimmed. {@code capture} sets the secret's capture rule (JF-374), null removes it, and
-     * leaving it out keeps it; a secret with a rule needs no value.
+     * leaving it out keeps it; a secret with a rule needs no value. {@code jar} true stores a cookie jar (JF-376), its
+     * {@code value} the export pasted from a browser: a list of cookie objects or a map of names to values. Left out,
+     * a stored secret keeps its kind, and a new one is a jar when the skill's SKILL.md declares it as one.
      */
     public record SecretWriteRequest(@Nullable String value, @Nullable String fromKept, List<String> hosts,
-                                     @Nullable CaptureView capture) {}
+                                     @Nullable CaptureView capture, @Nullable Boolean jar) {}
 
     public record SecretDeletedResponse(boolean deleted) {}
 
@@ -124,7 +133,7 @@ public class ApiSkillSecretsController extends Controller {
                     provided.to(name, d.name()), held == null ? null : held.skill(),
                     held == null || held.skill().equals(name) ? null : held.state(),
                     held != null && held.filledBySignIn(), d.renewed(), CaptureView.of(d.suggested()),
-                    d.unreadableSuggestion()));
+                    d.unreadableSuggestion(), d.jar()));
         }
         var settings = new ArrayList<SettingView>();
         for (var listing : SkillSettings.list(owner, name)) {
@@ -140,7 +149,7 @@ public class ApiSkillSecretsController extends Controller {
 
     @RequestBody(required = true, content = @Content(schema = @Schema(implementation = SecretWriteRequest.class)))
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = SecretView.class)))
-    @Operation(summary = "Create or replace a skill's secret on an agent, with the exact hosts it may be sent to and, for a renewed secret, the rule the secrets proxy takes its value under")
+    @Operation(summary = "Create or replace a skill's secret on an agent, with the exact hosts it may be sent to and, for a renewed secret, the rule the secrets proxy takes its value under; or a cookie jar pasted from a browser, which the secrets proxy keeps for its hosts")
     @AgentAccess(value = OPERATOR_ONLY, reason = "stores a credential a skill sends to the hosts named with it")
     public static void put(Long id, String name, String secret) {
         var owner = requireOwner(id);
@@ -155,12 +164,13 @@ public class ApiSkillSecretsController extends Controller {
         var kept = keptFile(owner, name, body, value);
         var hosts = hosts(body);
         boolean setCapture = body.has("capture");
+        var jar = jar(body, owner, name, dir, secret);
         SkillSecrets.Listing saved;
         try {
             var capture = setCapture ? capture(body.get("capture")) : null;
             saved = kept != null
-                    ? KeptSkillFiles.importSecret(owner, name, dir, kept, secret, hosts, setCapture, capture)
-                    : SkillSecrets.put(owner, name, secret, value, hosts, setCapture, capture);
+                    ? KeptSkillFiles.importSecret(owner, name, dir, kept, secret, hosts, setCapture, capture, jar)
+                    : SkillSecrets.put(owner, name, secret, value, hosts, setCapture, capture, jar);
         } catch (SkillSecrets.Refused e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, e.reason());
             throw ApiResponses.unreachable();
@@ -244,8 +254,38 @@ public class ApiSkillSecretsController extends Controller {
 
     private static SecretView view(SkillSecrets.Listing listing) {
         var renewedAt = listing.renewedAt();
+        var listed = listing.cookies();
+        List<CookieView> cookies = null;
+        if (listed != null) {
+            cookies = new ArrayList<>();
+            for (var c : listed) {
+                var expires = c.expiresAt();
+                cookies.add(new CookieView(c.name(), c.domain(), c.path(), expires == null ? null : expires.toString()));
+            }
+        }
         return new SecretView(listing.name(), listing.hosts(), listing.setAt().toString(), listing.hasValue(),
-                CaptureView.of(listing.capture()), renewedAt == null ? null : renewedAt.toString());
+                CaptureView.of(listing.capture()), renewedAt == null ? null : renewedAt.toString(), listing.jar(),
+                cookies);
+    }
+
+    /**
+     * Whether the write stores a cookie jar: {@code jar} as sent; left out, the stored secret's kind, or for a new one
+     * whether the skill declares {@code secret} as a jar.
+     */
+    private static @Nullable Boolean jar(JsonObject body, Agent owner, String skill, Path dir, String secret) {
+        var element = body.get("jar");
+        if (element != null && !element.isJsonNull()) {
+            if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "'jar' must be true or false.");
+                throw ApiResponses.unreachable();
+            }
+            return element.getAsBoolean();
+        }
+        if (SkillSecrets.exists(owner, skill, secret)) return null;
+        for (var d : SkillSecrets.declared(dir)) {
+            if (d.name().equals(secret)) return d.jar();
+        }
+        return null;
     }
 
     /** The rule {@code element} sends, or null for a JSON null; the store refuses one it cannot match. */

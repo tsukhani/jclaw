@@ -5,6 +5,7 @@ import agents.ToolRegistry;
 import com.google.errorprone.annotations.MustBeClosed;
 import io.opentelemetry.context.Context;
 import models.Agent;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.AgentService;
@@ -14,6 +15,7 @@ import services.SkillSecrets;
 import services.SkillSettings;
 import services.Tx;
 import services.WorkspaceFiles;
+import utils.AppClock;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -36,8 +38,8 @@ import java.util.regex.Pattern;
 /**
  * Which secrets a shell command gets, and the live grants the proxy redeems (JF-324). A command gets a secret of a
  * skill enabled on the agent that owns its workspace when it names the secret ({@code $NAS_PASSWORD} or
- * {@code ${NAS_PASSWORD}}) or runs in, or names, that skill's folder ({@code skills/nas-filestation/}). Every other
- * command runs with no proxy and no placeholder.
+ * {@code ${NAS_PASSWORD}}) or runs in, or names, that skill's folder ({@code skills/nas-filestation/}). A cookie jar
+ * (JF-376) is given by the same rule. Every other command runs with no proxy and no placeholder.
  */
 public final class SecretGrants {
 
@@ -51,6 +53,7 @@ public final class SecretGrants {
     private static final ConcurrentHashMap<String, SecretGrant> LIVE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, ReentrantLock> OWNER_LOCKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Rules> RULES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Jars> JARS = new ConcurrentHashMap<>();
     /** Bumped by each {@link #reconcile}, so a grant chosen before one and opened after it can tell. */
     private static final AtomicLong RECONCILES = new AtomicLong();
     private static final ScopedValue<OkHttpClient> UPSTREAM_FOR_TEST = ScopedValue.newInstance();
@@ -160,17 +163,27 @@ public final class SecretGrants {
     }
 
     /**
-     * What a grant runs where the secrets proxy reads its owner's capture rules for a request, and inside the
-     * transaction that stores a captured value (JF-374): a test throws from one to fail that step.
+     * What a grant runs where the secrets proxy reads its owner's capture rules or cookie jars for a request, and inside
+     * the transaction that stores a captured value or a jar's cookies (JF-374, JF-376): a test throws from one to fail
+     * that step.
      */
-    record CaptureFaults(Runnable rulesRead, Runnable store) {}
+    record CaptureFaults(Runnable rulesRead, Runnable store, Runnable jarsRead, Runnable jarStore) {}
+
+    private static final Runnable NO_FAULT = () -> { };
 
     /**
      * Run {@code body} with each grant it opens running {@code rulesRead} and {@code store} as {@link CaptureFaults}
      * says. The proxy serves each request on a thread of its own, so the grant carries them there.
      */
     public static <T> T callWithCaptureFaultsForTest(Runnable rulesRead, Runnable store, Supplier<T> body) {
-        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST, new CaptureFaults(rulesRead, store)).call(body::get);
+        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST, new CaptureFaults(rulesRead, store, NO_FAULT, NO_FAULT))
+                .call(body::get);
+    }
+
+    /** As {@link #callWithCaptureFaultsForTest}, for the reads and writes of the owner's cookie jars. */
+    public static <T> T callWithJarFaultsForTest(Runnable jarsRead, Runnable jarStore, Supplier<T> body) {
+        return ScopedValue.where(CAPTURE_FAULTS_FOR_TEST, new CaptureFaults(NO_FAULT, NO_FAULT, jarsRead, jarStore))
+                .call(body::get);
     }
 
     /**
@@ -218,8 +231,11 @@ public final class SecretGrants {
 
     private record Key(String skill, String name) {}
 
-    /** A secret as a new command would be given it now; {@code renewed} when its value is one the proxy took. */
-    private record Now(String value, Set<String> hosts, boolean renewed) {}
+    /**
+     * A secret as a new command would be given it now; {@code renewed} when its value is one the proxy took, {@code jar}
+     * when it is a cookie jar.
+     */
+    private record Now(String value, Set<String> hosts, boolean renewed, boolean jar) {}
 
     private static void recheck(String ownerName, List<SecretGrant> grants) {
         var lock = lockOf(ownerName);
@@ -236,7 +252,7 @@ public final class SecretGrants {
             }
             var now = given;
             for (var grant : grants) {
-                var stopped = grant.reconcile(b -> valueNow(now, b));
+                var stopped = grant.reconcile(b -> valueNow(now, b), jar -> jarStays(now, jar));
                 if (!stopped.isEmpty()) {
                     EventLogger.info("skill", ownerName, null,
                             "A running command can no longer send the secrets " + String.join(", ", stopped));
@@ -249,9 +265,14 @@ public final class SecretGrants {
 
     private static @Nullable String valueNow(Map<Key, Now> given, SecretGrant.Binding b) {
         var now = given.get(new Key(b.skill(), b.name()));
-        if (now == null || !now.hosts().equals(Set.copyOf(b.hosts()))) return null;
+        if (now == null || now.jar() || !now.hosts().equals(Set.copyOf(b.hosts()))) return null;
         if (now.value().equals(b.value())) return b.value();
         return now.renewed() ? now.value() : null;
+    }
+
+    private static boolean jarStays(Map<Key, Now> given, SkillSecrets.Jar jar) {
+        var now = given.get(new Key(jar.skill(), jar.name()));
+        return now != null && now.jar() && now.hosts().equals(Set.copyOf(jar.hosts()));
     }
 
     /**
@@ -268,7 +289,7 @@ public final class SecretGrants {
             var out = new HashMap<Key, Now>();
             for (var s : usable) {
                 if (enabled.contains(s.skill())) {
-                    out.put(new Key(s.skill(), s.name()), new Now(s.value(), Set.copyOf(s.hosts()), s.renewed()));
+                    out.put(new Key(s.skill(), s.name()), new Now(s.value(), Set.copyOf(s.hosts()), s.renewed(), s.jar()));
                 }
             }
             return out;
@@ -311,6 +332,79 @@ public final class SecretGrants {
         } catch (RuntimeException e) {
             if (cached != null && cached.rules().isEmpty()) return List.of();
             throw e;
+        }
+    }
+
+    private record Jars(long generation, List<SkillSecrets.Jar> jars) {}
+
+    /**
+     * The cookie jar of {@code grant}'s owner kept for {@code host} on {@code port}, whatever the command was given, or
+     * null when none is (JF-376). Read and kept as {@link #renewable} reads and keeps the capture rules; a read that
+     * fails gives none when the owner had none when last read, and otherwise throws, and the request is not sent.
+     */
+    static SkillSecrets.@Nullable Jar jarFor(SecretGrant grant, String host, int port) {
+        if (!grant.forAgent()) return null;
+        var ownerName = grant.ownerName();
+        long generation = SkillLoader.generation();
+        var cached = JARS.get(ownerName);
+        List<SkillSecrets.Jar> jars;
+        try {
+            var faults = grant.captureFaults();
+            if (faults != null) faults.jarsRead().run();
+            if (cached != null && cached.generation() == generation) {
+                jars = cached.jars();
+            } else {
+                jars = Tx.run(() -> {
+                    var owner = Agent.findByName(ownerName);
+                    return owner == null ? List.<SkillSecrets.Jar>of() : SkillSecrets.jars(owner);
+                });
+                JARS.put(ownerName, new Jars(generation, jars));
+            }
+        } catch (RuntimeException e) {
+            if (cached != null && cached.jars().isEmpty()) return null;
+            throw e;
+        }
+        for (var jar : jars) {
+            if (SecretGrant.allowsHost(jar.hosts(), host, port)) return jar;
+        }
+        return null;
+    }
+
+    /**
+     * The {@code Cookie} header {@code jar} gives a request of {@code grant}'s command to {@code url}, from its cookies
+     * as stored now, or null when the command was not given the jar, or no cookie of it applies.
+     */
+    static @Nullable String cookiesFor(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url) {
+        if (!grant.holdsJar(jar.skill(), jar.name())) return null;
+        var ownerName = grant.ownerName();
+        @Nullable CookieJar stored = Tx.run(() -> {
+            var owner = Agent.findByName(ownerName);
+            return owner == null ? null : SkillSecrets.jarOf(owner, jar.skill(), jar.name());
+        });
+        return stored == null ? null : stored.header(url, AppClock.now());
+    }
+
+    /**
+     * Store {@code setCookies}, a host's answer to a request to {@code url}, in {@code jar} (JF-376), committed before
+     * the answer goes on, so the mask knows each new value by the time a tool's result could show it.
+     */
+    static void absorb(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url, List<String> setCookies) {
+        var ownerName = grant.ownerName();
+        var faults = grant.captureFaults();
+        var lock = SkillSecrets.jarLock(ownerName, jar.skill(), jar.name());
+        lock.lock();
+        try {
+            Tx.run(() -> {
+                if (faults != null) faults.jarStore().run();
+                var owner = Agent.findByName(ownerName);
+                if (owner != null) {
+                    var now = AppClock.now();
+                    SkillSecrets.updateJar(owner, jar.skill(), jar.name(), stored -> stored.absorb(url, setCookies, now));
+                }
+                return null;
+            });
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -381,8 +475,13 @@ public final class SecretGrants {
                                     boolean forAgent, long reconcilesSeen) {
         var faults = CAPTURE_FAULTS_FOR_TEST.isBound() ? CAPTURE_FAULTS_FOR_TEST.get() : null;
         var bindings = new ArrayList<SecretGrant.Binding>();
+        var jars = new ArrayList<SkillSecrets.Jar>();
         Set<String> used = new HashSet<>();
         for (var s : secrets) {
+            if (s.jar()) {
+                jars.add(new SkillSecrets.Jar(s.skill(), s.name(), s.hosts()));
+                continue;
+            }
             String placeholder;
             do {
                 placeholder = PLACEHOLDER_PREFIX + random(32);
@@ -391,7 +490,7 @@ public final class SecretGrants {
         }
         SecretGrant grant;
         do {
-            grant = new SecretGrant(random(26), random(32), ownerName, forAgent, bindings, upstream, faults);
+            grant = new SecretGrant(random(26), random(32), ownerName, forAgent, bindings, jars, upstream, faults);
         } while (LIVE.putIfAbsent(grant.id(), grant) != null);
         if (forAgent) {
             // A change that committed while the secrets were chosen reconciled the live grants before this one was live.

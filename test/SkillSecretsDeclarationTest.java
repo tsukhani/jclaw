@@ -150,6 +150,29 @@ class SkillSecretsDeclarationTest extends UnitTest {
         assertEquals(declared, SkillSecrets.declaredIn(block + "\n"));
     }
 
+    /** JF-376: a {@code jar} line declares a cookie jar for its example hosts, and promotion writes it back as one. */
+    @Test
+    void aJarLineDeclaresACookieJarAndReadsBackAsOne() {
+        var declared = SkillSecrets.declaredIn("""
+                ```secrets
+                jar OREILLY_COOKIES=learning.oreilly.com   # Sign-in cookies exported from the browser
+                API_KEY=api.example.com
+                ```
+                """);
+        assertEquals(java.util.List.of(
+                new SkillSecrets.Declared("OREILLY_COOKIES", "Sign-in cookies exported from the browser",
+                        java.util.List.of("learning.oreilly.com"), false, false, null, null, true),
+                new SkillSecrets.Declared("API_KEY", "", java.util.List.of("api.example.com"), false)), declared);
+        var block = SkillSecrets.declarationBlock(declared, java.util.List.of());
+        assertEquals("""
+                ```secrets
+                jar OREILLY_COOKIES=learning.oreilly.com   # Sign-in cookies exported from the browser
+                API_KEY=api.example.com
+                ```""", block);
+        assertEquals(declared, SkillSecrets.declaredIn(block + "\n"));
+        assertEquals(false, found("jar OREILLY_COOKIES=learning.oreilly.com   # Sign-in cookies\n"));
+    }
+
     @Test
     void aKeyInACommentOrOnALineThatDeclaresNothingIsFound() {
         assertEquals(true, found("GITHUB_KEY=api.github.com   # for example ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"));
@@ -408,7 +431,9 @@ class SkillSecretsDeclarationTest extends UnitTest {
         assertEquals(java.util.List.of("SHOP_PASSWORD",
                 "SHOP_SESSION_KEY from POST /v1/sessions json session using SHOP_PASSWORD in json password"), example,
                 "the renewed example suggests a rule the store takes, and its user name is a setting, not a secret");
-        assertTrue(reference.contains("`" + utils.WorkspacePathGuard.SKILL_STATE_DIR + "/{skill-name}/`"),
-                "the reference names the folder the tools fence");
+        var jar = SkillSecrets.declaredIn(reference.substring(reference.indexOf("## 5.")));
+        assertEquals(java.util.List.of("SITE_COOKIES jar"),
+                jar.stream().map(d -> d.name() + (d.jar() ? " jar" : "")).toList(),
+                "the reference shows a cookie jar's line, which the store reads as one");
     }
 }

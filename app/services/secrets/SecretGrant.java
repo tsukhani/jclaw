@@ -3,6 +3,7 @@ package services.secrets;
 import com.google.errorprone.annotations.MustBeClosed;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
+import services.SkillSecrets;
 import utils.UrlPaths;
 
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The secrets one command run was given (JF-324): a placeholder for each, the proxy login that redeems them, and
@@ -24,7 +26,8 @@ import java.util.function.Function;
  * when the command exits, is stopped or times out, makes every placeholder worthless; revoking a binding, when a
  * change means a new command would no longer be given that secret (JF-390), makes its placeholder worthless. A
  * renewed secret's binding takes the value the secrets proxy stores from a sign-in under the same placeholder
- * (JF-374); a value the operator types stops it, as any change does.
+ * (JF-374); a value the operator types stops it, as any change does. A cookie jar (JF-376) has no placeholder: the run
+ * holds only its name and hosts, and the proxy adds the jar's cookies as they stand when each request is sent.
  */
 public final class SecretGrant implements AutoCloseable {
 
@@ -135,6 +138,8 @@ public final class SecretGrant implements AutoCloseable {
     private volatile State state;
     private final List<Binding> retired = new ArrayList<>();
     private final Set<String> revoked = ConcurrentHashMap.newKeySet();
+    private final List<SkillSecrets.Jar> jars;
+    private final Set<SkillSecrets.Jar> revokedJars = ConcurrentHashMap.newKeySet();
     private final @Nullable OkHttpClient upstream;
     private final SecretGrants.@Nullable CaptureFaults captureFaults;
     private volatile boolean closed;
@@ -142,7 +147,8 @@ public final class SecretGrant implements AutoCloseable {
     @MustBeClosed
     @SuppressWarnings("java:S2637") // state is assigned below on every path; the rule misses the assignment
     SecretGrant(String id, String token, String ownerName, boolean forAgent, List<Binding> bindings,
-                @Nullable OkHttpClient upstream, SecretGrants.@Nullable CaptureFaults captureFaults) {
+                List<SkillSecrets.Jar> jars, @Nullable OkHttpClient upstream,
+                SecretGrants.@Nullable CaptureFaults captureFaults) {
         this.id = id;
         this.token = token.getBytes(StandardCharsets.US_ASCII);
         this.ownerName = ownerName;
@@ -150,6 +156,7 @@ public final class SecretGrant implements AutoCloseable {
         var map = new LinkedHashMap<String, Binding>();
         for (var b : bindings) map.put(b.placeholder(), b);
         this.state = State.of(map, List.of());
+        this.jars = List.copyOf(jars);
         this.upstream = upstream;
         this.captureFaults = captureFaults;
     }
@@ -212,6 +219,15 @@ public final class SecretGrant implements AutoCloseable {
         return null;
     }
 
+    /** Whether this run was given jar {@code name} of {@code skill} and no change has stopped it since. */
+    boolean holdsJar(String skill, String name) {
+        if (closed) return false;
+        for (var jar : jars) {
+            if (jar.skill().equals(skill) && jar.name().equals(name)) return !revokedJars.contains(jar);
+        }
+        return false;
+    }
+
     /**
      * Mask each of {@code taken}, values the secrets proxy stored from a sign-in this run made (JF-374), in every later
      * answer to it as each binding's placeholder or marker: a run not given the secret, or whose binding a change
@@ -230,10 +246,12 @@ public final class SecretGrant implements AutoCloseable {
     /**
      * Hold each binding still live to what {@code now} returns for it, the value a new command would be given (JF-390,
      * JF-374): its own value keeps it, another value renews it under its placeholder, so the command sends that value
-     * at once, and null stops it for the rest of the run. Returns the names this call stopped, sorted. A stopped
-     * binding, and a renewed one's old value, stay in {@link #bindings}, so a value a service sends back is still masked.
+     * at once, and null stops it for the rest of the run. A jar {@code jarStays} rejects stops likewise (JF-376): its
+     * cookies change with every {@code Set-Cookie}, so only what it is and where it goes are judged. Returns the names
+     * this call stopped, sorted. A stopped binding, and a renewed one's old value, stay in {@link #bindings}, so a value
+     * a service sends back is still masked.
      */
-    synchronized List<String> reconcile(Function<Binding, @Nullable String> now) {
+    synchronized List<String> reconcile(Function<Binding, @Nullable String> now, Predicate<SkillSecrets.Jar> jarStays) {
         var current = state;
         var next = new LinkedHashMap<>(current.byPlaceholder());
         boolean renewed = false;
@@ -251,6 +269,12 @@ public final class SecretGrant implements AutoCloseable {
             }
         }
         if (renewed) state = State.of(next, retired);
+        for (var jar : jars) {
+            if (!revokedJars.contains(jar) && !jarStays.test(jar)) {
+                revokedJars.add(jar);
+                stopped.add(jar.name());
+            }
+        }
         stopped.sort(null);
         return stopped;
     }
@@ -262,8 +286,15 @@ public final class SecretGrant implements AutoCloseable {
 
     /** The names of the secrets this run still holds, sorted, for the event that records what a command was given. */
     public List<String> names() {
-        return state.byPlaceholder().values().stream().filter(b -> !revoked.contains(b.placeholder())).map(Binding::name)
-                .sorted().toList();
+        var out = new ArrayList<String>();
+        for (var b : state.byPlaceholder().values()) {
+            if (!revoked.contains(b.placeholder())) out.add(b.name());
+        }
+        for (var jar : jars) {
+            if (!revokedJars.contains(jar)) out.add(jar.name());
+        }
+        out.sort(null);
+        return List.copyOf(out);
     }
 
     /**

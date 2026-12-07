@@ -3,8 +3,8 @@
 A skill's folder holds only SKILL.md, references/ and tools/: never an API key, token or password, and never a settings file. The operator fills in each value the skill needs, in the skill's Secrets panel on the Skills page. This file says how a skill declares those values and uses them.
 
 Contents: how a secret reaches a command; 1. the `## Secrets` section; 2. `$NAME` in commands; 3. settings; 4. renewed
-secrets; 5. what a skill saves between runs; 6. telling the user; 7. checking the draft before saving it; refactoring a
-skill that keeps values in a file.
+secrets; 5. cookie jars, and what a skill saves between runs; 6. telling the user; 7. checking the draft before saving
+it; refactoring a skill that keeps values in a file.
 
 ## How a secret reaches a command
 
@@ -13,6 +13,7 @@ skill that keeps values in a file.
 - So use `$NAME` only in a request to its own service. Do not print it, compare it, or save it: it is not the real value.
 - Only HTTPS requests carry a secret. A command that connects by SSH or to a database cannot use one.
 - A session key that a sign-in over HTTPS returns is a renewed secret (section 4): JClaw stores it, and the command gets its stand-in where the key was. Never parse, print or save it.
+- A cookie jar (section 5) reaches no variable: JClaw adds its cookies to each HTTPS request to its hosts, and keeps every cookie those hosts set. The command never sees one.
 - A name is used once on an agent. When another skill of the same agent already holds the secret, declare the same name: both skills' commands can use it.
 
 ## 1. Add a `## Secrets` section to the skill's SKILL.md
@@ -121,21 +122,26 @@ fi
 curl -s -H "api-key: $SHOP_SESSION_KEY" "$SHOP_URL/me"
 ```
 
-## 5. What a skill saves between runs
+## 5. Cookie jars, and what a skill saves between runs
 
-A skill that keeps a secret for its next run that JClaw cannot renew for it, such as a cookie jar, writes it under `skill-state/{skill-name}/` in the agent's workspace, never in its own folder, with its commands through `exec`:
+A skill never keeps a credential on disk. A site that keeps its sign-in in cookies, rather than in a key a sign-in returns, gets a cookie jar: a line that starts with `jar`, with the site's hosts as its example.
 
-```bash
-mkdir -p skill-state/{skill-name} && curl -s -c skill-state/{skill-name}/cookies.txt -b skill-state/{skill-name}/cookies.txt "$SITE_URL/"
+```secrets
+jar SITE_COOKIES=learning.example.com   # The site's sign-in cookies, exported from a browser where you are signed in
 ```
 
-The filesystem and documents tools refuse that folder, as it can hold a live credential: only the skill's commands read and write it. Removing the skill from the agent removes it.
+The operator pastes the site's cookies into the jar in the Secrets panel, as a cookie-export extension saves them or as a JSON object of names to values. From then on JClaw keeps the jar for its hosts:
 
-Keep only secrets there. JClaw masks what it finds in that folder wherever a tool's result shows it: a file of one word whole, and any long string of letters and digits in other files. So anything else the skill keeps between runs, such as a last-seen id, a cache or a folder path, goes in `skill-data/{skill-name}/`, where the agent can read it and nothing masks it.
+- Each HTTPS request a command of the skill sends to those hosts gets the jar's cookies that apply to it, by domain, path and expiry.
+- Every cookie those hosts set is stored in the jar, whichever command's request it answers, so the site's renewed sign-in is kept. The command never gets the `Set-Cookie` header.
+
+So the skill's commands start with no cookies and save none: no `curl -c` or `-b`, no cookie file loaded or written. When the site answers as if signed out, ask the operator to paste a new export.
+
+Anything else the skill keeps between runs, such as a last-seen id, a cache or a folder path, goes in `skill-data/{skill-name}/` in the agent's workspace, never in its own folder.
 
 ## 6. Tell the user
 
-When you confirm the skill, name each secret and setting and say where it goes: "Open the skill from this agent's column on the Skills page and fill in each one in its Secrets panel; give each secret the host of your service." For a renewed secret, ask the user to add it with its hosts and check its capture rule, the secret its sign-in sends included; it needs no value. Never ask for a value, and never offer to add one yourself.
+When you confirm the skill, name each secret and setting and say where it goes: "Open the skill from this agent's column on the Skills page and fill in each one in its Secrets panel; give each secret the host of your service." For a renewed secret, ask the user to add it with its hosts and check its capture rule, the secret its sign-in sends included; it needs no value. For a cookie jar, ask them to export the site's cookies from a browser where they are signed in and paste the export into the jar, with its hosts. Never ask for a value, and never offer to add one yourself.
 
 ## 7. Check the draft before saving it
 
@@ -147,9 +153,9 @@ Run these over the whole draft, SKILL.md and every file under `tools/`, before y
 - in Node: `process.env.NAME` and `process.env["NAME"]`; in Ruby: `ENV["NAME"]` and `ENV.fetch("NAME")`; in Go: `os.Getenv("NAME")`.
 Each one must be on a line of the `secrets` block. A name with a part such as `KEY`, `PASS`, `TOKEN`, `SECRET`, `PWD`, `COOKIE`, `AUTH` or `SESSION` is a secret (section 3), whatever the line says. `HOME`, `PATH`, `TMPDIR` and the like, which every command has, need no line.
 
-**Where a value comes from.** Nothing may read a key, token or password from a file: no `cat`, `jq`, `source`, `open(...)`, `readFileSync`, dotenv loader or config parser aimed at a credentials file, a `credentials/` folder, a `.env` or `.netrc` file, or `skill-state/`. The one exception, until JClaw's secrets proxy holds cookies for a skill, is a cookie jar the skill reads and writes under `skill-state/{skill-name}/` (section 5). No file of the skill holds a value either: an example in SKILL.md is a placeholder such as `api.example.com`, never a real key.
+**Where a value comes from.** Nothing may read a key, token, password or cookie from a file: no `cat`, `jq`, `source`, `open(...)`, `readFileSync`, dotenv loader, cookie jar or config parser aimed at a credentials file, a `credentials/` folder, a `.env`, `.netrc` or cookie file, or `skill-state/`. No file of the skill holds a value either: an example in SKILL.md is a placeholder such as `api.example.com`, never a real key.
 
-**A sign-in.** A step that signs in and keeps what comes back is a `renewed` secret with a suggested rule (section 4). A step that writes that key to a file is a fault, `skill-state/` included.
+**A sign-in.** A step that signs in and keeps what comes back is a `renewed` secret with a suggested rule (section 4), and a site's sign-in cookies are a `jar` (section 5). A step that writes that key or those cookies to a file is a fault, `skill-state/` included.
 
 **The folder.** `SKILL.md` at the root, and beside it only `tools/` and `references/`: no `credentials/`, no other folder, no other file.
 
@@ -159,5 +165,5 @@ A draft that fails any of these is fixed before it is saved: never save it and f
 
 1. Add the `## Secrets` section with its `secrets` block: a line for each key, token or password, and a `setting` line for each address, user name or path.
 2. Replace each command that reads the file, such as `$(cat skills/x/credentials/api-key.txt)` or `$(jq -r .baseUrl ...)`, with `$NAME`.
-3. Declare a session key the skill signs in for as a renewed secret (section 4), and drop the step that saved it. Move a cookie jar to `skill-state/{skill-name}/`, the rest to `skill-data/` (section 5).
+3. Declare a session key the skill signs in for as a renewed secret (section 4), and drop the step that saved it. Declare a cookie file as a `jar` and drop the code that loads and saves it; move what else the skill keeps to `skill-data/` (section 5).
 4. Do not read the values and do not copy them anywhere: the filesystem tool cannot open a credentials folder anyway. Tell the user to fill each one in in the Secrets panel, and to delete the old file once the skill works.

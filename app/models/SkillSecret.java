@@ -14,6 +14,7 @@ import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
@@ -29,8 +30,9 @@ import java.time.temporal.ChronoUnit;
  * A secret one of an agent's skills uses (JF-323): the value, sealed with {@link CredentialCipher} under
  * {@link #VALUE_FIELD}, and the exact hosts it may be sent to. Only the operator writes one, bar a renewed secret's
  * value, which the secrets proxy takes from a sign-in answer under the operator's capture rule (JF-374); no route
- * returns a value. A renewed secret saved without a value is empty until the proxy fills it. Keyed by the agent that
- * owns the workspace the skill sits in.
+ * returns a value. A renewed secret saved without a value is empty until the proxy fills it. A cookie jar (JF-376) is
+ * a secret whose value is the jar, {@link services.secrets.CookieJar#write}'s text, which the proxy rewrites from each
+ * {@code Set-Cookie} its hosts send. Keyed by the agent that owns the workspace the skill sits in.
  */
 @Entity
 @Table(name = SkillSecret.TABLE, uniqueConstraints = @UniqueConstraint(name = "uk_skill_secret",
@@ -92,7 +94,15 @@ public class SkillSecret extends Model {
     @Column(name = "capture_credential_in", length = 140)
     public @Nullable String captureCredentialIn;
 
-    /** When the secrets proxy last stored a value taken under the capture rule; null until it has. */
+    /** Whether the value is a cookie jar the proxy keeps for the hosts, rather than a value a placeholder stands for. */
+    @Column(name = "cookie_jar", nullable = false)
+    @ColumnDefault("false")
+    public boolean jar = false;
+
+    /**
+     * When the secrets proxy last stored a value taken under the capture rule, or a jar's cookies from a
+     * {@code Set-Cookie}; null until it has.
+     */
     @Column(name = "renewed_at")
     public @Nullable Instant renewedAt;
 

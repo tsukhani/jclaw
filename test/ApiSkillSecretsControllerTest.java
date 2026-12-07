@@ -114,7 +114,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var saved = put("NAS_PASSWORD", "{\"value\":\"" + VALUE + "\",\"hosts\":[\"nas.example.com\"]}");
         assertIsOk(saved);
         var body = json(saved);
-        assertEquals(List.of("capture", "hasValue", "hosts", "name", "renewedAt", "setAt"),
+        assertEquals(List.of("capture", "cookies", "hasValue", "hosts", "jar", "name", "renewedAt", "setAt"),
                 body.keySet().stream().sorted().toList());
         assertEquals("true null null", body.get("hasValue") + " " + body.get("capture") + " " + body.get("renewedAt"));
         assertEquals("NAS_PASSWORD", body.get("name").getAsString());
@@ -279,11 +279,11 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
         var body = json(GET(base()));
         assertEquals(JsonParser.parseString("""
-                [{"name":"API_KEY","description":"The service's API key","exampleHosts":["api.example.com"],"optional":false,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null},
-                 {"name":"NAS_PASS","description":"The password itself","exampleHosts":["nas.example.com:5001","backup.example.com"],"optional":false,"set":true,"setIn":"demo","setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null},
-                 {"name":"PROXY_PASS","description":"Optional. The reverse proxy's password","exampleHosts":["nas.example.com"],"optional":true,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null},
-                 {"name":"BARE","description":"","exampleHosts":[],"optional":false,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null},
-                 {"name":"BAD_HOST","description":"its example is no host","exampleHosts":[],"optional":false,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null}]
+                [{"name":"API_KEY","description":"The service's API key","exampleHosts":["api.example.com"],"optional":false,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null,"jar":false},
+                 {"name":"NAS_PASS","description":"The password itself","exampleHosts":["nas.example.com:5001","backup.example.com"],"optional":false,"set":true,"setIn":"demo","setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null,"jar":false},
+                 {"name":"PROXY_PASS","description":"Optional. The reverse proxy's password","exampleHosts":["nas.example.com"],"optional":true,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null,"jar":false},
+                 {"name":"BARE","description":"","exampleHosts":[],"optional":false,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null,"jar":false},
+                 {"name":"BAD_HOST","description":"its example is no host","exampleHosts":[],"optional":false,"set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":false,"suggested":null,"unreadableSuggestion":null,"jar":false}]
                 """), body.get("expected"));
         assertEquals("[\"API_KEY\",\"BARE\",\"BAD_HOST\"]", body.get("missing").toString());
         var stored = new ArrayList<String>();
@@ -448,15 +448,10 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
             refused.add(errorOf(put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":{\"method\":\"POST\","
                     + "\"path\":\"/v1/s\",\"from\":\"header\",\"field\":\"" + field + "\"" + CREDENTIAL + "}}")));
         }
-        assertEquals(List.of(
-                "400 invalid_request 'Set-Cookie' is a cookie header: a rule cannot take a cookie, which the skill keeps in"
-                        + " its own cookie jar.",
-                "400 invalid_request 'set-cookie' is a cookie header: a rule cannot take a cookie, which the skill keeps in"
-                        + " its own cookie jar.",
-                "400 invalid_request 'Cookie' is a cookie header: a rule cannot take a cookie, which the skill keeps in"
-                        + " its own cookie jar.",
-                "400 invalid_request 'SET-COOKIE2' is a cookie header: a rule cannot take a cookie, which the skill keeps in"
-                        + " its own cookie jar."), refused);
+        var keep = " is a cookie header: a rule cannot take a cookie. Keep the site's cookies in a cookie jar secret,"
+                + " which the secrets proxy keeps up to date itself.";
+        assertEquals(List.of("400 invalid_request 'Set-Cookie'" + keep, "400 invalid_request 'set-cookie'" + keep,
+                "400 invalid_request 'Cookie'" + keep, "400 invalid_request 'SET-COOKIE2'" + keep), refused);
         assertEquals(0L, rows());
         seedPassword();
         assertEquals(200, (int) put("SESSION_KEY", "{\"hosts\":[\"api.example.com\"],\"capture\":{\"method\":\"POST\","
@@ -541,7 +536,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                  "set":false,"setIn":null,"setInState":null,"filledBySignIn":false,"renewed":true,
                  "suggested":{"method":"POST","path":"/v1/sessions/current","from":"json","field":"session",
                               "credential":"API_KEY","credentialIn":"form key"},
-                 "unreadableSuggestion":null}"""),
+                 "unreadableSuggestion":null,"jar":false}"""),
                 body.getAsJsonArray("expected").get(1));
         assertEquals("[]", body.get("missing").toString());
         assertEquals(List.of("demo"), offeredSkills());
@@ -617,7 +612,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 "{\"value\":\"v\",\"hosts\":[\"api.example.com\"]}"));
         var expected = json(GET(base())).getAsJsonArray("expected").get(0).getAsJsonObject();
         assertEquals("{\"name\":\"SHARED_PASS\",\"description\":\"The shared password\",\"exampleHosts\":[\"api.example.com\"],"
-                + "\"optional\":false,\"set\":true,\"setIn\":\"other\",\"setInState\":\"offered\",\"filledBySignIn\":false,\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null}",
+                + "\"optional\":false,\"set\":true,\"setIn\":\"other\",\"setInState\":\"offered\",\"filledBySignIn\":false,\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null,\"jar\":false}",
                 expected.toString());
         assertEquals("[]", missingOf("demo"));
         assertEquals(List.of("demo", "other"), offeredSkills());
@@ -639,7 +634,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertEquals("[\"SHARED_PASS\"]", missingOf("demo"));
         var body = json(GET(base()));
         assertEquals("{\"name\":\"SHARED_PASS\",\"description\":\"The shared password\",\"exampleHosts\":[\"api.example.com\"],"
-                + "\"optional\":false,\"set\":false,\"setIn\":\"other\",\"setInState\":\"switchedOff\",\"filledBySignIn\":false,\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null}",
+                + "\"optional\":false,\"set\":false,\"setIn\":\"other\",\"setInState\":\"switchedOff\",\"filledBySignIn\":false,\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null,\"jar\":false}",
                 body.getAsJsonArray("expected").get(0).getAsJsonObject().toString());
         assertEquals("[\"SHARED_PASS\"]", body.get("missing").toString());
         assertEquals(List.of(), offeredSkills());
@@ -1566,7 +1561,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         var saved = put("GAMMA_API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"public-api.gamma.app\"]}");
 
         assertIsOk(saved);
-        assertEquals(List.of("capture", "hasValue", "hosts", "name", "renewedAt", "setAt"),
+        assertEquals(List.of("capture", "cookies", "hasValue", "hosts", "jar", "name", "renewedAt", "setAt"),
                 json(saved).keySet().stream().sorted().toList());
         assertEquals(VALUE, CredentialCipher.current().open(SkillSecret.VALUE_FIELD, stored("GAMMA_API_KEY")).plaintext());
         assertEquals("[]", kept().toString(), "the kept file is deleted once its value is stored");
@@ -2015,7 +2010,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
             Agent owner = Agent.findById(agentId);
             try {
                 KeptSkillFiles.importSecret(owner, "demo", skillDir, KeptSkillFiles.find(owner, "demo", id),
-                        "GAMMA_API_KEY", List.of("public-api.gamma.app"), false, null);
+                        "GAMMA_API_KEY", List.of("public-api.gamma.app"), false, null, null);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

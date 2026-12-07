@@ -1,11 +1,14 @@
 package services;
 
 import agents.SkillLoader;
+import jakarta.persistence.LockModeType;
 import models.Agent;
 import models.AgentSkillConfig;
 import models.SkillSecret;
 import models.SkillSetting;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
+import services.secrets.CookieJar;
 import services.secrets.SecretProxy;
 import utils.AppClock;
 import utils.SecretRedactor;
@@ -27,13 +30,17 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
  * The operator's store of skill secrets (JF-323): what the Secrets panel lists, writes and deletes. Only
- * {@link #usable}, for a command's grant, returns a value. Every method takes the agent that owns the workspace, so a
- * subagent's skill resolves to its root's.
+ * {@link #usable}, for a command's grant, and {@link #jarOf}, for the secrets proxy, return a value. Every method takes
+ * the agent that owns the workspace, so a subagent's skill resolves to its root's. A secret may be a cookie jar
+ * (JF-376), which the proxy keeps for its hosts: it adds the jar's cookies to their requests and stores each
+ * {@code Set-Cookie} they send through {@link #updateJar}.
  */
 public final class SkillSecrets {
 
@@ -56,10 +63,11 @@ public final class SkillSecrets {
 
     /**
      * One secret as the panel shows it: never its value, only whether it has one. {@code capture} is a renewed
-     * secret's rule, and {@code renewedAt} when the secrets proxy last stored a value under it (JF-374).
+     * secret's rule, and {@code renewedAt} when the secrets proxy last stored a value under it (JF-374) or a cookie
+     * into the jar. A {@code jar}'s {@code cookies} are listed by name, domain, path and expiry, never by value.
      */
     public record Listing(String name, List<String> hosts, Instant setAt, boolean hasValue, @Nullable Capture capture,
-                          @Nullable Instant renewedAt) {}
+                          @Nullable Instant renewedAt, boolean jar, @Nullable List<CookieJar.Listed> cookies) {}
 
     /**
      * A secret a skill says it needs (JF-348), from the {@value #DECLARATION_BLOCK} block of its SKILL.md: what the
@@ -67,10 +75,16 @@ public final class SkillSecrets {
      * anything. A secret is required unless its description starts with the word "optional". A {@code renewed} one
      * (JF-374) is never required, since it starts empty, and {@code suggested} is the capture rule its line suggests:
      * a hint like the hosts, which binds nothing until the operator saves it. {@code unreadableSuggestion} is the text
-     * after {@code from} when it is no rule the store would take.
+     * after {@code from} when it is no rule the store would take. A {@code jar} (JF-376) is a cookie jar the operator
+     * pastes from the browser.
      */
     public record Declared(String name, String description, List<String> exampleHosts, boolean optional, boolean renewed,
-                           @Nullable Capture suggested, @Nullable String unreadableSuggestion) {
+                           @Nullable Capture suggested, @Nullable String unreadableSuggestion, boolean jar) {
+
+        public Declared(String name, String description, List<String> exampleHosts, boolean optional, boolean renewed,
+                        @Nullable Capture suggested, @Nullable String unreadableSuggestion) {
+            this(name, description, exampleHosts, optional, renewed, suggested, unreadableSuggestion, false);
+        }
 
         public Declared(String name, String description, List<String> exampleHosts, boolean optional, boolean renewed,
                         @Nullable Capture suggested) {
@@ -185,8 +199,8 @@ public final class SkillSecrets {
                         + " as session or X-Session.").formatted(f));
             }
             if (where == From.HEADER && COOKIE_HEADERS.contains(f.toLowerCase(Locale.ROOT))) {
-                throw new Refused(("'%s' is a cookie header: a rule cannot take a cookie, which the skill keeps in its own"
-                        + " cookie jar.").formatted(f));
+                throw new Refused(("'%s' is a cookie header: a rule cannot take a cookie. Keep the site's cookies in a"
+                        + " cookie jar secret, which the secrets proxy keeps up to date itself.").formatted(f));
             }
             var c = credential.strip();
             if (!NAME.matcher(c).matches()) {
@@ -214,6 +228,9 @@ public final class SkillSecrets {
 
     /** A renewed secret's rule with the hosts it is bound to, for the secrets proxy: never its value. */
     public record Renewable(String skill, String name, List<String> hosts, Capture capture) {}
+
+    /** A cookie jar with the hosts it is kept for (JF-376), for the secrets proxy: never its cookies. */
+    public record Jar(String skill, String name, List<String> hosts) {}
 
     /**
      * A setting a skill says it needs (JF-357), from a {@code setting NAME=example   # what it is} line of the same
@@ -288,12 +305,15 @@ public final class SkillSecrets {
             "[A-Z0-9]*KEY|PASS[A-Z0-9]*|PWD|TOKEN[A-Z0-9]*|SECRET[A-Z0-9]*|CREDENTIALS?|COOKIES?|AUTH[A-Z0-9]*|SESSION[A-Z0-9]*|PIN");
 
     /**
-     * {@code [setting|renewed] [export] NAME=example   # description}: groups 1 the keyword, 2 the name, 3 the
+     * {@code [setting|renewed|jar] [export] NAME=example   # description}: groups 1 the keyword, 2 the name, 3 the
      * example, 4 the description.
      */
     private static final Pattern DECLARATION = Pattern.compile(
-            "\\s*(?:(setting|renewed)\\s+)?(?:export\\s+)?([A-Za-z_]\\w*)\\s*=\\s*([^#]*?)\\s*(?:#\\s*(.*?))?\\s*");
+            "\\s*(?:(setting|renewed|jar)\\s+)?(?:export\\s+)?([A-Za-z_]\\w*)\\s*=\\s*([^#]*?)\\s*(?:#\\s*(.*?))?\\s*");
     private static final String RENEWED = "renewed";
+    private static final String JAR = "jar";
+    /** One lock per jar, so the proxy's writes of one jar's cookies run one at a time without holding a connection. */
+    private static final ConcurrentHashMap<String, ReentrantLock> JAR_LOCKS = new ConcurrentHashMap<>();
     /** Stored rules already warned about, by row id and when it was saved. */
     private static final Set<String> UNREADABLE_RULES_WARNED = ConcurrentHashMap.newKeySet();
     /**
@@ -309,7 +329,11 @@ public final class SkillSecrets {
      * when its value is one the secrets proxy took under its capture rule (JF-374), so a running command takes it
      * rather than losing the secret; a value the operator typed stops it, as any secret's change does (JF-390).
      */
-    public record Usable(String skill, String name, String value, List<String> hosts, boolean renewed) {
+    public record Usable(String skill, String name, String value, List<String> hosts, boolean renewed, boolean jar) {
+
+        public Usable(String skill, String name, String value, List<String> hosts, boolean renewed) {
+            this(skill, name, value, hosts, renewed, false);
+        }
 
         public Usable(String skill, String name, String value, List<String> hosts) {
             this(skill, name, value, hosts, false);
@@ -339,6 +363,11 @@ public final class SkillSecrets {
         return out;
     }
 
+    /** Whether {@code skill} of the agent holds a secret named {@code name}, of either kind. */
+    public static boolean exists(Agent owner, String skill, String name) {
+        return SkillSecret.count("agent = ?1 AND skillName = ?2 AND name = ?3", owner, skill, name) > 0;
+    }
+
     /** The log's word for what {@link #put} did to a secret. */
     private static String putVerb(boolean created, boolean valueChanged, boolean hostsChanged) {
         if (created) return "added";
@@ -361,14 +390,32 @@ public final class SkillSecrets {
      */
     public static Listing put(Agent owner, String skill, String name, @Nullable String value, List<String> hosts,
                               boolean setCapture, @Nullable Capture capture) {
+        return put(owner, skill, name, value, hosts, setCapture, capture, null);
+    }
+
+    /**
+     * As {@link #put(Agent, String, String, String, List, boolean, Capture)}; {@code jar} true stores a cookie jar
+     * (JF-376), {@code value} being the operator's paste as {@link CookieJar#fromPaste} reads it, false a plain secret,
+     * and null keeps what the stored secret is, or a plain secret for a new one. A secret's kind never changes.
+     */
+    public static Listing put(Agent owner, String skill, String name, @Nullable String value, List<String> hosts,
+                              boolean setCapture, @Nullable Capture capture, @Nullable Boolean jar) {
         refuseNameOrValue(name, value);
         var normalized = normalizeHosts(hosts);
         refuseNameTaken(owner, skill, name);
+        SkillSecret existing = SkillSecret.find("agent = ?1 AND skillName = ?2 AND name = ?3", owner, skill, name).first();
+        boolean isJar = existing != null ? existing.jar : Boolean.TRUE.equals(jar);
+        if (existing != null && jar != null && jar != existing.jar) {
+            throw new Refused(existing.jar
+                    ? "%s is a cookie jar: delete it first to store a plain secret under that name.".formatted(name)
+                    : "%s is a plain secret: delete it first to store a cookie jar under that name.".formatted(name));
+        }
+        if (isJar) return putJar(owner, skill, name, value, normalized, existing, setCapture && capture != null);
         var newRule = setCapture ? capture : null;
         if (newRule != null && !newRule.credential().equals(name)) {
             refuseCredential(owner, skill, name, newRule.credential(), normalized);
         }
-        SkillSecret row = SkillSecret.find("agent = ?1 AND skillName = ?2 AND name = ?3", owner, skill, name).first();
+        var row = existing;
         if (newRule != null && newRule.credential().equals(name) && value == null
                 && (row == null || row.value == null || row.value.isEmpty())) {
             throw new Refused(("A rule whose sign-in sends %s itself needs a value for %s to send: enter its current"
@@ -405,6 +452,60 @@ public final class SkillSecrets {
         return listing(row);
     }
 
+    /** {@link #put} of a cookie jar: {@code value} is the paste, and null keeps the stored cookies. */
+    private static Listing putJar(Agent owner, String skill, String name, @Nullable String value, List<String> hosts,
+                                  @Nullable SkillSecret existing, boolean withRule) {
+        if (withRule) {
+            throw new Refused("A cookie jar has no capture rule: the secrets proxy keeps its cookies from each Set-Cookie"
+                    + " its hosts send.");
+        }
+        for (var host : hosts) {
+            if (host.indexOf('/') >= 0) {
+                throw new Refused(("'%s' names a path: a cookie jar's hosts take none, since each cookie's own Path says"
+                        + " where it goes.").formatted(host));
+            }
+        }
+        refuseSharedJarHost(owner, skill, name, hosts);
+        if (existing == null && value == null) throw new Refused("A new cookie jar needs the cookies pasted.");
+        var row = existing != null ? existing : newRow(owner, skill, name);
+        row.jar = true;
+        boolean hostsChanged = existing != null
+                && !Set.copyOf(hosts).equals(Set.copyOf(Arrays.asList(row.hosts.split("\n"))));
+        String counted = "";
+        if (value != null) {
+            var pasted = CookieJar.fromPaste(value, hosts, AppClock.now());
+            row.value = pasted.write();
+            row.renewedAt = null;
+            counted = ", %d cookies".formatted(pasted.size());
+        }
+        row.hosts = String.join("\n", hosts);
+        row.save();
+        if (existing == null) SkillLoader.clearCache();
+        afterWrite();
+        EventLogger.info(LOG_CATEGORY, owner.name, null, "Cookie jar %s %s for skill %s%s, kept for %s".formatted(name,
+                putVerb(existing == null, value != null, hostsChanged), skill, counted, String.join(", ", hosts)));
+        return listing(row);
+    }
+
+    /**
+     * Refuse {@code hosts} for jar {@code name} when another jar of the agent is kept for one of them: the proxy stores
+     * each {@code Set-Cookie} a host sends in the one jar kept for it.
+     */
+    private static void refuseSharedJarHost(Agent owner, String skill, String name, List<String> hosts) {
+        List<SkillSecret> jars = SkillSecret.find("agent = ?1 AND jar = true", owner).fetch();
+        var mine = new HashSet<String>();
+        for (var host : hosts) mine.add(onDefaultPort(host));
+        for (var other : jars) {
+            if (other.skillName.equals(skill) && other.name.equals(name)) continue;
+            for (var host : other.hosts.split("\n")) {
+                if (mine.contains(onDefaultPort(host))) {
+                    throw new Refused(("Cookie jar %s of skill '%s' is already kept for %s: a host's cookies are kept in"
+                            + " one jar on an agent.").formatted(other.name, other.skillName, host));
+                }
+            }
+        }
+    }
+
     private static void refuseNameOrValue(String name, @Nullable String value) {
         var rejection = nameRejection(name);
         if (rejection != null) throw new Refused(rejection);
@@ -439,6 +540,10 @@ public final class SkillSecrets {
             throw new Refused(("%s is not a secret of skill '%s': the rule names the secret its sign-in sends, so add"
                     + " that secret to this skill first, or name %s itself for a sign-in that sends the renewed key.")
                     .formatted(credential, skill, name));
+        }
+        if (row.jar) {
+            throw new Refused(("%s is a cookie jar, which no sign-in sends in a field: name the secret the sign-in sends.")
+                    .formatted(credential));
         }
         refuseUnsendable(credential, row, name, hosts);
     }
@@ -519,6 +624,63 @@ public final class SkillSecrets {
             }
         }
         return out;
+    }
+
+    /**
+     * The agent's cookie jars of switched-on skills, with their hosts (JF-376): the proxy stores the cookies each of
+     * those hosts sets in the jar kept for it, whatever the command it answers was given.
+     */
+    public static List<Jar> jars(Agent owner) {
+        List<SkillSecret> rows = SkillSecret.find("agent = ?1 AND jar = true ORDER BY skillName, name", owner).fetch();
+        if (rows.isEmpty()) return List.of();
+        var enabled = SkillLoader.enabledSkillFolders(owner.name);
+        var out = new ArrayList<Jar>();
+        for (var row : rows) {
+            if (enabled.contains(row.skillName)) out.add(new Jar(row.skillName, row.name, List.of(row.hosts.split("\n"))));
+        }
+        return out;
+    }
+
+    /**
+     * Jar {@code name} of {@code skill} as stored now, for the cookies a request gets; null when it is gone. Throws
+     * {@link IllegalStateException} when the stored text is no jar, so the request is not sent without its cookies.
+     */
+    public static @Nullable CookieJar jarOf(Agent owner, String skill, String name) {
+        SkillSecret row = SkillSecret.find("agent = ?1 AND skillName = ?2 AND name = ?3", owner, skill, name).first();
+        return row == null || !row.jar || row.value == null ? null : CookieJar.read(row.value);
+    }
+
+    /**
+     * The lock {@link #updateJar} of jar {@code name} of {@code skill} runs under, taken outside the transaction so a
+     * write waiting for another holds no pooled connection.
+     */
+    public static ReentrantLock jarLock(String ownerName, String skill, String name) {
+        return JAR_LOCKS.computeIfAbsent(ownerName + "/" + skill + "/" + name, _ -> new ReentrantLock());
+    }
+
+    /**
+     * Store what {@code change} makes of jar {@code name} of {@code skill} as it stands now (JF-376): the secrets
+     * proxy's write of the cookies its hosts set, through the store as the panel's save is, so the mask learns each
+     * new value as the write commits. The row is read locked, so a paste the operator saves meanwhile is what the
+     * change applies to, never what it overwrites. The operator's {@code setAt} stays; {@code renewedAt} records the
+     * write. False, storing nothing, when the jar is gone; {@link IllegalStateException} when the stored text is no
+     * jar.
+     */
+    public static boolean updateJar(Agent owner, String skill, String name, UnaryOperator<CookieJar> change) {
+        var rows = JPA.em().createQuery("SELECT s FROM SkillSecret s WHERE s.agent = :agent AND s.skillName = :skill"
+                        + " AND s.name = :name", SkillSecret.class)
+                .setParameter("agent", owner).setParameter("skill", skill).setParameter("name", name)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+        if (rows.isEmpty() || !rows.getFirst().jar || rows.getFirst().value == null) return false;
+        var row = rows.getFirst();
+        var before = CookieJar.read(row.value);
+        var after = change.apply(before);
+        if (after.equals(before)) return true;
+        row.value = after.write();
+        row.markRenewed(AppClock.now());
+        row.save();
+        Tx.afterCommit(CredentialMask::invalidate);
+        return true;
     }
 
     /**
@@ -633,6 +795,7 @@ public final class SkillSecrets {
         var out = new StringBuilder("```").append(DECLARATION_BLOCK).append('\n');
         for (var d : declared) {
             if (d.renewed()) out.append(RENEWED).append(' ');
+            if (d.jar()) out.append(JAR).append(' ');
             out.append(d.name()).append('=').append(String.join(", ", d.exampleHosts()));
             var suggested = d.suggested();
             if (d.renewed() && suggested != null) out.append(" from ").append(suggested.describe());
@@ -765,7 +928,8 @@ public final class SkillSecrets {
         var rule = parts.rule();
         var suggested = suggestion(rule);
         var unreadable = suggested != null || rule == null || rule.isBlank() ? null : rule.strip();
-        return new Declared(name, description, exampleHosts(parts.hosts()), optional, renewed, suggested, unreadable);
+        return new Declared(name, description, exampleHosts(parts.hosts()), optional, renewed, suggested, unreadable,
+                JAR.equals(kind));
     }
 
     /** The hosts of a declaration's example, separated by commas or spaces, as the store would take each. */
@@ -1053,7 +1217,7 @@ public final class SkillSecrets {
         for (var row : rows) {
             if (row.value != null) {
                 out.add(new Usable(row.skillName, row.name, row.value, List.of(row.hosts.split("\n")),
-                        row.renewedAt != null && captureOf(row) != null));
+                        row.renewedAt != null && captureOf(row) != null, row.jar));
             }
         }
         return out;
@@ -1136,7 +1300,15 @@ public final class SkillSecrets {
     }
 
     private static Listing listing(SkillSecret row) {
+        List<CookieJar.Listed> cookies = null;
+        if (row.jar && row.value != null) {
+            try {
+                cookies = CookieJar.read(row.value).listed();
+            } catch (IllegalStateException _) {
+                // Listed with no cookies: the operator can paste the jar again.
+            }
+        }
         return new Listing(row.name, List.of(row.hosts.split("\n")), row.updatedAt,
-                row.value != null && !row.value.isEmpty(), captureOf(row), row.renewedAt);
+                row.value != null && !row.value.isEmpty(), captureOf(row), row.renewedAt, row.jar, cookies);
     }
 }

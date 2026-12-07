@@ -417,15 +417,17 @@ public final class KeptSkillFiles {
     /**
      * Store secret {@code name} of {@code skill} from kept {@code file}, as {@link #reading} reads it, and delete the
      * file once that commits if each name it assigns that the skill in {@code skillDir} declares then has a value.
-     * {@code setCapture} and {@code capture} change its capture rule as {@link SkillSecrets#put} does (JF-374).
+     * {@code setCapture} and {@code capture} change its capture rule as {@link SkillSecrets#put} does (JF-374), and
+     * {@code jar} stores a cookie jar from the file, as a paste (JF-376).
      */
     public static SkillSecrets.Listing importSecret(Agent owner, String skill, Path skillDir, Path file, String name,
                                                     List<String> hosts, boolean setCapture,
-                                                    SkillSecrets.@Nullable Capture capture) throws IOException {
+                                                    SkillSecrets.@Nullable Capture capture, @Nullable Boolean jar)
+            throws IOException {
         var text = text(file);
         var keyed = keyedReading(skillDir, text, name, pathOf(file));
         var reading = keyed != null ? keyed : reading(text, name, pathOf(file));
-        var saved = SkillSecrets.put(owner, skill, name, reading.value(), hosts, setCapture, capture);
+        var saved = SkillSecrets.put(owner, skill, name, reading.value(), hosts, setCapture, capture, jar);
         if (keyed != null) {
             afterKeyedImport(owner, skill, skillDir, file, text, "secret " + name);
         } else {

@@ -722,6 +722,31 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
                 promotedDeclarations());
     }
 
+    /** JF-376: a cookie jar stays one through promotion, even when the reviewer drops its keyword. */
+    @Test
+    void aJarLineStaysACookieJarThroughPromotion() throws Exception {
+        var body = promotedBody("""
+                ---
+                name: weather
+                description: Tells the weather.
+                ---
+                ```secrets
+                jar WEATHER_COOKIES=www.example-weather.com   # The site's sign-in cookies
+                ```
+                """, """
+                ```secrets
+                WEATHER_COOKIES=www.example-weather.com   # The site's sign-in cookies
+                ```
+                """);
+
+        assertEquals("""
+                ```secrets
+                jar WEATHER_COOKIES=www.example-weather.com   # The site's sign-in cookies
+                ```""", body);
+        assertEquals(List.of(new SkillSecrets.Declared("WEATHER_COOKIES", "The site's sign-in cookies",
+                List.of("www.example-weather.com"), false, false, null, null, true)), promotedDeclarations());
+    }
+
     /**
      * A reviewer that drops a renewed line's keyword leaves it renewed: a renewed secret is never required, so the
      * promoted skill does not come to need a value its sign-in fills.

@@ -3,7 +3,7 @@ name: skill-creator
 description: >-
   Create new skills or refactor existing skills to follow the standard directory structure.
 metadata:
-  version: "1.4.1"
+  version: "1.5.0"
   author: Tarun Sukhani
   jclaw-icon: "🛠️"
   jclaw-tools: filesystem
@@ -48,10 +48,10 @@ A SKILL.md MUST stay under 20,000 characters (about 5,000 tokens, or 500 lines).
 
 Only the operator gives a skill what it needs to reach a service, in the skill's Secrets panel. A skill that needs an API key, token or password, or a per-install value such as an address, a user name or a path, MUST have a `## Secrets` section in its SKILL.md that:
 
-1. Declares each one in a fenced code block whose language is `secrets`, one line each: `NAME=example-host   # what it is` for a secret, `setting NAME=example-value   # what it is` for a value that is not secret, `renewed NAME=example-host from POST /path json field using PASSWORD_NAME in json field   # what it is` for a session key a sign-in returns. When in doubt, it is a secret. No agent is offered the skill until every required one has a value.
+1. Declares each one in a fenced code block whose language is `secrets`, one line each: `NAME=example-host   # what it is` for a secret, `setting NAME=example-value   # what it is` for a value that is not secret, `renewed NAME=example-host from POST /path json field using PASSWORD_NAME in json field   # what it is` for a session key a sign-in returns, `jar NAME=example-host   # what it is` for the cookies a site keeps its sign-in in. When in doubt, it is a secret. No agent is offered the skill until every required one has a value.
 2. Tells the agent to use `$NAME` in its commands. A secret arrives as a stand-in JClaw swaps for the value on requests to its hosts; a setting, as its value.
 
-Never write a value into a file or ask for one in chat. Write defaults (a city, a unit) in SKILL.md. A session key a sign-in returns is a renewed secret, which JClaw stores itself. Another secret the skill saves between runs (a cookie jar) goes in `skill-state/{skill-name}/` in the workspace, never in the skill's folder; anything else it keeps goes in `skill-data/{skill-name}/`. First read `skills/skill-creator/references/secrets.md` with the filesystem tool's readFile.
+Never write a value into a file or ask for one in chat. Write defaults (a city, a unit) in SKILL.md. A skill never keeps a credential on disk: a session key a sign-in returns is a renewed secret, and a site's sign-in cookies are a cookie jar, both of which JClaw keeps itself. Anything else the skill keeps between runs goes in `skill-data/{skill-name}/`. First read `skills/skill-creator/references/secrets.md` with the filesystem tool's readFile.
 
 ## Frontmatter layout
 
@@ -119,8 +119,8 @@ Every skill MUST include a `jclaw-icon` entry under `metadata` — a single emoj
    - **Leave the `version` entry out by default.** When you omit it, the system auto-bumps the patch component on every material write (e.g., `1.0.3 → 1.0.4`) and new skills start at `1.0.0`. Set an explicit `version` only when the user asks to promote the skill forward; before you do, read `skills/skill-creator/references/versioning.md` with the filesystem tool's readFile.
 5. **Check the draft before you save it**, with `skills/skill-creator/references/secrets.md` section 7 read first. Save only a draft that passes all four; fix one that fails and check it again:
    - Every `$NAME`, `${NAME}` and environment variable that SKILL.md's commands and the `tools/` scripts read is declared in the `secrets` block, and each name that reads as a key, token or password is a secret, never a setting.
-   - No file of the skill holds a key, token or password, and nothing reads one from a file, a `credentials/` folder or `skill-state/`. The one exception, until the secrets proxy holds cookies, is a cookie jar under `skill-state/{skill-name}/`.
-   - A session key a sign-in returns is a `renewed` secret with a suggested capture rule, and no step saves it to a file.
+   - No file of the skill holds a key, token, password or cookie, and nothing reads one from a file, a `credentials/` folder or `skill-state/`.
+   - A session key a sign-in returns is a `renewed` secret with a suggested capture rule, a site's sign-in cookies are a `jar` secret, and no step saves either to a file.
    - The skill's folder holds `SKILL.md` and nothing but `tools/` and `references/` beside it.
 6. **Create** the skill using the filesystem tool:
    - Create the directory: `skills/{skill-name}/`

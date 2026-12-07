@@ -695,7 +695,7 @@ class CapabilityRulesTest extends UnitTest {
                             "captureSentForTest")),
             Map.entry("services.secrets.SecretGrants",
                     Set.of("callWithUpstreamForTest", "callWithChosenHookForTest", "callWithCaptureFaultsForTest",
-                            "openForTest")),
+                            "callWithJarFaultsForTest", "openForTest")),
             Map.entry("agents.SkillLoader", Set.of("callWithScanHookForTest")),
             Map.entry("services.KeptSkillFiles", Set.of("callWithOpenHookForTest")),
             Map.entry("services.AtomicDirSwap", Set.of("callWithMoveHookForTest")),

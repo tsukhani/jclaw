@@ -42,7 +42,9 @@ import java.util.regex.Pattern;
  * secret's value where its placeholder stands only when the request goes to one of that secret's hosts, refuses a
  * request carrying any other placeholder, and turns a value a server sends back into its placeholder. A renewed
  * secret's new value, in the answer its capture rule names, it stores and replaces likewise ({@link SecretCapture},
- * JF-374). It forwards one request per tunnel, follows no redirect, and carries nothing but HTTPS.
+ * JF-374). It keeps a skill's cookie jar for the jar's hosts (JF-376): a command given the jar gets its cookies, and
+ * every {@code Set-Cookie} those hosts send is stored in the jar and kept from the command, whatever it was given. It
+ * forwards one request per tunnel, follows no redirect, and carries nothing but HTTPS.
  *
  * <p>Unlike {@link tools.BrowserScreenProxy}, which screens destinations and copies bytes, this proxy must read each
  * request line and header, so it terminates TLS with a certificate {@link SecretsCa} issues for the host. A request
@@ -66,6 +68,7 @@ public final class SecretProxy {
             "content-length", "expect", "accept-encoding");
     private static final Set<String> NOT_RETURNED = Set.of("connection", "keep-alive", "proxy-authenticate",
             "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "content-encoding");
+    private static final Set<String> SET_COOKIE = Set.of("set-cookie", "set-cookie2");
 
     @SuppressWarnings("java:S3077") // the running proxy, replaced whole on start and stop
     private static volatile @Nullable SecretProxy running;
@@ -233,6 +236,7 @@ public final class SecretProxy {
                 PlaceholderRewriter.Encoding.PERCENT, replaced);
         var headers = new Headers.Builder();
         String contentType = null;
+        var ownCookies = new ArrayList<String>();
         for (var h : head.headers()) {
             var name = h[0];
             var lower = name.toLowerCase(Locale.ROOT);
@@ -243,7 +247,8 @@ public final class SecretProxy {
             }
             value = PlaceholderRewriter.substitute(value, grant, where, PlaceholderRewriter.Encoding.HEADER, replaced);
             if (lower.equals("content-type")) contentType = value;
-            headers.addUnsafeNonAscii(name, text(value));
+            if (lower.equals("cookie")) ownCookies.add(text(value));
+            else headers.addUnsafeNonAscii(name, text(value));
         }
         if ("100-continue".equalsIgnoreCase(head.header("expect"))) {
             out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
@@ -252,6 +257,21 @@ public final class SecretProxy {
         var body = body(grant, where, head, in, contentType, replaced);
         var url = upstreamUrl(host, port, text(target));
         if (url == null) throw new PlaceholderRewriter.Refused(NOT_A_PATH);
+        SkillSecrets.Jar jar;
+        try {
+            jar = SecretGrants.jarFor(grant, host, port);
+            var cookies = jar == null ? null : SecretGrants.cookiesFor(grant, jar, url);
+            // The jar's cookies go first, so a server that reads the first of two by one name reads the jar's.
+            if (cookies != null) ownCookies.addFirst(cookies);
+        } catch (RuntimeException e) {
+            // Unsent: a request without its jar's cookies could be answered with a new session that replaces the jar's.
+            EventLogger.warn(SkillSecrets.LOG_CATEGORY, grant.ownerName(), null, ("Secrets proxy: could not read the"
+                    + " cookie jars for a request to %s, so it was not sent: %s").formatted(host,
+                    e.getClass().getSimpleName()));
+            reply(out, 502, "Bad Gateway", SecretCapture.UNCHECKED);
+            return;
+        }
+        if (!ownCookies.isEmpty()) headers.addUnsafeNonAscii("Cookie", String.join("; ", ownCookies));
         var request = new Request.Builder().url(url).headers(headers.build()).method(head.method(), body.body()).build();
         SecretCapture capture;
         try {
@@ -281,7 +301,8 @@ public final class SecretProxy {
                 }
                 read = taken.body();
             }
-            respond(response, noBody, read, grant, out);
+            if (jar != null) keepCookies(grant, jar, url, response);
+            respond(response, noBody, read, grant, jar != null, out);
         } catch (IOException e) {
             if (e.getCause() instanceof PlaceholderRewriter.Refused refused) throw refused;
             reply(out, 502, "Bad Gateway", "JClaw could not reach %s: %s".formatted(host, e.getClass().getSimpleName()));
@@ -289,11 +310,28 @@ public final class SecretProxy {
     }
 
     /**
+     * Store the {@code Set-Cookie}s of {@code response}, from a host {@code jar} is kept for, in the jar (JF-376). The
+     * command never gets them, stored or not: a cookie of those hosts reaches no command.
+     */
+    private static void keepCookies(SecretGrant grant, SkillSecrets.Jar jar, HttpUrl url, Response response) {
+        var setCookies = response.headers("Set-Cookie");
+        if (setCookies.isEmpty()) return;
+        try {
+            SecretGrants.absorb(grant, jar, url, setCookies);
+        } catch (RuntimeException e) {
+            EventLogger.warn(SkillSecrets.LOG_CATEGORY, grant.ownerName(), null, ("Secrets proxy: could not store the"
+                    + " cookies %s sent in cookie jar %s of skill %s: %s").formatted(url.host(), jar.name(), jar.skill(),
+                    e.getClass().getSimpleName()));
+        }
+    }
+
+    /**
      * Send {@code response} to the command with every value {@code grant} holds masked: its body, or {@code read} in
      * its place when a capture read and rewrote it. Read after the capture, which gives the grant the value it stored.
+     * {@code withoutCookies} leaves out every {@code Set-Cookie}, which a cookie jar kept.
      */
     private static void respond(Response response, boolean noBody, byte @Nullable [] read, SecretGrant grant,
-                                OutputStream out) throws IOException {
+                                boolean withoutCookies, OutputStream out) throws IOException {
         var masker = new PlaceholderRewriter.Masker(grant.bindings());
         var status = new StringBuilder("HTTP/1.1 ").append(response.code()).append(' ')
                 .append(response.message().isBlank() ? "Response" : response.message()).append("\r\n");
@@ -301,6 +339,7 @@ public final class SecretProxy {
             var name = response.headers().name(i);
             var lower = name.toLowerCase(Locale.ROOT);
             if (NOT_RETURNED.contains(lower) && !(noBody && lower.equals("content-length"))) continue;
+            if (withoutCookies && SET_COOKIE.contains(lower)) continue;
             status.append(name).append(": ").append(masker.mask(response.headers().value(i))).append("\r\n");
         }
         status.append("Connection: close\r\n\r\n");

@@ -8,6 +8,7 @@ import models.SlackBinding;
 import models.TelegramBinding;
 import models.WhatsAppBinding;
 import org.jspecify.annotations.Nullable;
+import services.secrets.CookieJar;
 import services.secrets.SecretGrants;
 import utils.AppClock;
 import utils.MultiStringMatcher;
@@ -36,9 +37,9 @@ import java.util.regex.Pattern;
  * it (JF-361). A command never holds a stored secret, only its stand-in, yet the value can still reach a result: a
  * file outside the store that holds the same token, a session key a skill saved, a page that echoes what it was sent.
  *
- * <p>Every exact value JClaw keeps sealed is replaced by a mask that names it: each skill secret, each Config key
- * {@link ConfigService#encryptsAtRest} flags, the Slack, Telegram and WhatsApp binding tokens, and the secret values
- * in MCP server and channel JSON. Values are matched in one pass, however many there are, and a value shorter than
+ * <p>Every exact value JClaw keeps sealed is replaced by a mask that names it: each skill secret, each cookie of a
+ * skill's cookie jar, each Config key {@link ConfigService#encryptsAtRest} flags, the Slack, Telegram and WhatsApp
+ * binding tokens, and the secret values in MCP server and channel JSON. Values are matched in one pass, however many there are, and a value shorter than
  * {@value #MIN_CHARS} characters is left alone so common words are not masked. The log masker's key shapes are
  * masked too, unless {@value #SHAPES_KEY} is {@code false}.
  *
@@ -194,7 +195,10 @@ public final class CredentialMask {
                 if (ConfigService.encryptsAtRest(entry.key())) add(out, entry.value(), entry.key());
             }
             List<SkillSecret> secrets = SkillSecret.findAll();
-            for (var secret : secrets) add(out, secret.value, secret.name);
+            for (var secret : secrets) {
+                if (secret.jar) addJar(out, secret.value, secret.name);
+                else add(out, secret.value, secret.name);
+            }
             List<SlackBinding> slack = SlackBinding.findAll();
             for (var b : slack) {
                 add(out, b.botToken, "Slack bot token");
@@ -312,6 +316,16 @@ public final class CredentialMask {
     private static boolean looksLikeToken(String word) {
         return word.length() >= STATE_TOKEN_CHARS && word.chars().anyMatch(Character::isLetter)
                 && word.chars().anyMatch(Character::isDigit);
+    }
+
+    /** Each cookie's value of a stored jar (JF-376), named for the jar and the cookie; a jar that will not read, whole. */
+    private static void addJar(Map<String, String> out, @Nullable String stored, String name) {
+        if (stored == null) return;
+        try {
+            for (var cookie : CookieJar.read(stored).values()) add(out, cookie.value(), name + " " + cookie.name());
+        } catch (IllegalStateException _) {
+            add(out, stored, name);
+        }
     }
 
     /** {@code value} under {@code name}, and its token alone when it is an authorization header's value. */
