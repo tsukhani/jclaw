@@ -976,7 +976,7 @@ class BackgroundWorkTest extends UnitTest {
             started.countDown();
             try {
                 if (!release.await(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never released the crawl");
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
             return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);
@@ -1005,7 +1005,7 @@ class BackgroundWorkTest extends UnitTest {
                 listener.page(new CrawlListener.Page(url, url, 0, ScrapeRung.PLAIN, ScrapeReason.OK, "# Paged", null));
                 paged.countDown();
                 if (!release.await(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never released the crawl");
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
             return new WebScrapeTool.JobCrawl("Scraped 1 page\n", null, null);
@@ -1026,7 +1026,7 @@ class BackgroundWorkTest extends UnitTest {
             started.release();
             try {
                 if (!go.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never let the crawl go");
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
             return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);

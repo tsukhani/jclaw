@@ -1700,9 +1700,11 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void aConvertedDeclarationTakesTheKeyItNamesFromTheKeptJsonFileAndTheFileGoesOnceEachIsStored() throws Exception {
-        declare("demo", "STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
-                + "setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)\n"
-                + "OPTIONS=   # From credentials/config.json (options)\n");
+        declare("demo", """
+                STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)
+                setting ACCOUNT_EMAIL=   # From credentials/config.json (account_email)
+                OPTIONS=   # From credentials/config.json (options)
+                """);
         var id = keep("credentials/config.json", "{\"stripe_api_key\": \"" + VALUE + "\", \"account_email\": \"ops@example.com\","
                 + " \"options\": {\"retries\": 3}}");
         assertEquals("[\"STRIPE_API_KEY\",\"OPTIONS\",\"ACCOUNT_EMAIL\"]", missingOf("demo"));
@@ -1769,8 +1771,10 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aKeptYamlFileFillsEachConvertedDeclarationANestedKeyWithItsJson() throws Exception {
         var yaml = "api_token: " + VALUE + "\noauth:\n  client_id: abc\n  scopes: [read, write]\n";
         var lines = convertedDeclarations("credentials/secrets.yaml", yaml);
-        assertEquals("API_TOKEN=   # From credentials/secrets.yaml (api_token)\n"
-                + "OAUTH=   # From credentials/secrets.yaml (oauth)\n", lines);
+        assertEquals("""
+                API_TOKEN=   # From credentials/secrets.yaml (api_token)
+                OAUTH=   # From credentials/secrets.yaml (oauth)
+                """, lines);
         declare("demo", lines);
         var id = keep("credentials/secrets.yaml", yaml);
 
@@ -1798,8 +1802,10 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
     void aConvertedDeclarationFromAPathWithASpaceTakesOnlyItsKey() throws Exception {
         var json = "{\"stripe_api_key\": \"" + VALUE + "\", \"account_password\": \"correct horse battery staple\"}";
         var lines = convertedDeclarations("credentials/my config.json", json);
-        assertEquals("MY_CONFIG_STRIPE_API_KEY=   # From credentials/my config.json (stripe_api_key)\n"
-                + "MY_CONFIG_ACCOUNT_PASSWORD=   # From credentials/my config.json (account_password)\n", lines);
+        assertEquals("""
+                MY_CONFIG_STRIPE_API_KEY=   # From credentials/my config.json (stripe_api_key)
+                MY_CONFIG_ACCOUNT_PASSWORD=   # From credentials/my config.json (account_password)
+                """, lines);
         declare("demo", lines);
         var id = keep("credentials/my config.json", json);
 

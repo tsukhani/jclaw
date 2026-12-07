@@ -476,7 +476,7 @@ class CookieJarProxyTest extends FunctionalTest {
     }
 
     @Test
-    void aJarReadThatFailsSendsNothing() throws Exception {
+    void aJarReadThatFailsSendsNothing() {
         storeJar();
         var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
             try (var grant = running("bash skills/books/fetch.sh", () -> {
@@ -500,7 +500,7 @@ class CookieJarProxyTest extends FunctionalTest {
     }
 
     @Test
-    void aStoreThatFailsStillKeepsTheSetCookieFromTheCommandAndSaysWhy() throws Exception {
+    void aStoreThatFailsStillKeepsTheSetCookieFromTheCommandAndSaysWhy() {
         storeJar();
         var events = EventLogger.captureMatchingForTest(e -> agentName.equals(e.agentId()), seen -> {
             try (var grant = running("bash skills/books/fetch.sh", () -> { }, () -> {

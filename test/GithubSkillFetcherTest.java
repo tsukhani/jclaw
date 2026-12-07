@@ -196,7 +196,7 @@ class GithubSkillFetcherTest extends UnitTest {
     }
 
     @Test
-    void aSkillOfFiveHundredFilesIsFetched() throws Exception {
+    void aSkillOfFiveHundredFilesIsFetched() {
         server.enqueue(json(200, "{}"));
         server.enqueue(json(200, treeOf(blobs(500))));
         for (int i = 0; i < 500; i++) server.enqueue(raw(200, "x"));
@@ -208,7 +208,7 @@ class GithubSkillFetcherTest extends UnitTest {
     }
 
     @Test
-    void aSkillOfMoreFilesThanAnImportTakesFailsBeforeAnyDownload() throws Exception {
+    void aSkillOfMoreFilesThanAnImportTakesFailsBeforeAnyDownload() {
         server.enqueue(json(200, "{}"));
         server.enqueue(json(200, treeOf(blobs(501))));
 
@@ -220,7 +220,7 @@ class GithubSkillFetcherTest extends UnitTest {
     }
 
     @Test
-    void aSkillTheTreeListsAtFiftyMegabytesIsFetchedAndOneByteMoreFailsBeforeAnyDownload() throws Exception {
+    void aSkillTheTreeListsAtFiftyMegabytesIsFetchedAndOneByteMoreFailsBeforeAnyDownload() {
         long limit = 50L * 1024 * 1024;
         server.enqueue(json(200, "{}"));
         server.enqueue(json(200, sizedTree("SKILL.md", 1, "references/data.bin", limit - 1)));

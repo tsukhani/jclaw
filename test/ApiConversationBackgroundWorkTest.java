@@ -316,7 +316,7 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
             started.countDown();
             try {
                 if (!release.await(WAIT.toSeconds(), TimeUnit.SECONDS)) fail("the test never released the crawl");
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
             return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);

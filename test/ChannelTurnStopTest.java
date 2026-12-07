@@ -3134,11 +3134,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             var newBinding = BINDING_TYPE.getDeclaredConstructor(Agent.class, String.class, Long.class);
             newBinding.setAccessible(true);
             var binding = newBinding.newInstance(convo.agent, "admin", convo.id);
-            var open = VoiceController.class.getDeclaredMethod("openOverlay", BINDING_TYPE, Http.Outbound.class,
+            var openOverlay = VoiceController.class.getDeclaredMethod("openOverlay", BINDING_TYPE, Http.Outbound.class,
                     Object.class, AtomicReference.class, AtomicInteger.class);
-            open.setAccessible(true);
+            openOverlay.setAccessible(true);
             Object opened = SpeechEngines.callWithStubsForTest(new SpeechEngines(_ -> "", tts),
-                    () -> open.invoke(null, binding, this, writeLock, current, turnSeq));
+                    () -> openOverlay.invoke(null, binding, this, writeLock, current, turnSeq));
             OPENED.add(opened);
             session = opened;
             sessionCurrent = current;

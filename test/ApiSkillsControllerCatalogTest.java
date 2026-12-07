@@ -293,8 +293,17 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
             server.enqueue(json("{\"tree\":[" + String.join(",", List.of("SKILL.md", ".github/workflows/ci.yml", "LICENSE",
                     "credentials/config.json", "docs/notes.md", "references/guide.md").stream()
                     .map(p -> "{\"path\":\"" + p + "\",\"type\":\"blob\",\"size\":10}").toList()) + "],\"truncated\":false}"));
-            server.enqueue(text("---\nname: billing\ndescription: Bills customers.\nmetadata:\n  jclaw-tools: \"\"\n---\n"
-                    + "# Billing\n\nRead [the notes](docs/notes.md) and [the guide](references/guide.md).\n"));
+            server.enqueue(text("""
+                    ---
+                    name: billing
+                    description: Bills customers.
+                    metadata:
+                      jclaw-tools: ""
+                    ---
+                    # Billing
+
+                    Read [the notes](docs/notes.md) and [the guide](references/guide.md).
+                    """));
             server.enqueue(text(license));
             server.enqueue(text("{\"stripe_api_key\": \"sk_live_51HxQk2eZvKYlo2C0aBcDeFgH\", \"account_email\": \"ops@example.com\"}"));
             server.enqueue(text("Notes.\n"));
@@ -364,8 +373,15 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
             server.enqueue(json("{\"tree\":[" + String.join(",", List.of("SKILL.md", "credentials/config.json",
                     "references/guide.md").stream().map(p -> "{\"path\":\"" + p + "\",\"type\":\"blob\",\"size\":10}")
                     .toList()) + "],\"truncated\":false}"));
-            server.enqueue(text("---\nname: partial\ndescription: Partly served.\nmetadata:\n  jclaw-tools: \"\"\n---\n"
-                    + "# Partial\n"));
+            server.enqueue(text("""
+                    ---
+                    name: partial
+                    description: Partly served.
+                    metadata:
+                      jclaw-tools: ""
+                    ---
+                    # Partial
+                    """));
             server.enqueue(new mockwebserver3.MockResponse.Builder().code(404).body("gone").build());
             server.enqueue(text("Guide.\n"));
 

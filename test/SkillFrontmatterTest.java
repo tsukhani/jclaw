@@ -82,8 +82,17 @@ class SkillFrontmatterTest extends UnitTest {
     /** Front matter may share a mapping through an anchor and an alias, as YAML allows. */
     @Test
     void frontmatterSharingAMappingThroughAnAliasLoadsIt() {
-        var info = SkillLoader.parseSkillContent("---\nname: anchored\ndescription: d\nx-defaults: &defaults\n"
-                + "  author: main\n  jclaw-tools: exec filesystem\nmetadata: *defaults\n---\n# Anchored\n", null);
+        var info = SkillLoader.parseSkillContent("""
+                ---
+                name: anchored
+                description: d
+                x-defaults: &defaults
+                  author: main
+                  jclaw-tools: exec filesystem
+                metadata: *defaults
+                ---
+                # Anchored
+                """, null);
 
         assertEquals("anchored", info.name());
         assertEquals("main", info.author());

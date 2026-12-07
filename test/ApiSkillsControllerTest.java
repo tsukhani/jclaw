@@ -1653,8 +1653,17 @@ class ApiSkillsControllerTest extends FunctionalTest {
     void anUploadsKeyFilesAreDeclaredAndRemovedAndItsDocumentsMoveToReferences() throws Exception {
         login();
         var upload = zipFile(
-                "notes/SKILL.md", "---\nname: notes\ndescription: Takes notes.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Notes\n\n"
-                        + "See [the readme](README.md).\n",
+                "notes/SKILL.md", """
+                        ---
+                        name: notes
+                        description: Takes notes.
+                        metadata:
+                          jclaw-tools: ""
+                        ---
+                        # Notes
+
+                        See [the readme](README.md).
+                        """,
                 "notes/config.json", "{\"apiKey\": \"sk-live-4f3c2a1b9e8d7c6b5a4f\"}",
                 "notes/credentials/api.json", API_JSON,
                 "notes/README.md", "Keep keys in credentials/.");
@@ -1707,8 +1716,17 @@ class ApiSkillsControllerTest extends FunctionalTest {
         login();
         var license = "Copyright (c) 2026 Jane Doe <jane@example.com>\n\nPermission is hereby granted.\n";
         var upload = zipFile(
-                "billing/SKILL.md", "---\nname: billing\ndescription: Bills customers.\nmetadata:\n  jclaw-tools: \"\"\n---\n"
-                        + "# Billing\n\nRead [the notes](docs/notes.md).\n",
+                "billing/SKILL.md", """
+                        ---
+                        name: billing
+                        description: Bills customers.
+                        metadata:
+                          jclaw-tools: ""
+                        ---
+                        # Billing
+
+                        Read [the notes](docs/notes.md).
+                        """,
                 "billing/credentials/config.json", "{\"stripe_api_key\": \"sk_live_51HxQk2eZvKYlo2C0aBcDeFgH\","
                         + " \"webhook_secret\": \"whsec_0123456789abcdefghijklmnop\"}",
                 "billing/docs/notes.md", "Notes.\n",
@@ -1737,8 +1755,11 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals("[]", needsValuesOf(agentId, "billing"));
     }
 
-    private static final String STRIPE_SCRIPT = "import json, pathlib\n\n"
-            + "CONFIG = json.loads((pathlib.Path(__file__).parent.parent / \"credentials/config.json\").read_text())\n";
+    private static final String STRIPE_SCRIPT = """
+            import json, pathlib
+
+            CONFIG = json.loads((pathlib.Path(__file__).parent.parent / "credentials/config.json").read_text())
+            """;
 
     /**
      * Mockup M3's upload-result and agent-needs states, as the server answers them: replacing an old-format library
@@ -1751,21 +1772,40 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var old = globalSkillsDir.resolve("stripe-invoices");
         Files.createDirectories(old.resolve("credentials"));
         Files.createDirectories(old.resolve("scripts"));
-        Files.writeString(old.resolve("SKILL.md"), "---\nname: stripe-invoices\ndescription: List, send and reconcile"
-                + " Stripe invoices, and post paid ones to the ledger sheet.\nmetadata:\n  version: \"2.0.0\"\n"
-                + "  jclaw-tools: \"\"\n---\n# Stripe invoices\n\nRun `python3 scripts/sync_invoices.py`.\n");
+        Files.writeString(old.resolve("SKILL.md"), """
+                ---
+                name: stripe-invoices
+                description: List, send and reconcile Stripe invoices, and post paid ones to the ledger sheet.
+                metadata:
+                  version: "2.0.0"
+                  jclaw-tools: ""
+                ---
+                # Stripe invoices
+
+                Run `python3 scripts/sync_invoices.py`.
+                """);
         Files.writeString(old.resolve("credentials/config.json"), "{\"stripe_api_key\": \"\", \"billing_email\": \"\"}");
         Files.writeString(old.resolve("scripts/sync_invoices.py"), STRIPE_SCRIPT);
         SkillLoader.clearCache();
         var finance = createAgent("finance-m3");
         assertIsOk(POST("/api/agents/" + finance + "/skills/stripe-invoices/copy", "application/json", "{}"));
         var upload = zipFile(
-                "stripe-invoices/SKILL.md", "---\nname: stripe-invoices\ndescription: List, send and reconcile Stripe"
-                        + " invoices, and post paid ones to the ledger sheet.\nmetadata:\n  version: \"2.1.0\"\n"
-                        + "  jclaw-tools: exec\n  jclaw-commands: python3\n---\n# Stripe invoices\n\nList open invoices,"
-                        + " send reminders, and reconcile paid ones against the ledger sheet.\n\nRun `python3 scripts/sync_invoices.py` with `list`,"
-                        + " `send <invoice id>` or `reconcile`. The team's conventions for invoice numbers and payment"
-                        + " terms are in [the notes](docs/notes.md).\n",
+                "stripe-invoices/SKILL.md", """
+                        ---
+                        name: stripe-invoices
+                        description: List, send and reconcile Stripe invoices, and post paid ones to the ledger sheet.
+                        metadata:
+                          version: "2.1.0"
+                          jclaw-tools: exec
+                          jclaw-commands: python3
+                        ---
+                        # Stripe invoices
+
+                        List open invoices, send reminders, and reconcile paid ones against the ledger sheet.
+
+                        Run `python3 scripts/sync_invoices.py` with `list`, `send <invoice id>` or `reconcile`. The team's \
+                        conventions for invoice numbers and payment terms are in [the notes](docs/notes.md).
+                        """,
                 "stripe-invoices/credentials/config.json", "{\"stripe_api_key\": \"" + "sk_live_51HxQk2eZvKYlo2C0aBcDeFgH"
                         + "\", \"billing_email\": \"billing@acme.example\"}",
                 "stripe-invoices/credentials/webhook-signing-secret.txt", "whsec_0123456789abcdefghijklmnop\n",
@@ -1817,18 +1857,36 @@ class ApiSkillsControllerTest extends FunctionalTest {
                 + "\"movedTo\":null,\"file\":null,\"reason\":null,\"text\":null}],\"declaresValues\":true},"
                 + "\"version\":\"2.1.0\",\"replacedVersion\":\"2.0.0\",\"heldByAgents\":true,"
                 + "\"replacesOldFormat\":false}", replaced);
-        assertEquals("---\nname: stripe-invoices\ndescription: >-\n  List, send and reconcile Stripe invoices,"
-                + " and post paid ones to the ledger sheet.\nmetadata:\n  version: \"2.1.0\"\n  jclaw-tools: exec\n"
-                + "  jclaw-commands: \"\"\n  author: uploaded\n  jclaw-icon: \"🛠️\"\n---\n\n# Stripe invoices\n\n"
-                + "List open invoices, send reminders, and reconcile paid ones against the ledger sheet.\n\n"
-                + "Run `python3 tools/sync_invoices.py` with `list`,"
-                + " `send <invoice id>` or `reconcile`. The team's conventions for invoice numbers and payment terms are in"
-                + " [the notes](references/notes.md).\n"
-                + "\n## Secrets\n\n"
-                + "The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.\n"
-                + "\n```secrets\nSTRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)\n"
-                + "WEBHOOK_SIGNING_SECRET=   # From credentials/webhook-signing-secret.txt (the whole file)\n"
-                + "setting BILLING_EMAIL=   # From credentials/config.json (billing_email)\n```\n", skillMd);
+        assertEquals("""
+                ---
+                name: stripe-invoices
+                description: >-
+                  List, send and reconcile Stripe invoices, and post paid ones to the ledger sheet.
+                metadata:
+                  version: "2.1.0"
+                  jclaw-tools: exec
+                  jclaw-commands: ""
+                  author: uploaded
+                  jclaw-icon: "🛠️"
+                ---
+
+                # Stripe invoices
+
+                List open invoices, send reminders, and reconcile paid ones against the ledger sheet.
+
+                Run `python3 tools/sync_invoices.py` with `list`, `send <invoice id>` or `reconcile`. The team's \
+                conventions for invoice numbers and payment terms are in [the notes](references/notes.md).
+
+                ## Secrets
+
+                The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.
+
+                ```secrets
+                STRIPE_API_KEY=   # From credentials/config.json (stripe_api_key)
+                WEBHOOK_SIGNING_SECRET=   # From credentials/webhook-signing-secret.txt (the whole file)
+                setting BILLING_EMAIL=   # From credentials/config.json (billing_email)
+                ```
+                """, skillMd);
         assertEquals("[{\"path\":\"SKILL.md\",\"size\":892,\"name\":\"SKILL.md\",\"estimatedTokens\":226,\"isText\":true,"
                 + "\"chars\":888},{\"path\":\"references/LICENSE.md\",\"size\":37,\"name\":\"LICENSE.md\","
                 + "\"estimatedTokens\":13,\"isText\":true,\"chars\":37},{\"path\":\"references/notes.md\",\"size\":44,"
@@ -1899,12 +1957,22 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void aLongUploadAnswersWithEachMoveInTheOrderTheConverterMadeIt() throws Exception {
         login();
-        var md = "---\nname: contract-review\ndescription: Review a contract against the clause library and flag each"
-                + " risky or missing clause.\nmetadata:\n  version: \"3.0.0\"\n  jclaw-tools: \"\"\n---\n# Contract review\n\n"
-                + "Install what `requirements.txt` lists, then:\n\n"
-                + "1. Run `python3 scripts/extract_clauses.py <contract.pdf>` to list the contract's clauses.\n"
-                + "2. Check each against [the clause library](docs/clause-library.md) and [the risk matrix](docs/risk-matrix.md).\n"
-                + "3. For a revised draft, run `python3 scripts/compare_versions.py <old.pdf> <new.pdf>`.\n";
+        var md = """
+                ---
+                name: contract-review
+                description: Review a contract against the clause library and flag each risky or missing clause.
+                metadata:
+                  version: "3.0.0"
+                  jclaw-tools: ""
+                ---
+                # Contract review
+
+                Install what `requirements.txt` lists, then:
+
+                1. Run `python3 scripts/extract_clauses.py <contract.pdf>` to list the contract's clauses.
+                2. Check each against [the clause library](docs/clause-library.md) and [the risk matrix](docs/risk-matrix.md).
+                3. For a revised draft, run `python3 scripts/compare_versions.py <old.pdf> <new.pdf>`.
+                """;
         var entries = new java.util.LinkedHashMap<String, byte[]>();
         entries.put("contract-review/SKILL.md", utf8(md));
         entries.put("contract-review/LICENSE", utf8("Apache License\nVersion 2.0, January 2004\n"));
@@ -1983,25 +2051,42 @@ class ApiSkillsControllerTest extends FunctionalTest {
     @Test
     void anUploadWithARootValuesFileAndKeysInADocumentAnswersWithBoth() throws Exception {
         login();
-        var md = "---\nname: slack-digest\ndescription: Post a digest of the day's finished tasks and open questions to"
-                + " a Slack channel.\nmetadata:\n  version: \"1.1.0\"\n  jclaw-tools: \"\"\n---\n# Slack digest\n\n"
-                + "1. Collect today's finished tasks and open questions.\n"
-                + "2. Run `python3 post_digest.py` with the digest on standard input.\n\n"
-                + "Setting up the Slack app is described in [the setup notes](references/setup.md).\n";
-        var setup = "# Setting up the Slack app\n\n"
-                + "1. Create an app at api.slack.com/apps and add it to the team's workspace.\n"
-                + "2. Under OAuth & Permissions, add the `chat:write` scope.\n"
-                + "3. Install the app, and copy its bot token.\n"
-                + "4. Under Basic Information, copy the signing secret.\n\n"
-                + "To try the token from a terminal:\n\n"
-                + "```sh\n"
-                + "export SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\n"
-                + "curl -H \"Authorization: Bearer $SLACK_BOT_TOKEN\" https://slack.com/api/auth.test\n"
-                + "```\n\n"
-                + "To check a request's signature:\n\n"
-                + "```sh\n"
-                + "export SLACK_SIGNING_SECRET=8f14e45fceea167a5a36dedd4bea2543\n"
-                + "```\n";
+        var md = """
+                ---
+                name: slack-digest
+                description: Post a digest of the day's finished tasks and open questions to a Slack channel.
+                metadata:
+                  version: "1.1.0"
+                  jclaw-tools: ""
+                ---
+                # Slack digest
+
+                1. Collect today's finished tasks and open questions.
+                2. Run `python3 post_digest.py` with the digest on standard input.
+
+                Setting up the Slack app is described in [the setup notes](references/setup.md).
+                """;
+        var setup = """
+                # Setting up the Slack app
+
+                1. Create an app at api.slack.com/apps and add it to the team's workspace.
+                2. Under OAuth & Permissions, add the `chat:write` scope.
+                3. Install the app, and copy its bot token.
+                4. Under Basic Information, copy the signing secret.
+
+                To try the token from a terminal:
+
+                ```sh
+                export SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij
+                curl -H "Authorization: Bearer $SLACK_BOT_TOKEN" https://slack.com/api/auth.test
+                ```
+
+                To check a request's signature:
+
+                ```sh
+                export SLACK_SIGNING_SECRET=8f14e45fceea167a5a36dedd4bea2543
+                ```
+                """;
         var upload = zipFile(
                 "slack-digest/SKILL.md", md,
                 "slack-digest/config.env", "SLACK_BOT_TOKEN=xoxb-1234567890-abcdefghij\nSLACK_CHANNEL=#team-digest\n",
@@ -2058,8 +2143,15 @@ class ApiSkillsControllerTest extends FunctionalTest {
     void anUploadsValuesKeyAndDataFilesInToolsGetTheFullCheckAndOnlyAnExecutableIsACommand() throws Exception {
         login();
         var entries = new java.util.LinkedHashMap<String, byte[]>();
-        entries.put("vaulted/SKILL.md", utf8("---\nname: vaulted\ndescription: Syncs a database.\nmetadata:\n"
-                + "  jclaw-tools: \"\"\n---\n# Vaulted\n"));
+        entries.put("vaulted/SKILL.md", utf8("""
+                ---
+                name: vaulted
+                description: Syncs a database.
+                metadata:
+                  jclaw-tools: ""
+                ---
+                # Vaulted
+                """));
         entries.put("vaulted/tools/.env.local", utf8("DB_PASSWORD=correcthorsebatterystaple\n"));
         entries.put("vaulted/tools/client.p12", new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
         entries.put("vaulted/tools/datasets/colors.csv", utf8("red,#f00\n"));

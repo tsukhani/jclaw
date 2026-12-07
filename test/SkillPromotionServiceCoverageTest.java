@@ -489,10 +489,20 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         var global = globalSkillsDir.resolve("widget");
         assertEquals(java.util.List.of("SKILL.md", "references/notes.md"), relativeFiles(global));
         assertEquals("Notes.\n", Files.readString(global.resolve("references/notes.md")));
-        assertEquals("# widget\n\nRead [the notes](references/notes.md).\n\n## Secrets\n\nThe operator adds these in this"
-                        + " skill's Secrets panel on the agent that uses it. An agent cannot.\n\n```secrets\n"
-                        + "API_KEY=   # From credentials/config.json (apiKey)\n"
-                        + "setting BASE_URL=   # From credentials/config.json (baseUrl)\n```\n",
+        assertEquals("""
+                        # widget
+
+                        Read [the notes](references/notes.md).
+
+                        ## Secrets
+
+                        The operator adds these in this skill's Secrets panel on the agent that uses it. An agent cannot.
+
+                        ```secrets
+                        API_KEY=   # From credentials/config.json (apiKey)
+                        setting BASE_URL=   # From credentials/config.json (baseUrl)
+                        ```
+                        """,
                 SkillLoader.splitFrontmatter(Files.readString(global.resolve("SKILL.md"))).body());
         assertEquals(java.util.List.of("API_KEY"),
                 SkillSecrets.declared(global).stream().map(SkillSecrets.Declared::name).toList());

@@ -572,8 +572,13 @@ class SkillVaultConverterTest extends UnitTest {
     void aKeptFileThatMayStillHoldAValueIsNamedInACheck() throws Exception {
         var dir = skill("SKILL.md", HEAD + "\nSign in with `password: $DB_PASSWORD`.\n",
                 "references/setup.md", "# Setup\n\npassword: correcthorsebatterystaple\n",
-                "references/usage.md", "# Usage\n\nSet `password: $DB_PASSWORD` first.\n\nName the renewed secret: `using"
-                        + " SHOP_KEY in header api-key`.\n");
+                "references/usage.md", """
+                        # Usage
+
+                        Set `password: $DB_PASSWORD` first.
+
+                        Name the renewed secret: `using SHOP_KEY in header api-key`.
+                        """);
 
         var converted = SkillVaultConverter.convert(dir);
 
@@ -685,9 +690,17 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aKeyFileJclawCannotReadIsDroppedWhereverItSitsAndAPuttyKeyIsOneValue() throws Exception {
-        var ppk = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: deploy\nPublic-Lines: 2\n"
-                + "AAAAC3NzaC1lZDI1NTE5AAAAIHm3p2aQ9xYz\nQ9xYz0123456789abcdefghij\nPrivate-Lines: 1\n"
-                + "AAAAIGc2V2cbz0123456789abcdefghijklmnop\nPrivate-MAC: 0f1e2d3c4b5a69788796a5b4c3d2e1f0\n";
+        var ppk = """
+                PuTTY-User-Key-File-3: ssh-ed25519
+                Encryption: none
+                Comment: deploy
+                Public-Lines: 2
+                AAAAC3NzaC1lZDI1NTE5AAAAIHm3p2aQ9xYz
+                Q9xYz0123456789abcdefghij
+                Private-Lines: 1
+                AAAAIGc2V2cbz0123456789abcdefghijklmnop
+                Private-MAC: 0f1e2d3c4b5a69788796a5b4c3d2e1f0
+                """;
         var dir = skill("SKILL.md", HEAD, "tools/deploy.ppk", ppk, "tools/run.py", "print(1)\n");
         var der = new byte[]{0x30, (byte) 0x82, 0x04, (byte) 0xA4, 0x02, 0x01, 0x00, 0x02, (byte) 0x82, 0x01, 0x01, 0x00};
         for (var path : List.of("server.key", "tools/client.key", "tools/client.der", "tools/client.p8")) {
@@ -802,8 +815,18 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anApiSpecAnEndpointsFileAndUiLabelsStayAndADataFileHoldingAKeyGoesToTheVault() throws Exception {
-        var spec = "openapi: 3.0.0\ninfo:\n  title: Weather API\n  version: 1.0.0\ncomponents:\n  securitySchemes:\n"
-                + "    ApiKeyAuth:\n      type: apiKey\n      in: header\n      name: X-API-Key\n";
+        var spec = """
+                openapi: 3.0.0
+                info:
+                  title: Weather API
+                  version: 1.0.0
+                components:
+                  securitySchemes:
+                    ApiKeyAuth:
+                      type: apiKey
+                      in: header
+                      name: X-API-Key
+                """;
         var oauth = "{\"auth_uri\": \"https://accounts.google.com/o/oauth2/auth\", \"token_uri\":"
                 + " \"https://oauth2.googleapis.com/token\", \"scopes\": [\"https://www.googleapis.com/auth/drive.readonly\"]}";
         var labels = "{\n  \"title\": \"Sign in\",\n  \"password\": \"Password\",\n  \"submit\": \"Submit\"\n}\n";
@@ -1216,14 +1239,20 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anAddressBesideAWebhooksNameIsAValueOnlyWhenItCarriesAToken() throws Exception {
-        var setup = "Create an incoming webhook: https://api.slack.com/messaging/webhooks\n"
-                + "See the Discord webhook https://discord.com/developers/docs/resources/webhook for details.\n";
-        var kept = "SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook\n"
-                + "LETTERS_WEBHOOK=https://contoso.webhook.office.com/hooks/abcdefgh/IncomingWebhook\n"
-                + "DIGITS_WEBHOOK=https://contoso.webhook.office.com/hooks/12345678/IncomingWebhook\n";
+        var setup = """
+                Create an incoming webhook: https://api.slack.com/messaging/webhooks
+                See the Discord webhook https://discord.com/developers/docs/resources/webhook for details.
+                """;
+        var kept = """
+                SHORT_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d/IncomingWebhook
+                LETTERS_WEBHOOK=https://contoso.webhook.office.com/hooks/abcdefgh/IncomingWebhook
+                DIGITS_WEBHOOK=https://contoso.webhook.office.com/hooks/12345678/IncomingWebhook
+                """;
         var hooks = "TEAMS_WEBHOOK=https://contoso.webhook.office.com/hooks/a1b2c3d4/IncomingWebhook\n" + kept;
-        var bot = "TOKEN = os.environ[\"TELEGRAM_BOT_TOKEN\"]\n"
-                + "SET_WEBHOOK = \"https://api.telegram.org/bot\" + TOKEN + \"/setWebhook\"\n";
+        var bot = """
+                TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+                SET_WEBHOOK = "https://api.telegram.org/bot" + TOKEN + "/setWebhook"
+                """;
         var slack = "{\"webhook_help\": \"https://api.slack.com/messaging/webhooks\", \"channels\": {\"ops\": \"alerts\"}}";
         var post = "import json\nconfig = json.load(open(HERE / 'slack.json'))\n";
         var dir = skill("SKILL.md", HEAD, "references/hooks.md", hooks, "references/setup.md", setup,
@@ -1705,7 +1734,7 @@ class SkillVaultConverterTest extends UnitTest {
      * script after it (en-US, pt_BR, zh-Hant-TW); a word that only looks like one (api, account) is not.
      */
     @Test
-    void onlyALocalesCodeNamesATranslation() throws Exception {
+    void onlyALocalesCodeNamesATranslation() {
         for (var name : List.of("fr", "en-US", "pt_BR", "zh-Hant-TW", "es-419")) {
             assertTrue(SkillVaultConverter.isLocaleCode(name), name);
         }
