@@ -703,7 +703,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("services.voice.VoiceTurnSpeaker", Set.of("callWithBackstopForTest")),
             Map.entry("services.transcription.FfmpegProcess", Set.of("callWithStandInsForTest")),
             Map.entry("services.secrets.SecretProxy", Set.of("portForTest", "caForTest")),
-            Map.entry("tools.HarnessSandbox", Set.of("callWithMainFenceProbeForTest", "callWithXauthorityForTest")),
+            Map.entry("tools.HarnessSandbox", Set.of("callWithMainFenceProbeForTest", "callWithDisplayEnvironmentForTest")),
             Map.entry("tools.MainFenceSignalFilter", Set.of("callWithSourceForTest")));
 
     private static final DescribedPredicate<JavaAccess<?>> TEST_SEAM_ACCESS = seamAccess(TEST_SEAMS);

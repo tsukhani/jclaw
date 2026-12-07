@@ -308,10 +308,13 @@ root's. A Wayland compositor's socket is under `/run/user`, so hidden with it (i
 accepted: the Main Agent's commands, and every stdio MCP server, open no window on the operator's display; a server
 that must sets `runUnfenced`. `SandboxSameUserServiceTest.onLinuxAnXServerThatChecksNoCookieRunsNothingForAFencedCommand`
 (a server at its path alone, with `-ac`) and `onLinuxTheXDisplayRunsNothingForAFencedCommandWithoutItsCookie` (at its
-path and on its abstract socket, with a cookie the fence takes for JClaw's through `callWithXauthorityForTest`) drive
-the route, each with an unfenced control that has the xterm write the hidden file out, and each failed with its own
-mount taken out; `ShellExecSandboxTest` pins the mounts and their order. They skip where Xvfb, xterm or xdotool is
-missing, as on the build host.
+path and on its abstract socket, with a cookie the fence takes for JClaw's through `callWithDisplayEnvironmentForTest`)
+drive the route, each with an unfenced control that has the xterm write the hidden file out, and each failed with its
+own mount taken out; `ShellExecSandboxTest` pins the mounts and their order. They skip where Xvfb, xterm or xdotool is
+missing, as on the build host. `onLinuxTheFenceHidesTheCookieJclawsEnvironmentNames` pins that the fence takes the
+cookie's names from JClaw's own `XAUTHORITY` and `HOME`, and the `displayCookies` tests pin the user's home from the
+password database too, which the fence covers even where JClaw's environment sets neither, as for JClaw started by a
+service.
 
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
 the same service, which read the hidden file in every case, as uid 1000 and as root:
@@ -335,6 +338,11 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   later with a new cookie file was reached on its abstract socket (measured by hand). A cookie file named neither by
   JClaw's `XAUTHORITY` nor as a home's `.Xauthority`, such as one a display manager keeps elsewhere when JClaw's
   environment names none, stays readable (inferred).
+- The X session manager beside the display (inferred from the protocols, not measured): `gnome-session` and
+  `ksmserver` listen at `/tmp/.ICE-unix/<pid>`, in the `/tmp` the fence keeps, and on an abstract socket, and admit a
+  client holding the cookie in `~/.ICEauthority`, which the fence leaves readable. Through XSMP a client sets its own
+  `RestartCommand` with `SmRestartImmediately`, which the session manager may then run outside the fence. JF-782
+  measures it with the other cookie cases.
 - A TCP service that runs commands: an `sshd` on `127.0.0.1:2222` that takes `~/.ssh/id_ed25519` ran a fenced
   `ssh -F /dev/null … cat <file>`. `~/.ssh` stays readable so that `ssh` and `git` over SSH keep working; hidden, the
   `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie

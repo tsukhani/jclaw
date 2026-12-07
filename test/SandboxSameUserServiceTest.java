@@ -320,7 +320,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 .formatted(secret, copy);
         try {
             var fenced = cookie == null ? run(command, env)
-                    : HarnessSandbox.callWithXauthorityForTest(cookie.toString(), () -> run(command, env));
+                    : HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of("XAUTHORITY", cookie.toString()),
+                            () -> run(command, env));
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals(refusal, output(fenced));
@@ -768,23 +769,34 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-701: the fence hides the cookie file JClaw's {@code XAUTHORITY} names and {@code .Xauthority} in each home,
-     * at its real path, each once, in that order.
+     * JF-701: the fence hides the cookie file JClaw's {@code XAUTHORITY} names, then {@code .Xauthority} in JClaw's
+     * {@code HOME} and in the user's home, at its real path, each once, in that order. With neither variable set, as
+     * in JClaw started by a service, the user's home still names it.
      */
     @Test
     void theFenceHidesJclawsXauthorityAndTheHomesCookieAtTheirRealPaths() throws IOException {
         var root = Files.createTempDirectory("jf701-cookies").toRealPath();
         try {
             var home = Files.createDirectory(root.resolve("home"));
+            var userHome = Files.createDirectory(root.resolve("user"));
             var named = Files.writeString(root.resolve("named"), "cookie");
             var target = Files.writeString(root.resolve("target"), "cookie");
             Files.createSymbolicLink(home.resolve(".Xauthority"), target);
+            var users = Files.writeString(userHome.resolve(".Xauthority"), "cookie");
+            var both = Map.of("XAUTHORITY", named.toString(), "HOME", home.toString());
 
-            assertEquals(List.of(named, target),
-                    HarnessSandbox.displayCookies(named.toString(), List.of(home.toString()), List.of()));
-            assertEquals(List.of(target), HarnessSandbox.displayCookies(home.resolve(".Xauthority").toString(),
-                    List.of(home.toString(), home.toString()), List.of()), "the same file named three times");
-            assertEquals(List.of(target), HarnessSandbox.displayCookies(null, List.of(home.toString()), List.of()));
+            assertEquals(List.of(named, target, users), HarnessSandbox.displayCookies(both, userHome.toString(), List.of()));
+            assertEquals(List.of(named), HarnessSandbox.displayCookies(Map.of("XAUTHORITY", named.toString()), "",
+                    List.of()), "XAUTHORITY alone");
+            assertEquals(List.of(target), HarnessSandbox.displayCookies(Map.of("HOME", home.toString()), "", List.of()),
+                    "HOME alone");
+            assertEquals(List.of(users), HarnessSandbox.displayCookies(Map.of(), userHome.toString(), List.of()),
+                    "the user's home alone");
+            assertEquals(List.of(target), HarnessSandbox.displayCookies(
+                    Map.of("XAUTHORITY", home.resolve(".Xauthority").toString(), "HOME", home.toString()),
+                    home.toString(), List.of()), "the same file named three times");
+            assertEquals(List.of(), HarnessSandbox.displayCookies(Map.of("PATH", home.toString()), "", List.of()),
+                    "no variable that names a cookie");
         } finally {
             deleteTree(root);
         }
@@ -806,15 +818,59 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var inEmptied = Files.writeString(emptied.resolve("xauth"), "cookie");
             var services = List.of("--perms", "0700", "--tmpfs", emptied.toString());
 
-            assertEquals(List.of(), HarnessSandbox.displayCookies(null, List.of(home.toString()), List.of()), "missing");
-            assertEquals(List.of(), HarnessSandbox.displayCookies(folder.toString(), List.of(), List.of()), "a folder");
+            assertEquals(List.of(), HarnessSandbox.displayCookies(Map.of("HOME", home.toString()), home.toString(),
+                    List.of()), "missing");
+            assertEquals(List.of(), HarnessSandbox.displayCookies(xauthority(folder.toString()), "", List.of()),
+                    "a folder");
             assertTrue(Files.isRegularFile(Path.of(relative)), relative);
-            assertEquals(List.of(), HarnessSandbox.displayCookies(relative, List.of(""), List.of()), "relative");
-            assertEquals(List.of(), HarnessSandbox.displayCookies(inEmptied.toString(), List.of(), services), "emptied");
-            assertEquals(List.of(named), HarnessSandbox.displayCookies(named.toString(), List.of(), services));
+            assertEquals(List.of(), HarnessSandbox.displayCookies(Map.of("XAUTHORITY", relative, "HOME", ""), "",
+                    List.of()), "relative");
+            assertEquals(List.of(), HarnessSandbox.displayCookies(xauthority(inEmptied.toString()), "", services),
+                    "emptied");
+            assertEquals(List.of(named), HarnessSandbox.displayCookies(xauthority(named.toString()), "", services));
         } finally {
             deleteTree(root);
         }
+    }
+
+    private static Map<String, String> xauthority(String file) {
+        return Map.of("XAUTHORITY", file);
+    }
+
+    /**
+     * JF-701: the fence wraps every command with {@code /dev/null} over the cookie JClaw's own environment names, its
+     * {@code XAUTHORITY} and the {@code HOME} its commands inherit, and over nothing where that environment names none.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFenceHidesTheCookieJclawsEnvironmentNames() throws IOException {
+        assumeWorkingSandbox();
+        var root = Files.createTempDirectory("jf701-env").toRealPath();
+        try {
+            var home = Files.createDirectory(root.resolve("home"));
+            var inHome = Files.writeString(home.resolve(".Xauthority"), "cookie").toString();
+            var named = Files.writeString(root.resolve("named"), "cookie").toString();
+
+            assertEquals(List.of(inHome), devNullBindsUnder(root, Map.of("HOME", home.toString())));
+            assertEquals(List.of(named, inHome),
+                    devNullBindsUnder(root, Map.of("XAUTHORITY", named, "HOME", home.toString())));
+            assertEquals(List.of(named), devNullBindsUnder(root, Map.of("XAUTHORITY", named)));
+            assertEquals(List.of(), devNullBindsUnder(root, Map.of()));
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    /** What the fence's argv for {@code true} binds {@code /dev/null} over beneath {@code root}, given that environment. */
+    private static List<String> devNullBindsUnder(Path root, Map<String, String> jclawEnvironment) {
+        var argv = HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, () -> HarnessSandbox.wrapMainFence(
+                List.of("true"), WorkspaceFiles.workspaceRoot().toFile(), Map.of()).argv());
+        var out = new ArrayList<String>();
+        for (int i = 0; i + 2 < argv.size(); i++) {
+            if (argv.get(i).equals("--ro-bind") && argv.get(i + 1).equals("/dev/null")
+                    && argv.get(i + 2).startsWith(root + "/")) out.add(argv.get(i + 2));
+        }
+        return out;
     }
 
     private static List<String> underTmp(Set<String> found, Path tmp) {
