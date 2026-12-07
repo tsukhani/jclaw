@@ -7,6 +7,7 @@ import play.mvc.With;
 import services.ConfigService;
 import services.EventLogger;
 import services.TailscaleFunnel;
+import services.WireGuardAccess;
 import utils.ApiResponses;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -46,7 +47,8 @@ public class ApiTailscaleController extends Controller {
     }
 
     /** POST /api/tailscale — body {@code {"enabled":bool,"port":int?}}. Persists
-     *  the toggle and (re)establishes or tears down the funnel accordingly. */
+     *  the toggle and (re)establishes or tears down the funnel accordingly; turning it on
+     *  switches WireGuard off, since JClaw has one public address at a time. */
     @SuppressWarnings("java:S2259")
     @AgentAccess(value = OPERATOR_ONLY, reason = "opens or closes the public funnel in front of this instance")
     public static void toggle() {
@@ -59,12 +61,12 @@ public class ApiTailscaleController extends Controller {
         if (body.has("port") && !body.get("port").isJsonNull()) {
             ConfigService.set(TailscaleFunnel.CFG_PORT, String.valueOf(body.get("port").getAsInt()));
         }
-        ConfigService.set(TailscaleFunnel.CFG_ENABLED, String.valueOf(enabled));
-
         if (enabled) {
+            if (WireGuardAccess.isEnabled()) WireGuardAccess.switchOff();
+            ConfigService.set(TailscaleFunnel.CFG_ENABLED, "true");
             TailscaleFunnel.reconcile();
         } else {
-            TailscaleFunnel.disable();
+            TailscaleFunnel.switchOff();
         }
         EventLogger.info(CATEGORY, "Funnel " + (enabled ? "enabled" : "disabled") + " via API");
 

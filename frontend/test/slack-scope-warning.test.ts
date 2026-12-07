@@ -41,6 +41,7 @@ let putResponse: () => Record<string, unknown> = () => binding()
 registerEndpoint('/api/agents', () => [AGENT])
 registerEndpoint('/api/channels/slack/bindings', () => [binding()])
 registerEndpoint('/api/tailscale', () => ({ enabled: true, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }))
+registerEndpoint('/api/wireguard', () => ({ enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }))
 registerEndpoint('/api/channels/slack/bindings/7', { method: 'PUT', handler: () => putResponse() })
 
 describe('slack bindings — delivery scope warning (JCLAW-458)', () => {

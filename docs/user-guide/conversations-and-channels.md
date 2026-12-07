@@ -86,7 +86,28 @@ The basic idea is the same across all three:
 
 External messages flow into the same [Conversations](/conversations) page as web chat. So you can read the full history in-app without bouncing between Slack and Telegram.
 
-Below the three cards sits a **Public access — Tailscale Funnel** card. One switch exposes this instance to the public internet over HTTPS through Tailscale Funnel. The webhook transports below (a Telegram webhook, the Slack Events API, the WhatsApp Cloud API) then get a reachable URL with no manual tunnel. Funnel publishes the whole port, so the one switch covers every channel. The card shows the public URL while the switch is on, reports a Tailscale disconnect, and resumes on its own once Tailscale reconnects.
+Below the three cards sit two **Public access** cards. Each one gives this instance a public HTTPS address, so the webhook transports below (a Telegram webhook, the Slack Events API, the WhatsApp Cloud API) get a URL that Telegram, Slack and Meta can reach. Only one of the two can be on at a time. Turning one on turns the other off, and a configuration change that would leave both on is refused. The binding forms fill in the address of whichever card is on.
+
+**Public access — Tailscale Funnel** exposes this instance to the public internet through Tailscale Funnel, with no other setup. Funnel publishes the whole port, so the one switch covers every channel. The card shows the public URL while the switch is on, reports a Tailscale disconnect, and resumes on its own once Tailscale reconnects.
+
+**Public access — WireGuard** uses a server you already have instead: a machine with a public name and an HTTPS certificate, joined to this machine by a WireGuard tunnel. A reverse proxy on that server sends webhook requests over the tunnel to JClaw. JClaw does not start or stop the tunnel, so keep it running in WireGuard. To set it up:
+
+1. On the server, forward every path that starts with `/api/webhooks/` to JClaw's address on the tunnel. Forward only that prefix: the rest of JClaw stays private.
+2. On the card, enter the server's address in **Public base URL**, for example `https://jclaw.example.com`. It must be an `https` address with no path.
+3. Click **Enable WireGuard**.
+
+JClaw then checks the address: it sends a one-time code to `/api/webhooks/reachability` at that address and waits for it to come back through the tunnel. The card shows the address and **answering** when the code comes back, or **not answering** and the reason when it does not. JClaw checks again every minute while the switch is on, so the card shows when the address stops answering and when it answers again. Use **Save and check** after you change the address.
+
+With nginx, the rule on the server looks like this. Replace `10.0.0.2` with this machine's address on the tunnel, and `9000` with JClaw's port:
+
+```nginx
+location ^~ /api/webhooks/ {
+    proxy_pass http://10.0.0.2:9000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+}
+```
 
 ### Telegram
 
@@ -100,7 +121,7 @@ You need:
 
 The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
 
-Each binding also picks a **transport**: **Polling** (the default; JClaw pulls updates from Telegram, so nothing to expose) or **Webhook**, which needs a public HTTPS **webhookBaseUrl**. The URL comes pre-filled from a live Tailscale Funnel, or from the page's own origin when that is already public. The webhook path is fixed: `/api/webhooks/telegram/{bindingId}`. The secret is generated for you and checked from Telegram's `X-Telegram-Bot-Api-Secret-Token` header. So the base URL is the only part you enter.
+Each binding also picks a **transport**: **Polling** (the default; JClaw pulls updates from Telegram, so nothing to expose) or **Webhook**, which needs a public HTTPS **webhookBaseUrl**. The URL comes pre-filled from whichever **Public access** card is on, or from the page's own origin when that is already public. The webhook path is fixed: `/api/webhooks/telegram/{bindingId}`. The secret is generated for you and checked from Telegram's `X-Telegram-Bot-Api-Secret-Token` header. So the base URL is the only part you enter.
 
 Below the bindings, **Channel defaults** set how every Telegram binding behaves:
 
@@ -123,7 +144,7 @@ Click the **Slack** card to open its per-app binding list, then **+ New binding*
 - **agent**: the [agent](/agents) this Slack app routes to (required).
 - **owner user id**: your Slack member id (`U…`). It is required when the agent is the Main Agent. When set, the bot is private to you (DMs, and channels where you @mention it), and you approve its dangerous-tool requests. When blank, anyone can DM or @mention it. In that case, `/subagent`, `/prompt`, `/btw`, and the `/model` switch are refused to everyone, you included.
 
-The binding's **transport** decides how messages reach JClaw. **Events API** (the default) is a webhook: it needs the signing secret and a public HTTPS **webhookBaseUrl** for the app's Request URL. The **webhookBaseUrl** comes pre-filled from a live Tailscale Funnel, or from the page's own origin when that is already public. **Socket Mode** opens a WebSocket from JClaw instead: no public URL and no signing secret, just the app-level **appToken** (`xapp-…`).
+The binding's **transport** decides how messages reach JClaw. **Events API** (the default) is a webhook: it needs the signing secret and a public HTTPS **webhookBaseUrl** for the app's Request URL. The **webhookBaseUrl** comes pre-filled from whichever **Public access** card is on, or from the page's own origin when that is already public. **Socket Mode** opens a WebSocket from JClaw instead: no public URL and no signing secret, just the app-level **appToken** (`xapp-…`).
 
 Save and toggle **Enabled** on; the bot serves immediately. **Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. A pass also fills in the card's **Bot user**.
 
@@ -137,7 +158,7 @@ Cloud-API integration uses Meta's WhatsApp Business Platform. Like Slack and Tel
 - **verifyToken**: any string you choose. You paste the same string into Meta's webhook config, so JClaw can verify incoming traffic.
 - **agent**: the [agent](/agents) this number routes to (required).
 
-Save, enable, and point Meta's webhook at JClaw, per the WhatsApp Cloud API docs.
+Save, enable, and point Meta's webhook at JClaw, per the WhatsApp Cloud API docs. The form shows the **Callback URL** to paste into your Meta app: the address of whichever **Public access** card is on, followed by `/api/webhooks/whatsapp`.
 
 Meta delivers a number's messages only when your Meta app is subscribed to that number's WhatsApp Business Account. A binding can pass the credential check and Meta's webhook verification, and still receive nothing without that subscription. Each enabled Cloud-API binding's card checks this when the page loads and after the list refreshes. When the app is not subscribed, the card warns that Meta will not deliver the number's messages and names the account id. **Subscribe** subscribes the app to it. To subscribe, the access token needs the `whatsapp_business_management` permission. If Meta refuses, the card shows Meta's message. JClaw never subscribes on its own. If the check cannot run, the card shows why in one muted line.
 

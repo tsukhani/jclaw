@@ -45,7 +45,7 @@ The table covers `jclaw_api` only. An agent also works through its other tools. 
 | Read metrics, circuit breakers, and the restart, upgrade and Java status | Yes | Yes | No |
 | Restart JClaw, from a conversation (never from a scheduled task) | Yes | Yes | No |
 | Upgrade, back up, restore, repair or compact | Yes | No | No |
-| Memory, logs, sign-in and password, Tailscale, Chrome, telemetry and the software factory | Yes | No | No |
+| Memory, logs, sign-in and password, Tailscale Funnel and WireGuard, Chrome, telemetry and the software factory | Yes | No | No |
 
 - A custom agent without the switch has none of this. Only you switch `jclaw_api` on, under **Tools** on the agent's page.
 - A subagent never has `jclaw_api`, whatever the agent that started it has, and neither does the eval agent.

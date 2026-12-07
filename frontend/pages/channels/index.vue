@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/vue/24/outline'
 import type { SlackBindingSummary, TelegramBindingSummary, WhatsAppBindingSummary } from '~/types/api'
+import { compactTime } from '~/utils/compact-time'
+import type { WireGuardStatus } from '~/composables/useWireGuardStatus'
 
 const [
   { data: telegramBindings, refresh: refreshBindings },
@@ -18,6 +20,9 @@ const { data: tailscale, refresh: refreshTailscale, status: tailscaleStatus } = 
 
 const { mutate, errorDetails: funnelError } = useApiMutation()
 
+const { data: wireguard, refresh: refreshWireGuard, status: wireguardStatus } = useWireGuardStatus()
+const { mutate: mutateWireGuard, errorDetails: wireguardError } = useApiMutation()
+
 // JCLAW-84: app-level Tailscale Funnel toggle. Exposes this whole instance (one
 // port serves every channel webhook), so it's one switch, not per-channel.
 const tailscaleToggling = ref(false)
@@ -31,8 +36,60 @@ async function toggleTailscale() {
   const next = !(tailscale.value?.enabled ?? false)
   const result = await mutate('/api/tailscale', { method: 'POST', body: { enabled: next } })
   tailscaleToggling.value = false
-  if (result !== null) refreshTailscale()
+  if (result !== null) {
+    refreshTailscale()
+    // Turning Funnel on turns WireGuard off.
+    if (next) refreshWireGuard()
+  }
 }
+
+// JF-800: the other public address. A proxy on a WireGuard peer forwards /api/webhooks/ to this
+// instance; the card holds its base URL and shows whether a request sent there comes back.
+const wireguardUrl = ref('')
+watch(() => wireguard.value?.publicBaseUrl, (url) => {
+  if (url && !wireguardUrl.value) wireguardUrl.value = url
+}, { immediate: true })
+const wireguardWorking = ref(false)
+async function postWireGuard(enabled: boolean) {
+  wireguardWorking.value = true
+  const url = wireguardUrl.value.trim()
+  const result = await mutateWireGuard<WireGuardStatus>('/api/wireguard', {
+    method: 'POST',
+    body: url ? { enabled, publicBaseUrl: url } : { enabled },
+  })
+  wireguardWorking.value = false
+  if (result !== null) {
+    wireguard.value = result
+    // Turning WireGuard on turns Funnel off.
+    if (enabled) refreshTailscale()
+  }
+}
+const wireguardBadge = computed(() => {
+  if (!wireguard.value && wireguardStatus.value === 'pending') return 'checking…'
+  switch (wireguard.value?.state) {
+    case 'answering': return 'answering'
+    case 'not_answering': return 'not answering'
+    case 'unchecked': return 'not checked yet'
+    default: return 'off'
+  }
+})
+const wireguardSince = computed(() => {
+  const since = wireguard.value?.since
+  return since ? compactTime(since, Date.now()) : ''
+})
+
+// The card reports an address that stops answering, or answers again, without a reload.
+let wireguardPoll: ReturnType<typeof setInterval> | null = null
+function stopWireGuardPoll() {
+  if (wireguardPoll) clearInterval(wireguardPoll)
+  wireguardPoll = null
+}
+watch(() => wireguard.value?.enabled, (on) => {
+  stopWireGuardPoll()
+  if (on) wireguardPoll = setInterval(() => refreshWireGuard(), 60_000)
+}, { immediate: true })
+onDeactivated(stopWireGuardPoll)
+onBeforeUnmount(stopWireGuardPoll)
 
 const publicUrlCopied = ref(false)
 let publicUrlCopiedTimer: ReturnType<typeof setTimeout> | null = null
@@ -67,6 +124,7 @@ onActivated(() => {
   refreshBindings()
   refreshSlackBindings()
   refreshWhatsappBindings()
+  refreshWireGuard()
 })
 </script>
 
@@ -195,6 +253,12 @@ onActivated(() => {
           class="block text-fg-muted mt-1"
         >The funnel will resume automatically when Tailscale reconnects.</span>
       </p>
+      <p
+        v-if="!tailscale?.enabled && wireguard?.enabled"
+        class="text-xs text-fg-muted mb-3"
+      >
+        WireGuard is on. Enabling Funnel turns WireGuard off.
+      </p>
       <button
         :disabled="tailscaleToggling || funnelEnableBlocked"
         class="px-4 py-1.5 text-sm font-medium border disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -205,6 +269,94 @@ onActivated(() => {
       >
         {{ tailscaleToggling ? 'Working...' : (tailscale?.enabled ? 'Disable Funnel' : 'Enable Funnel') }}
       </button>
+    </div>
+
+    <div
+      class="bg-surface-elevated border border-border p-4 mb-6"
+      data-testid="wireguard-card"
+    >
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-medium text-fg-strong">
+          Public access — WireGuard
+        </h2>
+        <span
+          :class="wireguard?.state === 'answering' ? 'text-green-700 dark:text-green-400'
+            : (wireguard?.state === 'not_answering' ? 'text-amber-700 dark:text-amber-400' : 'text-fg-muted')"
+          class="text-xs font-mono"
+          data-testid="wireguard-badge"
+        >{{ wireguardBadge }}</span>
+      </div>
+      <ApiErrorAlert
+        :error="wireguardError"
+        class="mb-3"
+      />
+      <p class="text-xs text-fg-muted mb-3">
+        Gives this JClaw instance a public HTTPS address through a reverse proxy on a
+        WireGuard peer that has a public name. The proxy forwards
+        <code class="font-mono px-1 bg-muted text-fg-strong">/api/webhooks/</code> over the
+        tunnel to this instance, so webhook channels get a reachable URL. JClaw does not
+        start the tunnel: keep it running in WireGuard.
+      </p>
+      <label
+        for="wireguard-public-url"
+        class="block mb-3"
+      >
+        <span class="block text-xs text-fg-muted mb-1">Public base URL</span>
+        <input
+          id="wireguard-public-url"
+          v-model="wireguardUrl"
+          type="url"
+          placeholder="https://jclaw.example.com"
+          class="w-full px-3 py-2 bg-muted border border-input text-sm text-fg-strong
+                 focus:outline-hidden focus:border-ring transition-colors"
+        >
+      </label>
+      <p
+        v-if="wireguard?.state === 'answering'"
+        class="text-xs text-fg-muted mb-3"
+      >
+        <a
+          :href="wireguard.publicBaseUrl ?? undefined"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-mono break-all text-fg-strong underline hover:text-emerald-700 dark:hover:text-emerald-400"
+        >{{ wireguard.publicBaseUrl }}</a>
+        reaches this JClaw{{ wireguardSince ? `, answering since ${wireguardSince}` : '' }}.
+      </p>
+      <p
+        v-else-if="wireguard?.state === 'not_answering'"
+        class="text-xs text-amber-700 dark:text-amber-400 mb-3"
+      >
+        {{ wireguard.reason }}
+        <span class="block text-fg-muted mt-1">{{ wireguardSince ? `Not answering since ${wireguardSince}. ` : '' }}JClaw checks again every minute.</span>
+      </p>
+      <p
+        v-if="!wireguard?.enabled && tailscale?.enabled"
+        class="text-xs text-fg-muted mb-3"
+      >
+        Tailscale Funnel is on. Enabling WireGuard turns Funnel off.
+      </p>
+      <div class="flex gap-2">
+        <button
+          :disabled="wireguardWorking || (!wireguard?.enabled && !wireguardUrl.trim())"
+          class="px-4 py-1.5 text-sm font-medium border disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          :class="wireguard?.enabled
+            ? 'border-input text-fg-strong hover:border-ring hover:bg-muted'
+            : 'border-emerald-600 bg-emerald-700 text-white hover:bg-emerald-800'"
+          @click="postWireGuard(!(wireguard?.enabled ?? false))"
+        >
+          {{ wireguardWorking ? 'Working...' : (wireguard?.enabled ? 'Disable WireGuard' : 'Enable WireGuard') }}
+        </button>
+        <button
+          v-if="wireguard?.enabled"
+          :disabled="wireguardWorking || !wireguardUrl.trim()"
+          class="px-4 py-1.5 text-sm font-medium border border-input text-fg-strong hover:border-ring hover:bg-muted
+                 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          @click="postWireGuard(true)"
+        >
+          Save and check
+        </button>
+      </div>
     </div>
   </div>
 </template>

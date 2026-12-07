@@ -116,6 +116,7 @@ class CredentialReadGateConformanceTest extends UnitTest {
             "GET /api/videogen/jobs/recent",
             "GET /api/videogen/models",
             "GET /api/videogen/state",
+            "GET /api/webhooks/reachability",
             "GET /api/webhooks/whatsapp"
     );
 

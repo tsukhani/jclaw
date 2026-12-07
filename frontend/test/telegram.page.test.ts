@@ -35,6 +35,7 @@ function binding(overrides: Record<string, unknown> = {}) {
 
 let bindingsResponse: unknown[] = []
 let tailscaleResponse: Record<string, unknown> = {}
+let wireguardResponse: Record<string, unknown> = {}
 // JCLAW-362: the next probe response the test endpoint returns.
 let probeResponse: Record<string, unknown> = {}
 // JCLAW-378: capture the PUT body of a binding save (endpoint registered at module
@@ -47,6 +48,7 @@ let postedConfig: { key?: string, value?: string }[] = []
 registerEndpoint('/api/agents', () => [AGENT])
 registerEndpoint('/api/channels/telegram/bindings', () => bindingsResponse)
 registerEndpoint('/api/tailscale', () => tailscaleResponse)
+registerEndpoint('/api/wireguard', () => wireguardResponse)
 registerEndpoint('/api/channels/telegram/bindings/7/test', { method: 'POST', handler: () => probeResponse })
 registerEndpoint('/api/channels/telegram/bindings/7', {
   method: 'PUT',
@@ -72,6 +74,7 @@ beforeEach(() => {
   clearNuxtData()
   bindingsResponse = []
   tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }
+  wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
   probeResponse = {}
   capturedPutBody = null
   configEntries = []
@@ -119,7 +122,32 @@ describe('telegram bindings page — webhook base URL + auto-secret (JCLAW-339)'
     await nextTick()
     const base = c.find('#binding-webhook-base').element as HTMLInputElement
     expect(base.value).toBe('') // jsdom origin is http://localhost → not public
-    expect(c.text()).toContain('Enter your public HTTPS URL')
+    expect(c.text()).toContain('Enter your public HTTPS URL — or turn on Tailscale Funnel or WireGuard on the Channels page')
+  })
+
+  // JF-800: the base comes from whichever Public access card is on.
+  it('pre-fills the WireGuard address when the WireGuard card is on', async () => {
+    tailscaleResponse = { enabled: false, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }
+    wireguardResponse = { enabled: true, publicBaseUrl: 'https://jclaw.example.com', state: 'answering', reason: null, checkedAt: null, since: null }
+    bindingsResponse = [binding({ id: 9, webhookBaseUrl: null, hasWebhookSecret: false, effectiveWebhookUrl: null })]
+    const c = await mountSuspended(Telegram)
+    await flushPromises()
+    await c.find('[aria-label="Edit binding"]').trigger('click')
+    await nextTick()
+    const base = c.find('#binding-webhook-base').element as HTMLInputElement
+    expect(base.value).toBe('https://jclaw.example.com')
+    expect(c.text()).toContain('https://jclaw.example.com/api/webhooks/telegram/9')
+  })
+
+  it('pre-fills nothing from a WireGuard address whose card is off', async () => {
+    tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
+    wireguardResponse = { enabled: false, publicBaseUrl: 'https://jclaw.example.com', state: 'off', reason: null, checkedAt: null, since: null }
+    bindingsResponse = [binding({ id: 9, webhookBaseUrl: null, hasWebhookSecret: false, effectiveWebhookUrl: null })]
+    const c = await mountSuspended(Telegram)
+    await flushPromises()
+    await c.find('[aria-label="Edit binding"]').trigger('click')
+    await nextTick()
+    expect((c.find('#binding-webhook-base').element as HTMLInputElement).value).toBe('')
   })
 })
 

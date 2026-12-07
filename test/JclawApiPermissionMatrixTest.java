@@ -98,7 +98,8 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
                 "POST", "/api/system/restart", "{}");
         pin("Upgrade, back up, restore, repair or compact", "Yes", "No", "No",
                 "DELETE", "/api/system/database/backups/jf315-no-such-backup", null);
-        pin("Memory, logs, sign-in and password, Tailscale, Chrome, telemetry and the software factory",
+        pin("Memory, logs, sign-in and password, Tailscale Funnel and WireGuard, Chrome, telemetry and the software "
+                + "factory",
                 "Yes", "No", "No", "GET", "/api/logs", null);
     }
 

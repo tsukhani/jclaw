@@ -21,9 +21,8 @@ const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
   useFetch<SlackBindingSummary[]>('/api/channels/slack/bindings'),
   useFetch<Agent[]>('/api/agents'),
 ])
-// Funnel status loads lazily (shells out to `tailscale status`, ~400ms) and only
-// pre-fills the webhook URL — shared across the channel pages via the composable.
-const { data: tailscale } = useTailscaleStatus()
+// The Channels page's Funnel or WireGuard address, loaded lazily, only pre-fills the webhook URL.
+const { defaultPublicBase } = usePublicBaseUrl()
 
 const creating = ref(false)
 const editing = ref<SlackBindingSummary | null>(null)
@@ -111,25 +110,6 @@ const canSave = computed(() => {
   if (ownerRequired.value) return false
   return true
 })
-
-// The public base is pre-filled from the live Tailscale Funnel, else the page's
-// own origin when that's a public HTTPS host, else left blank for the operator.
-const funnelBaseUrl = computed(() => {
-  const t = tailscale.value
-  return t?.enabled && t.available && t.publicUrl ? t.publicUrl : ''
-})
-
-const isPublicHttps = computed(() => {
-  const o = import.meta.client ? globalThis.location.origin : ''
-  if (!/^https:\/\//i.test(o)) return false
-  const host = o.replace(/^https:\/\//i, '').replace(/:\d+$/, '').toLowerCase()
-  return !(host === 'localhost' || host.endsWith('.local') || host === '[::1]'
-    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '0.0.0.0')
-})
-
-const defaultPublicBase = computed(() =>
-  funnelBaseUrl.value || (isPublicHttps.value ? globalThis.location.origin : ''))
 
 // The full Events API Request URL preview: editable base + the FIXED contract
 // path (/api/webhooks/slack/{id}). Unlike Telegram, JClaw does NOT register this
@@ -902,7 +882,7 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
             v-else-if="!form.webhookBaseUrl.trim()"
             class="text-xs text-amber-700 dark:text-amber-400"
           >
-            Enter your public HTTPS URL — or enable the Tailscale Funnel on the
+            Enter your public HTTPS URL — or turn on Tailscale Funnel or WireGuard on the
             Channels page — so Slack can reach this binding's Request URL.
           </p>
           <p

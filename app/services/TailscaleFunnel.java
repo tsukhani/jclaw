@@ -74,6 +74,7 @@ public final class TailscaleFunnel {
     public record Status(boolean available, @Nullable String publicUrl, @Nullable String error) {}
 
     private static final Runner PROCESS_RUNNER = TailscaleFunnel::execProcess;
+    private static volatile @Nullable Runner runnerForTest;
     private static volatile @Nullable String cachedBinary;
 
     /** Short-TTL cache for the real-process {@link #status()} read path: the probe
@@ -95,13 +96,13 @@ public final class TailscaleFunnel {
         if (cached != null && System.nanoTime() - cached.atNanos() < STATUS_CACHE_TTL.toNanos()) {
             return cached.status();
         }
-        var fresh = status(PROCESS_RUNNER);
+        var fresh = status(runner());
         statusCache = new CachedStatus(fresh, System.nanoTime());
         return fresh;
     }
 
     /** The node's public HTTPS base URL (e.g. {@code https://host.tailnet.ts.net}), or null. */
-    public static @Nullable String publicBaseUrl() { return publicBaseUrl(PROCESS_RUNNER); }
+    public static @Nullable String publicBaseUrl() { return publicBaseUrl(runner()); }
 
     /** True once this JVM has started a funnel, or taken over one a restart left on. Teardown consults
      *  this instead of the config table so shutdown needs no database (JCLAW-1143), and it is also the
@@ -117,14 +118,14 @@ public final class TailscaleFunnel {
 
     /** Start funneling {@code localPort} to the public internet (idempotent). */
     public static boolean enable(int localPort) {
-        boolean ok = enable(localPort, PROCESS_RUNNER);
+        boolean ok = enable(localPort, runner());
         invalidateStatusCache();
         return ok;
     }
 
     /** Stop funneling (idempotent — safe even when nothing is configured). */
     public static boolean disable() {
-        boolean ok = disable(PROCESS_RUNNER);
+        boolean ok = disable(runner());
         invalidateStatusCache();
         return ok;
     }
@@ -132,10 +133,22 @@ public final class TailscaleFunnel {
     /** Visible for tests: the "this JVM started a funnel" latch that teardown reads. */
     public static boolean funnelStartedHere() { return funnelStartedHere; }
 
-    /** Visible for tests: reset the started and stopping latches. */
+    /** Visible for tests: reset the started and stopping latches, and the runner {@link #setRunnerForTest} installed. */
     public static void resetForTest() {
         funnelStartedHere = false;
         stopping = false;
+        setRunnerForTest(null);
+    }
+
+    /** Test seam: the no-runner methods run every command through {@code runner}, never a real tailscale, until set back to null. */
+    public static void setRunnerForTest(@Nullable Runner runner) {
+        runnerForTest = runner;
+        invalidateStatusCache();
+    }
+
+    private static Runner runner() {
+        var override = runnerForTest;
+        return override != null ? override : PROCESS_RUNNER;
     }
 
     /** Drop the cached status so the next {@link #status()} re-probes immediately,
@@ -150,6 +163,12 @@ public final class TailscaleFunnel {
     /** Whether the operator switched Funnel on for this JClaw instance. */
     public static boolean isFunnelEnabled() {
         return Boolean.parseBoolean(ConfigService.get(CFG_ENABLED, "false"));
+    }
+
+    /** What the Funnel card's switch does when turned off, which the WireGuard card's switch also does when turned on. */
+    public static boolean switchOff() {
+        ConfigService.set(CFG_ENABLED, "false");
+        return disable();
     }
 
     /** Local port to funnel — the configured override, else JClaw's http.port (9000). */
@@ -197,7 +216,7 @@ public final class TailscaleFunnel {
 
     /** Tear down the funnel on shutdown, but only if this instance enabled it. */
     public static void disableIfEnabled() {
-        disableIfEnabled(PROCESS_RUNNER, keptFile(), RestartService.restartInProgress());
+        disableIfEnabled(runner(), keptFile(), RestartService.restartInProgress());
         invalidateStatusCache();
     }
 

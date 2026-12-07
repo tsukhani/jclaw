@@ -70,6 +70,7 @@ let deleted = false
 registerEndpoint('/api/agents', () => AGENTS)
 registerEndpoint('/api/channels/slack/bindings', () => bindingsResponse)
 registerEndpoint('/api/tailscale', () => tailscaleResponse)
+registerEndpoint('/api/wireguard', () => ({ enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }))
 registerEndpoint('/api/channels/slack/bindings', {
   method: 'POST',
   handler: async (event) => {

@@ -8,6 +8,7 @@ import play.test.UnitTest;
 import services.RestartService;
 import services.SystemEvents;
 import services.TailscaleFunnel;
+import services.WireGuardAccess;
 import tools.DiarizeAudioTool;
 import utils.TestJvm;
 
@@ -45,6 +46,7 @@ class TestJvmPathsTest extends UnitTest {
                 relative(RestartService.restartFile("upgrade-status.json")));
         assertEquals(Path.of("data", "aot-test", n), relative(RestartService.aotDir()));
         assertEquals(Path.of("tmp", "test-funnel", n, "tailscale-funnel.kept"), relative(TailscaleFunnel.keptFile()));
+        assertEquals(Path.of("tmp", "test-wireguard", n, "wireguard.on"), relative(WireGuardAccess.markerFile()));
         assertEquals(Path.of("data", "memory-graph-test", n), relative(GraphStore.get().root()));
         assertEquals(Path.of("tmp", "test-voice-refs", n), DiarizeAudioTool.voiceRefsDir());
     }

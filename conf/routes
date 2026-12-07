@@ -357,6 +357,10 @@ PUT     /api/channels/{channelType}             ApiChannelsController.save
 GET     /api/tailscale                          ApiTailscaleController.status
 POST    /api/tailscale                          ApiTailscaleController.toggle
 
+# WireGuard (JF-800): the other public address for webhook channels, one at a time with Funnel
+GET     /api/wireguard                          ApiWireGuardController.status
+POST    /api/wireguard                          ApiWireGuardController.toggle
+
 # Chrome extension bridge: operator pairs the extension that lets JClaw drive the JClaw tab group
 GET     /api/chrome-bridge                      ApiChromeBridgeController.status
 POST    /api/chrome-bridge/pairing              ApiChromeBridgeController.pair
@@ -449,6 +453,7 @@ POST    /api/webhooks/slack/{bindingId}         WebhookSlackController.webhook
 POST    /api/webhooks/slack/{bindingId}/interactive  WebhookSlackController.interactive
 GET     /api/webhooks/whatsapp                  WebhookWhatsAppController.verify
 POST    /api/webhooks/whatsapp                  WebhookWhatsAppController.webhook
+GET     /api/webhooks/reachability              WebhookReachabilityController.reachability
 
 # Logs API
 GET     /api/logs                               ApiLogsController.list

@@ -340,6 +340,8 @@ public final class ConfigKeyCatalog {
             web_scrape.stealth.*
             web_scrape.timeout-seconds
             whatsapp.acceptedMessages.retentionDays
+            wireguard.enabled
+            wireguard.publicBaseUrl
             """;
 
     /** Exact keys only: a pattern here would delete every row it matched at boot. */
@@ -389,6 +391,7 @@ public final class ConfigKeyCatalog {
             otel.semconv-stability.opt-in
             playwright.cli.dir
             playwright.nodejs.path
+            reachability.webhook
             router.classifier
             slack.com
             slack.webhook
@@ -405,6 +408,7 @@ public final class ConfigKeyCatalog {
             web_scrape.impersonate
             web_scrape.stealth
             whatsapp.webhook
+            wireguard.on
             """;
 
     private static final List<String> READ_LINES = lines(READ);

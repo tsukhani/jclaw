@@ -139,6 +139,7 @@ class WebhookControllerTest extends FunctionalTest {
     @Test
     void theUnauthenticatedWebhookSurfaceIsExactlyTheseRoutes() {
         var expected = new TreeSet<>(List.of(
+                "GET /api/webhooks/reachability",
                 "GET /api/webhooks/whatsapp",
                 "POST /api/webhooks/slack/{bindingId}",
                 "POST /api/webhooks/slack/{bindingId}/interactive",
@@ -149,7 +150,9 @@ class WebhookControllerTest extends FunctionalTest {
                 "The unauthenticated /api/webhooks/ surface changed. Every route under this "
                         + "prefix bypasses AuthCheck entirely, so it MUST verify its provider's "
                         + "signature itself — see WebhookSlackController.resolveAndVerify for the "
-                        + "shape. Update this list only after confirming the new route does.");
+                        + "shape. Update this list only after confirming the new route does. The one "
+                        + "exception, GET /api/webhooks/reachability, answers only a nonce this JVM minted "
+                        + "and holds pending (WireGuardAccess.consumeNonce), and 404 to anything else.");
     }
 
     @Test

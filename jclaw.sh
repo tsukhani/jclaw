@@ -3659,11 +3659,14 @@ restart_on_exit() {
 
 # The JVM a restart stops leaves the Tailscale Funnel on, forwarding to the narrator, and records that in
 # data/ (JF-269, the path TailscaleFunnel.keptFile names) for the next boot to take over. With no JVM of this
-# install left to do that, the funnel would keep publishing a stopped install, so it is reset here.
+# install left to do that, the funnel would keep publishing a stopped install, so it is reset here. Never while
+# WireGuard is this install's public address (JF-800, the marker WireGuardAccess.markerFile names): a reset
+# clears every funnel on the machine.
 funnel_reset_kept() {
     local kept="$SCRIPT_DIR/data/tailscale-funnel.kept" pid bin
     FUNNEL_RESET_NOTE=""
     [[ -f "$kept" ]] || return 0
+    if [[ -f "$SCRIPT_DIR/data/wireguard.on" ]]; then return 0; fi
     pid=$(cat "$SCRIPT_DIR/server.pid" 2>/dev/null || true)
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then return 0; fi
     bin=$(command -v tailscale 2>/dev/null || true)

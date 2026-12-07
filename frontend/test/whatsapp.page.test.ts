@@ -49,8 +49,12 @@ let qrResponse: Record<string, unknown> = { bindingId: 7, transport: 'WHATSAPP_W
 // Counts QR poll hits so the "stops once paired" test can prove the interval
 // was torn down (no further polls after paired=true).
 let qrPollCount = 0
+let tailscaleResponse: Record<string, unknown> = {}
+let wireguardResponse: Record<string, unknown> = {}
 
 registerEndpoint('/api/agents', () => [AGENT])
+registerEndpoint('/api/tailscale', () => tailscaleResponse)
+registerEndpoint('/api/wireguard', () => wireguardResponse)
 registerEndpoint('/api/channels/whatsapp/bindings', () => bindingsResponse)
 // JCLAW-448: the QR-pairing poll endpoint. Path id varies; match the suffix.
 registerEndpoint('/api/channels/whatsapp/bindings/7/qr', () => {
@@ -64,6 +68,39 @@ beforeEach(() => {
   bindingsResponse = []
   qrResponse = { bindingId: 7, transport: 'WHATSAPP_WEB', paired: false, qr: 'pair-string-abc' }
   qrPollCount = 0
+  tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
+  wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
+})
+
+// JF-800: Meta's callback URL is the address of whichever Public access card is on.
+describe('whatsapp bindings page — the Cloud API callback URL', () => {
+  async function openNewCloudBinding() {
+    const c = await mountSuspended(WhatsApp)
+    await flushPromises()
+    await c.findAll('button').find(b => b.text() === '+ New binding')!.trigger('click')
+    await nextTick()
+    return c
+  }
+
+  it('shows the Funnel address with the webhook path while Funnel is on', async () => {
+    tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }
+    const c = await openNewCloudBinding()
+    expect(c.text()).toContain('Callback URL — paste this into your Meta app\'s webhook settings')
+    expect(c.find('[data-testid="whatsapp-callback-url"]').text()).toBe('https://jclaw.tnet.ts.net/api/webhooks/whatsapp')
+  })
+
+  it('shows the WireGuard address with the webhook path while WireGuard is on', async () => {
+    wireguardResponse = { enabled: true, publicBaseUrl: 'https://jclaw.example.com', state: 'answering', reason: null, checkedAt: null, since: null }
+    const c = await openNewCloudBinding()
+    expect(c.find('[data-testid="whatsapp-callback-url"]').text()).toBe('https://jclaw.example.com/api/webhooks/whatsapp')
+  })
+
+  it('says how to get one while neither card is on', async () => {
+    wireguardResponse = { enabled: false, publicBaseUrl: 'https://jclaw.example.com', state: 'off', reason: null, checkedAt: null, since: null }
+    const c = await openNewCloudBinding()
+    expect(c.text()).not.toContain('Callback URL —')
+    expect(c.text()).toContain('Meta needs a public HTTPS address for JClaw\'s webhook. Turn on Tailscale Funnel or WireGuard on the Channels page, and the Callback URL appears here.')
+  })
 })
 
 describe('whatsapp bindings page — transport choice + cards (JCLAW-444)', () => {

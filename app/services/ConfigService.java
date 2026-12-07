@@ -477,7 +477,9 @@ public class ConfigService {
             // An unknown mode silently falls back to batch.
             (key, value) -> key.equals(SubagentSpawnTool.ACP_MODE_KEY) ? SubagentSpawnTool.modeRejectionFor(value) : null,
             // A relative path would put coding runs under the server's own directory.
-            (key, value) -> key.equals(SubagentSpawnTool.ACP_WORKDIR_KEY) ? CodingRunFolders.parentRejection(value) : null);
+            (key, value) -> key.equals(SubagentSpawnTool.ACP_WORKDIR_KEY) ? CodingRunFolders.parentRejection(value) : null,
+            // Funnel and WireGuard each give JClaw its public address, so only one may be on (JF-800).
+            WireGuardAccess::rejectionFor);
 
     private static boolean isTrueOrFalse(String value) {
         return "true".equalsIgnoreCase(value.trim()) || "false".equalsIgnoreCase(value.trim());
@@ -659,7 +661,10 @@ public class ConfigService {
                     LoggerLevelService.apply(key.substring(LoggerLevelService.PREFIX.length()), value);
                 }
             },
-            ConfigService::mirrorOllamaCloudKeyToSearch);
+            ConfigService::mirrorOllamaCloudKeyToSearch,
+            (key, _) -> {
+                if (WireGuardAccess.isOwnKey(key)) WireGuardAccess.settingChanged();
+            });
 
     // JCLAW-863: switching the sidecar TTS model is the moment the operator
     // declares intent to use it, and the one moment they aren't waiting on a
@@ -826,6 +831,9 @@ public class ConfigService {
             RouterClassifier.settleOllamaModelsInBackground();
         }
         publishClassifierHealth(key);
+        if (WireGuardAccess.isOwnKey(key)) {
+            WireGuardAccess.settingChanged();
+        }
     }
 
     /** The keys that decide which Ollama decision model, on which server, the router keeps loaded. */

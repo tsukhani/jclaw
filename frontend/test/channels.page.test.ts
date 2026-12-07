@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import Channels from '~/pages/channels/index.vue'
 
@@ -8,11 +8,36 @@ import Channels from '~/pages/channels/index.vue'
 let tailscaleResponse: Record<string, unknown> = { enabled: false, available: false, publicUrl: null, error: null }
 let slackBindingsResponse: unknown[] = []
 let whatsappBindingsResponse: unknown[] = []
+const WIREGUARD_OFF = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
+let wireguardResponse: Record<string, unknown> = WIREGUARD_OFF
+// What the server holds after a POST /api/wireguard, and the bodies posted.
+let wireguardAfterPost: Record<string, unknown> = WIREGUARD_OFF
+let tailscaleAfterPost: Record<string, unknown> | null = null
+let wireguardPosts: unknown[] = []
+let tailscaleGets = 0
+let wireguardGets = 0
 
 registerEndpoint('/api/channels/telegram/bindings', () => [])
 registerEndpoint('/api/channels/slack/bindings', () => slackBindingsResponse)
 registerEndpoint('/api/channels/whatsapp/bindings', () => whatsappBindingsResponse)
-registerEndpoint('/api/tailscale', () => tailscaleResponse)
+registerEndpoint('/api/tailscale', () => {
+  tailscaleGets++
+  return tailscaleResponse
+})
+registerEndpoint('/api/wireguard', () => {
+  wireguardGets++
+  return wireguardResponse
+})
+registerEndpoint('/api/wireguard', {
+  method: 'POST',
+  handler: async (event) => {
+    const { readBody } = await import('h3')
+    wireguardPosts.push(await readBody(event))
+    wireguardResponse = wireguardAfterPost
+    if (tailscaleAfterPost) tailscaleResponse = tailscaleAfterPost
+    return wireguardResponse
+  },
+})
 
 const writeTextMock = vi.fn(async (_text: string) => {})
 
@@ -23,6 +48,12 @@ beforeEach(() => {
   tailscaleResponse = { enabled: false, available: false, publicUrl: null, error: null }
   slackBindingsResponse = []
   whatsappBindingsResponse = []
+  wireguardResponse = WIREGUARD_OFF
+  wireguardAfterPost = WIREGUARD_OFF
+  tailscaleAfterPost = null
+  wireguardPosts = []
+  tailscaleGets = 0
+  wireguardGets = 0
   writeTextMock.mockReset()
   writeTextMock.mockImplementation(async () => {})
   // jsdom ships no navigator.clipboard — install a capture stub.
@@ -159,5 +190,177 @@ describe('channels page — the Funnel public URL', () => {
     await flushPromises()
     expect(component.text()).not.toContain('Public URL')
     expect(component.findAll('button').find(b => b.attributes('aria-label') === 'Copy public URL')).toBeUndefined()
+  })
+})
+
+// JF-800: the second Public access card. One of Funnel and WireGuard at a time.
+describe('channels page — the WireGuard card', () => {
+  const url = 'https://jclaw.example.com'
+  const card = (c: VueWrapper) => c.find('[data-testid="wireguard-card"]')
+  const button = (c: VueWrapper, text: string) => card(c).findAll('button').find(b => b.text() === text)
+
+  it('is off with Enable WireGuard waiting for a URL', async () => {
+    const c = await mountSuspended(Channels)
+    await flushPromises()
+    expect(card(c).find('h2').text()).toBe('Public access — WireGuard')
+    expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('off')
+    expect(button(c, 'Enable WireGuard')!.attributes('disabled')).toBeDefined()
+    await card(c).find('#wireguard-public-url').setValue(url)
+    expect(button(c, 'Enable WireGuard')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('turns WireGuard on with the URL entered and shows that the address answers', async () => {
+    wireguardAfterPost = { enabled: true, publicBaseUrl: url, state: 'answering', reason: null, checkedAt: '2026-12-07T10:00:00Z', since: '2026-12-07T10:00:00Z' }
+    const c = await mountSuspended(Channels)
+    await flushPromises()
+    await card(c).find('#wireguard-public-url').setValue(url)
+    await button(c, 'Enable WireGuard')!.trigger('click')
+    await flushPromises()
+
+    await vi.waitFor(() => expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('answering'))
+    expect(wireguardPosts).toEqual([{ enabled: true, publicBaseUrl: url }])
+    const link = card(c).findAll('a').find(a => a.text() === url)!
+    expect(link.attributes('href')).toBe(url)
+    expect(link.attributes('target')).toBe('_blank')
+    expect(card(c).text()).toContain('reaches this JClaw, answering since')
+    expect(button(c, 'Disable WireGuard')).toBeDefined()
+  })
+
+  it('shows why the address does not answer', async () => {
+    wireguardResponse = { enabled: true, publicBaseUrl: url, state: 'not_answering', reason: 'The address did not answer: Connection refused', checkedAt: '2026-12-07T10:00:00Z', since: '2026-12-07T10:00:00Z' }
+    const c = await mountSuspended(Channels)
+    await flushPromises()
+
+    expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('not answering')
+    expect(card(c).text()).toContain('The address did not answer: Connection refused')
+    expect(card(c).text()).toContain('JClaw checks again every minute.')
+    expect(card(c).findAll('a').find(a => a.text() === url)).toBeUndefined()
+  })
+
+  it('shows the address answering again at the next minute\'s read', async () => {
+    const minuteTicks: (() => void)[] = []
+    const realSetInterval = globalThis.setInterval
+    const spy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 60_000) {
+        minuteTicks.push(fn)
+        return 0 as unknown as ReturnType<typeof setInterval>
+      }
+      return realSetInterval(fn, ms)
+    }) as typeof setInterval)
+    try {
+      wireguardResponse = { enabled: true, publicBaseUrl: url, state: 'not_answering', reason: 'The address answered HTTP 404. Check that the proxy forwards /api/webhooks/ to this JClaw.', checkedAt: '2026-12-07T10:00:00Z', since: '2026-12-07T10:00:00Z' }
+      const c = await mountSuspended(Channels)
+      await flushPromises()
+      expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('not answering')
+      expect(minuteTicks.length).toBeGreaterThan(0)
+
+      wireguardResponse = { enabled: true, publicBaseUrl: url, state: 'answering', reason: null, checkedAt: '2026-12-07T10:01:00Z', since: '2026-12-07T10:01:00Z' }
+      minuteTicks.at(-1)!()
+
+      await vi.waitFor(() => expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('answering'))
+      expect(card(c).text()).not.toContain('HTTP 404')
+    }
+    finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('polls only while WireGuard is on', async () => {
+    const spy = vi.spyOn(globalThis, 'setInterval')
+    try {
+      const c = await mountSuspended(Channels)
+      await flushPromises()
+      expect(spy.mock.calls.filter(call => call[1] === 60_000)).toHaveLength(0)
+      expect(card(c).exists()).toBe(true)
+    }
+    finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('turning WireGuard on re-reads the Funnel card, which the server switched off', async () => {
+    tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://macbook-pro.tailnet.ts.net', error: null }
+    wireguardResponse = { ...WIREGUARD_OFF, publicBaseUrl: url }
+    wireguardAfterPost = { enabled: true, publicBaseUrl: url, state: 'answering', reason: null, checkedAt: '2026-12-07T10:00:00Z', since: '2026-12-07T10:00:00Z' }
+    tailscaleAfterPost = { enabled: false, available: true, publicUrl: 'https://macbook-pro.tailnet.ts.net', error: null }
+    const c = await mountSuspended(Channels)
+    await flushPromises()
+    expect(card(c).text()).toContain('Tailscale Funnel is on. Enabling WireGuard turns Funnel off.')
+    const tailscaleReadsBefore = tailscaleGets
+
+    await button(c, 'Enable WireGuard')!.trigger('click')
+    await flushPromises()
+
+    expect(wireguardPosts).toEqual([{ enabled: true, publicBaseUrl: url }])
+    await vi.waitFor(() => expect(c.findAll('button').find(b => b.text() === 'Enable Funnel')).toBeDefined())
+    expect(tailscaleGets).toBe(tailscaleReadsBefore + 1)
+    expect(card(c).text()).not.toContain('Tailscale Funnel is on.')
+  })
+
+  it('turning Funnel on re-reads the WireGuard card, which the server switched off', async () => {
+    tailscaleResponse = { enabled: false, available: true, publicUrl: null, error: null }
+    wireguardResponse = { enabled: true, publicBaseUrl: url, state: 'answering', reason: null, checkedAt: '2026-12-07T10:00:00Z', since: '2026-12-07T10:00:00Z' }
+    const on = registerEndpoint('/api/tailscale', {
+      method: 'POST',
+      handler: () => {
+        tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://macbook-pro.tailnet.ts.net', error: null }
+        wireguardResponse = { ...WIREGUARD_OFF, publicBaseUrl: url }
+        return tailscaleResponse
+      },
+    })
+    try {
+      const c = await mountSuspended(Channels)
+      await flushPromises()
+      expect(c.text()).toContain('WireGuard is on. Enabling Funnel turns WireGuard off.')
+      const wireguardReadsBefore = wireguardGets
+
+      await c.findAll('button').find(b => b.text() === 'Enable Funnel')!.trigger('click')
+      await flushPromises()
+
+      await vi.waitFor(() => expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('off'))
+      expect(wireguardGets).toBe(wireguardReadsBefore + 1)
+      expect(button(c, 'Enable WireGuard')).toBeDefined()
+    }
+    finally {
+      on()
+    }
+  })
+
+  it('turning WireGuard off posts no URL when the field is empty', async () => {
+    wireguardResponse = { enabled: true, publicBaseUrl: url, state: 'answering', reason: null, checkedAt: '2026-12-07T10:00:00Z', since: '2026-12-07T10:00:00Z' }
+    wireguardAfterPost = { ...WIREGUARD_OFF, publicBaseUrl: url }
+    const c = await mountSuspended(Channels)
+    await flushPromises()
+    await card(c).find('#wireguard-public-url').setValue('')
+
+    await button(c, 'Disable WireGuard')!.trigger('click')
+    await flushPromises()
+
+    await vi.waitFor(() => expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('off'))
+    expect(wireguardPosts).toEqual([{ enabled: false }])
+  })
+
+  it('says why a refused switch did nothing', async () => {
+    const refused = registerEndpoint('/api/wireguard', {
+      method: 'POST',
+      handler: async (event) => {
+        const { setResponseStatus } = await import('h3')
+        setResponseStatus(event, 400)
+        return { type: 'error', code: 'invalid_request', message: 'The WireGuard public base URL (wireguard.publicBaseUrl) must be an https address with no path, query or fragment, such as https://jclaw.example.com.' }
+      },
+    })
+    try {
+      const c = await mountSuspended(Channels)
+      await flushPromises()
+      await card(c).find('#wireguard-public-url').setValue('http://jclaw.example.com')
+      await button(c, 'Enable WireGuard')!.trigger('click')
+      await vi.waitFor(() => expect(card(c).find('[data-testid="api-error"]').exists()).toBe(true))
+
+      expect(card(c).find('[data-testid="api-error"]').text()).toContain('must be an https address with no path, query or fragment')
+      expect(card(c).find('[data-testid="wireguard-badge"]').text()).toBe('off')
+    }
+    finally {
+      refused()
+    }
   })
 })

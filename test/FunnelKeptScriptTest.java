@@ -16,7 +16,8 @@ import java.util.stream.Stream;
 /**
  * Runs jclaw.sh's {@code funnel_reset_kept} and {@code restart_on_exit} against a fake {@code tailscale} (JF-269).
  * A restart's stop leaves the Tailscale Funnel on and records it in {@code data/tailscale-funnel.kept}; a restart
- * that then fails, with no JVM of the install running, must take it down.
+ * that then fails, with no JVM of the install running, must take it down, unless {@code data/wireguard.on} says
+ * WireGuard is the install's public address (JF-800).
  *
  * <p>{@code tailscale funnel reset} clears the whole machine's serve config, and this machine may run the real
  * binary, so the harness points the macOS app fallback at nothing, refuses to run when {@code tailscale} resolves to
@@ -124,6 +125,36 @@ class FunnelKeptScriptTest extends UnitTest {
 
         assertEquals("", run.calls());
         assertTrue(Files.exists(kept));
+    }
+
+    @Test
+    void aKeptFunnelIsLeftAloneWhileWireGuardIsThePublicAddress() throws Exception {
+        var kept = keep();
+        wireGuardOn();
+
+        var run = run("funnel_reset_kept", 0, true);
+
+        assertEquals("note=[]\n", run.out());
+        assertEquals("", run.calls(), "a reset would clear every funnel on the machine");
+        assertTrue(Files.exists(kept));
+    }
+
+    @Test
+    void aFailedRestartWhileWireGuardIsOnLeavesTailscaleAlone() throws Exception {
+        var kept = keep();
+        wireGuardOn();
+        var status = tmp.resolve("logs/restart-status.json");
+
+        var run = run("false || restart_on_exit", 0, true);
+
+        assertEquals("", run.calls());
+        assertTrue(Files.exists(kept));
+        assertEquals("{\"startedAt\":1800000000,\"state\":\"failed\",\"reason\":\"JClaw did not start\",\"finishedAt\":",
+                Files.readString(status).replaceAll("\"finishedAt\":\\d+.*", "\"finishedAt\":").strip());
+    }
+
+    private void wireGuardOn() throws Exception {
+        Files.writeString(Files.createDirectories(tmp.resolve("data")).resolve("wireguard.on"), "");
     }
 
     private Path keep() throws Exception {

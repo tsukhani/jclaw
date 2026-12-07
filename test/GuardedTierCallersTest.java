@@ -38,7 +38,8 @@ class GuardedTierCallersTest extends UnitTest {
             "services.decision.OllamaDecision.pin",
             "services.decision.OllamaDecision.unload",
             "services.decision.LayaDecision.status",
-            "services.videogen.BflVideoGenerationClient.<init>");
+            "services.videogen.BflVideoGenerationClient.<init>",
+            "services.WireGuardAccess.failureOf");
 
     /**
      * TypeSafe's JEV is a fixed vendor endpoint, so {@code Target.guarded} picks the tier per target; that pick is

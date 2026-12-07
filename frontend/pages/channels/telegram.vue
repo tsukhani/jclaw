@@ -34,9 +34,8 @@ const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
   useFetch<TelegramBindingSummary[]>('/api/channels/telegram/bindings'),
   useFetch<Agent[]>('/api/agents'),
 ])
-// Funnel status loads lazily (shells out to `tailscale status`, ~400ms) and only
-// pre-fills the webhook URL — shared across the channel pages via the composable.
-const { data: tailscale } = useTailscaleStatus()
+// The Channels page's Funnel or WireGuard address, loaded lazily, only pre-fills the webhook URL.
+const { defaultPublicBase } = usePublicBaseUrl()
 
 const creating = ref(false)
 const editing = ref<TelegramBindingSummary | null>(null)
@@ -104,25 +103,7 @@ const canSave = computed(() => {
 // JCLAW-339: the webhook URL is base + a FIXED contract path
 // (/api/webhooks/telegram/{id}); since JCLAW-784 the secret rides in the
 // X-Telegram-Bot-Api-Secret-Token header, not the path. Only the public base is
-// editable; the secret is auto-generated and the path is derived. The base is
-// pre-filled from the live Tailscale Funnel, else the page's own origin when
-// that's a public HTTPS host, else left blank for the operator to enter.
-const funnelBaseUrl = computed(() => {
-  const t = tailscale.value
-  return t?.enabled && t.available && t.publicUrl ? t.publicUrl : ''
-})
-
-const isPublicHttps = computed(() => {
-  const o = import.meta.client ? globalThis.location.origin : ''
-  if (!/^https:\/\//i.test(o)) return false
-  const host = o.replace(/^https:\/\//i, '').replace(/:\d+$/, '').toLowerCase()
-  return !(host === 'localhost' || host.endsWith('.local') || host === '[::1]'
-    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '0.0.0.0')
-})
-
-const defaultPublicBase = computed(() =>
-  funnelBaseUrl.value || (isPublicHttps.value ? globalThis.location.origin : ''))
+// editable; the secret is auto-generated and the path is derived.
 
 // Telegram secret_token charset is base64url (A-Z a-z 0-9 _ -).
 function generateWebhookSecret(): string {
@@ -732,7 +713,7 @@ async function testBinding(binding: TelegramBindingSummary) {
             v-else-if="!form.webhookBaseUrl.trim()"
             class="text-xs text-amber-700 dark:text-amber-400"
           >
-            Enter your public HTTPS URL — or enable the Tailscale Funnel on the
+            Enter your public HTTPS URL — or turn on Tailscale Funnel or WireGuard on the
             Channels page — so JClaw can register the webhook with Telegram.
           </p>
           <p

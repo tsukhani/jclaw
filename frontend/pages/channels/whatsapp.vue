@@ -91,6 +91,11 @@ const filteredAgents = computed(() => {
 
 const isCloud = computed(() => form.value.transport === 'CLOUD_API')
 
+// The Cloud API's callback path is fixed; its host is the Channels page's Funnel or WireGuard address.
+const { defaultPublicBase } = usePublicBaseUrl()
+const callbackUrl = computed(() =>
+  defaultPublicBase.value ? `${defaultPublicBase.value.replace(/\/$/, '')}/api/webhooks/whatsapp` : '')
+
 const canSave = computed(() => {
   if (!form.value.agentId) return false
   // Cloud API needs an outbound sender + auth on create; WhatsApp-Web carries no
@@ -817,6 +822,24 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onPairingKeydown))
               are used by the inbound webhook.
             </p>
           </div>
+
+          <div
+            v-if="callbackUrl"
+            class="text-xs text-fg-muted space-y-1"
+          >
+            <span class="block">Callback URL — paste this into your Meta app's webhook settings, with the verify token below:</span>
+            <code
+              class="block font-mono break-all text-emerald-700 dark:text-emerald-400"
+              data-testid="whatsapp-callback-url"
+            >{{ callbackUrl }}</code>
+          </div>
+          <p
+            v-else
+            class="text-xs text-fg-muted"
+          >
+            Meta needs a public HTTPS address for JClaw's webhook. Turn on Tailscale Funnel
+            or WireGuard on the Channels page, and the Callback URL appears here.
+          </p>
 
           <label
             for="binding-phone-number-id"
