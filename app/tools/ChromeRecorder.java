@@ -8,9 +8,9 @@ import services.ChromeBridge;
 import services.ChromeBridgePolicy;
 import utils.AnimatedImages;
 import utils.AppClock;
+import utils.NoFollowWrite;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -240,7 +240,7 @@ final class ChromeRecorder {
     }
 
     private static String write(Agent agent, String filename, byte[] bytes, String label) throws IOException {
-        Files.write(AgentService.workspacePath(agent.name).resolve(filename), bytes);
+        NoFollowWrite.write(AgentService.workspacePath(agent.name).resolve(filename), bytes);
         return "![" + label + "](/api/agents/%d/files/%s)\n".formatted(agent.id, filename);
     }
 }

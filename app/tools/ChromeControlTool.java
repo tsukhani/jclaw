@@ -12,9 +12,9 @@ import services.AgentService;
 import services.ChromeBridge;
 import services.ChromeBridgePolicy;
 import utils.AppClock;
+import utils.NoFollowWrite;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -435,7 +435,7 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         }
         var filename = "screenshot-%d.png".formatted(AppClock.now().toEpochMilli());
         try {
-            Files.write(AgentService.workspacePath(agent.name).resolve(filename), png);
+            NoFollowWrite.write(AgentService.workspacePath(agent.name).resolve(filename), png);
         } catch (IOException _) {
             return ERROR + "the screenshot could not be saved.";
         }

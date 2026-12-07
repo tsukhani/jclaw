@@ -25,6 +25,7 @@ import tools.jev.JevPage;
 import tools.jev.JevRun;
 import tools.jev.JevSettings;
 import utils.AppClock;
+import utils.NoFollowWrite;
 import utils.SsrfGuard;
 
 import java.io.IOException;
@@ -430,8 +431,12 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
     private String screenshot(Page page, String agentName, Long agentId) {
         var timestamp = AppClock.now().toEpochMilli();
         var filename = "screenshot-%d.png".formatted(timestamp);
-        var path = AgentService.workspacePath(agentName).resolve(filename);
-        page.screenshot(new Page.ScreenshotOptions().setPath(path).setFullPage(true));
+        var png = page.screenshot(new Page.ScreenshotOptions().setFullPage(true));
+        try {
+            NoFollowWrite.write(AgentService.workspacePath(agentName).resolve(filename), png);
+        } catch (IOException e) {
+            return "Error: the screenshot could not be saved: " + e.getMessage();
+        }
 
         var url = "/api/agents/%d/files/%s".formatted(agentId, filename);
         return formatScreenshotResult(url);

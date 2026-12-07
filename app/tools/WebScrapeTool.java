@@ -10,9 +10,9 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
-import services.AgentService;
 import services.ConfigService;
 import services.EventLogger;
+import services.WorkspaceFiles;
 import services.scrape.BlockClassifier;
 import services.scrape.ScrapeJobService;
 import services.scrape.ScrapeObservation;
@@ -1129,11 +1129,14 @@ public class WebScrapeTool implements ToolRegistry.Tool {
             var content = json ? jsonLines(state) : pagesDocument(summary, state, MAX_SAVED_CHARS);
             var host = seed.getHost() == null ? "site" : seed.getHost().replaceAll("[^a-zA-Z0-9.-]", "_");
             var filename = "scrape-%s-%s%s".formatted(host, SAVE_STAMP.format(AppClock.now()), extension);
-            AgentService.writeAgentFile(agent.name, filename, content);
-            return summary + "Saved %d page%s (%d characters) to workspace file '%s'.\n".formatted(
-                    state.pages.size(), state.pages.size() == 1 ? "" : "s", content.length(), filename);
+            if (WorkspaceFiles.writeAgentFile(agent.name, filename, content)) {
+                return summary + "Saved %d page%s (%d characters) to workspace file '%s'.\n".formatted(
+                        state.pages.size(), state.pages.size() == 1 ? "" : "s", content.length(), filename);
+            }
+            summary += "Not saved: workspace file '%s' could not be written.\n".formatted(filename);
+        } else if (state.save) {
+            summary += "Not saved: this call has no agent workspace.\n";
         }
-        if (state.save) summary += "Not saved: this call has no agent workspace.\n";
         return state.output.json() ? jsonDocument(summary, state) : pagesDocument(summary, state, MAX_TOTAL_CHARS);
     }
 

@@ -1,5 +1,6 @@
 package services.scrape;
 
+import mcp.LoosenedServerPrograms;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
 import org.jspecify.annotations.Nullable;
@@ -8,8 +9,12 @@ import services.EventLogger;
 import tools.WebScrapeTool;
 import tools.scrape.ScrapeOutput;
 import utils.GsonHolder;
+import utils.NoFollowWrite;
+import utils.ToolErrorTemplates;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,8 +72,12 @@ public final class ScrapeJobFiles {
                               String header) throws IOException {
         var agentName = job.agent.name;
         var target = AgentService.acquireWorkspacePath(agentName, combinedFile(job.id, format));
+        if (LoosenedServerPrograms.refusesWrite(target)) {
+            throw new IOException(ToolErrorTemplates.fsServerProgram(combinedFile(job.id, format)).whatBroke());
+        }
         Files.createDirectories(target.getParent());
-        try (var out = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
+        try (var out = new BufferedWriter(new OutputStreamWriter(NoFollowWrite.newOutputStream(target),
+                StandardCharsets.UTF_8))) {
             if (format != ScrapeOutput.Format.JSON) out.write(header);
             for (var page : pages) {
                 var content = page.file == null ? null : read(agentName, page.file);

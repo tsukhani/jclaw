@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import services.AgentService;
 import services.EventLogger;
 import utils.AppClock;
+import utils.NoFollowWrite;
 
 import javax.imageio.ImageIO;
 
@@ -152,8 +153,9 @@ public final class TerminalImageRenderer {
 
             var timestamp = AppClock.now().toEpochMilli();
             var filename = "terminal-image-%d.png".formatted(timestamp);
-            var path = AgentService.workspacePath(agent.name).resolve(filename);
-            ImageIO.write(img, "PNG", path.toFile());
+            try (var out = NoFollowWrite.newOutputStream(AgentService.workspacePath(agent.name).resolve(filename))) {
+                ImageIO.write(img, "PNG", out);
+            }
 
             var url = "/api/agents/%d/files/%s".formatted(agent.id, filename);
             // Use full markdown image syntax — this is a web URL for the chat UI, not a file path

@@ -1,5 +1,6 @@
 import mcp.LoosenedServerPrograms;
 import mcp.LoosenedServerPrograms.Host;
+import mcp.LoosenedServerPrograms.Loosened;
 import mcp.LoosenedServerPrograms.Start;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,8 +18,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * JF-731: what a loosened stdio MCP server's start runs, as {@link LoosenedServerPrograms#lockFor} finds it in a tree of
@@ -114,7 +117,7 @@ class LoosenedServerProgramsTest extends UnitTest {
 
     /** uv's project files in {@code folder} where none is there. */
     private static List<LockedPath> uvProjectAbsent(Path folder) {
-        return List.of(missingFile(folder.resolve("uv.toml")), absent(folder.resolve("pyproject.toml")),
+        return List.of(absent(folder.resolve("uv.toml")), absent(folder.resolve("pyproject.toml")),
                 absent(folder.resolve("uv.lock")), absent(folder.resolve(".python-version")),
                 absent(folder.resolve(".venv")));
     }
@@ -218,12 +221,14 @@ class LoosenedServerProgramsTest extends UnitTest {
                 "--userconfig", userconfig.toString(), "--", "x", "--cache", commands.toString()),
                 Map.of("PATH", root.resolve("n/bin").toString()));
 
-        assertTrue(lock.locked().contains(present(cache)), "the cache --cache names");
-        assertTrue(lock.locked().contains(present(userconfig)), "the settings --userconfig names");
-        assertTrue(lock.covers(home.resolve(".npm/_npx")) && lock.covers(home.resolve(".npmrc")), "the defaults");
-        assertEquals(npmProjectAbsent(prefix), lockedIn(lock, prefix));
-        assertEquals(List.of(new LockedPath(prefix.resolve("bin/x"), Shape.ABSENT)), lockedIn(lock, prefix.resolve("bin")),
-                "the command's program in the prefix --prefix names");
+        // The cache and settings the options name and the defaults; the prefix --prefix names, with the command's
+        // program in it; and npm's project files there and in the working folder. Not the cache past --.
+        assertEquals(concat(concat(List.of(present(root.resolve("n")), present(userconfig), present(cache),
+                        new LockedPath(home.resolve(".npm"), Shape.MISSING_FOLDER), missingFile(home.resolve(".npmrc")),
+                        new LockedPath(prefix.resolve("lib/node_modules"), Shape.MISSING_FOLDER),
+                        missingFile(prefix.resolve("etc/npmrc")), absent(prefix.resolve("bin/x"))), npmProjectAbsent(root)),
+                        npmProjectAbsent(prefix)),
+                lockedHere(lock));
         assertFalse(lock.covers(commands), "an option past -- is the command's");
     }
 
@@ -272,6 +277,7 @@ class LoosenedServerProgramsTest extends UnitTest {
      * project. So the MCP quickstart's form, uv --directory <folder> run weather.py, locks the script, and uv's project
      * files in that folder and every folder above it, its environment and lock file included. JClaw's working folder
      * counts as well, since an option after the command uv runs is that command's, which this reading cannot tell apart.
+     * A missing uv.toml is absent, made nowhere: uv reads one in a folder instead of the pyproject.toml beside it.
      */
     @Test
     void uvsQuickstartFormLocksTheScriptAndTheProjectInTheFolderItsDirectoryOptionNames() throws IOException {
@@ -286,7 +292,7 @@ class LoosenedServerProgramsTest extends UnitTest {
         var lock = LoosenedServerPrograms.lockFor(List.of(new Start("uv", List.of("--directory", weather.toString(), "run",
                 "weather.py"), Map.of("PATH", root.resolve("uv/bin").toString()), false)), new Host(home, "/nonexistent-jf731", app));
 
-        assertEquals(List.of(present(script), missingFile(weather.resolve("uv.toml")), present(pyproject), present(uvLock),
+        assertEquals(List.of(present(script), absent(weather.resolve("uv.toml")), present(pyproject), present(uvLock),
                 absent(weather.resolve(".python-version")), present(venv)), lockedIn(lock, weather));
         assertEquals(uvProjectAbsent(app), lockedIn(lock, app));
     }
@@ -305,12 +311,16 @@ class LoosenedServerProgramsTest extends UnitTest {
                 project.toString(), "--python", python.toString(), "tool"), Map.of("PATH", root.resolve("uv/bin").toString(),
                 "UV_PYTHON", named.toString()));
 
-        assertTrue(lock.locked().contains(present(cache)), "the cache --cache-dir names");
-        assertTrue(lock.locked().contains(present(config)), "the settings --config-file names");
-        assertTrue(lock.locked().contains(present(root.resolve("py"))), "the Python --python names, installation and all");
-        assertTrue(lock.locked().contains(present(root.resolve("named"))), "the Python UV_PYTHON names");
-        assertTrue(lock.covers(home.resolve(".cache/uv")), "the default, which a command's own option cannot move");
-        assertEquals(uvProjectAbsent(project), lockedIn(lock, project));
+        // The cache and settings the options name, the default cache besides, which a command's own option cannot
+        // move; the Pythons --python and UV_PYTHON name, installation and all; and uv's project files in the working
+        // folder and the one --project names. PATH holds neither python3 nor python, so each is refused in its folder.
+        assertEquals(concat(concat(List.of(present(root.resolve("uv")), present(config), present(cache),
+                        new LockedPath(home.resolve(".cache/uv"), Shape.MISSING_FOLDER),
+                        new LockedPath(home.resolve(".local/share/uv"), Shape.MISSING_FOLDER),
+                        new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER),
+                        present(root.resolve("py")), present(root.resolve("named"))), uvProjectAbsent(root)),
+                        uvProjectAbsent(project)),
+                lockedHere(lock));
     }
 
     /**
@@ -326,9 +336,13 @@ class LoosenedServerProgramsTest extends UnitTest {
         var lock = lock("uvx", List.of("tool"), Map.of("PATH", ahead + ":" + root.resolve("uv/bin") + ":"
                 + root.resolve("py/bin")));
 
-        assertEquals(List.of(missingFile(ahead.resolve("uvx")), missingFile(ahead.resolve("python3")),
-                missingFile(ahead.resolve("python"))), lockedIn(lock, ahead));
-        assertTrue(lock.locked().contains(present(root.resolve("py"))), lock.toString());
+        assertEquals(concat(List.of(missingFile(ahead.resolve("uvx")), present(root.resolve("uv")),
+                        new LockedPath(home.resolve(".cache/uv"), Shape.MISSING_FOLDER),
+                        new LockedPath(home.resolve(".local/share/uv"), Shape.MISSING_FOLDER),
+                        new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER),
+                        missingFile(ahead.resolve("python3")), present(root.resolve("py")),
+                        missingFile(ahead.resolve("python"))), uvProjectAbsent(root)),
+                lockedHere(lock));
     }
 
     /**
@@ -364,6 +378,96 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         assertEquals(List.of(present(root.resolve("node")), new LockedPath(link, Shape.LINK), present(target)),
                 lock.locked());
+    }
+
+    /**
+     * A link among the folders above an argument, such as a {@code current} folder pointing at a release, is locked
+     * with its folder pinned: a command that pointed it elsewhere would have the argument name a file of its own.
+     */
+    @Test
+    void aLinkAmongAnArgumentsFoldersIsLockedWithItsFolderPinned() throws IOException {
+        var script = Files.writeString(Files.createDirectories(root.resolve("srv/v2")).resolve("server.js"), "");
+        var current = Files.createSymbolicLink(root.resolve("srv/current"), Path.of("v2"));
+        executable(root.resolve("node/bin/node"), ELF);
+
+        var lock = lock("node", List.of(current.resolve("server.js").toString()),
+                Map.of("PATH", root.resolve("node/bin").toString()));
+
+        assertEquals(List.of(present(root.resolve("node")), new LockedPath(current, Shape.LINK), present(script)),
+                lock.locked());
+        assertEquals(List.of(root, root.resolve("srv"), root.resolve("srv/v2")), pinnedHere(lock));
+    }
+
+    /**
+     * A {@code PATH} folder reached through a link, as Homebrew's {@code opt/<formula>/bin} is, locks the link: a command
+     * that pointed it at a folder of its own would have the server start its program.
+     */
+    @Test
+    void aPathFolderReachedThroughALinkLocksTheLink() throws IOException {
+        var keg = root.resolve("brew/Cellar/node/26");
+        executable(keg.resolve("bin/node"), ELF);
+        var opt = Files.createSymbolicLink(Files.createDirectories(root.resolve("brew/opt")).resolve("node"),
+                Path.of("../Cellar/node/26"));
+
+        assertEquals(List.of(new LockedPath(opt, Shape.LINK), present(keg)),
+                lock("node", List.of(), Map.of("PATH", opt.resolve("bin").toString())).locked());
+    }
+
+    /**
+     * A program whose {@code bin} folder sits beside JClaw's own folder: the fence leaves the folder above unlocked,
+     * since locking it would lock JClaw's, and the program keeps its own file's lock rather than going with it.
+     */
+    @Test
+    void aProgramBesideJclawsFolderKeepsItsOwnLockWhereTheFenceLeavesTheFolderAboveUnlocked() throws IOException {
+        var src = home.resolve("src");
+        var program = executable(src.resolve("bin/mcp-server"), ELF);
+        var jclaw = Files.createDirectories(src.resolve("jclaw"));
+        var fence = new HarnessSandbox.MainFence(List.of(jclaw), jclaw.resolve("workspace"), List.of(jclaw.resolve("data")),
+                List.of(), 4242L);
+        var start = List.of(new Start(program.toString(), List.of(), Map.of(), false));
+
+        assertEquals(List.of(present(src)), LoosenedServerPrograms.lockFor(start, host()).locked(),
+                "unfenced, the installation above bin");
+        var fenced = fence.withPrograms(LoosenedServerPrograms.lockFor(start, host(), fence::mayLock)).programs();
+        assertEquals(List.of(present(program)), fenced.locked());
+        assertEquals(List.of(root, home, src, src.resolve("bin")), pinnedHere(fenced));
+    }
+
+    /** Interpreters are followed four {@code #!} lines deep: the fourth is locked, the fifth is not. */
+    @Test
+    void interpretersAreFollowedFourDeep() throws IOException {
+        var scripts = new ArrayList<Path>();
+        for (int i = 0; i <= 5; i++) scripts.add(root.resolve("c" + i + "/s" + i));
+        executable(scripts.get(5), ELF);
+        for (int i = 4; i >= 0; i--) executable(scripts.get(i), "#!" + scripts.get(i + 1) + "\n");
+
+        assertEquals(scripts.subList(0, 5).stream().map(LoosenedServerProgramsTest::present).toList(),
+                lock(scripts.getFirst().toString(), List.of(), Map.of()).locked());
+    }
+
+    /**
+     * A {@code #!} line as long as the kernel reads, its newline included, names its interpreter; one a byte longer the
+     * kernel does not start, on macOS, or starts only where the interpreter's name ends inside it, on Linux, which this
+     * one's does not: its interpreter is not locked, nor a path cut from it.
+     */
+    @Test
+    void aShebangLineIsReadUpToTheKernelsLimit() throws IOException {
+        var limit = LoosenedServerPrograms.SHEBANG_BYTES;
+        var fits = executable(pathOfLength(root.resolve("fits"), limit - 3), ELF);
+        var over = executable(pathOfLength(root.resolve("over"), limit - 2), ELF);
+        var atLimit = executable(root.resolve("a/server"), "#!" + fits + "\n");
+        var pastLimit = executable(root.resolve("b/server"), "#!" + over + "\n");
+        assertEquals(limit, Files.readAllLines(atLimit).getFirst().length() + 1);
+
+        assertEquals(List.of(present(atLimit), present(fits)), lock(atLimit.toString(), List.of(), Map.of()).locked());
+        assertEquals(List.of(present(pastLimit)), lock(pastLimit.toString(), List.of(), Map.of()).locked());
+    }
+
+    /** A path of {@code length} characters under {@code base}, in folders short enough for any file system. */
+    private static Path pathOfLength(Path base, int length) {
+        var path = base;
+        while (length - path.toString().length() > 101) path = path.resolve("d".repeat(99));
+        return path.resolve("p".repeat(length - path.toString().length() - 1));
     }
 
     /**
@@ -475,6 +579,64 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertTrue(lock.reaches(Path.of("/Users/op/.CONFIG"), true), "but replacing it whole would change one");
         assertFalse(lock.reaches(Path.of("/Users/op/.CONFIG"), false));
         assertFalse(lock.reaches(Path.of("/Users/op/.cache"), true));
+    }
+
+    /**
+     * A loosened server behind the fence whose npx would write the cache another loosened server, run unfenced, starts
+     * from gets runner files of its own, so that cache stays locked for it; the unfenced one keeps the operator's.
+     */
+    @Test
+    void aFencedServerWhoseRunnerSharesAnothersCacheGetsRunnerFilesOfItsOwn() throws IOException {
+        executable(root.resolve("n/bin/npx"), ELF);
+        var env = Map.of("PATH", root.resolve("n/bin").toString());
+        var fenced = new Start("npx", List.of("-y", "a-mcp"), env, false);
+        var unfenced = new Start("npx", List.of("-y", "b-mcp"), env, true);
+        var own = root.resolve("own");
+
+        var running = LoosenedServerPrograms.asTheyRun(List.of(new Loosened(7, fenced, Set.of("PATH")),
+                new Loosened(8, unfenced, Set.of("PATH"))), host(), own);
+
+        var withOwn = new HashMap<>(env);
+        withOwn.putAll(Map.of("npm_config_cache", own.resolve("7/npm").toString(), "UV_CACHE_DIR",
+                own.resolve("7/uv").toString(), "UV_TOOL_DIR", own.resolve("7/uv-tools").toString(),
+                "UV_PYTHON_INSTALL_DIR", own.resolve("7/uv-python").toString()));
+        assertEquals(List.of(new Start("npx", List.of("-y", "a-mcp"), withOwn, false), unfenced), running);
+        var forTheFencedOne = LoosenedServerPrograms.lockFor(List.of(running.get(1)), host());
+        assertTrue(forTheFencedOne.covers(home.resolve(".npm/_npx/0123/node_modules/b-mcp/index.js")));
+        assertFalse(forTheFencedOne.covers(own.resolve("7/npm/_npx")));
+        assertTrue(LoosenedServerPrograms.lockFor(List.of(running.getFirst()), host()).covers(own.resolve("7/npm/_npx")),
+                "its own cache is locked for every other process behind the fence");
+    }
+
+    /** Where no other loosened server's start uses what its runner writes, a server keeps the operator's caches. */
+    @Test
+    void aFencedServerWhoseRunnerSharesNothingKeepsTheOperatorsCaches() throws IOException {
+        executable(root.resolve("n/bin/npx"), ELF);
+        var npx = new Start("npx", List.of("-y", "a-mcp"), Map.of("PATH", root.resolve("n/bin").toString()), false);
+        var script = new Start(executable(root.resolve("srv/server.sh"), "#!/bin/sh\n").toString(), List.of(), Map.of(), true);
+
+        assertEquals(List.of(npx), LoosenedServerPrograms.asTheyRun(List.of(new Loosened(7, npx, Set.of())), host(),
+                root.resolve("own")), "alone");
+        assertEquals(List.of(npx, script), LoosenedServerPrograms.asTheyRun(List.of(new Loosened(7, npx, Set.of()),
+                new Loosened(8, script, Set.of())), host(), root.resolve("own")), "beside a script");
+    }
+
+    /** A runner variable the server's own settings set stands: the operator chose that cache, which stays locked for it. */
+    @Test
+    void aRunnerVariableTheServersSettingsSetStands() throws IOException {
+        executable(root.resolve("n/bin/npx"), ELF);
+        var env = Map.of("PATH", root.resolve("n/bin").toString(), "npm_config_cache", home.resolve(".npm").toString());
+        var fenced = new Start("npx", List.of("-y", "a-mcp"), env, false);
+        var unfenced = new Start("npx", List.of("-y", "b-mcp"), Map.of("PATH", root.resolve("n/bin").toString()), true);
+        var own = root.resolve("own");
+
+        var running = LoosenedServerPrograms.asTheyRun(List.of(new Loosened(7, fenced, env.keySet()),
+                new Loosened(8, unfenced, Set.of("PATH"))), host(), own);
+
+        var expected = new HashMap<>(env);
+        expected.putAll(Map.of("UV_CACHE_DIR", own.resolve("7/uv").toString(), "UV_TOOL_DIR",
+                own.resolve("7/uv-tools").toString(), "UV_PYTHON_INSTALL_DIR", own.resolve("7/uv-python").toString()));
+        assertEquals(new Start("npx", List.of("-y", "a-mcp"), expected, false), running.getFirst());
     }
 
     /** No loosened server, no lock. */

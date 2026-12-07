@@ -3,6 +3,7 @@ package tools;
 import mcp.LoosenedServerPrograms;
 import models.Agent;
 import services.WorkspaceFiles;
+import utils.NoFollowWrite;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
@@ -64,7 +65,7 @@ public final class GeneratedMediaFile {
             // the file appearing, and `test -f` on a partial download is exactly the
             // race that would send a truncated clip.
             var tmp = target.resolveSibling(target.getFileName() + ".partial");
-            Files.write(tmp, bytes);
+            NoFollowWrite.write(tmp, bytes);
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
             return target.toAbsolutePath().toString();

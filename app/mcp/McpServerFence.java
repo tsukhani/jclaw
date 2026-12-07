@@ -44,7 +44,9 @@ public final class McpServerFence {
         var whole = SubprocessEnv.filteredHostEnv();
         HarnessSandbox.ProgramLock programs;
         if (loosened(server)) {
-            programs = LoosenedServerPrograms.currentFor(server);
+            var own = LoosenedServerPrograms.startFor(server);
+            programs = own.lock();
+            whole.putAll(own.runnerFiles());
         } else {
             // A server whose fence the operator has not loosened is one the Main Agent can start with a command of its own.
             programs = LoosenedServerPrograms.current();

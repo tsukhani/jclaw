@@ -3,12 +3,12 @@ package tools;
 import agents.SkillLoader;
 import agents.ToolResultPruner;
 import tools.FsSupport.FsOutcome;
+import utils.NoFollowWrite;
 import utils.ToolErrorTemplates;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.Locale;
 
 /**
@@ -48,7 +48,7 @@ final class FsWriter {
                 versionNote += sizeWarning(finalContent);
             }
 
-            Files.writeString(path, finalContent);
+            NoFollowWrite.writeString(path, finalContent);
             return FsOutcome.ok("File written successfully: " + path.getFileName() + versionNote);
         } catch (IOException e) {
             return FsOutcome.fail(ToolErrorTemplates.fsIoFailure(
@@ -81,13 +81,12 @@ final class FsWriter {
             }
             Files.createDirectories(path.getParent());
             if (Files.exists(path)) {
-                Files.writeString(path, content,
-                        StandardOpenOption.APPEND);
+                NoFollowWrite.append(path, content);
                 long size = Files.size(path);
                 return FsOutcome.ok("Appended %d chars to %s (total %d bytes)"
                         .formatted(content.length(), path.getFileName(), size));
             }
-            Files.writeString(path, content);
+            NoFollowWrite.writeString(path, content);
             return FsOutcome.ok("File created (appendFile on missing file): " + path.getFileName()
                     + " (" + content.length() + " chars)");
         } catch (IOException e) {

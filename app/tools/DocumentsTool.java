@@ -25,6 +25,7 @@ import services.OcrHealthProbe;
 import services.OcrInstallHint;
 import utils.DocumentText;
 import utils.JsonArgs;
+import utils.NoFollowWrite;
 import utils.TikaHolder;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
@@ -32,7 +33,6 @@ import utils.WorkspacePathGuard;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -295,6 +295,9 @@ public class DocumentsTool implements ToolRegistry.Tool {
             relativePath = replaceFinalSegment(relativePath, finalTarget.getFileName().toString());
             target = finalTarget;
         }
+        if (LoosenedServerPrograms.refusesWrite(target)) {
+            return Written.error(ToolErrorTemplates.fsServerProgram(relativePath).whatBroke());
+        }
 
         try {
             switch (resolved) {
@@ -340,13 +343,12 @@ public class DocumentsTool implements ToolRegistry.Tool {
         try {
             Files.createDirectories(target.getParent());
             if (Files.exists(target)) {
-                Files.writeString(target, content,
-                        StandardOpenOption.APPEND);
+                NoFollowWrite.append(target, content);
                 long size = Files.size(target);
                 return "Appended %d chars to %s (total %d bytes). Call renderDocument when all chunks are added."
                         .formatted(content.length(), relativePath, size);
             }
-            Files.writeString(target, content);
+            NoFollowWrite.writeString(target, content);
             return "Draft created: %s (%d chars). Use appendDocument for more chunks, then renderDocument to produce the final document."
                     .formatted(relativePath, content.length());
         } catch (IOException e) {

@@ -15,12 +15,14 @@ import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 
 /**
  * What a loosened stdio MCP server's start runs (JF-731). While a server runs without the fence, may read files in
@@ -42,23 +45,36 @@ import java.util.TreeSet;
  * the model picks refuses them ({@link #refusesWrite}).
  *
  * <p>Locked: the command and each interpreter a {@code #!} line names, as the server's {@code PATH} finds them (for a
- * server run unfenced, JClaw's own too, which the JDK searches for the command), the link that named each, and the same
- * name in every {@code PATH} folder ahead of where it was found, so no program of a command's own comes first; a program
- * in a {@code bin} folder locks the installation above it, unless that holds many programs' ({@link #SHARED_PREFIXES},
- * {@link #SHARED_IN_HOME}, the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument
- * naming a file; and for npm's and uv's runners their caches, settings and project files, npm's global packages and
- * the Python uv runs a tool with.
- * Not locked, and so left open: code such a program loads from elsewhere, such as a module beside a script, a
- * {@code .pth} file in the user's site-packages or a module {@code python -m} names, and a program a shell command line
- * names.
+ * server run unfenced, JClaw's own too, which the JDK searches for the command), and the same name in every {@code PATH}
+ * folder ahead of where it was found, so no program of a command's own comes first; a program in a {@code bin} folder
+ * locks the installation above it, unless that holds many programs' ({@link #SHARED_PREFIXES}, {@link #SHARED_IN_HOME},
+ * the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument naming a file; for npm's
+ * and uv's runners their caches, settings and project files, npm's global packages and the Python uv runs a tool with;
+ * and every link a lookup of one of these passes through, a folder's included.
+ * Not locked: code such a program loads from elsewhere, such as a module beside a script, a {@code .pth} file in the
+ * user's site-packages or a module {@code python -m} names, which the operator accepted as open, and a program a shell
+ * command line names or a runner other than npm's and uv's starts, which wait on the operator (JF-799).
  */
 public final class LoosenedServerPrograms {
 
     /** How many {@code #!} lines deep a program's interpreters are followed. */
     private static final int INTERPRETER_DEPTH = 4;
 
-    /** The longest {@code #!} line read; Linux reads 256 bytes of one. */
-    private static final int SHEBANG_BYTES = 256;
+    /**
+     * Whether this is macOS, whose volumes take a name in any letter case as the same name unless made otherwise; on a
+     * Mac volume that does not, a case variant is refused needlessly, never let through.
+     */
+    private static final boolean MAC = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
+
+    /**
+     * The longest {@code #!} line the kernel reads, its newline included: 512 bytes on macOS, where a longer one does
+     * not start (ENOEXEC, measured on macOS 27.2.1), and Linux's 256, past which it starts the interpreter only when
+     * that word ends inside them.
+     */
+    public static final int SHEBANG_BYTES = MAC ? 512 : 256;
+
+    /** How many links one path's lookup is followed through, as the kernel's own limit on macOS and Linux. */
+    private static final int LINK_DEPTH = 32;
 
     /** execvp's search path where the environment has none, on macOS and in glibc alike. */
     private static final String DEFAULT_PATH = "/usr/bin:/bin";
@@ -107,21 +123,13 @@ public final class LoosenedServerPrograms {
     /**
      * uv's files in a project folder: {@code uv run} takes its settings from the nearest {@code uv.toml} or
      * {@code pyproject.toml} at or above where it runs, its Python from a {@code .python-version} there, and runs the
-     * project's {@code .venv} as its {@code uv.lock} pins it. An empty {@code uv.toml} sets nothing.
+     * project's {@code .venv} as its {@code uv.lock} pins it. Every one is {@link Shape#ABSENT}: uv stops at the first
+     * folder holding a {@code uv.toml}, empty or not, and reads it instead of a {@code pyproject.toml}'s
+     * {@code [tool.uv]} beside it (uv's configuration-files documentation), so an empty one would drop those settings.
      */
-    private static final List<Map.Entry<String, Shape>> UV_PROJECT_FILES = List.of(Map.entry("uv.toml", Shape.MISSING_FILE),
+    private static final List<Map.Entry<String, Shape>> UV_PROJECT_FILES = List.of(Map.entry("uv.toml", Shape.ABSENT),
             Map.entry("pyproject.toml", Shape.ABSENT), Map.entry("uv.lock", Shape.ABSENT),
             Map.entry(".python-version", Shape.ABSENT), Map.entry(".venv", Shape.ABSENT));
-
-    /** What {@code uv run} writes in its project as it starts. */
-    private static final List<String> UV_PROJECT_WRITES = List.of(".venv", "uv.lock");
-
-    /**
-     * Whether this host's volumes take a name in any letter case as the same name, as macOS's do unless made otherwise;
-     * on a Mac volume that does not, a case variant is refused needlessly, never let through.
-     */
-    private static final boolean CASE_INSENSITIVE =
-            System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
 
     private LoosenedServerPrograms() {}
 
@@ -149,30 +157,101 @@ public final class LoosenedServerPrograms {
     }
 
     /**
+     * A loosened server's start as its settings make it, {@code configured} naming the variables its own settings set,
+     * which stand over runner files JClaw gives it.
+     */
+    public record Loosened(long id, Start start, Set<String> configured) {}
+
+    /**
+     * How a loosened server that still runs behind the fence starts: under every other loosened server's lock, so it
+     * cannot change what one trusted more widely runs; and with {@code runnerFiles} over its environment where its npm or
+     * uv runner would otherwise write what another loosened server's start runs, as a shared cache is ({@link #asTheyRun}).
+     */
+    public record OwnStart(ProgramLock lock, Map<String, String> runnerFiles) {}
+
+    /**
      * The lock for this install now: the loosened stdio servers' starts, enabled or not, since the Main Agent may turn a
      * server on, kept as the Main Agent's fence keeps them ({@link HarnessSandbox.MainFence#withPrograms}).
      */
     public static ProgramLock current() {
-        var starts = Tx.run(() -> loosenedStarts(null));
-        if (starts.isEmpty()) return ProgramLock.NONE;
-        return fenced(lockFor(starts, Host.current()));
+        var servers = Tx.run(LoosenedServerPrograms::loosened);
+        if (servers.isEmpty()) return ProgramLock.NONE;
+        var host = Host.current();
+        var fence = mainFence();
+        return fence.withPrograms(lockFor(asTheyRun(servers, host, ownRunnerRoot()), host, fence::mayLock)).programs();
+    }
+
+    /** {@code server}'s start, where the operator has loosened it but it still runs behind the fence. */
+    public static OwnStart startFor(McpServer server) {
+        var servers = Tx.run(LoosenedServerPrograms::loosened);
+        var host = Host.current();
+        var ownRoot = ownRunnerRoot();
+        var running = asTheyRun(servers, host, ownRoot);
+        var others = new ArrayList<Start>();
+        var own = false;
+        for (int i = 0; i < servers.size(); i++) {
+            var s = servers.get(i);
+            if (Objects.equals(s.id(), server.id)) {
+                own = !running.get(i).equals(s.start());
+            } else {
+                others.add(running.get(i));
+            }
+        }
+        var fence = mainFence();
+        var lock = others.isEmpty() ? ProgramLock.NONE
+                : fence.withPrograms(lockFor(others, host, fence::mayLock)).programs();
+        if (!own) return new OwnStart(lock, Map.of());
+        var folder = ownRoot.resolve(String.valueOf(server.id));
+        try {
+            // Made outside the fence: where another server's folder is missing too, its lock pins the folder holding both.
+            Files.createDirectories(folder);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return new OwnStart(lock, ownRunnerFiles(folder));
     }
 
     /**
-     * The lock a loosened server that still runs behind the fence starts under: every other loosened server's, so it
-     * cannot take on another's wider trust, but for what its own runner writes as it starts, a cache it shares with
-     * another included, and with its own caches kept, since the operator trusts its start.
+     * The starts as they run: each server behind the fence whose npm or uv runner would write a cache, or uv's tools or
+     * Pythons, where another loosened server's start runs from gets runner files of its own under {@code ownRoot}, in a
+     * folder named for its id, as the Main Agent's commands do while such files are locked. Public so a test can pin it.
      */
-    public static ProgramLock currentFor(McpServer server) {
-        var others = Tx.run(() -> loosenedStarts(server.id));
-        if (others.isEmpty()) return ProgramLock.NONE;
-        var host = Host.current();
-        var own = startOf(server);
-        var writes = own == null ? List.<Path>of() : runnerWrites(own, host);
-        var lock = lockFor(others, host);
-        var kept = lock.locked().stream()
-                .filter(l -> writes.stream().noneMatch(w -> w.startsWith(l.path()) || l.path().startsWith(w))).toList();
-        return fenced(new ProgramLock(kept, lock.pinned(), false));
+    public static List<Start> asTheyRun(List<Loosened> servers, Host host, Path ownRoot) {
+        var running = new ArrayList<Start>();
+        for (var server : servers) {
+            running.add(sharesRunnerFiles(server, servers, host)
+                    ? withRunnerFiles(server, ownRunnerFiles(ownRoot.resolve(String.valueOf(server.id())))) : server.start());
+        }
+        return running;
+    }
+
+    /** The runner variables that give a process {@code folder}'s caches, tools and Pythons. */
+    private static Map<String, String> ownRunnerFiles(Path folder) {
+        return Map.of("npm_config_cache", folder.resolve("npm").toString(), "UV_CACHE_DIR", folder.resolve("uv").toString(),
+                "UV_TOOL_DIR", folder.resolve("uv-tools").toString(),
+                "UV_PYTHON_INSTALL_DIR", folder.resolve("uv-python").toString());
+    }
+
+    private static boolean sharesRunnerFiles(Loosened server, List<Loosened> servers, Host host) {
+        if (server.start().runUnfenced()) return false;
+        var writes = runnerWrites(server.start(), host);
+        if (writes.isEmpty()) return false;
+        var others = servers.stream().filter(s -> s.id() != server.id()).map(Loosened::start).toList();
+        return lockFor(others, host).locked().stream()
+                .anyMatch(l -> writes.stream().anyMatch(w -> w.startsWith(l.path()) || l.path().startsWith(w)));
+    }
+
+    private static Start withRunnerFiles(Loosened server, Map<String, String> files) {
+        var env = new LinkedHashMap<>(server.start().env());
+        files.forEach((name, value) -> {
+            if (!server.configured().contains(name)) env.put(name, value);
+        });
+        return new Start(server.start().command(), server.start().args(), env, server.start().runUnfenced());
+    }
+
+    /** In the workspace root, which the fence leaves writable, and in no agent's workspace: no agent's name starts with a dot. */
+    private static Path ownRunnerRoot() {
+        return WorkspaceFiles.workspaceRoot().toAbsolutePath().normalize().resolve(".mcp-runner-files");
     }
 
     /**
@@ -180,48 +259,51 @@ public final class LoosenedServerPrograms {
      * letter case ignored where the volume ignores it.
      */
     public static boolean refusesWrite(Path target) {
-        return current().covers(SandboxHiddenRoots.canonical(target), CASE_INSENSITIVE);
+        return current().covers(SandboxHiddenRoots.canonical(target), MAC);
     }
 
     /** Whether an agent tool refuses to replace {@code folder} whole: it is, lies in or holds a locked path. */
     public static boolean refusesReplacing(Path folder) {
-        return current().reaches(SandboxHiddenRoots.canonical(folder), CASE_INSENSITIVE);
+        return current().reaches(SandboxHiddenRoots.canonical(folder), MAC);
     }
 
-    private static ProgramLock fenced(ProgramLock lock) {
-        return HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).withPrograms(lock).programs();
+    private static HarnessSandbox.MainFence mainFence() {
+        return HarnessSandbox.MainFence.current(WorkspaceFiles.workspaceRoot().toFile());
     }
 
-    private static List<Start> loosenedStarts(@Nullable Long excluded) {
+    private static List<Loosened> loosened() {
         List<McpServer> rows = McpServer.find("transport = ?1", McpServer.Transport.STDIO).fetch();
-        var starts = new ArrayList<Start>();
+        var servers = new ArrayList<Loosened>();
         for (var row : rows) {
-            if (!McpServerFence.loosened(row) || Objects.equals(row.id, excluded)) continue;
-            var start = startOf(row);
-            if (start != null) starts.add(start);
+            if (!McpServerFence.loosened(row) || JsonCredential.MCP_SERVER.unreadableReason(row.configJson) != null) continue;
+            var cfg = McpServerService.explodeConfigJson(row.transport, row.configJson);
+            var command = cfg.command();
+            if (command == null || command.isBlank()) continue;
+            var env = SubprocessEnv.filteredHostEnv();
+            env.putAll(cfg.env());
+            servers.add(new Loosened(row.id, new Start(command, cfg.args(), env, row.runUnfenced), Set.copyOf(cfg.env().keySet())));
         }
-        return starts;
-    }
-
-    /** {@code row}'s start, or null where it starts nothing: a configuration JClaw cannot read, or no command. */
-    private static @Nullable Start startOf(McpServer row) {
-        if (JsonCredential.MCP_SERVER.unreadableReason(row.configJson) != null) return null;
-        var cfg = McpServerService.explodeConfigJson(row.transport, row.configJson);
-        var command = cfg.command();
-        if (command == null || command.isBlank()) return null;
-        var env = SubprocessEnv.filteredHostEnv();
-        env.putAll(cfg.env());
-        return new Start(command, cfg.args(), env, row.runUnfenced);
+        return servers;
     }
 
     /** The lock for {@code starts} on {@code host}, before a fence keeps what it may; public so a test can pin it. */
     public static ProgramLock lockFor(List<Start> starts, Host host) {
-        var collector = new Collector(host);
-        for (var start : starts) collector.add(start);
-        return collector.build();
+        return lockFor(starts, host, _ -> true);
     }
 
-    /** What {@code start}'s npm or uv runner writes as it starts: its caches, uv's data and a project's environment. */
+    /**
+     * {@link #lockFor(List, Host)} keeping only the paths {@code mayLock} lets a fence lock ({@link
+     * HarnessSandbox.MainFence#mayLock}), before a path in a locked folder is left to that folder's lock: a program's
+     * installation folder that holds JClaw's own folder is one the fence leaves unlocked, and the program in it must
+     * not go with it.
+     */
+    public static ProgramLock lockFor(List<Start> starts, Host host, Predicate<Path> mayLock) {
+        var collector = new Collector(host);
+        for (var start : starts) collector.add(start);
+        return collector.build(mayLock);
+    }
+
+    /** What {@code start}'s npm or uv runner writes as it starts that runner variables move: its caches and uv's data. */
     static List<Path> runnerWrites(Start start, Host host) {
         var collector = new Collector(host);
         collector.add(start);
@@ -278,6 +360,7 @@ public final class LoosenedServerPrograms {
                     }
                     // Ahead of the one found, or in every folder where none is: a program the command left here would
                     // come first.
+                    linksOn(candidate, false, 0);
                     put(entry(candidate), Shape.MISSING_FILE);
                 }
             }
@@ -441,10 +524,7 @@ public final class LoosenedServerPrograms {
 
             var projects = new ArrayList<>(folders);
             projects.addAll(pathsOf(options(args, "--project"), base));
-            for (var folder : projects) {
-                projectFiles(folder, UV_PROJECT_FILES);
-                for (var name : UV_PROJECT_WRITES) writes.add(folder.resolve(name));
-            }
+            for (var folder : projects) projectFiles(folder, UV_PROJECT_FILES);
         }
 
         /** {@code names} in {@code folder} and every folder above it, so far as each folder is there. */
@@ -486,13 +566,41 @@ public final class LoosenedServerPrograms {
             return paths;
         }
 
-        /** {@code path}'s own entry, where it is a link, and what it leads to; returns the latter. */
+        /**
+         * {@code path}'s own entry, where it is a link, and what it leads to, with each link on the way there; returns
+         * what it leads to.
+         */
         private Path linkAndTarget(Path path, Shape missing) {
+            linksOn(path, false, 0);
             var entry = entry(path);
             var real = SandboxHiddenRoots.canonical(path);
             if (!real.equals(entry)) put(entry, Shape.MISSING_FILE);
             put(real, missing);
             return real;
+        }
+
+        /**
+         * Each link a lookup of {@code path} passes through, its last name only where {@code withLast}, and those on the
+         * way to where each leads: a command that pointed one elsewhere, such as a {@code current} folder link or
+         * Homebrew's {@code opt/<formula>}, would carry the paths beneath it to files of its own. A link in a folder the
+         * process cannot write, such as macOS's {@code /var}, it cannot replace.
+         */
+        private void linksOn(Path path, boolean withLast, int depth) {
+            var at = path.getRoot();
+            if (at == null || depth > LINK_DEPTH) return;
+            var names = path.getNameCount() - (withLast ? 0 : 1);
+            for (int i = 0; i < names; i++) {
+                var next = at.resolve(path.getName(i));
+                if (Files.isSymbolicLink(next) && Files.isWritable(at)) {
+                    put(next, Shape.MISSING_FILE);
+                    try {
+                        linksOn(at.resolve(Files.readSymbolicLink(next)).normalize(), true, depth + 1);
+                    } catch (IOException _) {
+                        // Gone since the check: nothing on its way to lock.
+                    }
+                }
+                at = SandboxHiddenRoots.canonical(next);
+            }
         }
 
         private void put(Path path, Shape missing) {
@@ -501,11 +609,13 @@ public final class LoosenedServerPrograms {
             if (shape != null) locked.put(path, shape);
         }
 
-        private ProgramLock build() {
+        private ProgramLock build(Predicate<Path> mayLock) {
+            var lockable = locked.entrySet().stream().filter(e -> mayLock.test(e.getKey())).toList();
             var kept = new ArrayList<LockedPath>();
-            for (var e : locked.entrySet()) {
+            for (var e : lockable) {
                 // One in a locked folder is locked with it, and on Linux a placeholder inside a read-only bind fails.
-                if (locked.keySet().stream().noneMatch(other -> !other.equals(e.getKey()) && e.getKey().startsWith(other))) {
+                if (lockable.stream().noneMatch(other -> !other.getKey().equals(e.getKey())
+                        && e.getKey().startsWith(other.getKey()))) {
                     kept.add(new LockedPath(e.getKey(), e.getValue()));
                 }
             }
@@ -659,7 +769,13 @@ public final class LoosenedServerPrograms {
         var text = new String(head, StandardCharsets.UTF_8);
         if (!text.startsWith("#!")) return List.of();
         var end = text.indexOf('\n');
+        var cut = end < 0 && head.length == SHEBANG_BYTES;
+        if (cut && MAC) return List.of();
         var words = (end < 0 ? text.substring(2) : text.substring(2, end)).strip().split("\\s+");
+        // Linux starts a cut line's interpreter only where its name ends before the cut.
+        if (cut && !Character.isWhitespace(text.charAt(text.length() - 1))) {
+            words = Arrays.copyOf(words, words.length - 1);
+        }
         if (words.length == 0 || words[0].isEmpty()) return List.of();
         if (!"env".equals(baseName(words[0]))) return List.of(words[0]);
         for (int i = 1; i < words.length; i++) {

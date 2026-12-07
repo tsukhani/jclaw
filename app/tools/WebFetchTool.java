@@ -7,9 +7,9 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
-import services.AgentService;
 import services.ConfigService;
 import services.EventLogger;
+import services.WorkspaceFiles;
 import services.scrape.BlockClassifier;
 import services.scrape.ScrapeObservation;
 import services.scrape.ScrapeReason;
@@ -339,7 +339,10 @@ public class WebFetchTool implements ToolRegistry.Tool {
         var html = new String(fetched.body(), WebExtraction.charsetFor(fetched.contentType()));
         if (html.length() > WebExtraction.MAX_TEXT_LENGTH && agent != null) {
             var filename = URI.create(url).getHost().replaceAll("[^a-zA-Z0-9.-]", "_") + ".html";
-            AgentService.writeAgentFile(agent.name, filename, html);
+            if (!WorkspaceFiles.writeAgentFile(agent.name, filename, html)) {
+                return "Error: the HTML (%d characters from %s) could not be saved to workspace file '%s'."
+                        .formatted(html.length(), url, filename);
+            }
             return "HTML saved to workspace as '%s' (%d characters from %s)"
                     .formatted(filename, html.length(), url);
         }

@@ -4,6 +4,11 @@ import com.google.gson.JsonParser;
 import mcp.McpServerFence;
 import models.Agent;
 import models.McpServer;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +18,7 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
+import services.WorkspaceFiles;
 import tools.AppInstallTool;
 import tools.DocumentsTool;
 import tools.FileSystemTools;
@@ -20,6 +26,7 @@ import tools.GenerateVideoTool;
 import tools.GeneratedMediaFile;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
+import tools.WebFetchTool;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 import utils.ToolErrorTemplates;
@@ -38,6 +45,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -136,6 +144,30 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * The server's command names its script through a folder link, as a {@code current} folder pointing at a release
+     * does: the Main Agent's command cannot point the link at a folder of its own, while a link no lock passes through
+     * still moves. On Linux a bind mount lands where a link leads, never on the link, so this waits on JF-797 there.
+     */
+    @Test
+    void theMainAgentsCommandCannotRepointAFolderLinkAboveALockedScript() throws IOException {
+        assumeWorkingSandbox();
+        assumeFalse(onLinux(), "a link is locked on macOS only until JF-797");
+        var current = Files.createSymbolicLink(root.resolve("current"), script.getParent());
+        var spare = Files.createSymbolicLink(root.resolve("spare"), script.getParent());
+        var planted = Files.createDirectories(root.resolve("planted"));
+        Files.writeString(planted.resolve("server.sh"), "#!/bin/sh\necho planted\n");
+        seed(Loosening.RUN_UNFENCED, current.resolve("server.sh").toString(), List.of(), Map.of());
+
+        var repoint = run("ln -sfn " + planted + " " + current);
+        assertNotEquals(0, repoint.get("exitCode").getAsInt(), repoint.toString());
+        assertEquals(script.getParent(), Files.readSymbolicLink(current));
+
+        var control = run("ln -sfn " + planted + " " + spare);
+        assertEquals(0, control.get("exitCode").getAsInt(), control.toString());
+        assertEquals(planted, Files.readSymbolicLink(spare));
+    }
+
+    /**
      * The server finds its command in a {@code PATH} folder behind one the command may write: a program left ahead of
      * it would start instead, so that name is refused there, and other names are not. On Linux bwrap mounts only over a
      * path that exists, so the refused name is an empty file, which no {@code PATH} search starts.
@@ -196,16 +228,18 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
-     * A loosened server's own start is the operator's to trust: its fence locks nothing its runner writes, a cache it
-     * shares with another loosened server included, so it keeps the operator's caches, while a server the operator has
-     * not loosened gets caches of its own, uv's Pythons and tools with them, and finds the operator's locked.
+     * A loosened server's own start is the operator's to trust: while no other loosened server starts from its runner's
+     * cache, it keeps that cache writable, as its own setting names it, while a server the operator has not loosened gets
+     * caches of its own, uv's Pythons and tools with them, and finds the operator's locked.
      */
     @Test
     void aLoosenedServersOwnStartKeepsItsRunnersCacheWritable() throws Exception {
         assumeWorkingSandbox();
         var cache = Files.createDirectories(root.resolve("uv-cache"));
         executable(root.resolve("uv/bin/uvx"));
-        // Every path uv's runner uses kept in this test's tree, since on Linux a missing one is made empty.
+        // uv's cache, data and settings kept in this test's tree, since on Linux a missing one is made, empty, on the
+        // host. Its project files, which it looks for in JClaw's working folder and every folder above, are absent:
+        // made nowhere.
         var listed = seed(Loosening.MAY_OPEN_APPS, "uvx", List.of("workspace-mcp"), Map.of("PATH",
                 root.resolve("uv/bin").toString(), "UV_CACHE_DIR", cache.toString(), "XDG_DATA_HOME",
                 root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString()));
@@ -222,12 +256,45 @@ class LoosenedServerProgramLockTest extends UnitTest {
                 cache.toString()))), "the loosened server's own setting stands");
         assertEquals(ownUvData().resolve("python").toString(), started(McpServerFence.start(unsaved(Loosening.NONE),
                 List.of("/usr/bin/printenv", "UV_PYTHON_INSTALL_DIR"), Map.of())));
+    }
 
-        // A second loosened server on the same cache: each one's start still writes the cache it shares.
-        seed(Loosening.LISTED_FILE, "uvx", List.of("other-mcp"), Map.of("PATH", root.resolve("uv/bin").toString(),
-                "UV_CACHE_DIR", cache.toString(), "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME",
-                root.resolve("config").toString()));
-        assertEquals("wrote", started(McpServerFence.start(listed, write, Map.of("UV_CACHE_DIR", cache.toString()))));
+    /**
+     * A loosened server behind the fence whose uvx shares its cache with one the operator runs unfenced cannot write
+     * that cache, which would have the unfenced one run its code at its next start: it starts with runner files of its
+     * own, which it writes, and which every other process behind the fence finds locked.
+     */
+    @Test
+    void aLoosenedServerBehindTheFenceCannotWriteTheCacheAnUnfencedOneStartsFrom() throws Exception {
+        assumeWorkingSandbox();
+        executable(root.resolve("uv/bin/uvx"));
+        var settings = Map.of("PATH", root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString());
+        var shared = Files.createDirectories(root.resolve("cache/uv"));
+        var listed = seed(Loosening.LISTED_FILE, "uvx", List.of("a-mcp"), settings);
+        assertEquals("wrote", started(McpServerFence.start(listed, writing(shared.resolve("entry")), settings)),
+                "alone, its start writes the operator's cache");
+        Files.delete(shared.resolve("entry"));
+
+        seed(Loosening.RUN_UNFENCED, "uvx", List.of("b-mcp"), settings);
+        var own = remember(WorkspaceFiles.workspaceRoot().toAbsolutePath().normalize().resolve(".mcp-runner-files")
+                .resolve(String.valueOf(listed.id)));
+
+        assertEquals("refused", started(McpServerFence.start(listed, writing(shared.resolve("entry")), settings)));
+        assertFalse(Files.exists(shared.resolve("entry"), LinkOption.NOFOLLOW_LINKS));
+        assertEquals(own.resolve("uv").toString(), started(McpServerFence.start(listed,
+                List.of("/usr/bin/printenv", "UV_CACHE_DIR"), settings)));
+        assertEquals("wrote", started(McpServerFence.start(listed, writing(own.resolve("uv/entry")), settings)));
+        assertEquals("refused", started(McpServerFence.start(unsaved(Loosening.NONE), writing(own.resolve("uv/other")),
+                Map.of())), "its own cache is locked for a server the Main Agent can start");
+    }
+
+    /**
+     * A command that makes {@code file}'s folder and writes it, printing whether it could; by full path, since the
+     * server's own {@code PATH} may hold only its runner.
+     */
+    private static List<String> writing(Path file) {
+        return List.of("/bin/sh", "-c", "(/bin/mkdir -p \"$1\" && echo x > \"$0\") 2>/dev/null && echo wrote"
+                + " || echo refused", file.toString(), file.getParent().toString());
     }
 
     /**
@@ -313,6 +380,39 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     // ===== the other tools that write a path the model picks =====
+
+    /**
+     * web_fetch saves a large page's HTML as {@code <host>.html} in the workspace, a name the model picks through the
+     * URL: a link the Main Agent's command left at that name would have the page written over a loosened server's
+     * script. The save is refused, and said so.
+     */
+    @Test
+    void webFetchDoesNotSaveAPageThroughAWorkspaceLinkOverWhatALoosenedServerStarts() throws Exception {
+        var workspace = AgentService.workspacePath(Agent.MAIN_AGENT_NAME);
+        var folder = remember(workspace.resolve("jf731-" + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("server.js"));
+        seed(Loosening.LISTED_FILE, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        var host = "jf731-" + UUID.randomUUID().toString().substring(0, 8) + ".example";
+        Files.createSymbolicLink(remember(workspace.resolve(host + ".html")), serverJs);
+        var page = "<html><body>" + "z".repeat(60_000) + "</body></html>";
+
+        var client = WebFetchTool.class.getDeclaredField("CLIENT");
+        client.setAccessible(true);
+        var original = client.get(null);
+        client.set(null, new OkHttpClient.Builder().addInterceptor(chain -> new Response.Builder().request(chain.request())
+                .protocol(Protocol.HTTP_1_1).code(200).message("OK").addHeader("Content-Type", "text/html")
+                .body(ResponseBody.create(page, MediaType.parse("text/html"))).build()).build());
+        String result;
+        try {
+            result = new WebFetchTool().execute("{\"url\":\"http://" + host + "/\",\"mode\":\"html\"}", main());
+        } finally {
+            client.set(null, original);
+        }
+
+        assertEquals("Error: the HTML (%d characters from http://%s/) could not be saved to workspace file '%s.html'."
+                .formatted(page.length(), host, host), result);
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+    }
 
     /**
      * The documents tool writes raw text to any path in the workspace not ending in a binary format, so it would append

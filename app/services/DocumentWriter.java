@@ -43,12 +43,11 @@ import org.jspecify.annotations.Nullable;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 import services.pdf.FontLibrary;
 import services.pdf.MarkdownPdf;
+import utils.NoFollowWrite;
 
 import java.io.ByteArrayOutputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -97,7 +96,7 @@ public class DocumentWriter {
 
     public static void writeHtml(Path target, String markdown) throws IOException {
         Files.createDirectories(target.getParent());
-        Files.writeString(target, renderFullHtml(markdown), StandardCharsets.UTF_8);
+        NoFollowWrite.writeString(target, renderFullHtml(markdown));
     }
 
     /** Writes {@code markdown} as a PDF; an image path in it resolves inside {@code workspace}. */
@@ -110,13 +109,13 @@ public class DocumentWriter {
         Files.createDirectories(target.getParent());
         var pdf = new ByteArrayOutputStream();
         MarkdownPdf.write(PARSER.parse(markdown), pdf, workspace, fonts);
-        Files.write(target, pdf.toByteArray());
+        NoFollowWrite.write(target, pdf.toByteArray());
     }
 
     public static void writeDocx(Path target, String markdown) throws IOException {
         Files.createDirectories(target.getParent());
         Node root = PARSER.parse(markdown);
-        try (var doc = new XWPFDocument(); var fos = new FileOutputStream(target.toFile())) {
+        try (var doc = new XWPFDocument(); var fos = NoFollowWrite.newOutputStream(target)) {
             var visitor = new DocxVisitor(doc);
             visitor.visitChildren(root);
             doc.write(fos);

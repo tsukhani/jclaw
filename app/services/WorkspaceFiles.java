@@ -1,6 +1,7 @@
 package services;
 
 import com.google.gson.annotations.SerializedName;
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import models.PersonaFileVersion;
 import org.jspecify.annotations.Nullable;
@@ -8,6 +9,8 @@ import play.Play;
 import play.cache.Cache;
 import play.cache.CacheConfig;
 import play.cache.Caches;
+import utils.NoFollowWrite;
+import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
@@ -995,13 +998,19 @@ public final class WorkspaceFiles {
 
     /**
      * A write for the agent, a download or a scrape it saved: approves nothing, so one landing on a persona file
-     * waits for the operator. Whether it wrote.
+     * waits for the operator. Whether it wrote: never over what a loosened stdio MCP server starts, which a link the
+     * Main Agent's commands put in the workspace could name (JF-731).
      */
     public static boolean writeAgentFile(String agentName, String filename, String content) {
         try {
             var path = acquireWorkspacePath(agentName, filename);
+            if (LoosenedServerPrograms.refusesWrite(path)) {
+                EventLogger.warn(LOG_CATEGORY, "Refused to write %s/%s: %s".formatted(agentName, filename,
+                        ToolErrorTemplates.fsServerProgram(filename).whatBroke()));
+                return false;
+            }
             Files.createDirectories(path.getParent());
-            Files.writeString(path, content);
+            NoFollowWrite.writeString(path, content);
             fileCache.invalidate(agentName + "/" + filename);
             return true;
         } catch (SecurityException e) {
