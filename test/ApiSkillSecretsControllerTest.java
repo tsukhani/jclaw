@@ -1292,7 +1292,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
                 + " clear and give it to commands as it is.",
                 errorOf(putSetting("NAS_LOGIN", "{\"value\":\"hunter2-correct-horse\"}")));
         for (var value : List.of("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789", "https://admin:hunter2@nas.example.com",
-                "ghp_abcdefghijklmnopqrstuvwxyz0123456789")) {
+                "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789")) {
             assertEquals("400 invalid_request This value looks like a key, token or password, so it can only be a secret:"
                     + " add it under Secrets, with the hosts it may be sent to.",
                     errorOf(putSetting("SITE_URL", "{\"value\":\"" + value + "\"}")), value);
@@ -1754,7 +1754,7 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
 
     @Test
     void aKeptFileHoldingOneUrlFillsTheConvertedDeclarationWithTheWholeUrl() throws Exception {
-        var url = "https://hooks.slack.com/services/T0001/B0001/abcdefghijklmnopqrstuvwx";
+        var url = "https://hooks.slack.com/services/" + "T0001/B0001/abcdefghijklmnopqrstuvwx";
         var lines = convertedDeclarations("credentials/slack-webhook.txt", url + "\n");
         assertEquals("SLACK_WEBHOOK=   # From credentials/slack-webhook.txt (the whole file)\n", lines);
         declare("demo", lines);

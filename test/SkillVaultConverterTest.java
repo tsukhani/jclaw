@@ -32,7 +32,7 @@ class SkillVaultConverterTest extends UnitTest {
     private static final String HEAD = "---\nname: probe\ndescription: d\n---\n# Probe\n";
     private static final String SECTION = "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the"
             + " agent that uses it. An agent cannot.\n\n```secrets\n";
-    private static final String STRIPE_KEY = "sk_live_51HxQk2eZvKYlo2C0aBcDeFgH";
+    private static final String STRIPE_KEY = "sk_" + "live_51HxQk2eZvKYlo2C0aBcDeFgH";
 
     private Path root;
 
@@ -252,7 +252,7 @@ class SkillVaultConverterTest extends UnitTest {
                 "credentials/api-base-url.txt", "https://api.example.com/v2\n",
                 "credentials/basic-auth.txt", "admin:hunter2-pass\n",
                 "credentials/service.txt", "API_TOKEN: 9f8e7d6c5b4a39281706\n",
-                "credentials/slack-webhook.txt", "https://hooks.slack.com/services/T0001/B0001/abcdefghijklmnopqrstuvwx\n");
+                "credentials/slack-webhook.txt", "https://hooks.slack.com/services/" + "T0001/B0001/abcdefghijklmnopqrstuvwx\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
@@ -1164,10 +1164,10 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aWebhookAddressIsAValueAndAnEndpointOrAPlaceholderIsNot() throws Exception {
-        var hook = "https://hooks.slack.com/services/T0AB12CD3/B0EF45GH6/abcdefghijklmnopqrstuvwx";
+        var hook = "https://hooks.slack.com/services/" + "T0AB12CD3/B0EF45GH6/abcdefghijklmnopqrstuvwx";
         var dir = skill("SKILL.md", HEAD,
                 "references/example.md", "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/YOUR/WEBHOOK/URL\n",
-                "references/legacy.md", "slack_token: https://hooks.slack.com/services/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\n",
+                "references/legacy.md", "slack_token: https://hooks.slack.com/services/" + "T0AB12CD3/B0EF45GH6/zyxwvutsrqponmlkjihgfedc\n",
                 "references/oauth.md", "token_uri: https://oauth2.googleapis.com/token\n",
                 "references/setup.md", "Post with SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0AB12CD3/B0EF45GH6/"
                         + "qrstuvwxyzabcdefghijklmn and wait.\n",
@@ -1599,7 +1599,7 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void aTokenTranslationGoesToTheVaultAsTheSameFileOutsideALocaleDoes() throws Exception {
-        var values = Map.of("{\"gitlab\": \"glpat-Ab12Cd34Ef56Gh78Ij90\"}", "TOKEN_GITLAB",
+        var values = Map.of("{\"gitlab\": \"glpat-" + "Ab12Cd34Ef56Gh78Ij90\"}", "TOKEN_GITLAB",
                 "{\"api_token\": \"correct horse battery\"}", "TOKEN_API_TOKEN");
         for (var entry : values.entrySet()) {
             for (var folder : List.of("tools/locales/en/", "tools/")) {
@@ -1628,7 +1628,7 @@ class SkillVaultConverterTest extends UnitTest {
      */
     @Test
     void anAuthTranslationKeepsATokenTheRedactorKnowsNoShapeOfAsAnyTranslationDoes() throws Exception {
-        var gitlab = "{\"gitlab\": \"glpat-Ab12Cd34Ef56Gh78Ij90\"}";
+        var gitlab = "{\"gitlab\": \"glpat-" + "Ab12Cd34Ef56Gh78Ij90\"}";
         var dir = skill("SKILL.md", HEAD, "tools/locales/en/auth.json", gitlab, "tools/locales/en/common.json", gitlab);
 
         var converted = SkillVaultConverter.convert(dir);

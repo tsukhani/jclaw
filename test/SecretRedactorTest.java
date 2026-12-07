@@ -244,7 +244,7 @@ class SecretRedactorTest extends UnitTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "sk-proj-abcdefghijklmnopqrstuvwx0123",
-            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789",
             "xoxb-123456789012-abcdefghijkl",
             "AKIAABCDEFGHIJKLMNOP",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV",

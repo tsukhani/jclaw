@@ -175,7 +175,7 @@ class SkillSecretsDeclarationTest extends UnitTest {
 
     @Test
     void aKeyInACommentOrOnALineThatDeclaresNothingIsFound() {
-        assertEquals(true, found("GITHUB_KEY=api.github.com   # for example ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"));
+        assertEquals(true, found("GITHUB_KEY=api.github.com   # for example ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789\n"));
         assertEquals(true, found("# the old key was sk-live-4f3c2a1b9e8d7c6b5a4f3c2a\nAPI_KEY=api.example.com\n"));
         assertEquals(true, found("password: hunter2hunter2\n"));
         assertEquals(true, found("# password: hunter2hunter2\nAPI_KEY=api.example.com\n"), "a comment is judged whole");

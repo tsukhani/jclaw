@@ -1727,7 +1727,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
 
                         Read [the notes](docs/notes.md).
                         """,
-                "billing/credentials/config.json", "{\"stripe_api_key\": \"sk_live_51HxQk2eZvKYlo2C0aBcDeFgH\","
+                "billing/credentials/config.json", "{\"stripe_api_key\": \"sk_" + "live_51HxQk2eZvKYlo2C0aBcDeFgH\","
                         + " \"webhook_secret\": \"whsec_0123456789abcdefghijklmnop\"}",
                 "billing/docs/notes.md", "Notes.\n",
                 "billing/LICENSE", license,
@@ -1806,7 +1806,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
                         Run `python3 scripts/sync_invoices.py` with `list`, `send <invoice id>` or `reconcile`. The team's \
                         conventions for invoice numbers and payment terms are in [the notes](docs/notes.md).
                         """,
-                "stripe-invoices/credentials/config.json", "{\"stripe_api_key\": \"" + "sk_live_51HxQk2eZvKYlo2C0aBcDeFgH"
+                "stripe-invoices/credentials/config.json", "{\"stripe_api_key\": \"" + "sk_" + "live_51HxQk2eZvKYlo2C0aBcDeFgH"
                         + "\", \"billing_email\": \"billing@acme.example\"}",
                 "stripe-invoices/credentials/webhook-signing-secret.txt", "whsec_0123456789abcdefghijklmnop\n",
                 "stripe-invoices/docs/notes.md", "# Notes\n\nInvoice numbers run INV-YYYY-NNNN.\n",

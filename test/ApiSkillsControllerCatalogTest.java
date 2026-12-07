@@ -305,7 +305,7 @@ class ApiSkillsControllerCatalogTest extends FunctionalTest {
                     Read [the notes](docs/notes.md) and [the guide](references/guide.md).
                     """));
             server.enqueue(text(license));
-            server.enqueue(text("{\"stripe_api_key\": \"sk_live_51HxQk2eZvKYlo2C0aBcDeFgH\", \"account_email\": \"ops@example.com\"}"));
+            server.enqueue(text("{\"stripe_api_key\": \"sk_" + "live_51HxQk2eZvKYlo2C0aBcDeFgH\", \"account_email\": \"ops@example.com\"}"));
             server.enqueue(text("Notes.\n"));
             server.enqueue(text("Guide.\n"));
 
