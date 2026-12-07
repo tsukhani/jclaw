@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: thirty-seven methods `app/` may never call, enforced by
+holds them too: forty-one methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -25,7 +25,9 @@ positive frozen-page bound, in place of the 30 s default), `McpElicitations.call
 `TelegramChannel.callWithBackgroundCopyWaitForTest` (any positive wait a Telegram turn's send gives a photo's
 document copy before returning, in place of 60 s, JF-263), `JclawEditApprovals.callWithWaitForTest`
 (any positive wait before an unanswered request to edit JClaw's own files lapses, in place of
-`telegram.approval.timeout-seconds`, JF-339),
+`telegram.approval.timeout-seconds`, JF-339), `JclawEditApprovals.callWithPlayModeForTest` (the Play mode a
+request to edit JClaw's own files is judged in, in place of `Play.mode`, which the test runner starts in DEV, where
+every request is refused, JF-832),
 `HttpFactories.runWith` /
 `callWith` (a canned transport), `AppClock.runWith` / `callWith` (a fixed clock),
 `PlaywrightBrowserTool.callWithFailingScreenForTest` (every `BrowserScreenProxy` it opens fails to

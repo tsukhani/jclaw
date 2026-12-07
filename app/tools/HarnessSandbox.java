@@ -1273,6 +1273,17 @@ public final class HarnessSandbox {
     }
 
     /**
+     * Whether a coding run the operator would approve to edit JClaw's own files would be confined here by
+     * {@link #jclawEditLinuxArgv}, which the operator's ruling of 2026-12-08 refuses before asking (JF-832): it has no
+     * rule against a {@code .git} made below the checkout, leaves a {@link JclawEditFence#READ_ONLY} entry that does not
+     * exist yet writable, and starts no harness installed under the home folder, whose tmpfs hides it (JF-830). False
+     * where a test put a stand-in in place of the sandbox ({@link #setCustomAgentOverrideForTest}).
+     */
+    public static boolean jclawEditOnLinux() {
+        return CustomAgentOverride.NONE.equals(CUSTOM_AGENT_OVERRIDE.get()) && onLinux();
+    }
+
+    /**
      * Why a coding run the operator would approve to edit JClaw's own files could not be confined here, or null when it
      * can: what {@link #wrapJclawEdit} would throw for {@code command}, the harness's, or {@link JclawEditFence#current}
      * would. The request is refused before the operator is asked then (D18). On macOS it checks the run's folders can be

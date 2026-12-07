@@ -654,7 +654,8 @@ lint-staged the pre-commit hook runs, are kept with whatever `.gitignore` adds l
 the run before the operator is asked; a folder with no `.git`, as on a bundle, keeps `JclawEditFence.READ_ONLY` alone.
 The listing names only what exists, so an ignored path made later is covered only where `READ_ONLY` names it (the code
 above, `public/spa`, `public/apps`, `.sandcastle/node_modules`, and what a tool the operator runs in the checkout loads on
-its own: `.mcp.json`, `.agents/`, `.vscode/`, `.idea/` and `frontend/.env`), and then only on macOS. Each entry is kept
+its own: `.mcp.json`, `.agents/`, `.vscode/`, `.idea/` and `frontend/.env`), and then only on macOS; JF-832 closes the
+Linux gap for now by refusing the run there. Each entry is kept
 at its own path, the folders above it resolved, and a link also at the path it leads to when that is in the checkout and
 neither hidden nor open: measured on macOS on 2026-12-08, a rule on a link's path stops its removal but not writes
 through it, and one on its target the reverse. Three kinds of ignored path are left out: the hidden folders, the
@@ -678,7 +679,7 @@ names, to be changed and moved back. On macOS no `.git` may be made or changed a
 case, as a folder, a file or a link (the same day's ruling), since the operator's git would run the hooks and
 configuration of one made in a folder they run git from. Seatbelt checks the paths a rename names, not what they hold,
 so a folder holding a `.git` that the run builds in its temp folder and moves in is not caught; Linux has no such rule,
-since a mount covers a path, never a name. `conf/` stays
+since a mount covers a path, never a name, which JF-832 closes for now by refusing the run there. `conf/` stays
 writable, as under the `MainFence`, since editing JClaw includes its configuration. On macOS the run also writes its
 harness's own state (`HarnessAdapter.sandboxAllowances`, `~/.claude` and `~/.claude.json` for Claude Code) and the
 shared temp folders, which the approval prompt names (`HarnessSandbox.jclawEditWritableOutside`). On macOS the profile is `keyConfinedMacosProfile`'s with the run's own attach folder (JF-682's
@@ -688,7 +689,7 @@ JVMs it starts, never to another install's JClaw, an IDE, a Gradle daemon or JCl
 Linux it is the coding run's bwrap argv in a user namespace, a PID namespace and a session of its own, with runtime
 folders of its own, the read-only entries bound read-only over the checkout, its own copies under a tmpfs, and each
 folder above an unchanged entry bound onto itself right after the checkout, since the kernel renames no mount point (bwrap binds only a path that exists, so a missing `.githooks/` stays
-writable there, while the macOS rule covers it either way). Without those denies the run could signal and attach to
+writable there, while the macOS rule covers it either way; JF-832 closes this for now by refusing the run on Linux). Without those denies the run could signal and attach to
 JVMs whose memory holds what the hidden folders hide, and act through any local service. It fails closed: where no
 sandbox starts, the operator is not asked at all (`HarnessSandbox.jclawEditUnavailable`, D18, which also checks that git
 lists what the checkout ignores and, on macOS, that the run's folders can be named and made), and one lost while the request waits fails the run on approval. The
@@ -696,8 +697,27 @@ fence is worked out again at launch and keeps what the approved one kept read-on
 `Approval.fence`), so nothing the prompt listed as read-only becomes the run's when it goes while the request waits,
 and an ignored path made meanwhile is kept too.
 `JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the same script, and pins the profile
-text and the bwrap argv on every host; `JclawEditSpawnTest` probes it through the spawn, in batch and json mode, with
-`subagent.acp.sandbox` off.
+text and the bwrap argv on every host; `JclawEditSpawnTest` probes it through the spawn on macOS, in batch and json
+mode, with `subagent.acp.sandbox` off.
+Two refusals come before the operator is asked, each with a `not_asked` record whose reason the chat page words
+(`JclawEditApprovals.refusalHere`, the operator's rulings of 2026-12-08, JF-832). On Linux (`HarnessSandbox.jclawEditOnLinux`,
+reason `linux`) the run is refused whatever `subagent.acp.sandbox` says, since the fence there has the two gaps above,
+no rule against a `.git` made below the checkout and a `READ_ONLY` entry that does not exist yet left writable (JF-339
+comment 18431, finding 2), and a harness installed under the home folder, or the Node.js it runs on, cannot start
+inside it, since the run's home folder is an empty tmpfs (JF-830). The bwrap argv above stays, pinned by its tests, for
+when the gaps close. While JClaw runs in DEV mode (reason `dev_mode`), Play reloads changed `app/` classes,
+`conf/routes` and templates at the next request, so an approved edit would run inside JClaw, with its secrets, before
+the operator read the diff. The check reads `Play.mode` when the request is made, not a setting: every reload Play
+makes is gated on DEV mode, and a precompiled start (`-Dprecompiled=true`, as `jclaw.sh start`, a bundle and the
+operator's instance make) runs in PROD, which `Play.init` forces. The refusal names DEV mode and says a production
+start allows the run. Both come before the refusals a turn draws (not the web chat, outside content read), whose
+advice could not help on such a host, and Linux before DEV mode, since a production start would not change it. So
+these runs need macOS and JClaw in production mode. Production mode stops Play's reloads only: a sidecar
+(`LocalSidecarDaemon`) that starts after an approved run starts from the `sidecar/` folder the run could write, which
+is neither `READ_ONLY` nor listed as used outside the run, so edited sidecar code can run before the operator reads
+the diff in either mode. The test runner starts JClaw in DEV, so a test that asks binds
+`JclawEditApprovals.callWithPlayModeForTest(Play.Mode.PROD, …)` on the thread that spawns; a stand-in for the sandbox
+(`setCustomAgentOverrideForTest`) also lifts the Linux refusal, as it replaces the fence the refusal is about.
 
 **Every stdio MCP server starts behind the same fence (JF-396).** The operator and the Main Agent both add servers, so
 an unfenced server would be the Main Agent's route around its shell's fence. Both places that start one, the

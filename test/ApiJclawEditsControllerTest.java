@@ -69,14 +69,16 @@ class ApiJclawEditsControllerTest extends FunctionalTest {
         });
     }
 
+    /** {@code task} asked on a web-chat turn, with JClaw taken to run in production: the runner's DEV mode is refused. */
     private static CompletableFuture<String> askOnTurn(Chat chat, String task) {
         var out = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
             try {
                 var agent = Tx.run(() -> (Agent) Agent.findById(chat.agentId()));
-                out.complete(ToolContext.withScope(chat.conversationId(), null, null, new AtomicBoolean(),
-                        () -> new SubagentSpawnTool().execute(
-                                "{\"task\":\"" + task + "\",\"runtime\":\"acp\",\"editJclaw\":true}", agent)));
+                out.complete(JclawEditApprovals.callWithPlayModeForTest(Play.Mode.PROD,
+                        () -> ToolContext.withScope(chat.conversationId(), null, null, new AtomicBoolean(),
+                                () -> new SubagentSpawnTool().execute(
+                                        "{\"task\":\"" + task + "\",\"runtime\":\"acp\",\"editJclaw\":true}", agent))));
             } catch (Throwable t) {
                 out.completeExceptionally(t);
             }

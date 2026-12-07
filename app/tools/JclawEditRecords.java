@@ -46,10 +46,15 @@ public final class JclawEditRecords {
     public static final String DEADLINE = "deadline";
     public static final String STOPPED = "stopped";
     public static final String RESTART = "restart";
-    /** Why a request was not asked: the conversation read outside content, no sandbox starts, or not the web chat. */
+    /**
+     * Why a request was not asked: the conversation read outside content, no sandbox starts, not the web chat, JClaw
+     * runs on Linux or JClaw runs in DEV mode.
+     */
     public static final String OUTSIDE_CONTENT = "outside_content";
     public static final String SANDBOX = "sandbox";
     public static final String NOT_WEB_CHAT = "not_web_chat";
+    public static final String LINUX = "linux";
+    public static final String DEV_MODE = "dev_mode";
 
     static final String FIELD_STATE = "state";
     static final String FIELD_REASON = "reason";
@@ -175,6 +180,8 @@ public final class JclawEditRecords {
             case NOT_ASKED -> "JClaw did not ask the operator to approve " + subject + ": " + switch (reason) {
                 case OUTSIDE_CONTENT -> "the conversation has read outside content.";
                 case SANDBOX -> "the coding-run sandbox cannot start on this computer.";
+                case LINUX -> "JClaw does not run one on Linux, where its sandbox has gaps.";
+                case DEV_MODE -> "JClaw runs in DEV mode, which would load the run's edits before the operator read them.";
                 default -> "JClaw asks only in its web chat.";
             };
             default -> "A request for " + subject + ".";

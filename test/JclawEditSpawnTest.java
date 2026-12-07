@@ -19,6 +19,8 @@ import models.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
@@ -67,7 +69,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-339: a coding run that edits JClaw's own files starts only once the operator approves it in the web chat, only a
  * turn of the operator's own web chat can ask, the approved run starts in the checkout inside its sandbox, and the
- * transcript keeps a record of each request and of what came of it.
+ * transcript keeps a record of each request and of what came of it. JF-832: none is asked on Linux or in DEV mode.
  */
 class JclawEditSpawnTest extends UnitTest {
 
@@ -96,7 +98,7 @@ class JclawEditSpawnTest extends UnitTest {
         ConfigService.clearCache();
         new jobs.ToolRegistrationJob().doJob();
         DangerousActionGate.clearGrantsForTest();
-        // Only the test that runs the harness needs the real sandbox; the rest ask on any host.
+        // Only the tests of the real sandbox need it; with this stand-in the rest ask on any host, Linux included.
         ShellSandboxDefaults.resetUnconfined();
         dir = Files.createTempDirectory(Path.of("/var/tmp"), "jclaw-jf339-").toRealPath();
         results = Files.createDirectories(Play.applicationPath.toPath()
@@ -155,14 +157,24 @@ class JclawEditSpawnTest extends UnitTest {
         });
     }
 
-    /** {@code argsJson} spawned from a virtual thread, inside {@code scope}, with the clock fixed at {@link #T0}. */
+    /**
+     * {@code argsJson} spawned from a virtual thread, inside {@code scope}, with the clock fixed at {@link #T0} and
+     * JClaw taken to run in production, where a request may be asked.
+     */
     private static CompletableFuture<String> spawn(Chat chat, String argsJson, Scope scope) {
+        return spawnIn(Play.Mode.PROD, chat, argsJson, scope);
+    }
+
+    /** As {@link #spawn}, with JClaw taken to run in {@code mode}, or in the test runner's own where it is null. */
+    private static CompletableFuture<String> spawnIn(Play.@org.jspecify.annotations.Nullable Mode mode, Chat chat,
+                                                     String argsJson, Scope scope) {
         var out = new CompletableFuture<String>();
         Thread.ofVirtual().start(() -> {
             try {
                 var agent = Tx.run(() -> (Agent) Agent.findById(chat.agentId()));
+                Supplier<String> call = () -> scope.around(() -> new SubagentSpawnTool().execute(argsJson, agent));
                 out.complete(AppClock.callWith(Clock.fixed(T0, ZoneOffset.UTC),
-                        () -> scope.around(() -> new SubagentSpawnTool().execute(argsJson, agent))));
+                        () -> mode == null ? call.get() : JclawEditApprovals.callWithPlayModeForTest(mode, call)));
             } catch (Throwable t) {
                 out.completeExceptionally(t);
             }
@@ -221,6 +233,17 @@ class JclawEditSpawnTest extends UnitTest {
             return out;
         });
         return ids.stream().map(JclawEditRecords::read).toList();
+    }
+
+    /** The records' rows in words, as a search or an export shows them, oldest first. */
+    private static List<String> recordLines(long conversationId) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 and messageKind = ?2 order by id",
+                    conversationId, JclawEditRecords.KIND).fetch();
+            var out = new ArrayList<String>();
+            for (var m : rows) out.add(m.content);
+            return out;
+        });
     }
 
     /** What a record raised at {@link #T0} on {@code chat}'s turn holds, before its state. */
@@ -474,6 +497,8 @@ class JclawEditSpawnTest extends UnitTest {
      * secrets and the persona file and touches git's files.
      */
     @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking, which"
+            + " onLinuxARequestIsRefusedBeforeAskingWhateverTheCodingRunSandboxSays pins")
     void anApprovedRunStartsInTheCheckoutInsideItsSandboxWhateverTheCodingRunSandboxSays() throws Exception {
         ShellSandboxDefaults.reset();
         var ready = HarnessSandbox.availability();
@@ -569,7 +594,11 @@ class JclawEditSpawnTest extends UnitTest {
         return new ToolCall(id, "function", new FunctionCall(name, args));
     }
 
-    /** {@code calls} as one tool round of {@code chat}'s web-chat turn, on a thread of its own. */
+    /**
+     * {@code calls} as one tool round of {@code chat}'s web-chat turn, on a thread of its own, with JClaw taken to run
+     * in production. The executor runs a lone call on that thread; a round of several runs each call on a thread of its
+     * own, which no binding reaches, so it registers {@link #spawnToolInProduction} instead.
+     */
     private static CompletableFuture<List<ChatMessage>> round(Chat chat, List<ToolCall> calls) {
         var out = new CompletableFuture<List<ChatMessage>>();
         Thread.ofVirtual().start(() -> {
@@ -577,15 +606,26 @@ class JclawEditSpawnTest extends UnitTest {
                 var agent = Tx.run(() -> (Agent) Agent.findById(chat.agentId()));
                 var conversation = Tx.run(() -> ConversationService.findById(chat.conversationId()));
                 var messages = new ArrayList<ChatMessage>();
-                AppClock.callWith(Clock.fixed(T0, ZoneOffset.UTC), () -> ParallelToolExecutor.executeToolsParallel(calls,
-                        agent, chat.conversationId(), messages, null, null, null, new AtomicBoolean(),
-                        new ConversationSink(conversation), null));
+                AppClock.callWith(Clock.fixed(T0, ZoneOffset.UTC), () -> JclawEditApprovals.callWithPlayModeForTest(
+                        Play.Mode.PROD, () -> ParallelToolExecutor.executeToolsParallel(calls, agent,
+                                chat.conversationId(), messages, null, null, null, new AtomicBoolean(),
+                                new ConversationSink(conversation), null)));
                 out.complete(messages);
             } catch (Throwable t) {
                 out.completeExceptionally(t);
             }
         });
         return out;
+    }
+
+    /** {@code subagent_spawn} with JClaw taken to run in production on whatever thread the executor runs it on. */
+    private static SubagentSpawnTool spawnToolInProduction() {
+        return new SubagentSpawnTool() {
+            @Override
+            public String execute(String argsJson, Agent agent) {
+                return JclawEditApprovals.callWithPlayModeForTest(Play.Mode.PROD, () -> super.execute(argsJson, agent));
+            }
+        };
     }
 
     /**
@@ -628,7 +668,7 @@ class JclawEditSpawnTest extends UnitTest {
                 return "probe done";
             }
         };
-        ToolRegistryFixture.withTools(List.of(new SubagentSpawnTool(), lifecycle), () -> {
+        ToolRegistryFixture.withTools(List.of(spawnToolInProduction(), lifecycle), () -> {
             var done = round(chat, List.of(call("call-1", SubagentSpawnTool.TOOL_NAME, EDIT),
                     call("call-2", "lifecycle_probe", "{}")));
             var request = awaitRequest(chat.conversationId());
@@ -657,6 +697,98 @@ class JclawEditSpawnTest extends UnitTest {
         var record = records(chat.conversationId()).getFirst();
         assertEquals(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
                 "reason", "sandbox", "detail", "no sandbox on this host (test)"), record);
+    }
+
+    // ==================== JF-832: where JClaw never asks ====================
+
+    private static final String IN_DEV_MODE = "Error: JClaw is running in DEV mode, where it loads changed code at the"
+            + " next request, so the run's edits would run inside JClaw before the operator could read them. Starting"
+            + " JClaw in production mode (./jclaw.sh start, without --dev) allows the run. The operator was not asked,"
+            + " and no coding run started.";
+    private static final String ON_LINUX = "Error: JClaw does not run a coding run that edits its own files on Linux."
+            + " Its sandbox there cannot stop the run from making a .git folder in JClaw's folder, or from creating a"
+            + " path the run may only read while that path does not exist yet, and a coding harness, or the Node.js it"
+            + " runs on, cannot start inside it when installed under the home folder. The operator was not asked, and"
+            + " no coding run started.";
+
+    /**
+     * The operator's ruling of 2026-12-08: in DEV mode Play loads changed {@code app/} classes, {@code conf/routes} and
+     * templates at the next request, so an approved run's edit would run inside JClaw, with its secrets, before the
+     * operator read the diff. The mode is read when each request is made.
+     */
+    @Test
+    void aRequestIsRefusedBeforeAskingInDevModeAndAskedInProductionMode() throws Exception {
+        var dev = chat("web");
+        assertNotAsked(dev, Play.Mode.DEV, turn(dev, new AtomicBoolean()), IN_DEV_MODE, "dev_mode", null);
+        assertEquals(List.of("JClaw did not ask the operator to approve a coding run that edits JClaw's own files: JClaw"
+                + " runs in DEV mode, which would load the run's edits before the operator read them."),
+                recordLines(dev.conversationId()));
+
+        var prod = chat("web");
+        var reply = spawnIn(Play.Mode.PROD, prod, EDIT, turn(prod, new AtomicBoolean()));
+        var request = awaitRequest(prod.conversationId());
+        assertEquals(List.of(pendingRecord(prod, request)), records(prod.conversationId()));
+        answer(request.id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+        assertNothingStarted(prod);
+    }
+
+    /** With no test standing in for the mode, Play's own decides: the test runner starts JClaw in DEV, unprecompiled. */
+    @Test
+    void theModeDecidedIsPlaysOwn() throws Exception {
+        assertEquals(Play.Mode.DEV, Play.mode, "the runner starts JClaw in DEV mode (%test.application.mode)");
+        assertFalse(Play.usePrecompiled);
+        var chat = chat("web");
+        assertNotAsked(chat, null, turn(chat, new AtomicBoolean()), IN_DEV_MODE, "dev_mode", null);
+    }
+
+    /**
+     * A refusal the host makes comes before one the turn makes: sent to the web chat or to a new conversation, the
+     * operator would only be refused again.
+     */
+    @Test
+    void inDevModeTheOperatorsTurnElsewhereAndAConversationThatReadOutsideContentAreRefusedForDevMode() throws Exception {
+        var telegram = chat("telegram");
+        assertNotAsked(telegram, Play.Mode.DEV, body -> DangerousActionGate.withOwnerInitiated(true,
+                () -> turn(telegram, new AtomicBoolean()).around(body)), IN_DEV_MODE, "dev_mode", null);
+        var app = chat("app");
+        assertNotAsked(app, Play.Mode.DEV, turn(app, new AtomicBoolean()), IN_DEV_MODE, "dev_mode", null);
+        var read = chat("web");
+        ConversationService.markReadOutsideContent(read.conversationId());
+        assertNotAsked(read, Play.Mode.DEV, turn(read, new AtomicBoolean()), IN_DEV_MODE, "dev_mode", null);
+    }
+
+    /**
+     * The operator's ruling of 2026-12-08 (JF-339 comment 18431, finding 2): the Linux fence has no rule against a
+     * {@code .git} made in the checkout, a read-only entry that does not exist yet stays writable, and a harness under
+     * the home folder cannot start in it (JF-830). Linux is named before DEV mode, which a production start would not
+     * change there.
+     */
+    @Test
+    @EnabledOnOs(value = OS.LINUX, disabledReason = "JF-832: the refusal is Linux's; on macOS"
+            + " anApprovedRunStartsInTheCheckoutInsideItsSandboxWhateverTheCodingRunSandboxSays asks and starts the run")
+    void onLinuxARequestIsRefusedBeforeAskingWhateverTheCodingRunSandboxSays() throws Exception {
+        ShellSandboxDefaults.reset();
+        try {
+            for (var sandbox : List.of("false", "true")) {
+                ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, sandbox);
+                for (var mode : List.of(Play.Mode.PROD, Play.Mode.DEV)) {
+                    var chat = chat("web");
+                    assertNotAsked(chat, mode, turn(chat, new AtomicBoolean()), ON_LINUX, "linux", null);
+                    assertEquals(List.of("JClaw did not ask the operator to approve a coding run that edits JClaw's own"
+                            + " files: JClaw does not run one on Linux, where its sandbox has gaps."),
+                            recordLines(chat.conversationId()), sandbox + ", " + mode);
+                }
+            }
+            var telegram = chat("telegram");
+            assertNotAsked(telegram, Play.Mode.PROD, body -> DangerousActionGate.withOwnerInitiated(true,
+                    () -> turn(telegram, new AtomicBoolean()).around(body)), ON_LINUX, "linux", null);
+            var read = chat("web");
+            ConversationService.markReadOutsideContent(read.conversationId());
+            assertNotAsked(read, Play.Mode.PROD, turn(read, new AtomicBoolean()), ON_LINUX, "linux", null);
+        } finally {
+            ConfigService.delete(HarnessSandbox.ACP_SANDBOX_KEY);
+        }
     }
 
     // ==================== approved, but the run does not start ====================
@@ -1016,8 +1148,14 @@ class JclawEditSpawnTest extends UnitTest {
 
     private void assertNotAsked(Chat chat, Scope scope, String text, String reason, @org.jspecify.annotations.Nullable String origin)
             throws Exception {
+        assertNotAsked(chat, Play.Mode.PROD, scope, text, reason, origin);
+    }
+
+    /** As above, with JClaw taken to run in {@code mode}, or in the test runner's own where it is null. */
+    private void assertNotAsked(Chat chat, Play.@org.jspecify.annotations.Nullable Mode mode, Scope scope, String text,
+                                String reason, @org.jspecify.annotations.Nullable String origin) throws Exception {
         var runsBefore = runsStartedBy(chat);
-        assertEquals(text, spawn(chat, EDIT, scope).get(30, TimeUnit.SECONDS));
+        assertEquals(text, spawnIn(mode, chat, EDIT, scope).get(30, TimeUnit.SECONDS));
         assertNothingStarted(chat, runsBefore);
         var records = records(chat.conversationId());
         assertEquals(1, records.size(), String.valueOf(records));

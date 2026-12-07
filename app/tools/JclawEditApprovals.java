@@ -8,6 +8,7 @@ import models.Agent;
 import models.ChannelType;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
+import play.Play;
 import services.AcpHarnessProbe;
 import services.ConfigService;
 import services.ConversationService;
@@ -51,9 +52,10 @@ import java.util.regex.Pattern;
  * once the operator approves it in the web chat. Only a top-level turn of the operator's own web chat that someone
  * watches may ask, and only while its conversation has read no outside content, since outside text could have written
  * the request; the run is always confined ({@link HarnessSandbox#wrapJclawEdit}), so a host where no sandbox starts is
- * refused too. The request names the run's task, its harness and the folders it may then write, and waits on its own
- * tool call alone; a decline, no answer by its deadline, or the turn ending starts nothing. It is this registry's own
- * question, so {@code tool.approval.offChannelPolicy} and standing tool grants never answer it.
+ * refused too, and so are Linux, whose sandbox has gaps, and JClaw in DEV mode, which would load the run's edits before
+ * the operator read them (JF-832). The request names the run's task, its harness and the folders it may then write,
+ * and waits on its own tool call alone; a decline, no answer by its deadline, or the turn ending starts nothing. It is
+ * this registry's own question, so {@code tool.approval.offChannelPolicy} and standing tool grants never answer it.
  *
  * <p>Each request, and each refusal of an operator's turn elsewhere, leaves a record in the transcript
  * ({@link JclawEditRecords}). The waiting requests are in memory: a restart drops them with the calls behind them, and
@@ -90,6 +92,7 @@ public final class JclawEditApprovals {
     private static final Pattern BREADTH = Pattern.compile("^breadth limit (\\d+) exceeded");
 
     private static final ScopedValue<Duration> WAIT_OVERRIDE = ScopedValue.newInstance();
+    private static final ScopedValue<Play.Mode> MODE_OVERRIDE = ScopedValue.newInstance();
     private static final ConcurrentHashMap<String, Waiting> WAITING = new ConcurrentHashMap<>();
     private static final AtomicLong ORDER = new AtomicLong();
     /** Each turn's requests, numbered in the order its calls raise them, under a key the records carry. */
@@ -247,9 +250,10 @@ public final class JclawEditApprovals {
     /**
      * Null when the turn on this thread may ask the operator to approve {@code spawning}'s edit of JClaw's own files,
      * else what the agent is told; nothing is asked or started then. A turn that is not the operator's (a subagent's,
-     * a task's, a channel guest's) is told why and leaves no record. The operator's own turn elsewhere than the web
-     * chat, a conversation that read outside content and a host where no sandbox starts each leave a
-     * {@code not_asked} record, so the operator sees why nothing was asked.
+     * a task's, a channel guest's) is told why and leaves no record. Linux ({@link HarnessSandbox#jclawEditOnLinux}),
+     * JClaw in DEV mode, the operator's own turn elsewhere than the web chat, a conversation that read outside content
+     * and a host where no sandbox starts each leave a {@code not_asked} record, in that order, so the operator sees why
+     * nothing was asked.
      */
     static @Nullable String refusalHere(Agent spawning, String task) {
         if (spawning.parentAgent != null || SubagentRegistry.inSubagentTurn()) return unasked(spawning, "it is a subagent's turn");
@@ -266,6 +270,27 @@ public final class JclawEditApprovals {
         var app = APP_ORIGIN.equals(origin);
         if (!app && !DangerousActionGate.operatorTurn(conversationId)) {
             return unasked(spawning, "it is not the operator's own turn");
+        }
+        // The host's refusals come before the turn's, whose advice (the web chat, a new conversation) could not help
+        // here; Linux before DEV mode, since a production start, which DEV mode's refusal names, would not help there.
+        if (HarnessSandbox.jclawEditOnLinux()) {
+            notAsked(conversationId, spawning, task, JclawEditRecords.LINUX, null, null);
+            EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
+                    "Refused a coding run that would edit JClaw's own files: JClaw does not run one on Linux");
+            return "Error: JClaw does not run a coding run that edits its own files on Linux. Its sandbox there cannot"
+                    + " stop the run from making a .git folder in JClaw's folder, or from creating a path the run may"
+                    + " only read while that path does not exist yet, and a coding harness, or the Node.js it runs on,"
+                    + " cannot start inside it when installed under the home folder. The operator was not asked, and no"
+                    + " coding run started.";
+        }
+        if (loadsEditedCode()) {
+            notAsked(conversationId, spawning, task, JclawEditRecords.DEV_MODE, null, null);
+            EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
+                    "Refused a coding run that would edit JClaw's own files: JClaw runs in DEV mode");
+            return "Error: JClaw is running in DEV mode, where it loads changed code at the next request, so the run's"
+                    + " edits would run inside JClaw before the operator could read them. Starting JClaw in production"
+                    + " mode (./jclaw.sh start, without --dev) allows the run. The operator was not asked, and no coding"
+                    + " run started.";
         }
         var web = ChannelOriginTrust.WEB.equals(origin) || origin == null;
         if (app || !web || !McpElicitations.offeredHere()) {
@@ -436,6 +461,17 @@ public final class JclawEditApprovals {
     }
 
     /**
+     * Whether JClaw would load an approved run's edits without a restart, so that they ran inside it, with its secrets,
+     * before the operator read the diff: Play's DEV mode, in which every reload of changed {@code app/} classes,
+     * {@code conf/routes} and templates happens, at the next request. A precompiled start ({@code -Dprecompiled=true},
+     * as {@code jclaw.sh start} and a bundle make) runs in PROD, which {@code Play.init} forces, where Play reloads none
+     * of JClaw's code.
+     */
+    private static boolean loadsEditedCode() {
+        return (MODE_OVERRIDE.isBound() ? MODE_OVERRIDE.get() : Play.mode).isDev();
+    }
+
+    /**
      * The state the harness the run would start declares ({@link HarnessAdapter#sandboxAllowances}), all of it, though
      * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less.
      */
@@ -556,6 +592,15 @@ public final class JclawEditApprovals {
     public static <T> T callWithWaitForTest(Duration wait, Supplier<T> body) {
         if (wait.isZero() || wait.isNegative()) throw new IllegalArgumentException("wait must be positive: " + wait);
         return ScopedValue.where(WAIT_OVERRIDE, wait).call(body::get);
+    }
+
+    /**
+     * Test seam: JClaw is taken to run in {@code mode} while {@code body} runs on this thread, in place of
+     * {@code Play.mode}, which the test runner starts in DEV. {@code CapabilityRulesTest} fails the build if anything in
+     * {@code app/} calls it.
+     */
+    public static <T> T callWithPlayModeForTest(Play.Mode mode, Supplier<T> body) {
+        return ScopedValue.where(MODE_OVERRIDE, mode).call(body::get);
     }
 
     /** Closes the request {@code id} with {@code action}; false when it was closed already. */

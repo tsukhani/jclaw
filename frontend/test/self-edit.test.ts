@@ -138,6 +138,26 @@ describe('recordView — the transcript record of each outcome', () => {
     expect(notAsked({ reason: 'not_web_chat', origin: 'api' }).line)
       .toBe('This turn came through the API, where no one is watching to answer. JClaw asks about runs like this only in the web chat.')
   })
+
+  it('reads the refusals where JClaw never asks: on Linux, and in DEV mode with how to allow the run', () => {
+    const notAsked = (reason: string) => recordView(meta({ state: 'not_asked', reason }), NOT_HELD, BEFORE)
+    expect(notAsked('linux')).toEqual({
+      label: 'Not asked',
+      tone: 'refused',
+      icon: 'refused',
+      line: 'JClaw does not run one on Linux. Its sandbox there cannot stop the run from making a .git folder, or from'
+        + ' creating a path it may only read while that path does not exist yet, and a coding harness, or the Node.js it'
+        + ' runs on, cannot start in it when installed in your home folder. Nothing started.',
+    })
+    expect(notAsked('dev_mode')).toEqual({
+      label: 'Not asked',
+      tone: 'refused',
+      icon: 'refused',
+      line: 'JClaw is running in DEV mode, where it loads changed code at the next request, so the run\'s edits would'
+        + ' run before you read them. Start JClaw in production mode (./jclaw.sh start, without --dev) to allow runs'
+        + ' like this. Nothing started.',
+    })
+  })
 })
 
 describe('outcomeAnnouncement — what the dock\'s status says', () => {
@@ -159,6 +179,10 @@ describe('outcomeAnnouncement — what the dock\'s status says', () => {
       .toBe('JClaw did not ask: the request came from Telegram. Nothing started.')
     expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'not_web_chat', origin: 'api' })))
       .toBe('JClaw did not ask: the request came through the API. Nothing started.')
+    expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'linux' })))
+      .toBe('JClaw did not ask: it does not run a coding run that edits JClaw on Linux. Nothing started.')
+    expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'dev_mode' })))
+      .toBe('JClaw did not ask: it is running in DEV mode. Start it in production mode to allow this run. Nothing started.')
   })
 })
 

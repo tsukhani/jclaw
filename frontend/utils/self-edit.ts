@@ -148,16 +148,26 @@ export function recordView(meta: JclawEditRecordMetadata, standing: SelfEditStan
     case 'lapsed':
       return { label: 'Lapsed', tone: 'lapsed', icon: 'command', line: lapsedLine(meta) }
     default:
-      return {
-        label: 'Not asked',
-        tone: 'refused',
-        icon: 'refused',
-        line: meta.reason === 'not_web_chat'
-          ? notWebChatLine(meta.origin)
-          : meta.reason === 'sandbox'
-            ? 'JClaw cannot start the coding-run sandbox on this computer, so it cannot confine this run. Nothing started. Settings › Coding shows why.'
-            : 'This conversation has read outside content, so JClaw will not ask here. Start a new conversation to ask again.',
-      }
+      return { label: 'Not asked', tone: 'refused', icon: 'refused', line: notAskedLine(meta) }
+  }
+}
+
+function notAskedLine(meta: JclawEditRecordMetadata): string {
+  switch (meta.reason) {
+    case 'not_web_chat':
+      return notWebChatLine(meta.origin)
+    case 'sandbox':
+      return 'JClaw cannot start the coding-run sandbox on this computer, so it cannot confine this run. Nothing started. Settings › Coding shows why.'
+    case 'linux':
+      return 'JClaw does not run one on Linux. Its sandbox there cannot stop the run from making a .git folder, or from'
+        + ' creating a path it may only read while that path does not exist yet, and a coding harness, or the Node.js it'
+        + ' runs on, cannot start in it when installed in your home folder. Nothing started.'
+    case 'dev_mode':
+      return 'JClaw is running in DEV mode, where it loads changed code at the next request, so the run\'s edits would'
+        + ' run before you read them. Start JClaw in production mode (./jclaw.sh start, without --dev) to allow runs'
+        + ' like this. Nothing started.'
+    default:
+      return 'This conversation has read outside content, so JClaw will not ask here. Start a new conversation to ask again.'
   }
 }
 
@@ -185,6 +195,12 @@ export function outcomeAnnouncement(meta: JclawEditRecordMetadata): string | nul
       if (meta.reason === 'not_web_chat') return `JClaw did not ask: the request came ${originPhrase(meta.origin)}. Nothing started.`
       if (meta.reason === 'sandbox') {
         return 'JClaw did not ask: it cannot start the coding-run sandbox on this computer. Nothing started.'
+      }
+      if (meta.reason === 'linux') {
+        return 'JClaw did not ask: it does not run a coding run that edits JClaw on Linux. Nothing started.'
+      }
+      if (meta.reason === 'dev_mode') {
+        return 'JClaw did not ask: it is running in DEV mode. Start it in production mode to allow this run. Nothing started.'
       }
       return 'JClaw did not ask: this conversation has read outside content. Nothing started.'
     default:
