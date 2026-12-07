@@ -297,6 +297,8 @@ This is the operator surface for subagent runs. `list` covers the current conver
 
 On a channel, `/subagent` answers *Only the operator can use this command.* to anyone the channel cannot prove is you: a Telegram group member who @mentions the bot, every WhatsApp sender, anyone but the owner on a Slack binding, and everyone (you included) on a Slack binding with no owner configured. Web chat is always you.
 
+The replies to `/subagent info` and `/subagent history` hold words the child agent wrote, so the chat you run them in counts as having read them, on the web too. After that, a change the agent makes to its own workspace files from that chat waits for your approval (see [Workspace file contents](/guide#agents-workspace-file-contents)).
+
 ### 4. The `conversation_history` tool
 
 The parent agent itself uses this to recall what a previous child did. Given the run id, this returns the full message list (role, content, tool calls and results, timestamps) for a child conversation. It is useful when the parent wants to summarize across multiple historical runs, debug its own delegation pattern, or splice intermediate results into a follow-up turn. The calling agent must be the run's parent.

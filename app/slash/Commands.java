@@ -961,6 +961,9 @@ public final class Commands {
      *
      * <p>Ambiguity is reported, never guessed: running the wrong 2000-character
      * prompt costs a model call and a confusing answer.
+     *
+     * <p>Every reply but an empty library's quotes the library, which main writes too, so it marks the conversation
+     * it is saved in (JF-717).
      */
     private static Result executePrompt(Agent agent, String channelType, @Nullable Conversation current,
                                          @Nullable String args) {
@@ -983,7 +986,7 @@ public final class Commands {
                     default -> "Several prompts match \"" + args + "\" — narrow the search:\n" + titleList(matches);
                 };
             }
-            return new Canned(response, persistCannedResponseInTx(current, response));
+            return new Canned(response, persistCannedResponseInTx(current, response, !all.isEmpty()));
         });
         EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
                 "/prompt " + (args == null ? "(list)" : args)
@@ -1233,6 +1236,31 @@ public final class Commands {
         if (conv == null) return false;
         ConversationService.appendAssistantMessage(conv, responseText, null);
         return true;
+    }
+
+    /**
+     * {@link #persistCannedResponseInTx(Conversation, String)}, marking the conversation when the reply quotes words
+     * a child agent or main may have written (JF-717): whoever typed the command, every later turn reads them there.
+     */
+    private static boolean persistCannedResponseInTx(@Nullable Conversation current, String responseText,
+                                                     boolean quotesAgentText) {
+        boolean saved = persistCannedResponseInTx(current, responseText);
+        if (saved && quotesAgentText && current != null) ConversationService.markReadOutsideContent(current.id);
+        return saved;
+    }
+
+    /**
+     * JF-717: a LIKE pattern for each saved reply that quotes words a child agent or main may have written, on any
+     * channel: a subagent run's outcome or transcript, and the prompt library, which main can write.
+     */
+    public static List<String> repliesQuotingAgentText() {
+        return List.of(
+                "Subagent run #%",
+                "Transcript for subagent run #%",
+                "Usage: /prompt <search words>%",
+                "No saved prompt matches \"%",
+                "Several prompts match \"%",
+                "**%**\n\n```\n%\n```");
     }
 
     /**
@@ -1599,8 +1627,8 @@ public final class Commands {
                                            @Nullable Conversation current, @Nullable String args) {
         var sub = parseSubagentArgs(args);
         var reply = Tx.run(() -> {
-            var text = buildSubagentResponse(agent, current, sub);
-            return new Canned(text, persistCannedResponseInTx(current, text));
+            var built = buildSubagentResponse(agent, current, sub);
+            return new Canned(built.text(), persistCannedResponseInTx(current, built.text(), built.quotesRun()));
         });
         EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
                 "/subagent " + (sub.kind() != null ? sub.kind() : "(no-args)")
@@ -1648,20 +1676,32 @@ public final class Commands {
         };
     }
 
-    /** Build the response text for a parsed {@code /subagent} call. Must run
+    /**
+     * A {@code /subagent} reply, and whether it quotes the run's own words: its outcome or its child's transcript.
+     * The list names only runs this conversation spawned, whose spawn calls marked it already, and the log prints
+     * each event's fixed message, never the reason its details hold.
+     */
+    private record SubagentReply(String text, boolean quotesRun) {
+        static SubagentReply own(String text) {
+            return new SubagentReply(text, false);
+        }
+    }
+
+    /** Build the reply for a parsed {@code /subagent} call. Must run
      *  inside a Tx so the DB lookups have an active EntityManager. */
-    private static String buildSubagentResponse(Agent agent, @Nullable Conversation current, SubagentArgs sub) {
+    private static SubagentReply buildSubagentResponse(Agent agent, @Nullable Conversation current,
+                                                       SubagentArgs sub) {
         var error = sub.error();
         if (error != null) {
-            return error;
+            return SubagentReply.own(error);
         }
         return switch (sub.resolvedKind()) {
-            case "list" -> renderSubagentList(current);
+            case "list" -> SubagentReply.own(renderSubagentList(current));
             case "info" -> renderSubagentInfo(sub.id());
-            case "log" -> renderSubagentLog(sub.id());
-            case "kill" -> renderSubagentKill(agent, sub.id());
+            case "log" -> SubagentReply.own(renderSubagentLog(sub.id()));
+            case "kill" -> SubagentReply.own(renderSubagentKill(agent, sub.id()));
             case "history" -> renderSubagentHistory(agent, sub.id());
-            default -> "Unknown /subagent subcommand.";
+            default -> SubagentReply.own("Unknown /subagent subcommand.");
         };
     }
 
@@ -1695,10 +1735,10 @@ public final class Commands {
         return sb.toString();
     }
 
-    private static String renderSubagentInfo(@Nullable Long runId) {
-        if (runId == null) return MISSING_RUN_ID_MSG;
+    private static SubagentReply renderSubagentInfo(@Nullable Long runId) {
+        if (runId == null) return SubagentReply.own(MISSING_RUN_ID_MSG);
         var run = (SubagentRun) SubagentRun.findById(runId);
-        if (run == null) return "Run " + runId + NOT_FOUND_SUFFIX;
+        if (run == null) return SubagentReply.own("Run " + runId + NOT_FOUND_SUFFIX);
         // Pull mode/context from the most recent SUBAGENT_SPAWN event for this
         // run id. Those fields aren't on SubagentRun directly — the typed
         // EventLogger helpers stash them in the JSON details payload.
@@ -1722,7 +1762,7 @@ public final class Commands {
         sb.append("Started: ").append(run.startedAt != null ? run.startedAt.toString() : "?").append('\n');
         sb.append("Ended: ").append(run.endedAt != null ? run.endedAt.toString() : "—").append('\n');
         sb.append("Outcome: ").append(formatRunOutcome(run.outcome));
-        return sb.toString();
+        return new SubagentReply(sb.toString(), true);
     }
 
     /**
@@ -1787,19 +1827,19 @@ public final class Commands {
      * "View transcript" link so the operator gets the full thing in the
      * standard conversation viewer.
      */
-    private static String renderSubagentHistory(Agent agent, @Nullable Long runId) {
-        if (runId == null) return MISSING_RUN_ID_MSG;
+    private static SubagentReply renderSubagentHistory(Agent agent, @Nullable Long runId) {
+        if (runId == null) return SubagentReply.own(MISSING_RUN_ID_MSG);
         var run = (SubagentRun) SubagentRun.findById(runId);
-        if (run == null) return "Run " + runId + NOT_FOUND_SUFFIX;
+        if (run == null) return SubagentReply.own("Run " + runId + NOT_FOUND_SUFFIX);
         // Same parent-owned gate as ConversationHistoryTool.
         if (agent == null
                 || run.parentAgent == null
                 || !agent.id.equals(run.parentAgent.id)) {
-            return "Run " + runId + " is not owned by the calling agent.";
+            return SubagentReply.own("Run " + runId + " is not owned by the calling agent.");
         }
         var childConv = run.childConversation;
         if (childConv == null) {
-            return "Run " + runId + " has no child conversation (audit row is malformed).";
+            return SubagentReply.own("Run " + runId + " has no child conversation (audit row is malformed).");
         }
 
         // Fetch one beyond the limit so we know whether to render the
@@ -1808,7 +1848,7 @@ public final class Commands {
         List<Message> rows = Message.find(
                 "conversation = ?1 ORDER BY createdAt ASC", childConv).fetch(fetchLimit);
         if (rows.isEmpty()) {
-            return "Subagent run #" + runId + " transcript: (no messages yet)";
+            return SubagentReply.own("Subagent run #" + runId + " transcript: (no messages yet)");
         }
         boolean hasMore = rows.size() > SUBAGENT_HISTORY_LIMIT;
         var rendered = hasMore ? rows.subList(0, SUBAGENT_HISTORY_LIMIT) : rows;
@@ -1825,7 +1865,7 @@ public final class Commands {
             sb.append("\n\n(... ").append(remaining)
                     .append(" more messages — view full at /subagents → View transcript)");
         }
-        return sb.toString();
+        return new SubagentReply(sb.toString(), true);
     }
 
     /** Compact plain-text rendering of a single transcript Message. Tool

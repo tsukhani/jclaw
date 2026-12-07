@@ -45,7 +45,7 @@ The **Generate** step calls your **main agent's** model. So it only works once t
 
 The active agent is whichever one you have selected in Chat. A saved prompt carries text, not an agent binding, so the same prompt works with any agent.
 
-You can also reach the library from the chat composer with the `/prompt` slash command. `/prompt <search words>` picks a saved prompt that matches those words. On the web, it prefills the composer just like **Run**. On Telegram and Slack, the bot replies with the prompt text for you to copy, because a bot there cannot prefill a message box. Off the web, it answers only the binding's owner. So a Slack binding with no owner user id refuses it, and so does WhatsApp, where no sender counts as the owner (see [Slash commands](/guide#chat-slash-commands)). On Slack, type it as `!prompt`.
+You can also reach the library from the chat composer with the `/prompt` slash command. `/prompt <search words>` picks a saved prompt that matches those words. On the web, it prefills the composer just like **Run**. On Telegram and Slack, the bot replies with the prompt text for you to copy, because a bot there cannot prefill a message box. Off the web, it answers only the binding's owner. So a Slack binding with no owner user id refuses it, and so does WhatsApp, where no sender counts as the owner (see [Slash commands](/guide#chat-slash-commands)). On Slack, type it as `!prompt`. The Main Agent can save prompts too, so once the bot has replied with your saved prompts, a change the agent makes to its own workspace files from that chat waits for your approval (see [Workspace file contents](/guide#agents-workspace-file-contents)).
 
 ## Editing and deleting
 
