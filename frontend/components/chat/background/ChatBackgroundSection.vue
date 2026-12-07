@@ -67,7 +67,8 @@ const countShort = computed(() => {
 
 const statusWord = (row: BackgroundRow) => {
   if (props.work.isStopping(row)) return 'Stopping…'
-  return row.status === 'WAITING' ? 'Waiting' : row.status === 'PAUSED' ? 'Paused' : 'Running'
+  if (row.status === 'WAITING') return 'Waiting'
+  return row.status === 'PAUSED' ? 'Paused' : 'Running'
 }
 const statusTone = (row: BackgroundRow) => {
   if (row.status === 'WAITING' && !props.work.isStopping(row)) return 'text-fg-muted'

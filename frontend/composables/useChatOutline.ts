@@ -451,17 +451,24 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
   }
 
   /**
+   * Loads older pages until a row at or before `id` is held: false once a newer jump has taken over, or when a page
+   * failed to load and left that row unknown.
+   */
+  async function loadBackTo(id: number, current: () => boolean): Promise<boolean> {
+    const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= id)
+    await loadOlderUntil(reached, current)
+    if (!current()) return false
+    return reached() || !deps.hasOlderMessages.value
+  }
+
+  /**
    * Latest with no prompt past the topics, kept for a running reply or summary: its first row, the first after the last
    * topic, else the newest row while none has been saved yet.
    */
   async function jumpPastTopics(lastId: number) {
     const token = ++jumps
     const current = () => token === jumps
-    const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= lastId)
-    await loadOlderUntil(reached, current)
-    if (!current()) return
-    // A page that failed to load leaves the row after the last topic unknown.
-    if (!reached() && deps.hasOlderMessages.value) return
+    if (!await loadBackTo(lastId, current)) return
     const row = firstShownFrom(lastId + 1)
     if (!row) {
       jumpToEnd()
@@ -486,16 +493,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     }
     const token = ++jumps
     const current = () => token === jumps
-    if (topic.from === 1) {
-      if (!await loadEveryPage(current)) return
-    }
-    else {
-      const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= topic.firstId)
-      await loadOlderUntil(reached, current)
-      if (!current()) return
-      // A page that failed to load leaves its first row unknown.
-      if (!reached() && deps.hasOlderMessages.value) return
-    }
+    const loaded = topic.from === 1 ? await loadEveryPage(current) : await loadBackTo(topic.firstId, current)
+    if (!loaded) return
     const held = (from: number, to: number) => messages.value.some(m => typeof m.id === 'number' && m.id >= from && m.id <= to)
     // Rows deleted since the outline loaded have moved the ranges (D37); a topic left with none has gone.
     if (!held(topic.firstId, topic.firstId)) void load()

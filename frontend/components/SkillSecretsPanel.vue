@@ -252,12 +252,17 @@ function openAdd(declared: Expected | null = null) {
   forgetExport()
 }
 
+function firstFieldId(): string {
+  if (formDeclared.value === null) return nameId
+  if (formJar.value) return cookiesId
+  return kept.value.length ? sourceId : valueId
+}
+
 /** Add removes the button that opened the form, so focus goes to the form's first field rather than to the page. */
 async function openAddFocused(declared: Expected | null = null) {
   openAdd(declared)
   await nextTick()
-  const first = formDeclared.value === null ? nameId : formJar.value ? cookiesId : kept.value.length ? sourceId : valueId
-  document.getElementById(first)?.focus()
+  document.getElementById(firstFieldId())?.focus()
 }
 
 function openReplace(secret: Secret) {
@@ -309,14 +314,29 @@ watch(formHosts, (text) => {
 })
 onBeforeUnmount(() => clearTimeout(settleTimer))
 
-async function save() {
-  const body: {
-    value?: string
-    fromKept?: string
-    hosts: string[]
-    capture?: SkillSecretCapture | null
-    jar?: boolean
-  } = { hosts: hostList(formHosts.value) }
+interface SaveBody {
+  value?: string
+  fromKept?: string
+  hosts: string[]
+  capture?: SkillSecretCapture | null
+  jar?: boolean
+}
+
+function typedRule(): SkillSecretCapture {
+  return {
+    method: formMethod.value.trim(),
+    path: formPath.value.trim(),
+    from: formFrom.value,
+    field: formField.value.trim(),
+    credential: formCredential.value.trim(),
+    credentialIn: formCredentialPlace.value === 'basic'
+      ? 'basic'
+      : `${formCredentialPlace.value} ${formCredentialField.value.trim()}`.trim(),
+  }
+}
+
+function saveBody(): SaveBody {
+  const body: SaveBody = { hosts: hostList(formHosts.value) }
   if (formJar.value) {
     if (jarRead.value) body.value = jarText
     // Replace sends no kind, so the server keeps the stored one; a new jar says it is one, in case SKILL.md changed.
@@ -326,21 +346,17 @@ async function save() {
     if (formFromKept.value) body.fromKept = formFromKept.value
     else if (formValue.value !== '') body.value = formValue.value
     if (formRenew.value) {
-      body.capture = {
-        method: formMethod.value.trim(),
-        path: formPath.value.trim(),
-        from: formFrom.value,
-        field: formField.value.trim(),
-        credential: formCredential.value.trim(),
-        credentialIn: formCredentialPlace.value === 'basic'
-          ? 'basic'
-          : `${formCredentialPlace.value} ${formCredentialField.value.trim()}`.trim(),
-      }
+      body.capture = typedRule()
     }
     else if (formHadRule.value) {
       body.capture = null
     }
   }
+  return body
+}
+
+async function save() {
+  const body = saveBody()
   writeErrorStale.value = false
   const fromSave = document.activeElement === saveButton.value
   const saved = await mutate(`${base.value}/${encodeURIComponent(formName.value.trim())}`, { method: 'PUT', body })
@@ -992,6 +1008,7 @@ watch(() => [props.agentId, props.skillName], () => {
               class="hidden"
               tabindex="-1"
               aria-hidden="true"
+              aria-label="Cookie export file"
               data-testid="jar-file"
               @change="onExportFile"
             >

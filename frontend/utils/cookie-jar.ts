@@ -56,6 +56,18 @@ export const MAX_EXPORT_CHARS = 1024 * 1024
 /** CookieJar.MAX_COOKIES on the server. */
 export const MAX_COOKIES = 100
 
+// UTF-16 code-unit order, Java's String.compareTo, which the server sorts by: localeCompare would not match it.
+const byCodeUnit = (x: string, y: string): number => Number(x > y) - Number(x < y)
+
+/**
+ * `host` up to its first `stops` character, so without the port or path cookies ignore. A search, since
+ * `.replace(/[:/].*$/, '')` backtracks quadratically on a line break.
+ */
+function bareHost(host: string, stops = /[:/]/): string {
+  const cut = host.search(stops)
+  return cut < 0 ? host : host.slice(0, cut)
+}
+
 /** RFC 6265 §5.3: one cookie per name, domain and path. */
 export function cookieKey(c: { name: string, domain: string | null, path: string }): string {
   return `${c.name}\u0000${c.domain ?? ''}\u0000${c.path}`
@@ -63,20 +75,19 @@ export function cookieKey(c: { name: string, domain: string | null, path: string
 
 export function byNameDomainPath(a: { name: string, domain: string | null, path: string },
   b: { name: string, domain: string | null, path: string }): number {
-  const order = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0)
-  return order(a.name, b.name) || order(a.domain ?? '', b.domain ?? '') || order(a.path, b.path)
+  return byCodeUnit(a.name, b.name) || byCodeUnit(a.domain ?? '', b.domain ?? '') || byCodeUnit(a.path, b.path)
 }
 
 /** "a", "a and b", "a, b and c". */
 export function listText(items: string[], and = 'and'): string {
   if (items.length <= 1) return items.join('')
-  return `${items.slice(0, -1).join(', ')} ${and} ${items[items.length - 1]}`
+  return `${items.slice(0, -1).join(', ')} ${and} ${items.at(-1)}`
 }
 
 /** Whether a request to `host` (which may carry a port, which cookies ignore) gets the cookie, by domain-match. */
 export function applies(c: JarCookie, host: string): boolean {
   if (c.domain === null) return true
-  const h = host.toLowerCase().replace(/[:/].*$/, '')
+  const h = bareHost(host.toLowerCase())
   return c.hostOnly ? h === c.domain : h === c.domain || h.endsWith(`.${c.domain}`)
 }
 
@@ -87,7 +98,7 @@ export function applies(c: JarCookie, host: string): boolean {
  */
 export function coverHosts(unsent: JarCookie[]): string[] {
   let left = unsent.filter(c => c.domain !== null)
-  const candidates = [...new Set(left.map(c => c.domain!))].sort()
+  const candidates = [...new Set(left.map(c => c.domain!))].sort(byCodeUnit)
   const out: string[] = []
   while (left.length) {
     let best = ''
@@ -120,9 +131,10 @@ export function sentLine(cookies: JarCookie[], hosts: string[]): string {
   const isAre = (k: number) => (k === 1 ? 'is' : 'are')
   const getting = hosts.filter(h => cookies.some(c => applies(c, h)))
   const idle = getting.length ? hosts.filter(h => !getting.includes(h)) : []
-  const none = idle.length ? ` ${listText(idle)} ${idle.length === 1 ? 'gets' : 'get'} none.` : ''
+  const gets = idle.length === 1 ? 'gets' : 'get'
+  const none = idle.length ? ` ${listText(idle)} ${gets} none.` : ''
   if (!unsent.length) return (n === 1 ? `The cookie is sent to ${listText(getting)}.` : `All ${n} are sent to ${listText(getting)}.`) + none
-  const parentOf = hosts.map(h => h.toLowerCase().replace(/:.*$/, ''))
+  const parentOf = hosts.map(h => bareHost(h.toLowerCase(), /:/))
     .flatMap(h => cover.filter(m => m.endsWith(`.${h}`)).map(m => [h, m]))[0]
   const exact = parentOf ? ` Hosts are exact: ${parentOf[0]} does not cover ${parentOf[1]}.` : ''
   const sent = n - unsent.length
@@ -173,7 +185,8 @@ export function readSummary(read: ExportRead): string {
   const k = read.expired.length
   const what = read.form === 'list' ? 'a list of name and value objects' : 'a map of name to value'
   const from = read.file ? `${read.file}, ${what}` : what
-  const left = k ? `, leaving out ${k} that ${k === 1 ? 'has' : 'have'} expired` : ''
+  const has = k === 1 ? 'has' : 'have'
+  const left = k ? `, leaving out ${k} that ${has} expired` : ''
   return `Read ${n} ${n === 1 ? 'cookie' : 'cookies'} from ${from}${left}. ${n === 1 ? 'Its value stays' : 'Their values stay'} hidden.`
 }
 
@@ -182,7 +195,7 @@ export function jarSize(cookies: JarCookie[], hosts: string[]): number {
   const kept = new Set<string>()
   for (const c of cookies) {
     if (c.domain !== null) kept.add(cookieKey(c))
-    else for (const h of hosts) kept.add(cookieKey({ name: c.name, domain: h.toLowerCase().replace(/[:/].*$/, ''), path: '/' }))
+    else for (const h of hosts) kept.add(cookieKey({ name: c.name, domain: bareHost(h.toLowerCase()), path: '/' }))
   }
   return kept.size
 }
@@ -245,16 +258,20 @@ export function replacePlaceholder(n: number): string {
   return n === 1 ? 'Leave empty to keep the current cookie' : `Leave empty to keep the current ${n} cookies`
 }
 
+function itsCookies(n: number): string {
+  if (n === 0) return 'its cookies'
+  return n === 1 ? 'its cookie' : `its ${n} cookies`
+}
+
 export function deleteJarText(name: string, n: number, hosts: string[]): string {
-  const cookies = n === 1 ? 'its cookie' : n === 0 ? 'its cookies' : `its ${n} cookies`
-  return `Delete ${name}? The skill's commands no longer get ${cookies}, and the cookies ${listText(hosts)}`
+  return `Delete ${name}? The skill's commands no longer get ${itsCookies(n)}, and the cookies ${listText(hosts)}`
     + ` ${hosts.length === 1 ? 'sets' : 'set'} reach every command again. The jar cannot be recovered.`
 }
 
 /** No control character, no `;`, and no space at either end: what the server's CookieJar.sendable refuses. */
 function sendable(t: string): boolean {
   return t === t.trim() && ![...t].some((ch) => {
-    const c = ch.charCodeAt(0)
+    const c = ch.codePointAt(0)!
     return c < 0x20 || c === 0x7F || ch === ';'
   })
 }
@@ -283,26 +300,21 @@ function tooMany(n: number) {
     + ' from a tab open on it.'
 }
 
-/**
- * One list item, or the refusal the server would make of it, checked in the server's order. An item with no domain
- * becomes the server's copy per host, on path / with no expiry, so its path, flags and expiry are never read.
- */
-function listItem(item: unknown, at: string): JarCookie & { expiresMs: number | null } | string {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return `${at} is not an object with a name and a value.`
-  const o = item as Record<string, unknown>
+type ListedCookie = JarCookie & { expiresMs: number | null }
+
+/** An item's name and value, or the refusal of either. */
+function nameAndValue(o: Record<string, unknown>, at: string): { name: string, value: string, label: string } | string {
   if (o.name != null && typeof o.name !== 'string') return `${at} has a name that is not text.`
   if (!o.name) return `${at} has no name. Each cookie in a list needs a name and a value.`
   const name = o.name as string
   const label = `${at} (${name})`
   if (o.value != null && typeof o.value !== 'string') return `${label} has a value that is not text.`
   if (o.value == null) return `${label} has no value. Each cookie in a list needs a name and a value.`
-  const value = o.value as string
-  if (o.domain != null && typeof o.domain !== 'string') return `${label} has a domain that is not text.`
-  const domainText = typeof o.domain === 'string' && o.domain.trim() ? o.domain : null
-  if (domainText === null) {
-    const fault = cookieFault(label, name, value, null, '/')
-    return fault ?? { name, domain: null, hostOnly: true, path: '/', expiresAt: null, expiresMs: null }
-  }
+  return { name, value: o.value as string, label }
+}
+
+/** The refusal of a field that scopes or times an item with a domain, or null when each has its type. */
+function scopeFault(o: Record<string, unknown>, label: string): string | null {
   if (o.path != null && typeof o.path !== 'string') return `${label} has a path that is not text.`
   for (const f of ['hostOnly', 'session'] as const) {
     if (o[f] != null && typeof o[f] !== 'boolean') return `${label} has a ${f} that is not true or false.`
@@ -314,10 +326,16 @@ function listItem(item: unknown, at: string): JarCookie & { expiresMs: number | 
   for (const f of ['secure', 'httpOnly'] as const) {
     if (o[f] != null && typeof o[f] !== 'boolean') return `${label} has a ${f} that is not true or false.`
   }
+  return null
+}
+
+function scopedCookie(o: Record<string, unknown>, label: string, name: string, value: string,
+  domainText: string): ListedCookie | string {
   const domain = domainText.replace(/^\./, '').toLowerCase()
   const path = typeof o.path === 'string' && o.path ? o.path : '/'
   const fault = cookieFault(label, name, value, domain, path)
   if (fault) return fault
+  const exp = o.expirationDate
   const expiresMs = o.session === true || typeof exp !== 'number' ? null : Math.trunc(exp * 1000)
   return {
     name,
@@ -326,6 +344,80 @@ function listItem(item: unknown, at: string): JarCookie & { expiresMs: number | 
     path,
     expiresAt: expiresMs === null ? null : new Date(expiresMs).toISOString(),
     expiresMs,
+  }
+}
+
+/**
+ * One list item, or the refusal the server would make of it, checked in the server's order. An item with no domain
+ * becomes the server's copy per host, on path / with no expiry, so its path, flags and expiry are never read.
+ */
+function listItem(item: unknown, at: string): ListedCookie | string {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return `${at} is not an object with a name and a value.`
+  const o = item as Record<string, unknown>
+  const named = nameAndValue(o, at)
+  if (typeof named === 'string') return named
+  const { name, value, label } = named
+  if (o.domain != null && typeof o.domain !== 'string') return `${label} has a domain that is not text.`
+  const domainText = typeof o.domain === 'string' && o.domain.trim() ? o.domain : null
+  if (domainText === null) {
+    const fault = cookieFault(label, name, value, null, '/')
+    return fault ?? { name, domain: null, hostOnly: true, path: '/', expiresAt: null, expiresMs: null }
+  }
+  return scopeFault(o, label) ?? scopedCookie(o, label, name, value, domainText)
+}
+
+/** The refusal of text that is not JSON, naming only the position the engine's message gives. */
+function notJson(e: unknown): ReadResult {
+  // The engine's own message can quote the text around the fault, so only its position is taken from it.
+  const at = /position (\d+)/.exec(String(e))?.[1]
+  const where = at ? ` (it stops making sense at character ${Number(at) + 1})` : ''
+  return {
+    ok: false,
+    message: `This is not JSON${where}. Paste the whole export, from its first [ or { to its last ] or }.`,
+  }
+}
+
+function readList(data: unknown[], now: number): ReadResult {
+  if (!data.length) return { ok: false, message: NO_COOKIES }
+  const kept = new Map<string, JarCookie>()
+  const expired = new Map<string, ExpiredCookie>()
+  for (const [i, item] of data.entries()) {
+    const c = listItem(item, `Cookie ${i + 1} of ${data.length}`)
+    if (typeof c === 'string') return { ok: false, message: c }
+    const { expiresMs, ...cookie } = c
+    // A later cookie with the same name, domain and path replaces an earlier one, as a browser's store would.
+    if (expiresMs !== null && expiresMs <= now) {
+      expired.set(cookieKey(cookie), {
+        name: cookie.name, domain: cookie.domain!, hostOnly: cookie.hostOnly, path: cookie.path, at: cookie.expiresAt!,
+      })
+    }
+    else {
+      kept.set(cookieKey(cookie), cookie)
+    }
+  }
+  if (!kept.size) {
+    return { ok: false, message: 'Every cookie in this export has expired. Export them again from a browser tab that is signed in to the service.' }
+  }
+  if (kept.size > MAX_COOKIES) return { ok: false, message: tooMany(kept.size) }
+  const leftOut = [...expired.entries()].filter(([k]) => !kept.has(k)).map(([, c]) => c)
+  return { ok: true, form: 'list', cookies: [...kept.values()], expired: leftOut }
+}
+
+function readMap(data: Record<string, unknown>): ReadResult {
+  const entries = Object.entries(data)
+  if (!entries.length) return { ok: false, message: NO_COOKIES }
+  const bad = entries.find(([, v]) => typeof v !== 'string')
+  if (bad) return { ok: false, message: `The value of ${bad[0]} is not text. In a map, each name needs a text value.` }
+  for (const [name, value] of entries) {
+    const fault = cookieFault(`Cookie ${name}`, name, value as string, null, '/')
+    if (fault) return { ok: false, message: fault }
+  }
+  if (entries.length > MAX_COOKIES) return { ok: false, message: tooMany(entries.length) }
+  return {
+    ok: true,
+    form: 'map',
+    cookies: entries.map(([name]) => ({ name, domain: null, hostOnly: true, path: '/', expiresAt: null })),
+    expired: [],
   }
 }
 
@@ -353,56 +445,10 @@ export function readExport(text: string, now: number): ReadResult {
     data = JSON.parse(t)
   }
   catch (e) {
-    // The engine's own message can quote the text around the fault, so only its position is taken from it.
-    const at = /position (\d+)/.exec(String(e))?.[1]
-    return {
-      ok: false,
-      message: `This is not JSON${at ? ` (it stops making sense at character ${Number(at) + 1})` : ''}. Paste the whole`
-        + ' export, from its first [ or { to its last ] or }.',
-    }
+    return notJson(e)
   }
-  if (Array.isArray(data)) {
-    if (!data.length) return { ok: false, message: NO_COOKIES }
-    const kept = new Map<string, JarCookie>()
-    const expired = new Map<string, ExpiredCookie>()
-    for (const [i, item] of data.entries()) {
-      const c = listItem(item, `Cookie ${i + 1} of ${data.length}`)
-      if (typeof c === 'string') return { ok: false, message: c }
-      const { expiresMs, ...cookie } = c
-      // A later cookie with the same name, domain and path replaces an earlier one, as a browser's store would.
-      if (expiresMs !== null && expiresMs <= now) {
-        expired.set(cookieKey(cookie), {
-          name: cookie.name, domain: cookie.domain!, hostOnly: cookie.hostOnly, path: cookie.path, at: cookie.expiresAt!,
-        })
-      }
-      else {
-        kept.set(cookieKey(cookie), cookie)
-      }
-    }
-    if (!kept.size) {
-      return { ok: false, message: 'Every cookie in this export has expired. Export them again from a browser tab that is signed in to the service.' }
-    }
-    if (kept.size > MAX_COOKIES) return { ok: false, message: tooMany(kept.size) }
-    const leftOut = [...expired.entries()].filter(([k]) => !kept.has(k)).map(([, c]) => c)
-    return { ok: true, form: 'list', cookies: [...kept.values()], expired: leftOut }
-  }
-  if (data && typeof data === 'object') {
-    const entries = Object.entries(data as Record<string, unknown>)
-    if (!entries.length) return { ok: false, message: NO_COOKIES }
-    const bad = entries.find(([, v]) => typeof v !== 'string')
-    if (bad) return { ok: false, message: `The value of ${bad[0]} is not text. In a map, each name needs a text value.` }
-    for (const [name, value] of entries) {
-      const fault = cookieFault(`Cookie ${name}`, name, value as string, null, '/')
-      if (fault) return { ok: false, message: fault }
-    }
-    if (entries.length > MAX_COOKIES) return { ok: false, message: tooMany(entries.length) }
-    return {
-      ok: true,
-      form: 'map',
-      cookies: entries.map(([name]) => ({ name, domain: null, hostOnly: true, path: '/', expiresAt: null })),
-      expired: [],
-    }
-  }
+  if (Array.isArray(data)) return readList(data, now)
+  if (data && typeof data === 'object') return readMap(data as Record<string, unknown>)
   return { ok: false, message: 'This is neither a list of cookies nor a map of name to value.' }
 }
 

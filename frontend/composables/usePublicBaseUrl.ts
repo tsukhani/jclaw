@@ -18,7 +18,7 @@ export function usePublicBaseUrl() {
     if (!/^https:\/\//i.test(o)) return false
     const host = o.replace(/^https:\/\//i, '').replace(/:\d+$/, '').toLowerCase()
     return !(host === 'localhost' || host.endsWith('.local') || host === '[::1]'
-      || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
+      || host.startsWith('127.') || host.startsWith('10.') || host.startsWith('192.168.')
       || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '0.0.0.0')
   })
 

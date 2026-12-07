@@ -1,4 +1,4 @@
-import { computed, getCurrentScope, onScopeDispose, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, reactive, ref, triggerRef, watch, type ComputedRef, type Ref } from 'vue'
 import { z } from 'zod'
 import { useEventBus } from '~/composables/useEventBus'
 import { useLatestRequest } from '~/composables/useLatestRequest'
@@ -144,6 +144,27 @@ export function resetBackgroundWorkMemory(reach: 'page' | 'tab' = 'tab'): void {
   if (reach === 'tab') sessionStorage.removeItem(SEEN_STORAGE_KEY)
 }
 
+/** The server's ended window passes, so the memory of the rows it no longer lists for `convo` goes with it. */
+function forgetUnlisted(convo: number, ended: readonly BackgroundRow[]): void {
+  const listed = new Set(ended.map(r => scoped(convo, r.key)))
+  const memory = dropped()
+  let forgot = false
+  for (const key of memory) {
+    if (key.startsWith(`${convo}:`) && !listed.has(key)) {
+      memory.delete(key)
+      shownMs.delete(key)
+      forgot = true
+    }
+  }
+  if (forgot) keepDropped()
+}
+
+function stopRequest(row: BackgroundRow): [string, Record<string, string>] {
+  if (row.kind === 'SCRAPE') return [`/api/scrape-jobs/${row.id}/cancel`, {}]
+  if (row.kind === 'TASK') return [`/api/task-runs/${row.id}/cancel`, {}]
+  return [`/api/subagent-runs/${row.id}/kill`, { reason: STOP_REASON }]
+}
+
 function stopFailure(details: ApiErrorDetails | null): string {
   const status = details?.status
   if (status == null) return 'JClaw didn\'t answer'
@@ -188,14 +209,11 @@ export function useChatBackgroundWork(
   const arrivals = ref(0)
   const arrivedWhileHidden = ref(false)
   const announcement = ref('')
-  // Bumped when an ended row leaves, since `dropped()` is not reactive.
-  const droppedRevision = ref(0)
   const asked = reactive(new Set<string>())
   const errors = reactive(new Map<string, string>())
   const latest = useLatestRequest()
 
   const ended = computed(() => {
-    void droppedRevision.value
     const convo = loadedFor.value
     return convo == null ? [] : endedRows.value.filter(r => !dropped().has(scoped(convo, r.key)))
   })
@@ -234,6 +252,20 @@ export function useChatBackgroundWork(
     } while (read !== newestRead)
   }
 
+  /** Counts work started or ended since the rows' listing of `convo`, and announces the ended work still shown. */
+  function noteChanges(convo: number, nextRunning: BackgroundRow[], nextEnded: BackgroundRow[]) {
+    const before = new Set(runningRows.value.map(r => r.key))
+    const known = new Set([...before, ...endedRows.value.map(r => r.key)])
+    const started = nextRunning.some(r => !before.has(r.key))
+    const justEnded = nextEnded.filter(r => !known.has(r.key) || before.has(r.key))
+    if (started || justEnded.length) {
+      arrivals.value++
+      if (!railShown.value) arrivedWhileHidden.value = true
+    }
+    const shown = justEnded.filter(r => !dropped().has(scoped(convo, r.key)))
+    if (shown.length) announce(shown.map(endedLine).join('. '))
+  }
+
   async function readListing(): Promise<void> {
     const convo = conversationId.value
     const token = latest.begin()
@@ -258,32 +290,11 @@ export function useChatBackgroundWork(
     const nextRunning = listing.running.map(withKey)
     const nextEnded = listing.ended.map(withKey)
 
-    if (baselineFor === convo) {
-      const before = new Set(runningRows.value.map(r => r.key))
-      const known = new Set([...before, ...endedRows.value.map(r => r.key)])
-      const started = nextRunning.some(r => !before.has(r.key))
-      const justEnded = nextEnded.filter(r => !known.has(r.key) || before.has(r.key))
-      if (started || justEnded.length) {
-        arrivals.value++
-        if (!railShown.value) arrivedWhileHidden.value = true
-      }
-      const shown = justEnded.filter(r => !dropped().has(scoped(convo, r.key)))
-      if (shown.length) announce(shown.map(endedLine).join('. '))
-    }
-    // The server's ended window passes, so the memory of those rows goes with it.
-    const listed = new Set(nextEnded.map(r => scoped(convo, r.key)))
-    let forgot = false
-    for (const key of [...dropped()]) {
-      if (key.startsWith(`${convo}:`) && !listed.has(key)) {
-        dropped().delete(key)
-        shownMs.delete(key)
-        forgot = true
-      }
-    }
-    if (forgot) keepDropped()
+    if (baselineFor === convo) noteChanges(convo, nextRunning, nextEnded)
+    forgetUnlisted(convo, nextEnded)
     const stillRunning = new Set(nextRunning.map(r => r.key))
-    for (const key of [...asked]) if (!stillRunning.has(key)) asked.delete(key)
-    for (const key of [...errors.keys()]) if (!stillRunning.has(key)) errors.delete(key)
+    for (const key of asked) if (!stillRunning.has(key)) asked.delete(key)
+    for (const key of errors.keys()) if (!stillRunning.has(key)) errors.delete(key)
 
     runningRows.value = nextRunning
     endedRows.value = nextEnded
@@ -342,11 +353,7 @@ export function useChatBackgroundWork(
       })
       if (!ok) return
     }
-    const [url, body] = row.kind === 'SCRAPE'
-      ? [`/api/scrape-jobs/${row.id}/cancel`, {}]
-      : row.kind === 'TASK'
-        ? [`/api/task-runs/${row.id}/cancel`, {}]
-        : [`/api/subagent-runs/${row.id}/kill`, { reason: STOP_REASON }]
+    const [url, body] = stopRequest(row)
     errors.delete(row.key)
     asked.add(row.key)
     const { mutate, errorDetails } = useApiMutation()
@@ -377,7 +384,8 @@ export function useChatBackgroundWork(
     if (total >= ENDED_ROW_SHOWN_MS && !dropped().has(key)) {
       dropped().add(key)
       keepDropped()
-      droppedRevision.value++
+      // `dropped()` is not reactive, so the ended list is told its filter changed.
+      triggerRef(endedRows)
     }
   }
 

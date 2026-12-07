@@ -15,10 +15,16 @@ const props = defineProps<{
 }>()
 const titleId = useId()
 
+/** What follows item `i` of `n` in "a, b and c". */
+function separator(i: number, n: number): string {
+  if (i === n - 1) return ''
+  return i === n - 2 ? ' and ' : ', '
+}
+
 /** `xs` joined as "a, b and c", each item in mono. */
 function monoList(xs: string[], prefix = ''): Segment[] {
   return xs.flatMap((x, i) => {
-    const sep = i === xs.length - 1 ? '' : i === xs.length - 2 ? ' and ' : ', '
+    const sep = separator(i, xs.length)
     return sep ? [{ t: `${prefix}${x}`, mono: true }, { t: sep }] : [{ t: `${prefix}${x}`, mono: true }]
   })
 }

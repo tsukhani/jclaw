@@ -35,29 +35,40 @@ function movedCount(c: SkillConversion, dest: string) {
 
 const REMOVED = new Set(['removed', 'removed-already-declared', 'removed-undeclared'])
 
+function movedClause(c: SkillConversion): string | null {
+  const refs = movedCount(c, 'references/')
+  const tools = movedCount(c, 'tools/')
+  if (refs && tools) return `${plural(refs, 'file')} moved to references/ and ${tools} to tools/`
+  if (refs) return `${plural(refs, 'file')} moved to references/`
+  return tools ? `${plural(tools, 'file')} moved to tools/` : null
+}
+
+function replacedClause(c: SkillConversion): string | null {
+  const replaced = c.valueFiles.filter(f => f.outcome === 'keys-replaced')
+  if (replaced.length > 1) return `keys replaced by their names in ${replaced.length} files`
+  if (!replaced.length) return null
+  const keys = replaced[0]!.names.length
+  const which = keys === 1 ? 'a key replaced by its name' : `${keys} keys replaced by their names`
+  return `${which} in ${replaced[0]!.path}`
+}
+
 /** Clauses in a fixed order: declared, moved, removed, keys replaced, left out. Empty when nothing changed. */
 export function summaryClauses(c: SkillConversion): string[] {
   const out: string[] = []
   if (c.declared.length) out.push(`${plural(c.declared.length, 'value')} declared`)
-  const refs = movedCount(c, 'references/')
-  const tools = movedCount(c, 'tools/')
-  if (refs && tools) out.push(`${plural(refs, 'file')} moved to references/ and ${tools} to tools/`)
-  else if (refs) out.push(`${plural(refs, 'file')} moved to references/`)
-  else if (tools) out.push(`${plural(tools, 'file')} moved to tools/`)
+  const moved = movedClause(c)
+  if (moved) out.push(moved)
   const removed = c.valueFiles.filter(f => REMOVED.has(f.outcome))
   const removedNames = [
     ...(removed.some(f => f.path.startsWith('credentials/')) ? ['credentials/'] : []),
     ...removed.filter(f => !f.path.startsWith('credentials/')).map(f => f.path),
   ]
   if (removedNames.length) out.push(`${nameList(removedNames)} removed`)
-  const replaced = c.valueFiles.filter(f => f.outcome === 'keys-replaced')
-  const keys = replaced.reduce((n, f) => n + f.names.length, 0)
-  if (replaced.length === 1) {
-    out.push(`${keys === 1 ? 'a key' : `${keys} keys`} replaced by ${keys === 1 ? 'its name' : 'their names'} in ${replaced[0]!.path}`)
-  }
-  else if (replaced.length > 1) out.push(`keys replaced by their names in ${replaced.length} files`)
+  const replaced = replacedClause(c)
+  if (replaced) out.push(replaced)
   const cut = c.valueFiles.filter(f => f.outcome === 'values-removed').reduce((n, f) => n + Math.max(1, f.names.length), 0)
-  if (cut) out.push(`${cut === 1 ? 'a value' : `${cut} values`} cut from SKILL.md's secrets section`)
+  const values = cut === 1 ? 'a value' : `${cut} values`
+  if (cut) out.push(`${values} cut from SKILL.md's secrets section`)
   if (c.leftOut.length > 3) out.push(`${c.leftOut[0]!.path} and ${c.leftOut.length - 1} more left out`)
   else if (c.leftOut.length) out.push(`${nameList(c.leftOut.map(l => l.path))} left out`)
   return out

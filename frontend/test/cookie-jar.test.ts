@@ -152,6 +152,11 @@ describe('the count line', () => {
     expect(coverHosts([])).toEqual([])
   })
 
+  it('breaks a tie between hosts sending as many by name, as the server\'s refusal orders them', () => {
+    expect(coverHosts([jc('x', 'b.example.com', true), jc('y', 'a-b.example.com', true), jc('z', 'a.example.com', true)]))
+      .toEqual(['a-b.example.com', 'a.example.com', 'b.example.com'])
+  })
+
   it('marks a cookie never sent by its scope', () => {
     expect(neverSentMark(books[2]!)).toBe('Never sent: learning.oreilly.com is not in Hosts')
     expect(neverSentMark(books[0]!)).toBe('Never sent: no host in Hosts is oreilly.com or ends in .oreilly.com')
