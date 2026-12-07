@@ -275,6 +275,33 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
+    void aTaskRunWhoseDeliveryCapitalizesItsChannelIsListedAndAnnouncedInTheChatItIsSentTo() {
+        // The dispatcher lowercases a delivery's channel and sends to its target as written, so these reach the chats.
+        var agent = agent("bw-task-case");
+        var web = chat(agent, "web", null);
+        var telegram = chat(agent, "telegram", "777");
+        var longerPeer = chat(agent, "telegram", "7770");
+        var heard = listen(Set.of(web, telegram, longerPeer));
+        try {
+            var toWeb = taskRun(task(agent, "to-web", "WEB:" + web, null), r -> {});
+            var toTelegram = taskRun(task(agent, "to-telegram", "Telegram:777", null), r -> {});
+            var toLongerPeer = taskRun(task(agent, "to-longer-peer", "TELEGRAM:7770", null), r -> {});
+
+            BackgroundWork.announceTaskRun(toWeb);
+            BackgroundWork.announceTaskRun(toTelegram);
+            BackgroundWork.announceTaskRun(toLongerPeer);
+
+            assertEquals(List.of(toWeb), ids(listing(web, EVERYONE).running()));
+            assertEquals(List.of(toTelegram), ids(listing(telegram, EVERYONE).running()));
+            assertEquals(List.of(toLongerPeer), ids(listing(longerPeer, EVERYONE).running()));
+            assertEquals(List.of(web + " TASK " + toWeb + " RUNNING", telegram + " TASK " + toTelegram + " RUNNING",
+                    longerPeer + " TASK " + toLongerPeer + " RUNNING"), heard.events());
+        } finally {
+            heard.stop();
+        }
+    }
+
+    @Test
     void anAgentsListingHoldsOnlyItsOwnItemsOfEachKindRunningAndEnded() {
         var agent = agent("bw-reach");
         var operatorsAgent = agent("bw-reach-main");

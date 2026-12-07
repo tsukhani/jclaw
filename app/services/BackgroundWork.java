@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -226,9 +227,20 @@ public final class BackgroundWork {
     // A web target names one conversation of any agent's; a channel's peer id is per agent binding.
     private static boolean deliversTo(Task task, Conversation conversation) {
         var spec = DeliveryResolver.specFor(conversation).orElse(null);
-        if (spec == null || !spec.equals(task.delivery)) return false;
+        if (spec == null || task.delivery == null || !sendsTo(task.delivery, spec)) return false;
         return WEB.equals(conversation.channelType)
                 || task.agent != null && conversation.agent != null && task.agent.id.equals(conversation.agent.id);
+    }
+
+    /**
+     * Whether {@code delivery} reaches the chat {@code spec} names: {@code DeliveryDispatcher} lowercases a delivery's
+     * channel and sends to its target as written, so "Telegram:777" reaches "telegram:777". {@link #taskRuns} asks
+     * the same in its query.
+     */
+    private static boolean sendsTo(String delivery, String spec) {
+        int target = spec.indexOf(':') + 1;
+        return delivery.length() == spec.length() && delivery.regionMatches(true, 0, spec, 0, target)
+                && delivery.startsWith(spec.substring(target), target);
     }
 
     // ==================== the queries ====================
@@ -266,11 +278,15 @@ public final class BackgroundWork {
 
     private static List<TaskRun> taskRuns(Conversation conversation, @Nullable Long owner, boolean ended, Instant since) {
         var spec = DeliveryResolver.specFor(conversation).orElse(null);
+        int target = spec == null ? 0 : spec.indexOf(':') + 1;
         var linked = "r.ranFromConversationId = :conversation";
         if (spec != null) {
+            // sendsTo's rule: the channel in any case, the target as written.
+            var sentHere = "LOWER(SUBSTRING(t.delivery, 1, " + target + ")) = :channel AND SUBSTRING(t.delivery, "
+                    + (target + 1) + ") = :target";
             linked = WEB.equals(conversation.channelType)
-                    ? "(" + linked + " OR :spec = t.delivery)"
-                    : "(" + linked + " OR (:spec = t.delivery AND t.agent = :agent))";
+                    ? "(" + linked + " OR (" + sentHere + "))"
+                    : "(" + linked + " OR (" + sentHere + " AND t.agent = :agent))";
         }
         var which = ended ? "r.status <> :running AND r.completedAt >= :since ORDER BY r.completedAt DESC, r.id DESC"
                 : "r.status = :running ORDER BY r.startedAt ASC, r.id ASC";
@@ -284,7 +300,8 @@ public final class BackgroundWork {
         if (ended) query.setParameter("since", since);
         if (owner != null) query.setParameter(OWNER, owner);
         if (spec != null) {
-            query.setParameter("spec", spec);
+            query.setParameter("channel", spec.substring(0, target).toLowerCase(Locale.ROOT));
+            query.setParameter("target", spec.substring(target));
             if (!WEB.equals(conversation.channelType)) query.setParameter("agent", conversation.agent);
         }
         return query.getResultList();
