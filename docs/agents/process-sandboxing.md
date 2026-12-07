@@ -609,8 +609,9 @@ operator's call, not a rule here.
 (JF-339).** `subagent_spawn` with `editJclaw=true` starts the harness in the checkout (`Play.applicationPath`), not a
 session folder, so the only thing between it and JClaw's secrets is `HarnessSandbox.wrapJclawEdit`. It is a coding
 run's sandbox around a different write root: the whole checkout. `JclawEditFence.hidden` (`SandboxHiddenRoots.secrets()`:
-data, certs and logs, the backup folder, kept skill files, `.skill-staging`, plus the workspace root, whose persona
-files an agent's own edit waits on the operator to change) can be neither read nor written. `JclawEditFence.readOnly`
+data, certs and logs, the backup folder, kept skill files, `.skill-staging`, `.mcp-runner-files`, plus the workspace
+root, whose persona files an agent's own edit waits on the operator to change) can be neither read nor written.
+`JclawEditFence.readOnly`
 can be read but not written: `.git/` and `.githooks/`, which git reads and runs as the operator at the next command or
 commit (the operator's ruling D6a on JF-339), and `.claude/` and `bin/policy-guard.mjs`, since Claude Code runs the hooks
 `.claude/`'s settings name, the gitignored `settings.local.json`'s included, as the operator on every tool call in the
