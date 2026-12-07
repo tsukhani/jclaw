@@ -4,6 +4,7 @@ import agents.SkillLoader;
 import org.apache.tika.exception.TikaException;
 import org.jspecify.annotations.Nullable;
 import org.xml.sax.SAXException;
+import services.SkillKeyFinder.Source;
 import utils.BuiltInSkills;
 import utils.DocumentText;
 import utils.TikaHolder;
@@ -642,9 +643,9 @@ public final class SkillVaultConverter {
                     var text = skillMdWithoutDeclaredValues();
                     if (text == null) continue;
                     var block = declarationBlock(text);
-                    var found = SkillKeyFinder.find(text, block, false);
+                    var found = SkillKeyFinder.find(text, block, Source.DOCUMENT);
                     if (!found.isEmpty()) inPlace.put(path, found);
-                    if (SkillKeyFinder.leavesAWord(text, block, false)) leftWords.add(path);
+                    if (SkillKeyFinder.leavesAWord(text, block, Source.DOCUMENT)) leftWords.add(path);
                 } else {
                     scan(path, inPlace);
                 }
@@ -728,18 +729,27 @@ public final class SkillVaultConverter {
                 unreadable(path, code);
                 return;
             }
-            boolean xml = SkillValueFiles.isXml(path, text);
-            var found = SkillKeyFinder.find(text, null, xml);
-            if (!code && !rewritten.containsKey(path) && isValuesFile(path, text, found)) {
+            var source = source(path, text);
+            var found = SkillKeyFinder.find(text, null, source);
+            if (!code && !rewritten.containsKey(path) && isValuesFile(path, text, found, source)) {
                 readValuesFile(path);
                 return;
             }
             if (!found.isEmpty()) inPlace.put(path, found);
             // A script names its own variables after the redactor's words, as password=password, so only data and
             // documents are named for a value JClaw leaves.
-            if (kind(path) != Kind.CODE && (SkillKeyFinder.leavesAWord(text, null, xml) || labelsACredential(path, text))) {
+            if (kind(path) != Kind.CODE && (SkillKeyFinder.leavesAWord(text, null, source)
+                    || labelsACredential(path, text, source))) {
                 leftWords.add(path);
             }
+        }
+
+        /** What {@code path}, holding {@code text}, is to the key finder: XML by its name or prolog first. */
+        private Source source(String path, String text) throws IOException {
+            if (SkillValueFiles.isXml(path, text)) return Source.XML;
+            var kind = kind(path);
+            if (kind == Kind.CODE) return Source.CODE;
+            return kind == Kind.AS_IS && !SkillValueFiles.isDocument(path) ? Source.DATA : Source.DOCUMENT;
         }
 
         /**
@@ -835,7 +845,7 @@ public final class SkillVaultConverter {
          * holds keys and nothing else, as a PEM file does. In a translation only a real value counts, but one named
          * as values files are is one under any name but auth.
          */
-        private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
+        private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found, Source source) {
             if (SkillValueFiles.isDocument(path)) return false;
             boolean template = isTemplate(path);
             if (!template && ((isNamedValuesFile(path) && !isLabels(path, text, found))
@@ -845,13 +855,12 @@ public final class SkillVaultConverter {
             // A page's labels name a password field in their own words ("Mot de passe"), so in a translations
             // folder only a key's shape makes a flat file one of values.
             boolean labels = template || isTranslation(path);
-            boolean xml = SkillValueFiles.isXml(path, text);
             if (SkillValueFiles.isStructured(path, text)) {
-                return !template && (!found.isEmpty()
-                        || !labels && SkillValueFiles.onlyValues(path, text) && SkillKeyFinder.flagsACredential(text, xml));
+                return !template && (!found.isEmpty() || !labels && SkillValueFiles.onlyValues(path, text)
+                        && SkillKeyFinder.flagsACredential(text, source));
             }
             if (SkillValueFiles.onlyValues(path, text)) {
-                return !found.isEmpty() || !labels && SkillKeyFinder.flagsAValue(text, xml);
+                return !found.isEmpty() || !labels && SkillKeyFinder.flagsAValue(text, source);
             }
             return !found.isEmpty() && coversAll(text, found);
         }
@@ -906,11 +915,10 @@ public final class SkillVaultConverter {
          * Whether a translation holds a value beside a credential's name, as {@code "password": "Mot de passe"} does:
          * it stays, since a label in another language looks like any value, but a check names it.
          */
-        private static boolean labelsACredential(String path, String text) {
+        private static boolean labelsACredential(String path, String text, Source source) {
             if (!isTranslation(path) || !SkillValueFiles.onlyValues(path, text)) return false;
-            boolean xml = SkillValueFiles.isXml(path, text);
-            return SkillValueFiles.isStructured(path, text) ? SkillKeyFinder.flagsACredential(text, xml)
-                    : SkillKeyFinder.flagsAValue(text, xml);
+            return SkillValueFiles.isStructured(path, text) ? SkillKeyFinder.flagsACredential(text, source)
+                    : SkillKeyFinder.flagsAValue(text, source);
         }
 
         /** A file of named values, or one that holds a key and nothing else, by its name alone or its original's. */
@@ -951,7 +959,7 @@ public final class SkillVaultConverter {
             if (text == null) return null;
             var block = declarationBlock(text);
             if (block == null) return text;
-            var found = SkillKeyFinder.find(text, null, false).stream()
+            var found = SkillKeyFinder.find(text, null, Source.DOCUMENT).stream()
                     .filter(f -> f.start() < block.end() && f.end() > block.start()).toList();
             if (found.isEmpty()) return text;
             var lines = new ArrayList<>(Arrays.asList(text.split("\n", -1)));

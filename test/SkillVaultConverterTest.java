@@ -1690,6 +1690,166 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A MySQL option file's bare option, as mysqldump's {@code quick} is, is a flag with no value, and an
+     * {@code !includedir} line a directive: neither stops my.cnf reading as values, so its password of several words
+     * goes to the vault with the file, and the flags are declared as nothing. An indented word continues the value
+     * above it, as in an INI file read by Python's configparser, so such a file keeps its text and has its key replaced.
+     */
+    @Test
+    void anOptionFilesBareOptionIsAFlagWithNoValue() throws Exception {
+        var hosts = "[db]\ndb_password = %s\nhosts =\n    alpha\n    beta\n";
+        var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", hosts.formatted("Tr0ub4dor3ini"),
+                "tools/my.cnf", "[client]\nuser = ops\npassword = correct horse battery\n\n"
+                + "[mysqldump]\nquick\nquote-names\nmax_allowed_packet = 16M\n\n!includedir /etc/mysql/conf.d/\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("SKILL_USER", SETTING, "tools/my.cnf (client.user)"),
+                new Declared("PASSWORD", SECRET, "tools/my.cnf (client.password)"),
+                new Declared("MAX_ALLOWED_PACKET", SECRET, "tools/my.cnf (mysqldump.max_allowed_packet)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/hosts.ini (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/my.cnf", "removed",
+                List.of("SKILL_USER", "PASSWORD", "MAX_ALLOWED_PACKET"), null),
+                new ValueFile("tools/hosts.ini", "keys-replaced", List.of("DB_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/my.cnf (client.password)\n"
+                + "MAX_ALLOWED_PACKET=   # From tools/my.cnf (mysqldump.max_allowed_packet)\n"
+                + "DB_PASSWORD=   # From tools/hosts.ini (line 2)\n"
+                + "setting SKILL_USER=   # From tools/my.cnf (client.user)\n```\n",
+                "tools/hosts.ini", hosts.formatted("$DB_PASSWORD")), written(converted));
+    }
+
+    /**
+     * A path built from a variable, as an OpenSSL config's {@code private_key = $dir/private/ca.key.pem} is, names
+     * where a key lives and is no value, so a CA's openssl.cnf holding no other stays as it is; one holding a password
+     * still goes to the vault.
+     */
+    @Test
+    void anOpenSslConfigNamingItsKeyByAPathStays() throws Exception {
+        var ca = "[ ca ]\ndefault_ca = CA_default\n\n[ CA_default ]\ndir = /root/ca\ncerts = $dir/certs\n"
+                + "private_key = $dir/private/ca.key.pem\ncertificate = $dir/certs/ca.cert.pem\n\n[ req ]\n"
+                + "default_bits = 2048\ndistinguished_name = req_distinguished_name\n\n[ v3_ca ]\n"
+                + "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always,issuer\n"
+                + "basicConstraints = critical, CA:true\n";
+        var dir = skill("SKILL.md", HEAD, "tools/openssl.cnf", ca,
+                "tools/req.cnf", "[ req ]\noutput_password = Tr0ub4dor3ssl\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("OUTPUT_PASSWORD", SECRET, "tools/req.cnf (req.output_password)")),
+                c.declared());
+        assertEquals(List.of(new ValueFile("tools/req.cnf", "removed", List.of("OUTPUT_PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "OUTPUT_PASSWORD=   # From tools/req.cnf (req.output_password)\n```\n",
+                "tools/openssl.cnf", ca), written(converted));
+    }
+
+    /**
+     * A document's element may quote its value, as {@code <password>"Tr0ub4dor3q"</password>} does, and it is still replaced;
+     * a script's concatenation shown in a document is code, not a value; and a type such as {@code string} in a
+     * credential element is a plain word, which a check names.
+     */
+    @Test
+    void aDocumentsQuotedElementValueIsReplacedAndAPlainWordNamedInACheck() throws Exception {
+        var quoted = "# Login\n\n```xml\n<password>%s</password>\n```\n";
+        var concatenated = "# Build\n\n```js\nconst body = (token) => '<apiToken>'+token+'</apiToken>';\n```\n";
+        var types = "# Types\n\n```xml\n<password>string</password>\n```\n";
+        var dir = skill("SKILL.md", HEAD,
+                "references/build.md", concatenated,
+                "references/login.md", quoted.formatted("\"Tr0ub4dor3q\""),
+                "references/types.md", types);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "references/login.md (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/login.md", "keys-replaced", List.of("PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(Check.warning(
+                "references/types.md looks like it holds a value JClaw did not replace: check it.")), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "PASSWORD=   # From references/login.md (line 4)\n```\n",
+                "references/build.md", concatenated,
+                "references/login.md", quoted.formatted("$PASSWORD"),
+                "references/types.md", types), written(converted));
+    }
+
+    /**
+     * A comment or a processing instruction inside a credential element hides no value: the text around it is the
+     * value, before it, after it or on both sides of it.
+     */
+    @Test
+    void aCommentInsideAnElementHidesNoValue() throws Exception {
+        var app = "<app>\n  <password><!-- prod --> %s</password>\n  <token>%s<!-- rotate --></token>\n"
+                + "  <secret><?vault keep?>%s</secret>\n  <apiKey>%s</apiKey>\n</app>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.xml",
+                app.formatted("Tr0ub4dor3cm", "Tr0ub4dor3tk", "Tr0ub4dor3pi", "Tr0ub<!-- split -->4dor3ak"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/app.xml (line 2)"),
+                new Declared("TOKEN", SECRET, "tools/app.xml (line 3)"),
+                new Declared("SECRET", SECRET, "tools/app.xml (line 4)"),
+                new Declared("API_KEY", SECRET, "tools/app.xml (line 5)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.xml", "keys-replaced",
+                List.of("PASSWORD", "TOKEN", "SECRET", "API_KEY"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/app.xml (line 2)\n"
+                + "TOKEN=   # From tools/app.xml (line 3)\n"
+                + "SECRET=   # From tools/app.xml (line 4)\n"
+                + "API_KEY=   # From tools/app.xml (line 5)\n```\n",
+                "tools/app.xml", app.formatted("$PASSWORD", "$TOKEN", "$SECRET", "$API_KEY")), written(converted));
+    }
+
+    /**
+     * A data file that is neither a script nor a document but is not known as XML, as a SOAP request with no prolog
+     * or a template of settings.xml is, keeps a credential element's text of several words, and a check names it.
+     */
+    @Test
+    void aDataFilesElementOfSeveralWordsIsNamedInACheck() throws Exception {
+        var element = "<auth>\n  <password>correct horse battery staple</password>\n</auth>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/request.soap", element, "tools/settings.xml.j2", element);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(
+                Check.warning("tools/request.soap looks like it holds a value JClaw did not replace: check it."),
+                Check.warning("tools/settings.xml.j2 looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/request.soap", element, "tools/settings.xml.j2", element),
+                written(converted));
+    }
+
+    /**
+     * An editor's backup ending in {@code ~} never reaches the library, whatever it copies: it is left out with the
+     * editor's other files, so a password.txt~ takes its value nowhere.
+     */
+    @Test
+    void anEditorsBackupEndingInATildeIsLeftOut() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/api_token.txt~", "Tr0ub4dor3tl\n",
+                "tools/prices.csv~", "model,price\nsonnet,3\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(new LeftOut("tools/api_token.txt~", "editor settings"),
+                new LeftOut("tools/prices.csv~", "editor settings")), c.leftOut());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD), written(converted));
+    }
+
+    /**
      * A key store is dropped with its check line wherever it sits, as a .p12 is: KeePass's .kdbx and .kdb, Bouncy
      * Castle's .bks in any case, a .pkcs12 and a GnuPG .gpg among them. Another binary file, such as a picture, says
      * nothing.

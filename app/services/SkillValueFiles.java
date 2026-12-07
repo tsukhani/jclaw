@@ -55,6 +55,8 @@ final class SkillValueFiles {
     private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".cnf", ".toml");
     /** An INI or TOML section header, {@code [db]}, {@code [backup.api]} or a TOML array's {@code [[servers]]}. */
     private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
+    /** An option a section names with no value, as mysqldump's {@code quick} in MySQL's option files: a flag. */
+    private static final Pattern BARE_OPTION = Pattern.compile("[A-Za-z_][\\w.-]{0,127}+");
     /**
      * The stems of the files of named values comment 17431 names (config.json, settings.yaml), alone or before a
      * qualifier such as {@code config.local}: such a file is read into the vault whatever its values look like.
@@ -359,16 +361,17 @@ final class SkillValueFiles {
 
     /**
      * Each {@code NAME=value} line by its name, or null when a line that is not blank, a comment or, where
-     * {@code sections}, a section header, is no such line. A key two sections share is named with its section in
+     * {@code sections}, a section header, is no such line. In an {@code ini} file, a {@code ;} starts a comment too
+     * and an option a section names alone holds no value. A key two sections share is named with its section in
      * front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
      */
-    private static @Nullable List<Value> assignments(String text, Colons colons, boolean sections, boolean semicolons) {
+    private static @Nullable List<Value> assignments(String text, Colons colons, boolean sections, boolean ini) {
         var found = new ArrayList<Assignment>();
         String section = null;
         for (var line : text.split("\\R")) {
             var trimmed = line.strip();
             if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")
-                    || semicolons && trimmed.startsWith(";")) {
+                    || ini && trimmed.startsWith(";")) {
                 continue;
             }
             var header = SECTION.matcher(trimmed);
@@ -376,6 +379,8 @@ final class SkillValueFiles {
                 section = header.group(1).strip();
                 continue;
             }
+            // An indented word continues the value above it, as configparser reads one, and is no flag.
+            if (ini && section != null && BARE_OPTION.matcher(line.stripTrailing()).matches()) continue;
             var m = ASSIGNMENT.matcher(line);
             if (!m.matches()) return null;
             boolean colon = m.group(2).equals(":");
