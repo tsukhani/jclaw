@@ -47,10 +47,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Unit tests for {@link SessionCompactor} (JCLAW-38).
@@ -70,6 +73,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     private static final int ROW_TOKENS = 1_500;
     private static final int ROW_CHARS = 4 * ROW_TOKENS;
     private static final Pattern SEEDED_LABEL = Pattern.compile("\\b((?:Early|Later) \\d+) content\\b");
+    private static final String NOTICE = "Task 'digest' (run 4) completed.";
 
     private Agent agent;
 
@@ -1172,7 +1176,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
             assertTrue(result.compacted(), "expected compaction success, got reason=" + result.skipReason());
             commitAndReopen();
-            var firstKept = ConversationService.loadRecentMessages(Conversation.findById(conv.id)).getFirst();
+            var firstKept = ConversationService.loadRecentMessages(Conversation.findById(conv.id)).stream()
+                    .filter(m -> !m.id.equals(notice.id)).findFirst().orElseThrow();
             List<Message> before = Message.find("conversation.id = ?1 AND id < ?2 AND id <> ?3 ORDER BY id",
                     conv.id, firstKept.id, notice.id).fetch();
             var expected = before.stream().flatMap(m -> seededLabels(m.content).stream()).toList();
@@ -1214,6 +1219,177 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var kept = ConversationService.loadRecentMessages(Conversation.findById(conv.id));
         assertEquals(List.of("Later 0", "Later 1"), kept.stream().flatMap(m -> seededLabels(m.content).stream())
                 .toList(), "the notice alone is summarized");
+    }
+
+    // A notice posted while a turn's tool runs is saved before the tool's result (JF-732). It stays unread until the
+    // turn its wake starts, while afterReply's background compaction, or the prologue of a turn queued ahead of the
+    // wake, can already run.
+    @Test
+    void aNoticeNoTurnHasReadThatLandedBetweenAToolCallAndItsResultIsNeverWhereASummaryEnds() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = seedTurnWithNoticeAfterItsFirstCall(conv, 12, 6);
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        try {
+            var seen = new ArrayList<ChatMessage>();
+            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+                seen.add(msgs.getLast());
+                return asSummary("summary of the earlier exchanges");
+            });
+
+            assertTrue(result.compacted(), result.skipReason());
+            assertEquals(List.of(transcript(rows, 0, 12, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
+                    "the summary ends before the turn's prompt, the latest message the user wrote");
+            commitAndReopen();
+            assertEquals(Stream.concat(Stream.of("user: do the long task"), roundLines(0, 6)).toList(),
+                    shown(turnMessages(conv.id)), "each call is followed by its result, and the notice is left out");
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
+    }
+
+    @Test
+    void aReleasedNoticeSavedBetweenAToolCallAndItsResultIsNeverWhereASummaryEnds() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = seedTurnWithNoticeAfterItsFirstCall(conv, 12, 6);
+        BackgroundCompletion.release(conv.id, notice.id);
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        var seen = new ArrayList<ChatMessage>();
+
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            seen.add(msgs.getLast());
+            return asSummary("summary of the earlier exchanges");
+        });
+
+        assertTrue(result.compacted(), result.skipReason());
+        assertEquals(List.of(transcript(rows, 0, 12, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen);
+        commitAndReopen();
+        var expected = new ArrayList<>(List.of("user: do the long task", "assistant: step call-0", "tool: result call-0",
+                "user: " + NOTICE));
+        expected.addAll(roundLines(1, 6).toList());
+        assertEquals(expected, shown(turnMessages(conv.id)), "the turn reads the notice after the round it landed in");
+    }
+
+    @Test
+    void aShorterTryAtASummaryNeverEndsOnANoticeSavedInsideAToolRound() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        millisecondsApart(() -> {
+            seedMessages(conv, 6, "Early");
+            var notice = appendTurnWithNoticeAfterItsFirstCall(conv, 4);
+            BackgroundCompletion.release(conv.id, notice.id);
+            ConversationService.appendMessage(conv, MessageRole.ASSISTANT,
+                    sized(MessageRole.ASSISTANT, "the long task is done"), null, null, null);
+            seedMessages(conv, 10, "Later");
+        });
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        var seen = new ArrayList<ChatMessage>();
+
+        // The rows before the kept tail are 17, so the half-share try is cut back from row 8, the notice.
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            seen.add(msgs.getLast());
+            if (seen.size() < 3) throw new IllegalStateException();
+            return asSummary("summary " + seen.size());
+        }, true, null);
+
+        assertTrue(result.compacted(), result.skipReason());
+        int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
+        assertEquals(List.of(transcript(rows, 0, 17, toolChars), transcript(rows, 0, 17, 0), transcript(rows, 0, 6, 0),
+                transcript(rows, 6, 17, toolChars)), seen,
+                "the half-share try ends before the turn's prompt, and the next summary starts from that prompt");
+    }
+
+    @Test
+    void aNoticeACompactionSummarizedPastIsReadByTheNextTurnAndTheNextSummaryOnceItsWakeIsDropped() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 4, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedMessages(conv, 25, "Later");
+        });
+        commitAndReopen();
+
+        Instant floor;
+        try {
+            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("first summary"));
+            assertTrue(first.compacted(), first.skipReason());
+            assertEquals(20, first.turnsCompacted(), "Early 0 to 3 and Later 0 to 15, the notice left out");
+            commitAndReopen();
+            floor = Conversation.<Conversation>findById(conv.id).compactionSince;
+        } finally {
+            // As the queue does with a wake it drops.
+            BackgroundCompletion.release(conv.id, notice.get().id);
+        }
+        commitAndReopen();
+
+        var expected = new ArrayList<>(List.of("user: " + NOTICE));
+        for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        assertEquals(expected, shown(turnMessages(conv.id)), "the next turn reads the notice where the kept rows start");
+
+        var sinceFloor = allRows(conv.id).stream().filter(r -> !r.createdAt().isBefore(floor)).toList();
+        var seen = new ArrayList<ChatMessage>();
+        var next = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            seen.add(msgs.getLast());
+            return asSummary("second summary");
+        }, true, null);
+        assertTrue(next.compacted(), next.skipReason());
+        assertEquals(List.of(transcript(sinceFloor, 0, 1, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
+                "the next summary reads it");
+        assertEquals(sized(MessageRole.USER, NOTICE), sinceFloor.getFirst().content());
+    }
+
+    @Test
+    void aNoticeACompactionSummarizedPastAtAToolRoundIsLeftOutUnderTheLeadingNoteAndReadOnceReleased() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = seedTurnWithNoticeAfterItsFirstCall(conv, 0, 31);
+        commitAndReopen();
+
+        try {
+            var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("the long turn"));
+            assertTrue(result.compacted(), result.skipReason());
+            assertEquals(53, result.turnsCompacted(), "the prompt and rounds 0 to 25, the notice left out");
+            commitAndReopen();
+            assertEquals(Stream.concat(Stream.of("user: " + SessionCompactor.LEADING_USER_NOTE), roundLines(26, 31))
+                            .toList(),
+                    shown(turnMessages(conv.id)), "the kept rows still open on the note while the notice waits");
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.id);
+        }
+        commitAndReopen();
+
+        assertEquals(Stream.concat(Stream.of("user: " + NOTICE), roundLines(26, 31)).toList(),
+                shown(turnMessages(conv.id)), "released, the notice opens the kept rows");
+    }
+
+    @Test
+    void aNoticeItsTurnTookWhileTheSummaryWasWrittenStaysWhereItsTurnMovedIt() throws Exception {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 4, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedMessages(conv, 25, "Later");
+        });
+        commitAndReopen();
+        var take = BackgroundCompletion.class.getDeclaredMethod("take", Long.class, Long.class);
+        take.setAccessible(true);
+
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            assertEquals(true, take.invoke(null, conv.id, notice.get().id), "test precondition: the notice was held");
+            return asSummary("summary without the notice");
+        });
+
+        assertTrue(result.compacted(), result.skipReason());
+        assertEquals(20, result.turnsCompacted());
+        commitAndReopen();
+        var expected = new ArrayList<String>();
+        for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        expected.add("user: " + NOTICE);
+        assertEquals(expected, shown(turnMessages(conv.id)), "its turn reads the notice last, after every row");
     }
 
     @Test
@@ -3134,6 +3310,57 @@ class SessionCompactorTest extends TransactionalUnitTest {
             out.add(result("call-" + r));
         }
         return out;
+    }
+
+    /**
+     * {@code earlyRows} rows {@code Early i}, then {@link #oneLongTurn} of {@code rounds} with a held task notice of
+     * {@link #NOTICE} saved between call 0 and its result, as one posted while that tool ran; every row a millisecond
+     * apart.
+     */
+    private static Message seedTurnWithNoticeAfterItsFirstCall(Conversation conv, int earlyRows, int rounds) {
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, earlyRows, "Early");
+            notice.set(appendTurnWithNoticeAfterItsFirstCall(conv, rounds));
+        });
+        return notice.get();
+    }
+
+    private static Message appendTurnWithNoticeAfterItsFirstCall(Conversation conv, int rounds) {
+        Message notice = null;
+        var turn = oneLongTurn(rounds);
+        for (int i = 0; i < turn.size(); i++) {
+            if (i == 2) {
+                notice = BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE),
+                        TaskRunReports.MESSAGE_KIND_RESULT, "{}");
+            }
+            var m = turn.get(i);
+            ConversationService.appendMessage(conv, MessageRole.fromValue(m.role), m.content, m.toolCalls,
+                    m.toolResults, null);
+        }
+        return Objects.requireNonNull(notice, "a turn of at least one round");
+    }
+
+    private static void millisecondsApart(Runnable seeding) {
+        var tick = new AtomicLong(Instant.now().minusSeconds(3_600).toEpochMilli());
+        var ticking = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return Instant.ofEpochMilli(tick.incrementAndGet()); }
+        };
+        AppClock.runWith(ticking, seeding);
+    }
+
+    /** The lines {@link #shown} gives rounds {@code from} to {@code to}, exclusive, of {@link #oneLongTurn}. */
+    private static Stream<String> roundLines(int from, int to) {
+        return IntStream.range(from, to).boxed()
+                .flatMap(r -> Stream.of("assistant: step call-" + r, "tool: result call-" + r));
+    }
+
+    /** A turn's messages after its system prompt, each as its role and its text without the padding seeding adds. */
+    private static List<String> shown(List<ChatMessage> turn) {
+        return turn.subList(1, turn.size()).stream()
+                .map(m -> m.role() + ": " + ((String) m.content()).replaceFirst(" x+$", "")).toList();
     }
 
     private static void seedOneLongTurn(Conversation conv, int rounds) {

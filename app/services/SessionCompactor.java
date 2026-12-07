@@ -601,10 +601,9 @@ public final class SessionCompactor {
         var tries = new ArrayList<SummaryTry>(2 + RETRY_SHARES.size());
         tries.add(new SummaryTry(plan, false, "all %d messages".formatted(rows)));
         tries.add(new SummaryTry(plan, true, "all %d messages without tool output".formatted(rows)));
-        var roles = plan.toSummarize().stream().map(MessageSnapshot::role).toList();
         int shortest = rows;
         for (int share : RETRY_SHARES) {
-            int cut = latestCut(roles, 1, rows * share / 100);
+            int cut = latestCut(plan.cutRoles(), 1, rows * share / 100);
             if (cut <= 0 || cut >= shortest) continue;
             shortest = cut;
             tries.add(new SummaryTry(shortened(plan, cut), true,
@@ -624,8 +623,8 @@ public final class SessionCompactor {
                 next++;
             }
         }
-        return new CompactionPlan(List.copyOf(head), plan.toSummarize().get(cut), plan.turnsOwnHistory(), false,
-                plan.skipped(), userRows);
+        return new CompactionPlan(List.copyOf(head), plan.cutRoles().subList(0, cut), plan.toSummarize().get(cut),
+                plan.turnsOwnHistory(), false, plan.skipped(), userRows, plan.held());
     }
 
     /**
@@ -692,6 +691,7 @@ public final class SessionCompactor {
                     plan.toSummarize().getLast().createdAt()).save();
             conv.compactionSince = plan.firstKept().createdAt();
             conv.save();
+            BackgroundCompletion.keepAboveFloor(plan.held(), plan.firstKept().createdAt());
         });
         return new Outcome(plan, made, "");
     }
@@ -1478,8 +1478,8 @@ public final class SessionCompactor {
         long total = ConversationService.countSinceFloor(conv);
         var recent = ConversationService.loadRecentMessages(conv);
         boolean pastLimit = total > recent.size();
-        int boundary = tailStart(recent, tailBudget(force, callTokens), pastLimit ? 0 : summaryMinimum(force),
-                pastLimit ? 0 : 1);
+        int boundary = tailStart(recent, BackgroundCompletion.untaken(conversationId), tailBudget(force, callTokens),
+                pastLimit ? 0 : summaryMinimum(force), pastLimit ? 0 : 1);
         return (int) Math.max(0, total - recent.size() + Math.max(0, boundary));
     }
 
@@ -1705,13 +1705,16 @@ public final class SessionCompactor {
      */
     public record MessageSnapshot(String role, String content, String toolCalls, String toolResults, Instant createdAt) {}
     /**
-     * One summary call's rows. {@code turnsOwnHistory} when they are the head of the history the turn loaded, so the
-     * turn's own request can carry them; {@code last} when {@code firstKept} starts the conversation's kept tail
-     * rather than the next chunk; {@code skipped}, the rows the newest-rows fallback leaves behind it unsummarized;
-     * {@code userRows}, those of {@code toSummarize} the user wrote, which a summary's check reads.
+     * One summary call's rows. {@code cutRoles}, their roles as a cut reads them ({@link #cutRoles}); {@code
+     * turnsOwnHistory} when they are the head of the history the turn loaded, so the turn's own request can carry them;
+     * {@code last} when {@code firstKept} starts the conversation's kept tail rather than the next chunk; {@code
+     * skipped}, the rows the newest-rows fallback leaves behind it unsummarized; {@code userRows}, those of {@code
+     * toSummarize} the user wrote, which a summary's check reads; {@code held}, the notices no turn had read when the
+     * plan was made, left out of {@code toSummarize}.
      */
-    record CompactionPlan(List<MessageSnapshot> toSummarize, MessageSnapshot firstKept, boolean turnsOwnHistory,
-                          boolean last, int skipped, List<MessageSnapshot> userRows) {}
+    record CompactionPlan(List<MessageSnapshot> toSummarize, List<@Nullable String> cutRoles,
+                          MessageSnapshot firstKept, boolean turnsOwnHistory, boolean last, int skipped,
+                          List<MessageSnapshot> userRows, Set<Long> held) {}
 
     /**
      * The next summary call's rows (JF-159): within the history limit, every row before the kept tail
@@ -1730,10 +1733,10 @@ public final class SessionCompactor {
         var recent = ConversationService.loadRecentMessages(conv);
         var held = BackgroundCompletion.untaken(conversationId);
         if (firstCall && total <= limit) {
-            return planAt(recent, keptTailStart(recent, keep, summaryMinimum(force)), true, true, 0, held);
+            return planAt(recent, tailStart(recent, held, keep, summaryMinimum(force), 1), true, true, 0, held);
         }
         // No minimum: past the limit, and through the rest of a catch-up begun there, rows not summarized are dropped unread.
-        int inWindow = tailStart(recent, keep, 0, total > recent.size() ? 0 : 1);
+        int inWindow = tailStart(recent, held, keep, 0, total > recent.size() ? 0 : 1);
         long tail = total - recent.size() + Math.max(0, inWindow);
         var oldest = ConversationService.loadOldestMessages(conv, (int) Math.min(total, limit + 1L));
         int reach = (int) Math.min(limit, tail);
@@ -1741,37 +1744,42 @@ public final class SessionCompactor {
         if (inWindow >= 0 && tail > 0 && tail <= Math.min(reach, fit)) {
             return planAt(oldest, reach, false, true, 0, held);
         }
-        int boundary = latestCut(oldest.stream().map(m -> m.role).toList(), 1, Math.min(reach, fit));
+        var oldestRoles = cutRoles(oldest, held);
+        int boundary = latestCut(oldestRoles, 1, Math.min(reach, fit));
         if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
         // One chunk over the budget beats none: the call may still fit, and one that fails only stops the catch-up.
-        boundary = earliestCut(oldest, fit + 1, reach);
+        boundary = earliestCut(oldestRoles, fit + 1, reach);
         if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
         if (total <= limit) return Optional.empty();
         EventLogger.info("compaction", null, null, ("Compaction for conversation %d found no user message or tool "
                 + "round to end a summary on among its oldest rows; the %d rows before its newest %d are not summarized")
                 .formatted(conversationId, total - limit, limit));
-        return planAt(recent, tailStart(recent, keep, 0, 1), firstCall, true, (int) (total - limit), held);
+        return planAt(recent, tailStart(recent, held, keep, 0, 1), firstCall, true, (int) (total - limit), held);
     }
 
     /**
      * The plan summarizing {@code rows} before {@code boundary}, but for the {@code held} notices: no turn has read one
-     * yet, and the turn that takes it moves it past the floor this plan sets (JF-206). The turn's own list leaves them
-     * out too, so its prefix still lines up with the rows summarized.
+     * yet, and the turn that takes it moves it past the floor this plan sets (JF-206); one whose turn never runs is
+     * moved onto that floor when the summary is stored (JF-732). The turn's own list leaves them out too, so its
+     * prefix still lines up with the rows summarized.
      */
     private static Optional<CompactionPlan> planAt(List<Message> rows, int boundary, boolean turnsOwnHistory,
                                                    boolean last, int skipped, Set<Long> held) {
         if (boundary <= 0) return Optional.empty();
+        var roles = cutRoles(rows, held);
         var snaps = new ArrayList<MessageSnapshot>(boundary);
+        var snapRoles = new ArrayList<@Nullable String>(boundary);
         var userRows = new ArrayList<MessageSnapshot>();
         for (int i = 0; i < boundary; i++) {
             if (held.contains(rows.get(i).id)) continue;
             var snap = snapshot(rows.get(i));
             snaps.add(snap);
+            snapRoles.add(roles.get(i));
             if (usersOwnWords(rows.get(i))) userRows.add(snap);
         }
         if (snaps.isEmpty()) return Optional.empty();
-        return Optional.of(new CompactionPlan(snaps, snapshot(rows.get(boundary)), turnsOwnHistory, last, skipped,
-                userRows));
+        return Optional.of(new CompactionPlan(snaps, snapRoles, snapshot(rows.get(boundary)), turnsOwnHistory, last,
+                skipped, userRows, held));
     }
 
     /** How many of {@code rows}, from the first, fit in {@code tokens} at four characters a token as a transcript renders them. */
@@ -1953,17 +1961,20 @@ public final class SessionCompactor {
      * latest user message and what follows it are kept whole when they alone pass {@code keepTokens}. With less than
      * {@code minTokens} before the latest user message, or none, the cut falls after a finished tool round inside its
      * turn instead (JF-236). A row counts the characters {@link #renderTurns(List)} renders it with, over four. The
-     * cut is a user row or an assistant row straight after a tool result, so no tool call is separated from its result.
+     * cut is a user row or an assistant row straight after a tool result, so no tool call is separated from its result;
+     * never a background notice saved inside a tool round ({@link #cutRoles}).
      */
     public static int keptTailStart(List<Message> rows, long keepTokens, long minTokens) {
-        return tailStart(rows, keepTokens, minTokens, 1);
+        return tailStart(rows, Set.of(), keepTokens, minTokens, 1);
     }
 
     // lowest is 0 for the newest rows of a chat past its history limit: a cut at the first summarizes those before it.
-    private static int tailStart(List<Message> rows, long keepTokens, long minTokens, int lowest) {
+    private static int tailStart(List<Message> rows, Set<Long> held, long keepTokens, long minTokens, int lowest) {
         int n = rows.size();
+        var roles = cutRoles(rows, held);
         var tokens = new long[n];
-        for (int i = 0; i < n; i++) tokens[i] = rowTokens(rows.get(i));
+        // The turn's request leaves a held notice out, so it fills neither the kept tail nor the summary's minimum.
+        for (int i = 0; i < n; i++) tokens[i] = isHeld(rows.get(i), held) ? 0 : rowTokens(rows.get(i));
         int fits = n;
         long tail = 0;
         while (fits > 0 && tail + tokens[fits - 1] <= keepTokens) {
@@ -1977,48 +1988,75 @@ public final class SessionCompactor {
             head += tokens[i];
         }
         if (enough < 0) return -1;
-        int user = latestUserRow(rows, 0, n - 1);
-        if (user >= enough) return fits <= user ? earliestAnyCut(rows, Math.max(fits, enough), user) : user;
-        int cut = earliestAnyCut(rows, Math.max(fits, enough), n - 1);
-        return cut >= 0 ? cut : latestAnyCut(rows, enough, fits - 1);
+        int user = latestUserRow(roles, 0, n - 1);
+        if (user >= enough) return fits <= user ? earliestAnyCut(roles, Math.max(fits, enough), user) : user;
+        int cut = earliestAnyCut(roles, Math.max(fits, enough), n - 1);
+        return cut >= 0 ? cut : latestAnyCut(roles, enough, fits - 1);
     }
 
     private static long rowTokens(Message m) {
         return renderTurns(List.of(snapshot(m))).length() / 4;
     }
 
+    /**
+     * {@code rows}' roles as a cut reads them (JF-732): null for a notice no turn has read yet ({@code held}), which is
+     * no request a turn answers, and for a notice saved after a tool call or result, as a completion is saved whenever
+     * it ends, where a cut would summarize the call and keep its result. No cut lands on a null role, and a tool round
+     * opens past one.
+     */
+    private static List<@Nullable String> cutRoles(List<Message> rows, Set<Long> held) {
+        var roles = new ArrayList<@Nullable String>(rows.size());
+        @Nullable Message before = null;
+        for (var m : rows) {
+            boolean unseen = isHeld(m, held)
+                    || (BackgroundCompletion.isNotice(m) && before != null && callsOrAnswersATool(before));
+            roles.add(unseen ? null : m.role);
+            if (!unseen) before = m;
+        }
+        return roles;
+    }
+
+    // keptTailStart takes unsaved rows, which have no id, and Set.of refuses contains(null).
+    private static boolean isHeld(Message m, Set<Long> held) {
+        return m.id != null && held.contains(m.id);
+    }
+
+    private static boolean callsOrAnswersATool(Message m) {
+        return MessageRole.TOOL.value.equals(m.role) || (m.toolCalls != null && !m.toolCalls.isBlank());
+    }
+
     /** The first row from {@code from} to {@code to} a summary may end on, user row or tool round alike, or -1. */
-    private static int earliestAnyCut(List<Message> rows, int from, int to) {
-        for (int i = Math.max(from, 0); i <= Math.min(to, rows.size() - 1); i++) {
-            if (endsASummary(rows, i)) return i;
+    private static int earliestAnyCut(List<@Nullable String> roles, int from, int to) {
+        for (int i = Math.max(from, 0); i <= Math.min(to, roles.size() - 1); i++) {
+            if (endsASummary(roles, i)) return i;
         }
         return -1;
     }
 
     /** {@link #earliestAnyCut} from the other end. */
-    private static int latestAnyCut(List<Message> rows, int from, int to) {
-        for (int i = Math.min(to, rows.size() - 1); i >= Math.max(from, 0); i--) {
-            if (endsASummary(rows, i)) return i;
+    private static int latestAnyCut(List<@Nullable String> roles, int from, int to) {
+        for (int i = Math.min(to, roles.size() - 1); i >= Math.max(from, 0); i--) {
+            if (endsASummary(roles, i)) return i;
         }
         return -1;
     }
 
-    private static boolean endsASummary(List<Message> rows, int i) {
-        return MessageRole.USER.value.equals(rows.get(i).role) || (i > 0 && opensToolRound(rows, i));
+    private static boolean endsASummary(List<@Nullable String> roles, int i) {
+        return MessageRole.USER.value.equals(roles.get(i)) || opensToolRound(roles, i);
     }
 
     /** The last user row at an index from {@code from} to {@code to}, or -1. */
-    private static int latestUserRow(List<Message> rows, int from, int to) {
-        for (int i = Math.min(to, rows.size() - 1); i >= from; i--) {
-            if (MessageRole.USER.value.equals(rows.get(i).role)) return i;
+    private static int latestUserRow(List<@Nullable String> roles, int from, int to) {
+        for (int i = Math.min(to, roles.size() - 1); i >= from; i--) {
+            if (MessageRole.USER.value.equals(roles.get(i))) return i;
         }
         return -1;
     }
 
     /** The first user row at an index from {@code from} to {@code to}, or -1. */
-    private static int earliestUserRow(List<Message> rows, int from, int to) {
-        for (int i = from; i <= Math.min(to, rows.size() - 1); i++) {
-            if (MessageRole.USER.value.equals(rows.get(i).role)) return i;
+    private static int earliestUserRow(List<@Nullable String> roles, int from, int to) {
+        for (int i = from; i <= Math.min(to, roles.size() - 1); i++) {
+            if (MessageRole.USER.value.equals(roles.get(i))) return i;
         }
         return -1;
     }
@@ -2026,40 +2064,41 @@ public final class SessionCompactor {
     /**
      * The last row from {@code from} to {@code to} a summary may end on: a user row, else the row opening a tool
      * round (JF-236). A turn of many tool rounds under one prompt has no user row to cut at, so it was never
-     * summarized however far past the trigger it ran. Read from the rows' roles alone, so a plan's snapshots are cut
-     * by the same rule.
+     * summarized however far past the trigger it ran. Read from the rows' roles as a cut reads them, {@link #cutRoles},
+     * which a plan keeps for its snapshots, so they are cut by the same rule.
      */
-    private static int latestCut(List<String> roles, int from, int to) {
+    private static int latestCut(List<@Nullable String> roles, int from, int to) {
         int last = Math.min(to, roles.size() - 1);
         for (int i = last; i >= from; i--) {
             if (MessageRole.USER.value.equals(roles.get(i))) return i;
         }
         for (int i = last; i >= Math.max(from, 1); i--) {
-            if (opensToolRound(roles.get(i), roles.get(i - 1))) return i;
+            if (opensToolRound(roles, i)) return i;
         }
         return -1;
     }
 
     /** {@link #latestCut} from the other end: the first such row. */
-    private static int earliestCut(List<Message> rows, int from, int to) {
-        int user = earliestUserRow(rows, from, to);
+    private static int earliestCut(List<@Nullable String> roles, int from, int to) {
+        int user = earliestUserRow(roles, from, to);
         if (user >= 0) return user;
-        for (int i = Math.max(from, 1); i <= Math.min(to, rows.size() - 1); i++) {
-            if (opensToolRound(rows, i)) return i;
+        for (int i = Math.max(from, 1); i <= Math.min(to, roles.size() - 1); i++) {
+            if (opensToolRound(roles, i)) return i;
         }
         return -1;
     }
 
     /**
-     * An assistant row straight after a tool result: every call before it has been answered, so a cut here never
-     * separates a call from its result, which providers reject.
+     * An assistant row straight after a tool result, past any row a cut does not read: every call before it has been
+     * answered, so a cut here never separates a call from its result, which providers reject.
      */
-    private static boolean opensToolRound(List<Message> rows, int i) {
-        return opensToolRound(rows.get(i).role, rows.get(i - 1).role);
-    }
-
-    private static boolean opensToolRound(String role, String previousRole) {
-        return MessageRole.ASSISTANT.value.equals(role) && MessageRole.TOOL.value.equals(previousRole);
+    private static boolean opensToolRound(List<@Nullable String> roles, int i) {
+        if (!MessageRole.ASSISTANT.value.equals(roles.get(i))) return false;
+        for (int j = i - 1; j >= 0; j--) {
+            var previous = roles.get(j);
+            if (previous != null) return MessageRole.TOOL.value.equals(previous);
+        }
+        return false;
     }
 
     /**

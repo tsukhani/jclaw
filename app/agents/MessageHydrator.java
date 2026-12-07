@@ -126,12 +126,14 @@ public final class MessageHydrator {
         var afterRound = new ArrayList<ChatMessage>();
 
         var history = ConversationService.loadRecentMessages(conversation);
-        // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236).
-        if (conversation.compactionSince != null && !history.isEmpty()
-                && !MessageRole.USER.value.equals(history.getFirst().role)) {
+        var untaken = BackgroundCompletion.untaken(conversation.id);
+        // A cut at a tool round leaves the floor's history opening on an assistant row (JF-236), behind any notice the
+        // compaction moved onto the floor and no turn has read yet (JF-732), which is left out below.
+        var opening = history.stream().filter(m -> !untaken.contains(m.id)).findFirst();
+        if (conversation.compactionSince != null && opening.isPresent()
+                && !MessageRole.USER.value.equals(opening.get().role)) {
             messages.add(ChatMessage.user(SessionCompactor.LEADING_USER_NOTE));
         }
-        var untaken = BackgroundCompletion.untaken(conversation.id);
         for (var msg : history) {
             if (untaken.contains(msg.id)) continue;
             var role = MessageRole.fromValue(msg.role);

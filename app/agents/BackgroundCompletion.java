@@ -16,6 +16,7 @@ import services.scrape.ScrapeJobService;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -121,8 +122,8 @@ public final class BackgroundCompletion {
     }
 
     /**
-     * No turn will take notice {@code noticeId}: every turn reads it where it was saved, and what {@link #whenUnread}
-     * registered for it sends it on.
+     * No turn will take notice {@code noticeId}: every turn reads it where it was saved, or on the floor of a compaction
+     * that summarized past it ({@link #keepAboveFloor}), and what {@link #whenUnread} registered for it sends it on.
      */
     public static void release(Long conversationId, Long noticeId) {
         if (!unhold(conversationId, noticeId)) return;
@@ -150,6 +151,19 @@ public final class BackgroundCompletion {
         UNREAD_DELIVERIES.remove(noticeId);
         ConversationQueue.withdrawWake(conversationId, noticeId);
         return true;
+    }
+
+    /**
+     * Move each of notices {@code noticeIds} saved before {@code floor} onto it, in the caller's transaction (JF-732). A
+     * compaction leaves a notice no turn has read out of its summary, and below the floor it then sets, a notice whose
+     * wake never runs would reach no turn and no later summary. One its turn has taken is past the floor and stays.
+     */
+    public static void keepAboveFloor(Set<Long> noticeIds, Instant floor) {
+        if (noticeIds.isEmpty()) return;
+        JPA.em().createQuery("UPDATE Message m SET m.createdAt = :floor WHERE m.id IN :ids AND m.createdAt < :floor")
+                .setParameter("floor", floor)
+                .setParameter("ids", noticeIds)
+                .executeUpdate();
     }
 
     /** Whether {@code message} is a USER-role notice of a background completion, taken or not. */
