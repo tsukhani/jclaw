@@ -1566,6 +1566,103 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * Several words are one value only in an XML file, which a .config, a .wsdl or a file opening with an XML
+     * declaration is too, whatever its name: the same element in a text file with none is left as it is.
+     */
+    @Test
+    void anElementOfSeveralWordsIsAValueOnlyInAnXmlFile() throws Exception {
+        var element = "<auth>\n  <password>%s</password>\n</auth>\n";
+        var prolog = "<?xml version=\"1.0\"?>\n" + element;
+        var dir = skill("SKILL.md", HEAD,
+                "tools/notes.txt", element.formatted("correct horse notes"),
+                "tools/request.soap", prolog.formatted("correct horse soap"),
+                "tools/service.wsdl", element.formatted("correct horse wsdl"),
+                "tools/web.config", element.formatted("correct horse config"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/request.soap (line 3)"),
+                new Declared("PASSWORD_2", SECRET, "tools/service.wsdl (line 2)"),
+                new Declared("PASSWORD_3", SECRET, "tools/web.config (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/request.soap", "keys-replaced", List.of("PASSWORD"), null),
+                new ValueFile("tools/service.wsdl", "keys-replaced", List.of("PASSWORD_2"), null),
+                new ValueFile("tools/web.config", "keys-replaced", List.of("PASSWORD_3"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/request.soap (line 3)\n"
+                + "PASSWORD_2=   # From tools/service.wsdl (line 2)\n"
+                + "PASSWORD_3=   # From tools/web.config (line 2)\n```\n",
+                "tools/notes.txt", element.formatted("correct horse notes"),
+                "tools/request.soap", prolog.formatted("$PASSWORD"),
+                "tools/service.wsdl", element.formatted("$PASSWORD_2"),
+                "tools/web.config", element.formatted("$PASSWORD_3")), written(converted));
+    }
+
+    /**
+     * A script that builds XML writes an element's tags inside its string literals, so what lies between them is its
+     * code: Python on one line or over three, Java, JavaScript with no space around its {@code +} and PHP's {@code .}
+     * come back as they were, with nothing declared. A password written inside a literal's element is a value, as one
+     * an assignment gives is.
+     */
+    @Test
+    void aScriptBuildingAnXmlElementKeepsTheCodeBetweenItsTags() throws Exception {
+        var py = "def body(pw):\n    return '<Password>' + pw + '</Password>'\n\n\n"
+                + "def envelope(pw):\n    xml = '<password>'\n    xml += pw\n    xml += '</password>'\n    return xml\n";
+        var java = "class Soap {\n    String body(String password) {\n"
+                + "        return \"<password>\" + password + \"</password>\";\n    }\n}\n";
+        var js = "const body = (token) => '<apiToken>'+token+'</apiToken>';\n";
+        var php = "<?php\n$body = \"<password>\" . $pass . \"</password>\";\n";
+        var login = "BODY = \"<password>%s</password>\"\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/Soap.java", java,
+                "tools/login.py", login.formatted("Tr0ub4dor3py"),
+                "tools/soap.js", js,
+                "tools/soap.php", php,
+                "tools/soap.py", py);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/login.py (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/login.py", "keys-replaced", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.keysReplaced("tools/login.py", List.of("PASSWORD"))), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "PASSWORD=   # From tools/login.py (line 1)\n```\n",
+                "tools/Soap.java", java,
+                "tools/login.py", login.formatted("$PASSWORD"),
+                "tools/soap.js", js,
+                "tools/soap.php", php,
+                "tools/soap.py", py), written(converted));
+    }
+
+    /**
+     * An element's text of several words in a document or SKILL.md describes the value rather than giving it, as an
+     * API reference's SOAP example does, so both come back as they were with no check line; a one-word value in a
+     * document's element is replaced, as one after a colon is.
+     */
+    @Test
+    void anElementsDescriptionInADocumentIsNoValue() throws Exception {
+        var skillMd = HEAD + "\nSend `<apiKey>API key from the dashboard</apiKey>` with each request.\n";
+        var api = "# Login\n\n```xml\n<Login>\n  <username>The account's user name</username>\n"
+                + "  <password>The account's password</password>\n</Login>\n```\n\n"
+                + "It returns `<sessionToken>Token returned by Login</sessionToken>`.\n";
+        var sample = "# Sample\n\n```xml\n<password>%s</password>\n```\n";
+        var dir = skill("SKILL.md", skillMd, "references/api.md", api,
+                "references/sample.md", sample.formatted("Tr0ub4dor3doc"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "references/sample.md (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/sample.md", "keys-replaced", List.of("PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", skillMd + SECTION + "PASSWORD=   # From references/sample.md (line 4)\n```\n",
+                "references/api.md", api,
+                "references/sample.md", sample.formatted("$PASSWORD")), written(converted));
+    }
+
+    /**
      * A MySQL option file, .cnf, reads as an INI file does: my.cnf's {@code [client]} password goes to the vault, one
      * holding only settings stays, and one JClaw cannot read as text is dropped with its check line.
      */

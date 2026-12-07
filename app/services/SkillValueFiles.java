@@ -46,6 +46,9 @@ final class SkillValueFiles {
     /** Prose and markup: outside credentials/ such a file keeps its text, each key in it replaced by its name. */
     private static final Set<String> DOCUMENT_EXTENSIONS = Set.of(".md", ".markdown", ".mdx", ".rst", ".adoc", ".html",
             ".htm", ".tex", ".org");
+    private static final Set<String> XML_EXTENSIONS = Set.of(".xml", ".pom", ".config", ".csproj", ".resx", ".nuspec",
+            ".plist", ".xaml", ".wsdl", ".xsd", ".xsl", ".xslt");
+    private static final Pattern XML_DECLARATION = Pattern.compile("\\uFEFF?+\\s*+<\\?xml\\s");
     /** Files whose {@code NAME: value} lines are values; anywhere else such a line is a label in prose, as "Run:" is. */
     private static final Set<String> COLON_EXTENSIONS = Set.of(".yaml", ".yml", ".properties");
     /** Files of {@code [section]}s whose comments may start with {@code ;}: INI, MySQL's option files and TOML. */
@@ -280,6 +283,12 @@ final class SkillValueFiles {
     static boolean isDocument(String path) {
         var lower = lowerOriginal(path);
         return DOCUMENT_EXTENSIONS.stream().anyMatch(lower::endsWith);
+    }
+
+    /** Whether {@code text} is an XML file's: one of its formats by name, or any file opening with an XML declaration. */
+    static boolean isXml(String path, String text) {
+        var lower = lowerOriginal(path);
+        return XML_EXTENSIONS.stream().anyMatch(lower::endsWith) || XML_DECLARATION.matcher(text).lookingAt();
     }
 
     private static boolean isJson(String path, String stripped) {

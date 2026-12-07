@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
  * {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such as
  * {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
  * built to over-mask a log, so this is what keeps a document's examples and a script's own variables from being read
- * as keys.
+ * as keys. Each reader takes {@code xml}, whether the text is an XML file's, where an element's text of several words
+ * is one value.
  */
 final class SkillKeyFinder {
 
@@ -53,6 +54,7 @@ final class SkillKeyFinder {
      */
     private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
             + "(?:\\s[^<>]*+)?+>");
+    private static final String QUOTES = "\"'`";
     private static final String CDATA_START = "<![CDATA[";
     private static final String CDATA_END = "]]>";
     /** A host name, as a declaration's example hosts give it: {@code public-api.gamma.app}, {@code nas.lan:5001}. */
@@ -81,8 +83,8 @@ final class SkillKeyFinder {
     private record Shape(Pattern pattern, String name) {}
 
     /** The keys in {@code text}, in order; empty when it holds none. Positions in {@code ignore} are never reported. */
-    static List<Found> find(String text, @Nullable Span ignore) {
-        var spans = withWebhooks(text, maskedSpans(text));
+    static List<Found> find(String text, @Nullable Span ignore, boolean xml) {
+        var spans = withWebhooks(text, maskedSpans(text, xml));
         if (spans.isEmpty()) return List.of();
         var out = new ArrayList<Found>();
         for (var span : spans) {
@@ -144,7 +146,7 @@ final class SkillKeyFinder {
      * holds the mask, or that cannot be lined up, is read as one run per masked line, so a key is never missed. The
      * text of an XML element named for a credential is a run too.
      */
-    static List<Span> maskedSpans(String text) {
+    static List<Span> maskedSpans(String text, boolean xml) {
         var redacted = SecretRedactor.redact(text);
         List<Span> masked;
         if (redacted.equals(text)) {
@@ -153,14 +155,17 @@ final class SkillKeyFinder {
             var aligned = text.contains(MASK) ? null : align(text, redacted);
             masked = aligned != null ? aligned : maskedLines(text);
         }
-        return withElements(text, masked);
+        return withElements(text, masked, xml);
     }
 
     /**
      * {@code masked} with the text of each XML element named for a credential, as {@code <password>} and
-     * {@code <db.password>} are; a plist's {@code <key>} names the value after it and is none.
+     * {@code <db.password>} are; a plist's {@code <key>} names the value after it and is none. Outside an XML file the
+     * text counts only as one word with no quote at either end: there the element is a document's example, whose words
+     * describe the value, or a script's string literals, between which its code builds the value, as
+     * {@code '<password>' + pw + '</password>'} does.
      */
-    private static List<Span> withElements(String text, List<Span> masked) {
+    private static List<Span> withElements(String text, List<Span> masked, boolean xml) {
         if (!text.contains("</")) return masked;
         List<Span> out = null;
         var credential = new HashMap<String, Boolean>();
@@ -170,7 +175,10 @@ final class SkillKeyFinder {
             var local = m.group(2);
             if (!credential.computeIfAbsent(local, SkillKeyFinder::namesACredential)) continue;
             var run = elementText(text, m.end(), m.group(1), cdataEnds);
-            if (run == null || masked.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
+            if (run == null || !xml && !oneWordOutsideQuotes(text.substring(run.start(), run.end()))
+                    || masked.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) {
+                continue;
+            }
             if (out == null) out = new ArrayList<>(masked);
             var name = SkillValueFiles.name(local);
             var element = name.isEmpty() || NO_NAME.contains(name) ? null : name;
@@ -224,6 +232,11 @@ final class SkillKeyFinder {
             if (found != -1 && found < at) found = text.indexOf(CDATA_END, at);
             return found;
         }
+    }
+
+    private static boolean oneWordOutsideQuotes(String run) {
+        return run.chars().noneMatch(Character::isWhitespace) && QUOTES.indexOf(run.charAt(0)) < 0
+                && QUOTES.indexOf(run.charAt(run.length() - 1)) < 0;
     }
 
     private static int skipSpace(String text, int at) {
@@ -299,8 +312,8 @@ final class SkillKeyFinder {
      * Whether the redactor masks anything in {@code text} that is not a reference or a placeholder. In a file of values
      * that is a value, whatever its shape: there a password of plain words is as much a value as a key.
      */
-    static boolean flagsAValue(String text) {
-        for (var span : maskedSpans(text)) {
+    static boolean flagsAValue(String text, boolean xml) {
+        for (var span : maskedSpans(text, xml)) {
             if (!holdsNothing(stripEdges(text.substring(span.start(), span.end())), span.bounded())) return true;
         }
         return false;
@@ -322,8 +335,8 @@ final class SkillKeyFinder {
         var trimmed = raw.strip();
         if (isStructure(trimmed) || HEADER_NAME.matcher(v).matches()) return false;
         if (URL.matcher(v).matches()) return holdsAKeyRun(v) || namesASecret(beside, v);
-        // A key is one word; a run with a space in it is the prose a header's mask runs on into, but an element's text
-        // ends where its tags do, so there a passphrase of several words is one.
+        // A key is one word; a run with a space in it is the prose a header's mask runs on into, but an XML file's
+        // element text ends where its tags do, so there a passphrase of several words is one.
         if ((!bounded && v.chars().anyMatch(Character::isWhitespace)) || CODE.matcher(v).find()
                 || HOST.matcher(v).matches()) {
             return false;
@@ -385,8 +398,8 @@ final class SkillKeyFinder {
      * counts. A name such as {@code password_hint} or {@code token_uri} says something about a key, and a placeholder,
      * a reference or a label repeating its own name ({@code "password": "Password"}) holds none.
      */
-    static boolean flagsACredential(String text) {
-        for (var span : maskedSpans(text)) {
+    static boolean flagsACredential(String text, boolean xml) {
+        for (var span : maskedSpans(text, xml)) {
             var v = stripEdges(text.substring(span.start(), span.end()));
             var beside = beside(text, span);
             if (holdsNothing(v, span.bounded()) || beside == null || SkillValueFiles.name(v).equals(beside)) continue;
@@ -414,8 +427,8 @@ final class SkillKeyFinder {
      * own name, as {@code "password": "Password"} does in a file of a page's labels; an element's text ends where its
      * tags do. Positions in {@code ignore} are never read.
      */
-    static boolean leavesAWord(String text, @Nullable Span ignore) {
-        for (var span : maskedSpans(text)) {
+    static boolean leavesAWord(String text, @Nullable Span ignore, boolean xml) {
+        for (var span : maskedSpans(text, xml)) {
             if (!span.exact() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
             var raw = text.substring(span.start(), span.end());
             var v = stripEdges(raw);
