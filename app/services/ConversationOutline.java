@@ -83,8 +83,9 @@ public final class ConversationOutline {
      * @param timezone    the zone Settings shows times in (JCLAW-438), so the chat need not resolve it again
      * @param topics      its topics in order; every prompt after the last one's rows is under Latest
      * @param summarizing a summary model is reading its next part now (M1-50)
-     * @param unavailable why no headings come, the model that failed ({@code compaction}, {@code router} or
-     *                    {@code agent}) or {@code none} when it has no model to ask; null otherwise
+     * @param unavailable why no headings come, the model that failed ({@code compaction}, {@code compaction_and_agent}
+     *                    when its failover failed too, {@code router} or {@code agent}) or {@code none} when it has no
+     *                    model to ask; null otherwise
      */
     public record Outline(int rows, String timezone, List<Prompt> prompts, List<Topic> topics, boolean summarizing,
                           @Nullable String unavailable) {}
@@ -159,9 +160,10 @@ public final class ConversationOutline {
     }
 
     /** The part of a prompt read, and whether more of it was left unread. */
-    private record Content(String text, boolean cut) {}
+    record Content(String text, boolean cut) {}
 
-    private static Map<Long, Content> contents(List<Long> messageIds) {
+    /** Each prompt's start, read on past a quoted reply's quote so the operator's words after it are read too. */
+    static Map<Long, Content> contents(List<Long> messageIds) {
         if (messageIds.isEmpty()) return Map.of();
         var out = read(messageIds, READ_CHARS);
         // A reply's quote comes ahead of the operator's words and can fill the part read: read on past the longest quote

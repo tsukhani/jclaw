@@ -272,7 +272,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
             var outline = shownOutline(seeded.conversationId());
 
-            assertEquals("compaction", outline.get("unavailable").getAsString());
+            assertEquals("compaction_and_agent", outline.get("unavailable").getAsString());
             assertFalse(outline.get("summarizing").getAsBoolean());
             assertEquals(new JsonArray(), outline.getAsJsonArray("topics"));
             assertEquals(5, outline.getAsJsonArray("prompts").size());

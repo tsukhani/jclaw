@@ -228,7 +228,7 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
 
     props.value = { outline: OUTLINE, running: true }
     await nextTick()
-    const lines = () => [...latest().querySelectorAll('.block')].map(spoken)
+    const lines = () => [...latest().querySelectorAll('[data-testid="chat-outline-heading"], .block')].map(spoken)
     const dot = () => latest().querySelector('[data-testid="chat-outline-heading"] .bg-info')
     expect(lines()).toEqual(['Latest (not yet summarized)', '4–5 Dec · rows 1 to 161', 'Reply in progress'])
     expect(dot()?.getAttribute('aria-hidden')).toBe('true')
@@ -334,7 +334,9 @@ describe('ChatOutline: its column follows the prompt in view (M1-40)', () => {
       let y = -at
       let size = 0
       for (const item of document.querySelectorAll<HTMLElement>('[role="treeitem"]')) {
-        size = item.dataset.promptId ? 24 : 48
+        // Latest's marks each add a 16 px line under its meta line.
+        const marks = ['Reply in progress', 'Summarizing…'].filter(mark => item.textContent?.includes(mark)).length
+        size = item.dataset.promptId ? 24 : 48 + 16 * marks
         if (item === this) break
         y += size
       }
@@ -358,6 +360,52 @@ describe('ChatOutline: its column follows the prompt in view (M1-40)', () => {
     props.value = { ...props.value, currentId: 44, currentGroup: 't-7' }
     await flushPromises()
     expect(column.scrollTop).toBe(96)
+  })
+
+  it('follows the prompt in view again as a running reply or a summary adds its line to Latest above it (M1-49, M1-50)', async () => {
+    const { props } = await mountOutline({ outline: TOPICS, currentId: 59, currentGroup: 'latest' })
+    const column = layTopics(0, 120)
+    props.value = { ...props.value, currentId: 63 }
+    await flushPromises()
+    // Prompt 63's row ends at 288, 4 px clear of the column's bottom.
+    expect(column.scrollTop).toBe(172)
+
+    props.value = { ...props.value, running: true }
+    await flushPromises()
+    expect(column.scrollTop).toBe(188)
+
+    props.value = { ...props.value, outline: { ...TOPICS, summarizing: true } }
+    await flushPromises()
+    expect(column.scrollTop).toBe(204)
+  })
+
+  it('leaves the column where the reader put it while they are in the outline as Latest grows', async () => {
+    const { props } = await mountOutline({ outline: TOPICS, currentId: 59, currentGroup: 'latest' })
+    const column = layTopics(0, 120)
+    props.value = { ...props.value, currentId: 63 }
+    await flushPromises()
+    topicItem(4).focus()
+    await nextTick()
+    column.scrollTop = 0
+
+    props.value = { ...props.value, running: true }
+    await flushPromises()
+
+    expect(column.scrollTop).toBe(0)
+    expect(document.activeElement).toBe(topicItem(4))
+  })
+
+  it('leaves the column where the reader scrolled it when the outline loads again with Latest\'s marks unchanged', async () => {
+    const { props } = await mountOutline({ outline: TOPICS, currentId: 59, currentGroup: 'latest', running: true })
+    const column = layTopics(0, 120)
+    props.value = { ...props.value, currentId: 63 }
+    await flushPromises()
+    column.scrollTop = 0
+
+    props.value = { ...props.value, outline: { ...TOPICS } }
+    await flushPromises()
+
+    expect(column.scrollTop).toBe(0)
   })
 
   it('brings the heading along only while the heading, the prompt and the bottom\'s 4 px margin fit the column', async () => {
@@ -696,6 +744,10 @@ describe('ChatOutline: topics (JF-691, M1-43, M1-44, M1-46)', () => {
     expect(text(topicItem(4).querySelector('[data-testid="chat-outline-heading"]'))).toBe('Telegram webhook 404s after the certificate renewal')
     // Never clamped: WCAG 1.4.12's text spacing put a clamped heading's last words out of sight.
     expect(topicItem(4).querySelector('[data-testid="chat-outline-heading"]')!.className).not.toContain('line-clamp')
+    // A topic's heading is a block, its own 20 px leading spacing its lines; Latest's one word sits inline, as M1-47's
+    // does, so its row keeps the line the meta line's 24 px row gives it.
+    expect(topicItem(4).querySelector('[data-testid="chat-outline-heading"]')!.classList).toContain('block')
+    expect(latest().querySelector('[data-testid="chat-outline-heading"]')!.classList).not.toContain('block')
     expect([shown(topicMeta(4)), spoken(topicMeta(4))]).toEqual(['4 Dec · 1–34', '4 Dec · rows 1 to 34'])
     expect([shown(topicMeta(7)), spoken(topicMeta(7))]).toEqual(['4–5 Dec · 35–58', '4–5 Dec · rows 35 to 58'])
     expect([shown(meta()), spoken(meta())]).toEqual(['59–70', 'rows 59 to 70'])

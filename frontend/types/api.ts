@@ -506,10 +506,11 @@ export interface OutlineTopic {
 }
 
 /**
- * Why no topic headings come (M1-47): the model that failed, the agent's Compaction model, the router's summarize
- * class or the agent's own model, or `none` when the agent has no model to ask.
+ * Why no topic headings come (M1-47): the model that failed, the agent's Compaction model, that model and the agent's own
+ * model it fails over to, the router's summarize class or the agent's own model, or `none` when the agent has no model
+ * to ask.
  */
-export type OutlineUnavailable = 'compaction' | 'router' | 'agent' | 'none'
+export type OutlineUnavailable = 'compaction' | 'compaction_and_agent' | 'router' | 'agent' | 'none'
 
 /** `GET /api/conversations/{id}/outline` (ConversationOutline.Outline). */
 export interface ConversationOutline {

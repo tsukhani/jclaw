@@ -357,6 +357,31 @@ describe('Chat page — topic headings (JF-691)', () => {
     expect(topicRow(component, 32).attributes('aria-current')).toBe('location')
   })
 
+  it('lands a jump to a topic that opens with an announce card on the card, the topic\'s first row the transcript shows', async () => {
+    // A subagent's card, which the agent saves as a USER row of its own kind, posted once the first topic's part had
+    // closed, opens the next topic's stretch; it is no prompt of the operator's.
+    const withCard = LONG_ROWS.map(r => (r.id === 1101
+      ? { id: r.id, role: 'user', messageKind: 'subagent_announce', content: 'Webhook check finished', createdAt: r.createdAt,
+          metadata: { runId: 7, label: 'Webhook check', status: 'COMPLETED', reply: 'The webhook answers again.' } }
+      : r)) as Array<Message & { id: number }>
+    serveConversation(LONG, withCard)
+    const outline = outlineOf(withCard)
+    registerEndpoint(`/api/conversations/${LONG}/outline`,
+      () => ({ ...outline, prompts: outline.prompts.filter(p => p.id !== 1101), topics: LONG_TOPICS }))
+    const component = await openConversation(LONG)
+
+    await topicRow(component, 32).trigger('click')
+    await settle()
+
+    const scroller = component.get('[data-testid="chat-messages-scroll"]').element as HTMLElement
+    const index = shownRows(component).indexOf(1101)
+    expect(component.get('[data-message-id="1101"]').attributes('data-testid')).toBe('subagent-announce-card')
+    expect(scroller.scrollTop).toBe(index * ROW_PX - 24)
+    const highlight = component.get('[data-testid="chat-jump-highlight"]').element as HTMLElement
+    expect(highlight.style.top).toBe(`${index * ROW_PX - 8}px`)
+    expect(component.get('[data-testid="chat-outline-announcer"]').text()).toBe('Showing: Long topic two')
+  })
+
   // Every prompt under a topic, the last topic ending a row short of the conversation's last, and a summary running,
   // which keeps Latest listed with no prompt.
   const COVERED = [LONG_TOPICS[0]!, { id: 33, heading: 'Long topic three', from: 101, to: 219, firstId: 1101, lastId: 1219 }]

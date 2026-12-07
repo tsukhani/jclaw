@@ -66,6 +66,18 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(rows[0]!.text()).toContain('Rotate the token')
   })
 
+  it('marks a card\'s row with its message id, so a topic that opens with one jumps to it (JF-691)', async () => {
+    const cards: Array<[string, string]> = [
+      ['subagent_announce', 'subagent-announce-card'],
+      ['scrape_job_complete', 'chat-scrape-job-notice'],
+      ['task_run_result', 'chat-task-run-result'],
+    ]
+    for (const [kind, testid] of cards) {
+      const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 5041, role: 'user', messageKind: kind, content: 'done', metadata: {} } as Partial<Message>)) })
+      expect(c.findAll('[data-message-id]').map(r => [r.attributes('data-message-id'), r.attributes('data-testid')])).toEqual([['5041', testid]])
+    }
+  })
+
   it('shows a prompt of files alone as its chips, with no empty bubble under them', async () => {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ id: 11, role: 'user', content: '', attachments: [
       { uuid: 'att-11', originalFilename: 'guest-faq-notes.md', mimeType: 'text/markdown', sizeBytes: 42, kind: 'FILE' },

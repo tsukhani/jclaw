@@ -249,23 +249,27 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
     ahead of the user/assistant message rendering so the
     SYSTEM-role row doesn't fall into either bubble path.
   -->
+  <!-- data-message-id on every row shown: the outline's scroll-spy and jump find a row by it, and a card can open a
+       topic's stretch (JF-691). -->
   <ChatSubagentRow
     v-if="msg.messageKind === 'subagent_announce'"
     v-show="!runSlice || !runSlice?.collapsed"
     :msg="msg"
     :agent-id="agentId"
+    :data-message-id="msg.id"
   />
   <ChatScrapeJobNotice
     v-else-if="msg.messageKind === 'scrape_job_complete'"
     v-show="!runSlice || !runSlice?.collapsed"
     :msg="msg"
+    :data-message-id="msg.id"
   />
   <ChatTaskRunResult
     v-else-if="msg.messageKind === 'task_run_result'"
     v-show="!runSlice || !runSlice?.collapsed"
     :msg="msg"
+    :data-message-id="msg.id"
   />
-  <!-- data-message-id: the outline's scroll-spy and jump find a row by it. -->
   <div
     v-else
     v-show="!runSlice || !runSlice?.collapsed"

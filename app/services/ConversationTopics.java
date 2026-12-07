@@ -68,6 +68,8 @@ public final class ConversationTopics {
     /** ...and the reply to its first this many, tool calls as names only. */
     public static final int REPLY_CHARS = 1_200;
     public static final int HEADING_CHARS = 120;
+    /** The heading of a part with no words in its prompts or replies, once its model named none (D36 allows no renaming). */
+    public static final String UNTITLED = "Untitled topic";
     /** How many conversations' shown outlines are remembered, as the chat remembers its last 200 (D42). */
     private static final int SHOWN_KEPT = 200;
     private static final String CATEGORY = "outline";
@@ -88,7 +90,10 @@ public final class ConversationTopics {
 
     /** Why the outline's headings are not coming: which model failed, or that there is none to ask. */
     public enum Unavailable {
-        COMPACTION, ROUTER, AGENT, NONE;
+        COMPACTION,
+        /** The Compaction model failed, and so did the agent's own model it fails over to. */
+        COMPACTION_AND_AGENT,
+        ROUTER, AGENT, NONE;
 
         public String wire() {
             return name().toLowerCase(Locale.ROOT);
@@ -168,7 +173,15 @@ public final class ConversationTopics {
         if (RUNNING.containsKey(conversationId)) return false;
         var started = new Started(AppClock.now(), System.nanoTime());
         var plan = Tx.run(() -> plan(conversationId, started.at()));
-        if (plan == null || plan.next() == null) return false;
+        if (plan == null) return false;
+        if (plan.next() == null) {
+            // A turn's end arms the quiet check, but one that ended before this JVM started armed none here.
+            var quietAt = plan.quietAt();
+            if (quietAt != null && !QUIET_CHECKS.containsKey(conversationId)) {
+                arm(QUIET_CHECKS, conversationId, Duration.between(started.at(), quietAt));
+            }
+            return false;
+        }
         var mine = new CompletableFuture<Void>();
         if (RUNNING.putIfAbsent(conversationId, mine) != null) return false;
         announce(conversationId, true);
@@ -260,6 +273,20 @@ public final class ConversationTopics {
         return runCheckForTest(RETRY_CHECKS, conversationId);
     }
 
+    /** How long until {@code conversationId}'s armed quiet check runs; null when none is armed. Tests only. */
+    public static @Nullable Duration quietCheckDueInForTest(Long conversationId) {
+        return dueIn(QUIET_CHECKS.get(conversationId));
+    }
+
+    /** How long until {@code conversationId}'s armed retry check runs; null when none is armed. Tests only. */
+    public static @Nullable Duration retryCheckDueInForTest(Long conversationId) {
+        return dueIn(RETRY_CHECKS.get(conversationId));
+    }
+
+    private static @Nullable Duration dueIn(@Nullable ScheduledFuture<?> check) {
+        return check != null ? Duration.ofMillis(check.getDelay(TimeUnit.MILLISECONDS)) : null;
+    }
+
     private static boolean runCheckForTest(Map<Long, ScheduledFuture<?>> checks, Long conversationId) {
         var check = checks.remove(conversationId);
         if (check == null || !check.cancel(false)) return false;
@@ -305,9 +332,11 @@ public final class ConversationTopics {
     /**
      * What is left to summarize: the rows after the last topic, as the exchanges that have ended.
      *
-     * @param next the exchanges of the part due now, or null when none is
+     * @param next    the exchanges of the part due now, or null when none is
+     * @param quietAt when D32's quiet minutes close the part not yet due, or null when none waits for them
      */
-    record Plan(@Nullable LastTopic last, long through, List<Exchange> ended, @Nullable List<Exchange> next) {}
+    record Plan(@Nullable LastTopic last, long through, List<Exchange> ended, @Nullable List<Exchange> next,
+                @Nullable Instant quietAt) {}
 
     record LastTopic(long id, String heading) {}
 
@@ -325,7 +354,7 @@ public final class ConversationTopics {
                 .setParameter("c", conversationId)
                 .setMaxResults(2)
                 .getResultList();
-        if (newest.isEmpty() && !SHOWN.contains(conversationId)) return new Plan(null, 0L, List.of(), null);
+        if (newest.isEmpty() && !SHOWN.contains(conversationId)) return new Plan(null, 0L, List.of(), null, null);
         if (!newest.isEmpty()) OUTLINED.add(conversationId);
         long through = newest.isEmpty() ? 0L : (Long) newest.getFirst()[2];
         LastTopic last = null;
@@ -336,12 +365,20 @@ public final class ConversationTopics {
         }
         var ended = endedExchanges(conversationId, through);
         List<Exchange> due = null;
+        Instant quietAt = null;
         if (ended.size() >= PART_EXCHANGES) due = ended.subList(0, PART_EXCHANGES);
-        else if (ended.size() >= QUIET_EXCHANGES && quiet(conversationId, ended, now)) due = ended;
+        // A conversation whose reply still runs is never quiet: its last exchange has not ended.
+        else if (ended.size() >= QUIET_EXCHANGES && !ConversationQueue.isBusy(conversationId)) {
+            quietAt = ended.getLast().endedAt().plus(QUIET);
+            if (!now.isBefore(quietAt)) {
+                due = ended;
+                quietAt = null;
+            }
+        }
         var failure = FAILED.get(conversationId);
         if (ended.size() < QUIET_EXCHANGES && failure != null) FAILED.remove(conversationId, failure);
         boolean retryWaits = failure != null && now.isBefore(failure.at().plus(RETRY_AFTER));
-        return new Plan(last, through, ended, retryWaits ? null : due);
+        return new Plan(last, through, ended, retryWaits ? null : due, quietAt);
     }
 
     private static boolean hasRows(Long conversationId, long after, long upTo) {
@@ -353,11 +390,6 @@ public final class ConversationTopics {
                 .setMaxResults(1)
                 .getResultList()
                 .isEmpty();
-    }
-
-    // A conversation whose reply still runs is never quiet: its last exchange has not ended.
-    private static boolean quiet(Long conversationId, List<Exchange> ended, Instant now) {
-        return !ConversationQueue.isBusy(conversationId) && !now.isBefore(ended.getLast().endedAt().plus(QUIET));
     }
 
     /**
@@ -441,13 +473,12 @@ public final class ConversationTopics {
         var read = parse(answer);
         // The model answered, so it is not unavailable: the part waits for its retry with no reason shown.
         var unread = read == null ? failure(conversationId, null, started.now(), plan.through(), true) : null;
-        var firstPrompt = unread != null && unread.unread() >= UNREAD_ANSWERS
-                ? Tx.run(() -> firstPromptLine(conversationId, plan.through(), lastId)) : null;
-        if (unread != null && firstPrompt == null) {
+        if (unread != null && unread.unread() < UNREAD_ANSWERS) {
             fail(conversationId, request, unread, "its answer held no heading");
             return false;
         }
-        var parsed = read != null ? read : new Heading(false, Objects.requireNonNull(firstPrompt));
+        var own = unread != null ? Tx.run(() -> ownHeading(conversationId, plan.through(), lastId)) : null;
+        var parsed = read != null ? read : new Heading(false, Objects.requireNonNull(own).heading());
         var label = Objects.requireNonNullElse(request.models().answeredBy(), request.models().first().label());
         var stored = Tx.run(() -> store(conversationId, plan.last(), parsed, lastId, label));
         // Deleted while its model answered: nothing was stored, and its delete already forgot it.
@@ -457,8 +488,8 @@ public final class ConversationTopics {
         String as;
         if (extended) as = "its last topic, continued";
         else if (read != null) as = "a new topic";
-        else as = "a new topic headed by its first prompt after %d answers named none"
-                    .formatted(Objects.requireNonNull(unread).unread());
+        else as = "a new topic headed by %s after %d answers named none"
+                    .formatted(Objects.requireNonNull(own).from(), Objects.requireNonNull(unread).unread());
         EventLogger.info(CATEGORY, Agent.nameOf(request.agent()), request.channel(),
                 "Outlined %d exchange%s of conversation %d as %s via %s in %d ms (%d prompt and %d completion tokens)"
                         .formatted(part.size(), part.size() == 1 ? "" : "s", conversationId, as, label,
@@ -469,7 +500,9 @@ public final class ConversationTopics {
 
     private static Unavailable unavailableOf(SummaryModels models) {
         return switch (models.source()) {
-            case COMPACTION -> Unavailable.COMPACTION;
+            // The failover is named the answering model before it is asked, so a failure after that is both models'.
+            case COMPACTION -> models.first().label().equals(models.answeredBy())
+                    ? Unavailable.COMPACTION : Unavailable.COMPACTION_AND_AGENT;
             case ROUTER -> Unavailable.ROUTER;
             case OWN -> Unavailable.AGENT;
         };
@@ -621,7 +654,10 @@ public final class ConversationTopics {
         return extended;
     }
 
-    /** The part's rows after {@code through} up to {@code lastId}: id, role, kind, run, the content's start, tool calls. */
+    /**
+     * The part's rows after {@code through} up to {@code lastId}: id, role, kind, run, the content's start, tool calls. A
+     * prompt's words are read through {@link #promptTexts}, since a quote ahead of them can fill this start.
+     */
     private static List<Object[]> partRows(Long conversationId, long through, long lastId) {
         return JPA.em().createQuery("SELECT m.id, m.role, m.messageKind, m.subagentRunId,"
                         + " SUBSTRING(m.content, 1, :n), m.toolCalls FROM Message m WHERE m.conversation.id = :c"
@@ -633,32 +669,59 @@ public final class ConversationTopics {
                 .getResultList();
     }
 
-    /** The part's first prompt line as a heading, else its first file's name; null when its prompts have neither. */
-    private static @Nullable String firstPromptLine(Long conversationId, long through, long lastId) {
-        var prompts = partRows(conversationId, through, lastId).stream().filter(ConversationTopics::isPrompt).toList();
-        for (var r : prompts) {
-            var heading = clean(ConversationOutline.line(ConversationOutline.words((String) r[4])));
-            if (!heading.isEmpty()) return heading;
+    /** A heading taken from the part's own rows, and which of them, for the log. */
+    private record OwnHeading(String heading, String from) {}
+
+    /**
+     * The heading of a part whose model never named one: its first prompt's line, else its first file's name, else its
+     * first reply's line, else {@link #UNTITLED}, so the parts after it are still summarized.
+     */
+    private static OwnHeading ownHeading(Long conversationId, long through, long lastId) {
+        var rows = partRows(conversationId, through, lastId);
+        var ids = rows.stream().filter(ConversationTopics::isPrompt).map(r -> (Long) r[0]).toList();
+        var prompts = promptTexts(ids);
+        for (var id : ids) {
+            var heading = clean(ConversationOutline.line(prompts.getOrDefault(id, "")));
+            if (!heading.isEmpty()) return new OwnHeading(heading, "its first prompt");
         }
-        var files = ConversationOutline.attachmentNames(prompts.stream().map(r -> (Long) r[0]).toList());
-        for (var r : prompts) {
-            var names = files.getOrDefault((Long) r[0], List.of());
-            if (!names.isEmpty()) return clean(names.getFirst());
+        var files = ConversationOutline.attachmentNames(ids);
+        for (var id : ids) {
+            var names = files.getOrDefault(id, List.of());
+            if (!names.isEmpty()) return new OwnHeading(clean(names.getFirst()), "its first file");
         }
-        return null;
+        for (var r : rows) {
+            if (!isReply(r) || r[4] == null) continue;
+            var heading = clean(ConversationOutline.line(((String) r[4]).strip()));
+            if (!heading.isEmpty()) return new OwnHeading(heading, "its first reply");
+        }
+        return new OwnHeading(UNTITLED, "a fixed heading");
+    }
+
+    /** The operator's words in each prompt, read on past a long quote, which can fill the part {@link #partRows} reads. */
+    private static Map<Long, String> promptTexts(List<Long> promptIds) {
+        var out = new LinkedHashMap<Long, String>();
+        ConversationOutline.contents(promptIds).forEach((id, content) -> out.put(id, ConversationOutline.words(content.text())));
+        return out;
+    }
+
+    // An inline child's rows and the server's own rows are not the reply's words.
+    private static boolean isReply(Object[] row) {
+        return row[3] == null && MessageRole.ASSISTANT.value.equals(row[1]);
     }
 
     /** The part's rows after {@code through} up to {@code lastId}, cut down as D31's estimate A sends them. */
     static List<String> transcript(Long conversationId, long through, long lastId) {
         var rows = partRows(conversationId, through, lastId);
-        var files = ConversationOutline.attachmentNames(rows.stream().filter(ConversationTopics::isPrompt)
-                .map(r -> (Long) r[0]).toList());
+        var ids = rows.stream().filter(ConversationTopics::isPrompt).map(r -> (Long) r[0]).toList();
+        var prompts = promptTexts(ids);
+        var files = ConversationOutline.attachmentNames(ids);
         var out = new ArrayList<String>();
         ExchangeText exchange = null;
         for (var r : rows) {
             if (isPrompt(r)) {
                 if (exchange != null) out.add(exchange.text());
-                exchange = new ExchangeText(promptWords(r, files.getOrDefault((Long) r[0], List.of())));
+                long id = (Long) r[0];
+                exchange = new ExchangeText(promptWords(prompts.getOrDefault(id, ""), files.getOrDefault(id, List.of())));
             } else if (exchange != null) {
                 exchange.add(r);
             }
@@ -671,8 +734,8 @@ public final class ConversationTopics {
         return ConversationOutline.isPrompt(row[1], row[2], row[3]);
     }
 
-    private static String promptWords(Object[] row, List<String> files) {
-        var words = cut(ConversationOutline.words((String) row[4]), PROMPT_CHARS);
+    private static String promptWords(String text, List<String> files) {
+        var words = cut(text, PROMPT_CHARS);
         return files.isEmpty() ? words : (words + " [attached: " + String.join(", ", files) + "]").strip();
     }
 
@@ -687,8 +750,7 @@ public final class ConversationTopics {
         }
 
         void add(Object[] row) {
-            // An inline child's rows and the server's own rows are not the reply's words.
-            if (row[3] != null || !MessageRole.ASSISTANT.value.equals(row[1])) return;
+            if (!isReply(row)) return;
             var words = row[4] == null ? "" : ((String) row[4]).strip();
             if (!words.isEmpty() && reply.length() < REPLY_CHARS) {
                 if (!reply.isEmpty()) reply.append('\n');

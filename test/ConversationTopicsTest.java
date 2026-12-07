@@ -1,3 +1,4 @@
+import channels.QuotedReply;
 import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
 import llm.routing.TaskClass;
@@ -145,6 +146,33 @@ class ConversationTopicsTest extends UnitTest {
 
         assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 2)), stub.contents(stub.compaction, 1));
         assertEquals(List.of(topic("A topic", seeded.lastIdOf(2), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aChatsReadArmsTheQuietCheckThatClosesAPartOfTwoThoughNoTurnEnds() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 1);
+        var readAt = start.plus(Duration.ofMinutes(3));
+        assertFalse(AppClock.callWith(Clock.fixed(readAt, ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "one exchange is no part to wait for");
+
+        var lastRow = start.plusSeconds(3);
+        long second = append(seeded.conversationId(), start.plusSeconds(2), 2);
+        assertFalse(AppClock.callWith(Clock.fixed(readAt, ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        var dueIn = ConversationTopics.quietCheckDueInForTest(seeded.conversationId());
+        var quietLeft = Duration.between(readAt, lastRow.plus(ConversationTopics.QUIET));
+        assertTrue(dueIn != null && dueIn.compareTo(quietLeft) > 0 && dueIn.compareTo(quietLeft.plusSeconds(5)) <= 0,
+                "the check runs 5 s past the quiet minutes left, not " + dueIn);
+        assertEquals(0, stub.requests(stub.compaction).size());
+
+        assertTrue(AppClock.callWith(Clock.fixed(lastRow.plus(ConversationTopics.QUIET), ZoneOffset.UTC),
+                () -> ConversationTopics.runQuietCheckForTest(seeded.conversationId())), "the read armed the check");
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 2)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(topic("A topic", second, stub.compaction)), topics(seeded.conversationId()));
     }
 
     @Test
@@ -342,6 +370,19 @@ class ConversationTopicsTest extends UnitTest {
                 + "\n\nExchange 2\nUser: Prompt 2\nAssistant: Reply 2"), stub.contents(stub.compaction, 1));
     }
 
+    @Test
+    void aPromptQuotingALongReplyReachesTheModelByItsWordsAfterTheQuote() {
+        var prompt = QuotedReply.fold("Why does the webhook fail?", QuotedReply.webBlock("assistant", "q".repeat(10_000)));
+        var seeded = seed(withCompactionModel(), longAgo(), 0, user(prompt), assistant("Because."), user("Prompt 2"),
+                assistant("Reply 2"));
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(List.of(NO_LAST_TOPIC + "\n\nExchange 1\nUser: Why does the webhook fail?\nAssistant: Because."
+                + "\n\nExchange 2\nUser: Prompt 2\nAssistant: Reply 2"), stub.contents(stub.compaction, 1));
+    }
+
     // ─── Which model (D30) and when it cannot answer ───────────────────
 
     @Test
@@ -423,7 +464,7 @@ class ConversationTopicsTest extends UnitTest {
         // It failed this long after the frozen clock's start at most.
         var took = Duration.ofNanos(System.nanoTime() - before);
 
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
         assertEquals(List.of(), topics(seeded.conversationId()));
         assertEquals(1, stub.requests(stub.compaction).size());
         assertEquals(1, stub.requests(stub.own).size(), "the agent's own model is the Compaction model's fallback");
@@ -435,7 +476,7 @@ class ConversationTopicsTest extends UnitTest {
         assertFalse(AppClock.callWith(Clock.fixed(retryAt.minusSeconds(1), ZoneOffset.UTC),
                 () -> ConversationTopics.nudge(seeded.conversationId(), true)));
         assertEquals(1, stub.requests(stub.compaction).size());
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()),
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()),
                 "the part is still due while it waits");
 
         boolean retried = AppClock.callWith(Clock.fixed(retryAt.plus(took), ZoneOffset.UTC),
@@ -464,7 +505,7 @@ class ConversationTopicsTest extends UnitTest {
         }
         awaitSummary(seeded.conversationId());
         var took = Duration.ofNanos(System.nanoTime() - before);
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
         stub.recover(stub.compaction);
         stub.recover(stub.own);
 
@@ -510,6 +551,10 @@ class ConversationTopicsTest extends UnitTest {
             awaitSummary(seeded.conversationId());
         });
         var took = Duration.ofNanos(System.nanoTime() - before);
+        var dueIn = ConversationTopics.retryCheckDueInForTest(seeded.conversationId());
+        assertTrue(dueIn != null && dueIn.compareTo(ConversationTopics.RETRY_AFTER) > 0
+                        && dueIn.compareTo(ConversationTopics.RETRY_AFTER.plusSeconds(5)) <= 0,
+                "the check runs 5 s past the five minutes, not " + dueIn);
         stub.recover(stub.compaction);
         stub.recover(stub.own);
 
@@ -543,7 +588,7 @@ class ConversationTopicsTest extends UnitTest {
 
         assertFalse(ConversationTopics.runRetryCheckForTest(seeded.conversationId()), "failure 4 armed none");
         assertEquals(4, stub.requests(stub.compaction).size());
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
         stub.recover(stub.compaction);
         assertTrue(AppClock.callWith(Clock.fixed(start.plus(Duration.ofHours(6)), ZoneOffset.UTC),
                 () -> ConversationTopics.nudge(seeded.conversationId(), true)));
@@ -584,6 +629,66 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void aPartHeadedByItsFirstPromptReadsThatPromptPastALongQuote() {
+        var start = longAgo();
+        var prompt = QuotedReply.fold("Why does the webhook fail?", QuotedReply.webBlock("assistant", "q".repeat(10_000)));
+        var seeded = seed(withCompactionModel(), start, 0, user(prompt), assistant("Because."), user("Prompt 2"),
+                assistant("Reply 2"));
+
+        var logged = answeredWithNoHeadingThreeTimes(seeded, start);
+
+        assertEquals(List.of(topic("Why does the webhook fail?", seeded.ids().get(3), stub.compaction)),
+                topics(seeded.conversationId()));
+        assertEquals(List.of("INFO Outlined 2 exchanges of conversation %d as a new topic headed by its first prompt after 3 answers named none via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                        .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction))), logged);
+    }
+
+    @Test
+    void aPartWhosePromptsHoldNoWordsIsHeadedByItsFirstReplysLine() {
+        var start = longAgo();
+        var seeded = seed(withCompactionModel(), start, 0, user(""), assistant("Checking the webhook logs now.\nThey show a 404."),
+                user(""), assistant("Reply 2"));
+
+        var logged = answeredWithNoHeadingThreeTimes(seeded, start);
+
+        assertEquals(List.of(topic("Checking the webhook logs now", seeded.ids().get(3), stub.compaction)),
+                topics(seeded.conversationId()));
+        assertEquals(List.of("INFO Outlined 2 exchanges of conversation %d as a new topic headed by its first reply after 3 answers named none via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                        .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction))), logged);
+    }
+
+    @Test
+    void aPartWithNoWordsInItsPromptsOrRepliesIsHeadedUntitledAndTheNextPartGoesOn() {
+        var start = longAgo();
+        Consumer<Message> toolsOnly = m -> {
+            m.role = MessageRole.ASSISTANT.value;
+            m.toolCalls = "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{}\"}}";
+        };
+        var shapes = new ArrayList<Consumer<Message>>();
+        for (int i = 0; i < ConversationTopics.PART_EXCHANGES; i++) {
+            shapes.add(user(""));
+            shapes.add(toolsOnly);
+        }
+        for (int i = 1; i <= 2; i++) {
+            shapes.add(user("Prompt " + i));
+            shapes.add(assistant("Reply " + i));
+        }
+        @SuppressWarnings("unchecked")
+        var seeded = seed(withCompactionModel(), start, 0, shapes.toArray(Consumer[]::new));
+
+        var logged = answeredWithNoHeadingThreeTimes(seeded, start);
+
+        assertEquals(List.of(topic(ConversationTopics.UNTITLED, seeded.ids().get(9), stub.compaction),
+                topic("A topic", seeded.ids().getLast(), stub.compaction)), topics(seeded.conversationId()));
+        assertEquals(List.of(
+                        "INFO Outlined 5 exchanges of conversation %d as a new topic headed by a fixed heading after 3 answers named none via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                                .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction)),
+                        "INFO Outlined 2 exchanges of conversation %d as a new topic via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                                .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction))),
+                logged);
+    }
+
+    @Test
     void aCompactionModelsFailoverIsLoggedAsTheOutlinesAndNamesWhatItWrites() {
         var seeded = seed(withCompactionModel(), recent(), 5);
         stub.fail(stub.compaction, 400);
@@ -608,11 +713,11 @@ class ConversationTopicsTest extends UnitTest {
         stub.fail(stub.own, 400);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
 
         Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(2)));
         assertFalse(ConversationTopics.nudge(seeded.conversationId(), true), "two exchanges a minute old are not due yet");
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()),
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()),
                 "two are still a part once quiet");
 
         Tx.run(() -> Message.delete("conversation.id = ?1 AND id > ?2", seeded.conversationId(), seeded.lastIdOf(1)));
@@ -633,7 +738,7 @@ class ConversationTopicsTest extends UnitTest {
             awaitSummary(seeded.conversationId());
         });
         var took = Duration.ofNanos(System.nanoTime() - before);
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
         stub.recover(stub.compaction);
         stub.recover(stub.own);
 
@@ -644,7 +749,7 @@ class ConversationTopicsTest extends UnitTest {
                 new ConversationQueue.QueuedMessage("Prompt 5", "web", "outline", agent)));
         assertFalse(AppClock.callWith(Clock.fixed(failedAt.plusSeconds(61), ZoneOffset.UTC),
                 () -> ConversationTopics.nudge(seeded.conversationId(), true)));
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()),
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()),
                 "the four that failed are still a part while the reply runs");
 
         // Its reply ends a minute after that, five exchanges in all, inside the five minutes the failure waits.
@@ -661,6 +766,22 @@ class ConversationTopicsTest extends UnitTest {
         assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 4), NO_LAST_TOPIC + exchanges(1, 5)),
                 stub.contents(stub.compaction, 1));
         assertEquals(List.of(topic("A topic", reply, stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aCompactionModelWithNoOtherModelBehindItIsUnavailableAsTheCompactionModelAlone() {
+        var seeded = seed(a -> {
+            a.compactionProvider = stub.own;
+            a.compactionModel = stub.model(stub.own);
+        }, recent(), 5);
+        stub.fail(stub.own, 400);
+
+        assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+        awaitSummary(seeded.conversationId());
+
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals("compaction", Unavailable.COMPACTION.wire());
+        assertEquals(1, stub.requests(stub.own).size(), "the agent's own model is that same model, asked once");
     }
 
     @Test
@@ -707,7 +828,7 @@ class ConversationTopicsTest extends UnitTest {
         stub.fail(stub.own, 400);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
 
         assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(seeded.conversationId()))));
 
@@ -721,7 +842,7 @@ class ConversationTopicsTest extends UnitTest {
         stub.fail(stub.own, 400);
         assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
         awaitSummary(seeded.conversationId());
-        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(Unavailable.COMPACTION_AND_AGENT, ConversationTopics.unavailable(seeded.conversationId()));
 
         Tx.run(() -> AgentService.delete(Agent.findById(seeded.agentId())));
 
@@ -1018,6 +1139,25 @@ class ConversationTopicsTest extends UnitTest {
         } catch (Exception e) {
             throw new AssertionError("the summary of conversation " + conversationId + " did not end", e);
         }
+    }
+
+    /**
+     * Asks for the conversation's due part at hours 1 to 3 after {@code start}, the model answering with no heading each
+     * time, so the third stores a heading of the part's own; the outline's INFO lines from the third ask on.
+     */
+    private List<String> answeredWithNoHeadingThreeTimes(Seeded seeded, Instant start) {
+        stub.answer(stub.compaction, "\n", "\n", "\n");
+        Consumer<Integer> askAt = hour -> AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(hour)), ZoneOffset.UTC),
+                () -> {
+                    assertTrue(ConversationTopics.nudge(seeded.conversationId(), true), "a part is due at hour " + hour);
+                    awaitSummary(seeded.conversationId());
+                });
+        askAt.accept(1);
+        askAt.accept(2);
+        assertEquals(List.of(), topics(seeded.conversationId()), "two answers with no heading store nothing");
+        return EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
+                        && seeded.agentName().equals(e.agentId()) && e.level().equals("INFO"), _ -> askAt.accept(3)).stream()
+                .map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList();
     }
 
     private static void sleep(long ms) {

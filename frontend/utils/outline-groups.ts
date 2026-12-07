@@ -69,6 +69,7 @@ export function currentGroupKey(groups: OutlineGroup[], currentGroup: string | n
 
 const REASONS: Record<OutlineUnavailable, string> = {
   compaction: 'Topic headings need a summary model. This agent\'s Compaction model is unavailable, so prompts stay listed here until it answers again.',
+  compaction_and_agent: 'Topic headings need a summary model. This agent\'s Compaction model and its own model are both unavailable, so prompts stay listed here until one of them answers again.',
   router: 'Topic headings need a summary model. The router\'s summarize model is unavailable, so prompts stay listed here until it answers again.',
   agent: 'Topic headings need a summary model. This agent\'s model is unavailable, so prompts stay listed here until it answers again.',
   none: 'Topic headings need a summary model, and this agent has no model to ask, so prompts stay listed here.',

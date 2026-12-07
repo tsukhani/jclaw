@@ -92,6 +92,7 @@ describe('groupOf and currentGroupKey: the group in view (AC6)', () => {
 describe('unavailableReason: why no headings come (M1-47)', () => {
   it('names the model that failed, or that the agent has none to ask', () => {
     expect(unavailableReason('compaction')).toBe('Topic headings need a summary model. This agent\'s Compaction model is unavailable, so prompts stay listed here until it answers again.')
+    expect(unavailableReason('compaction_and_agent')).toBe('Topic headings need a summary model. This agent\'s Compaction model and its own model are both unavailable, so prompts stay listed here until one of them answers again.')
     expect(unavailableReason('router')).toBe('Topic headings need a summary model. The router\'s summarize model is unavailable, so prompts stay listed here until it answers again.')
     expect(unavailableReason('agent')).toBe('Topic headings need a summary model. This agent\'s model is unavailable, so prompts stay listed here until it answers again.')
     expect(unavailableReason('none')).toBe('Topic headings need a summary model, and this agent has no model to ask, so prompts stay listed here.')

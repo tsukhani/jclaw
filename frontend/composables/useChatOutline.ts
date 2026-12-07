@@ -503,8 +503,8 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
       say(TOPIC_MOVED)
       return
     }
-    // A stretch can open with a row the transcript shows as no row of its own, an announce card or a notice, or not at
-    // all, a TOOL row: the rows ahead of a part's first prompt go with it.
+    // A stretch can open with a row the transcript does not show, a TOOL row or one folded in an inline run: the rows
+    // ahead of a part's first prompt go with it.
     const row = firstShownFrom(topic.firstId)
     if (!row) {
       jumpToEnd()

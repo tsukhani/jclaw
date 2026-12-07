@@ -162,6 +162,11 @@ watch(() => props.currentId, (id) => {
   else if (focused.value === LATEST_KEY && !hasTopics.value && id != null) void nextTick(() => keepInView(`p-${id}`))
 }, { immediate: true })
 
+// Latest's marks each add a line above its prompts, which would push the newest one under the column's bottom edge.
+watch([() => props.running, () => props.outline?.summarizing ?? false, unavailable], () => {
+  if (!focused.value) followView()
+}, { flush: 'post' })
+
 function keepInView(key: string) {
   const box = scroller.value
   const item = document.getElementById(idFor(key))
@@ -469,13 +474,14 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                   </span>
                   <span class="ml-1 flex-1 min-w-0">
                     <!-- Wrapped to every line it needs: a two-line clamp hid a heading's last words under WCAG 1.4.12's
-                         text spacing, and nothing else shows them. A block, so its own 20 px leading spaces its lines,
-                         not the row's 24 px. M1-49's running dot ends it, still under reduced motion, where the words
-                         carry it. -->
+                         text spacing, and nothing else shows them. A topic's is a block, so its own 20 px leading
+                         spaces its lines, not the row's 24 px; Latest's one word stays inline on that 24 px line, as
+                         M1-47's does. M1-49's running dot ends it, still under reduced motion, where the words carry
+                         it. -->
                     <span
                       data-testid="chat-outline-heading"
-                      class="block text-[13px] leading-5 font-medium break-words"
-                      :class="isCurrentGroup(r.group) ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong'"
+                      class="text-[13px] leading-5 font-medium break-words"
+                      :class="[r.group.topic ? 'block' : '', isCurrentGroup(r.group) ? 'text-emerald-700 dark:text-emerald-400' : 'text-fg-strong']"
                     >{{ r.group.heading }}<span
                       v-if="!r.group.topic && running"
                       aria-hidden="true"
