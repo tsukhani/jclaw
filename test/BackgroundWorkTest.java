@@ -186,6 +186,35 @@ class BackgroundWorkTest extends UnitTest {
     }
 
     @Test
+    void aRunWrittenBeforeTheRuntimeColumnIsACodingRunWhenItHasAWorkdir() {
+        var agent = agent("bw-legacy");
+        var coder = agent("bw-legacy-coder");
+        var helper = agent("bw-legacy-helper");
+        var chat = chat(agent, "web", null);
+        var coderChat = chat(coder, "subagent", null);
+        var helperChat = chat(helper, "subagent", null);
+        var legacyCoding = subagentRun(agent, coder, chat, coderChat, r -> {
+            r.runtime = null;
+            r.workdir = "/Users/admin/coding/jclaw-ops";
+            r.startedAt = NOW.minusSeconds(60);
+        });
+        var nativeRun = subagentRun(agent, helper, chat, helperChat, r -> {
+            r.runtime = null;
+            r.workdir = null;
+            r.startedAt = NOW.minusSeconds(30);
+        });
+
+        var listing = listing(chat, EVERYONE);
+
+        assertEquals(List.of(
+                new Item(Kind.CODING, legacyCoding, coder.name, coder.name, Status.RUNNING, "RUNNING",
+                        NOW.minusSeconds(60).toString(), null, 60_000, null, false, coderChat, coder.id, null),
+                new Item(Kind.SUBAGENT, nativeRun, helper.name, helper.name, Status.RUNNING, "RUNNING",
+                        NOW.minusSeconds(30).toString(), null, 30_000, null, false, helperChat, helper.id, null)),
+                listing.running());
+    }
+
+    @Test
     void aChatWithNoBackgroundWorkListsNothing() {
         var agent = agent("bw-empty");
         var chat = chat(agent, "web", null);
