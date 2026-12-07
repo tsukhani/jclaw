@@ -76,10 +76,13 @@ function onOpenChange(open: boolean) {
 </script>
 
 <template>
+  <!-- Only a focus the browser marks :focus-visible opens the tip: reka would also open it for the focus a script moves
+       after a pointer press, as a panel's close sends it to the toolbar toggle. -->
   <TooltipRoot
     :open="shown"
     :delay-duration="100"
     disable-closing-trigger
+    ignore-non-keyboard-focus
     @update:open="onOpenChange"
   >
     <TooltipTrigger

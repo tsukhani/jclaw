@@ -8,6 +8,7 @@ import ChatQueueSection from '~/components/chat/queue/ChatQueueSection.vue'
 import { useConfirm } from '~/composables/useConfirm'
 import { queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatBackgroundTurn'
+import { clickWithPointer, stubFocusVisible } from './focus-visible'
 
 /**
  * The Queue section (JF-228) against a fake of the server's line: each write goes to the route the server serves, and
@@ -1592,6 +1593,78 @@ describe('ChatQueueSection: its tooltips', () => {
     await moveOverTip('Drag to reorder, or click for Move', w.find('[data-item-id="43"] [data-testid="queue-item-meta"]').element)
 
     expect(open()).toEqual(['Drag to reorder, or click for Move'])
+  })
+})
+
+describe('ChatQueueSection: a handle\'s tip when focus comes back to it (JF-823)', () => {
+  const tips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent?.trim())
+  const handle = (w: Wrapper, id: number) => w.find(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`).element as HTMLElement
+  const firstMove = () => document.querySelector<HTMLElement>('[data-testid="queue-move-menu"] [role="menuitem"]')!
+  let restoreFocusVisible: () => void
+  beforeEach(() => {
+    restoreFocusVisible = stubFocusVisible()
+  })
+  afterEach(() => restoreFocusVisible())
+
+  async function press(key: string) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    await settle()
+  }
+  async function tabTo(el: HTMLElement) {
+    await press('Tab')
+    el.focus()
+    await settle()
+  }
+
+  it('a move picked with the pointer hands focus back to the handle with no tip open', async () => {
+    const w = await mountQueue({ attach: true })
+    clickWithPointer(handle(w, 44))
+    await settle()
+    expect(firstMove().textContent?.trim()).toBe('Move to top')
+
+    clickWithPointer(firstMove())
+    await settle()
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
+    expect(document.activeElement).toBe(handle(w, 44))
+    expect(tips()).toEqual([])
+  })
+
+  it('a move picked from the keyboard hands focus back to the handle with its tip open', async () => {
+    const w = await mountQueue({ attach: true })
+    await tabTo(handle(w, 44))
+    await press('Enter')
+    expect(document.activeElement).toBe(firstMove())
+
+    await press('Enter')
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
+    expect(document.activeElement).toBe(handle(w, 44))
+    expect(tips()).toEqual(['Drag to reorder, or click for Move'])
+  })
+
+  it('a request canceled with the pointer hands focus to the next one\'s handle with no tip open', async () => {
+    const w = await mountQueue({ attach: true })
+
+    clickWithPointer(button(w, 'Cancel: Draft a short apology for the…').element)
+    await settle()
+
+    expect(document.activeElement).toBe(handle(w, 44))
+    expect(tips()).toEqual([])
+  })
+
+  it('a request canceled from the keyboard hands focus to the next one\'s handle with its tip open', async () => {
+    const w = await mountQueue({ attach: true })
+    const cancel = button(w, 'Cancel: Draft a short apology for the…').element as HTMLElement
+    await tabTo(cancel)
+    expect(tips()).toEqual(['Cancel'])
+
+    await press('Enter')
+    cancel.click()
+    await settle()
+
+    expect(document.activeElement).toBe(handle(w, 44))
+    expect(tips()).toEqual(['Drag to reorder, or click for Move'])
   })
 })
 

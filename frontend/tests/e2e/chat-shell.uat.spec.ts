@@ -412,6 +412,24 @@ for (const scheme of ['light', 'dark'] as const) test.describe(`UAT-27 Chat side
     await expect(toggle(page, 'rail')).toBeFocused()
   })
 
+  test('at 1440 a slot closed with the pointer from its own button leaves focus on its toggle and no tooltip, and closed from the keyboard the toggle\'s tooltip (WCAG 1.4.13, JF-823)', async ({ page }) => {
+    await openChat(page, { width: 1440, height: 900 }, 'rail', 'outline')
+    const close = docked(page, 'outline').getByTestId('chat-outline-close')
+
+    await close.click()
+    await expect(docked(page, 'outline')).toHaveCount(0)
+    await expect(toggle(page, 'outline')).toBeFocused()
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+
+    await page.keyboard.press('Enter')
+    await expect(docked(page, 'outline')).toBeVisible()
+    await close.focus()
+    await page.keyboard.press('Enter')
+    await expect(docked(page, 'outline')).toHaveCount(0)
+    await expect(toggle(page, 'outline')).toBeFocused()
+    await expect(page.getByRole('tooltip')).toHaveText('Show outline')
+  })
+
   test('at 1024 the rail docks at 288 and the outline opens over the transcript only, the composer still on top (§10.2, §10.6)', async ({ page }) => {
     await openChat(page, { width: 1024, height: 768 }, 'outline', 'rail')
     await expect(docked(page, 'rail')).toBeVisible()

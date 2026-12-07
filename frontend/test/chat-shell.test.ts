@@ -8,6 +8,7 @@ import ChatRail from '~/components/chat/shell/ChatRail.vue'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { ARRIVAL_SETTLE_MS, createChatShell, placeSlots, provideChatShell, type ChatShellFrame, type ChatShellSlot } from '~/composables/useChatShell'
 import type { ChecklistProgress } from '~/composables/useChatChecklist'
+import { clickWithPointer, stubFocusVisible } from './focus-visible'
 
 // jsdom lays nothing out, so the frame's ResizeObserver is fed the sizes a browser would measure.
 const observers: Array<{ callback: ResizeObserverCallback, targets: Element[] }> = []
@@ -1354,5 +1355,119 @@ describe('ChatShell: Escape with a tooltip open (JF-714)', () => {
     expect(tip()).toBeNull()
     expect(wrapper.find('aside#chat-rail-panel').exists()).toBe(true)
     expect(document.activeElement).toBe(close)
+  })
+})
+
+// A panel's close returns focus to its toolbar toggle (WCAG 2.4.3), and the toggle's tip opens on that focus only as it
+// would on a control reached by keyboard (WCAG 1.4.13), not after a pointer close.
+describe('ChatShell: the toggle\'s tip when a panel closes (JF-823)', () => {
+  const openTips = () => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.textContent)
+  let restoreFocusVisible: () => void
+  beforeEach(() => {
+    restoreFocusVisible = stubFocusVisible()
+  })
+  afterEach(() => restoreFocusVisible())
+
+  async function press(key: string) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    await flushPromises()
+  }
+  /** Tab to `el` and press Enter on it: jsdom moves no focus on Tab and runs no button's activation on Enter. */
+  async function tabToAndEnter(el: HTMLElement) {
+    await press('Tab')
+    el.focus()
+    await flushPromises()
+    await press('Enter')
+    el.click()
+    await flushPromises()
+  }
+
+  const docked = [
+    ['outline', '#chat-outline-panel', 'Show outline'],
+    ['rail', '#chat-rail-panel', 'Show activity'],
+  ] as const
+  const drawers = [
+    ['outline', '#chat-outline-panel-overlay', 'Show outline'],
+    ['rail', '#chat-rail-panel-overlay', 'Show activity'],
+  ] as const
+
+  it.each(docked)('a docked %s closed with the pointer from its close button leaves focus on its toggle and no tip open', async (slot, panel) => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+
+    clickWithPointer(wrapper.get(`${panel} [data-testid="chat-${slot}-close"]`).element)
+    await flushPromises()
+
+    expect(wrapper.find(panel).exists()).toBe(false)
+    expect(active()).toBe(`chat-${slot}-toggle`)
+    expect(openTips()).toEqual([])
+  })
+
+  it.each(docked)('a docked %s closed from the keyboard leaves focus on its toggle with its tip open', async (slot, panel, name) => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+
+    await tabToAndEnter(wrapper.get(`${panel} [data-testid="chat-${slot}-close"]`).element as HTMLElement)
+
+    expect(wrapper.find(panel).exists()).toBe(false)
+    expect(active()).toBe(`chat-${slot}-toggle`)
+    expect(openTips()).toEqual([name])
+  })
+
+  it.each(drawers)('the 390 px %s drawer closed with the pointer from its close button leaves focus on its toggle and no tip open', async (slot, panel) => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, report: reportBoth('rail') })
+    clickWithPointer(wrapper.get(`#chat-${slot}-toggle`).element)
+    await flushPromises()
+    expect(active()).toBe(`chat-${slot}-title-overlay`)
+
+    clickWithPointer(wrapper.get(`${panel} [data-testid="chat-${slot}-close"]`).element)
+    await flushPromises()
+
+    expect(wrapper.find(panel).exists()).toBe(false)
+    expect(active()).toBe(`chat-${slot}-toggle`)
+    expect(openTips()).toEqual([])
+  })
+
+  it.each(drawers)('the 390 px %s drawer closed from the keyboard leaves focus on its toggle with its tip open', async (slot, panel, name) => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, report: reportBoth('rail') })
+    await tabToAndEnter(wrapper.get(`#chat-${slot}-toggle`).element as HTMLElement)
+    expect(active()).toBe(`chat-${slot}-title-overlay`)
+
+    await tabToAndEnter(wrapper.get(`${panel} [data-testid="chat-${slot}-close"]`).element as HTMLElement)
+
+    expect(wrapper.find(panel).exists()).toBe(false)
+    expect(active()).toBe(`chat-${slot}-toggle`)
+    expect(openTips()).toEqual([name])
+  })
+
+  it('a drawer closed with the pointer on the scrim leaves focus on its toggle and no tip open', async () => {
+    const { wrapper } = await mountFrame({ size: { width: 390 }, report: reportBoth('rail') })
+    clickWithPointer(wrapper.get('#chat-rail-toggle').element)
+    await flushPromises()
+
+    clickWithPointer(wrapper.get('[data-testid="chat-shell-scrim"]').element)
+    await flushPromises()
+
+    expect(wrapper.find('#chat-rail-panel-overlay').exists()).toBe(false)
+    expect(active()).toBe('chat-rail-toggle')
+    expect(openTips()).toEqual([])
+  })
+
+  it('after a pointer close, hovering the toggle still opens its tip, and Tab to the next control opens that one\'s', async () => {
+    const { wrapper } = await mountFrame({ report: reportBoth('rail') })
+    clickWithPointer(wrapper.get('#chat-outline-panel [data-testid="chat-outline-close"]').element)
+    await flushPromises()
+    expect(openTips()).toEqual([])
+
+    wrapper.get('#chat-outline-toggle').element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await vi.waitFor(() => expect(openTips()).toEqual(['Show outline']))
+    wrapper.get('#chat-outline-toggle').element.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+    await press('Escape')
+    expect(openTips()).toEqual([])
+
+    await press('Tab')
+    ;(wrapper.get('#chat-rail-toggle').element as HTMLElement).focus()
+    await flushPromises()
+
+    expect(active()).toBe('chat-rail-toggle')
+    expect(openTips()).toEqual(['Hide activity'])
   })
 })

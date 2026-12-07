@@ -87,10 +87,13 @@ function onCloseAutoFocus(e: Event) {
 </script>
 
 <template>
+  <!-- As in ChatShellTip, only a focus the browser marks :focus-visible opens the tip: the menu hands focus back to the
+       handle after a pick made with the pointer too, as a Cancel hands it to the next request's. -->
   <TooltipRoot
     :open="tipOpen"
     :delay-duration="100"
     :disable-closing-trigger="!!disabledReason"
+    ignore-non-keyboard-focus
     @update:open="(v: boolean) => (tipOpen = v)"
   >
     <DropdownMenuRoot
