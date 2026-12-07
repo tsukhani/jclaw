@@ -143,17 +143,14 @@ public final class TelegramReactionNotifier {
      * routes through {@link TelegramForwardCoalesceBuffer} instead of the
      * text-reassembly / media-group lanes.
      *
-     * <p>Bot API 7.0+ uses {@code forward_origin} (a {@code MessageOrigin}
-     * variant) as the canonical forward marker; the SDK still populates the
-     * legacy {@code forward_date} for backward compatibility. We treat EITHER as
-     * a forward so detection holds across both payload shapes. Public so
+     * <p>Detection is {@link TelegramInboundParser#isForwarded}, which also decides
+     * whether a forward's text is someone else's (JF-717). Public so
      * default-package tests can assert the detection contract.
      */
     public static boolean isForward(Update update) {
         if (update == null) return false;
         var msg = update.getMessage();
-        if (msg == null) return false;
-        return msg.getForwardOrigin() != null || msg.getForwardDate() != null;
+        return msg != null && TelegramInboundParser.isForwarded(msg);
     }
 
     /**

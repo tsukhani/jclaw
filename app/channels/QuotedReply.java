@@ -76,10 +76,10 @@ public final class QuotedReply {
     }
 
     /**
-     * A channel's user turn, and whether a block folded into it quotes text JClaw sent outside the conversation,
-     * such as a task's result, which can carry whatever its sender read (JF-717).
+     * A channel's user turn, and whether it carries words its sender did not write, such as a task's result quoted or
+     * forwarded into it, which can carry whatever its sender read (JF-717).
      */
-    public record Turn(String text, boolean quotesOutsideText) {}
+    public record Turn(String text, boolean carriesOutsideText) {}
 
     /**
      * {@code text} with {@code block} ahead of it, so the operator's words come last. A slash
@@ -90,7 +90,7 @@ public final class QuotedReply {
         return text.isEmpty() ? block : block + "\n\n" + text;
     }
 
-    /** {@link #fold}, as a {@link Turn} that quotes outside text when {@code block} went in and is such text. */
+    /** {@link #fold}, as a {@link Turn} that carries outside text when {@code block} went in and is such text. */
     public static Turn fold(String text, @Nullable String block, boolean blockIsOutsideText) {
         return new Turn(fold(text, block), blockIsOutsideText && block != null && !isCommand(text));
     }

@@ -71,7 +71,7 @@ public final class TelegramInboundTurn {
                         convId -> new TelegramStreamingSink(
                                 botToken, chatId, bindingAgent, convId, chatType,
                                 message.messageId(), message.messageThreadId()),
-                        inputs, chatType, turn.quotesOutsideText());
+                        inputs, chatType, turn.carriesOutsideText());
                 return null;
             }));
         } catch (Exception e) {
@@ -84,11 +84,16 @@ public final class TelegramInboundTurn {
         }
     }
 
-    /** The user turn {@code message} becomes: sender-attributed in a group, any quoted reply ahead of it. */
+    /**
+     * The user turn {@code message} becomes: sender-attributed in a group, any quoted reply ahead of it, and whether
+     * it carries words its sender did not write ({@link InboundMessage#carriesOutsideText}), a forward's text among
+     * them. A command runs without the quote and the model never reads it.
+     */
     public static QuotedReply.Turn turnText(InboundMessage message) {
-        return QuotedReply.fold(AgentRunner.telegramSenderAttributed(
-                message.text(), message.chatType(), message.fromDisplayName(), message.fromId()),
-                message.replyContext(), message.replyQuotesBot());
+        var text = AgentRunner.telegramSenderAttributed(
+                message.text(), message.chatType(), message.fromDisplayName(), message.fromId());
+        return new QuotedReply.Turn(QuotedReply.fold(text, message.replyContext()),
+                message.carriesOutsideText() && !QuotedReply.isCommand(text));
     }
 
     /**

@@ -130,7 +130,7 @@ class TelegramMediaGroupBufferTest extends UnitTest {
                 "merged album keeps the FIRST piece's messageThreadId");
         assertEquals("in reply to: hi", merged.replyContext(),
                 "merged album keeps the FIRST piece's replyContext");
-        assertTrue(merged.replyQuotesBot(), "merged album keeps whether that context quotes the bot (JF-717)");
+        assertTrue(merged.carriesOutsideText(), "merged album keeps whether that context is outside text (JF-717)");
         assertNull(merged.mediaGroupId(),
                 "merged album drops the media_group_id — it's been consumed");
         assertEquals("album caption", merged.text(), "text is the merged caption");

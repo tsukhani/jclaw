@@ -1342,17 +1342,17 @@ public class AgentRunner {
      *                    text-only path
      * @param chatType    Telegram {@code chat.type} ("private"/"group"/
      *                    "supergroup"), or null
-     * @param quotesOutsideText whether {@code text} quotes a message JClaw sent outside the
-     *                    conversation, which marks the conversation as having read outside
-     *                    content (JF-717)
+     * @param carriesOutsideText whether {@code text} carries words its sender did not write,
+     *                    such as a task's result quoted or forwarded into it, which marks the
+     *                    conversation as having read outside content (JF-717)
      */
     public static void processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory,
             List<AttachmentService.Input> attachments,
-            @Nullable String chatType, boolean quotesOutsideText) {
+            @Nullable String chatType, boolean carriesOutsideText) {
         ChannelInboundDispatcher.processInboundForAgentStreaming(agent, channelType, peerId, text,
-                sinkFactory, attachments, chatType, quotesOutsideText);
+                sinkFactory, attachments, chatType, carriesOutsideText);
     }
 
     /**

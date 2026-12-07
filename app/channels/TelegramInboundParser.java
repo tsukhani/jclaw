@@ -12,6 +12,8 @@ import org.telegram.telegrambots.meta.api.objects.User;
 import org.telegram.telegrambots.meta.api.objects.Venue;
 import org.telegram.telegrambots.meta.api.objects.location.Location;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOrigin;
+import org.telegram.telegrambots.meta.api.objects.messageorigin.MessageOriginUser;
 import org.telegram.telegrambots.meta.api.objects.stickers.Sticker;
 import services.AttachmentService;
 import services.ConfigService;
@@ -20,6 +22,7 @@ import services.ReminderDispatcher;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -213,7 +216,7 @@ public final class TelegramInboundParser {
         // JCLAW-366: fold the replied-to / natively-quoted context into a
         // supplemental block carried alongside (not inside) text.
         String replyContext = buildReplyContext(msg, botUserId);
-        boolean replyQuotesBot = replyContext != null && isReplyToBot(msg, botUserId);
+        boolean carriesOutsideText = carriesOutsideText(msg, replyContext);
 
         // Fully empty updates (no text, no caption, no attachment, no
         // sticker/location/venue note) are nothing we can act on — drop as
@@ -223,7 +226,7 @@ public final class TelegramInboundParser {
 
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, mediaGroupId,
-                messageId, messageThreadId, replyContext, replyQuotesBot);
+                messageId, messageThreadId, replyContext, carriesOutsideText);
     }
 
     /**
@@ -448,6 +451,45 @@ public final class TelegramInboundParser {
         var author = replyTo.getFrom();
         if (botUserId != null) return botUserId.equals(author.getId());
         return Boolean.TRUE.equals(author.getIsBot());
+    }
+
+    /**
+     * JF-717: whether the turn {@code msg} becomes carries words its sender did not write here, failing closed. Only a
+     * reply to the sender's own message in this chat quotes their words: a quote of a message in another chat comes
+     * with {@code external_reply} and no {@code reply_to_message}, and Telegram does not say whether a message of the
+     * bot's was a reply in this conversation or a task's or another agent's delivery.
+     */
+    private static boolean carriesOutsideText(Message msg, @Nullable String replyContext) {
+        var senderId = msg.getFrom() != null ? msg.getFrom().getId() : null;
+        if (isForwarded(msg) && !originIs(msg.getForwardOrigin(), senderId)) return true;
+        if (replyContext == null) return false;
+        var replyTo = msg.getReplyToMessage();
+        return replyTo == null || msg.getExternalReplyInfo() != null || !sameChat(replyTo, msg)
+                || !writtenBy(replyTo, senderId);
+    }
+
+    /** Whether {@code message} is {@code userId}'s own words: sent by them and, if a forward, of their own message. */
+    private static boolean writtenBy(Message message, @Nullable Long userId) {
+        var author = message.getFrom();
+        return userId != null && author != null && userId.equals(author.getId())
+                && (!isForwarded(message) || originIs(message.getForwardOrigin(), userId));
+    }
+
+    private static boolean originIs(@Nullable MessageOrigin origin, @Nullable Long userId) {
+        return userId != null && origin instanceof MessageOriginUser user && user.getSenderUser() != null
+                && userId.equals(user.getSenderUser().getId());
+    }
+
+    private static boolean sameChat(Message a, Message b) {
+        return a.getChat() != null && b.getChat() != null && Objects.equals(a.getChat().getId(), b.getChat().getId());
+    }
+
+    /**
+     * Whether {@code msg} is a forward. Bot API 7.0+ marks one with {@code forward_origin}; the SDK still fills the
+     * legacy {@code forward_date}, so either counts.
+     */
+    static boolean isForwarded(Message msg) {
+        return msg.getForwardOrigin() != null || msg.getForwardDate() != null;
     }
 
     /**

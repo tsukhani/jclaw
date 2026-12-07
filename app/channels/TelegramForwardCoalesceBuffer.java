@@ -61,6 +61,8 @@ public final class TelegramForwardCoalesceBuffer {
         final StringBuilder text = new StringBuilder();
         final List<PendingAttachment> attachments = new ArrayList<>();
         @Nullable InboundMessage firstMessage;
+        // Every forward's text goes into the turn, so one of someone else's marks the whole burst (JF-717).
+        boolean carriesOutsideText;
     }
 
     private static final IdleDebounceBuffer<Bucket> BUFFER = new IdleDebounceBuffer<>(
@@ -98,6 +100,7 @@ public final class TelegramForwardCoalesceBuffer {
             bucket.text.append(incoming.text());
         }
         if (incoming.attachments() != null) bucket.attachments.addAll(incoming.attachments());
+        bucket.carriesOutsideText |= incoming.carriesOutsideText();
         return true;
     }
 
@@ -106,7 +109,8 @@ public final class TelegramForwardCoalesceBuffer {
         if (first == null) return null;
         // A forwarded album arrives here, not on the media-group lane, so the
         // merge must drop its media_group_id: a forward burst is not one album.
-        var merged = first.coalesced(bucket.text.toString(), List.copyOf(bucket.attachments));
+        var merged = first.coalesced(bucket.text.toString(), List.copyOf(bucket.attachments),
+                bucket.carriesOutsideText);
         EventLogger.info("channel", null, "telegram",
                 "Forward coalesce buffer flushing burst as one inbound (%d chars, %d attachments)".formatted(
                         merged.text().length(), bucket.attachments.size()));

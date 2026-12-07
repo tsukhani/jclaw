@@ -84,7 +84,7 @@ class TelegramInboundTextBufferTest extends UnitTest {
                 "merged inbound keeps the FIRST piece's botMentioned flag");
         assertEquals("in reply to: hi", merged.replyContext(),
                 "merged inbound keeps the FIRST piece's replyContext");
-        assertTrue(merged.replyQuotesBot(), "merged inbound keeps whether that context quotes the bot (JF-717)");
+        assertTrue(merged.carriesOutsideText(), "merged inbound keeps whether that context is outside text (JF-717)");
         assertEquals("user", merged.fromId());
         assertEquals("handle", merged.fromUsername());
         assertEquals("Display Name", merged.fromDisplayName());

@@ -204,7 +204,7 @@ public final class SlackInbound {
                     agent, CHANNEL_SLACK, message.channelId(), turn.text(),
                     _ -> new SlackStreamingSink(message.channelId(), threadTs, message.userId(), botToken, teamId,
                             agent.name),
-                    attachments, null, turn.quotesOutsideText());
+                    attachments, null, turn.carriesOutsideText());
         } catch (Exception e) {
             EventLogger.error(CATEGORY_CHANNEL, null, CHANNEL_SLACK,
                     "Error processing message: %s".formatted(e.getMessage()));

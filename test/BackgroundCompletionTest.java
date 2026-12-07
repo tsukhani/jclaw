@@ -24,6 +24,7 @@ import models.TelegramBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
@@ -174,6 +175,33 @@ class BackgroundCompletionTest extends UnitTest {
         assertEquals(MessageRole.USER.value, announce.role);
         assertEquals(List.of(List.of("user: " + announce.content)), requests);
         assertEquals(List.of("user: " + announce.content, "assistant: reply 1"), rows(chat));
+    }
+
+    // ==================== JF-717: the child's reply can carry whatever it read ====================
+
+    @Test
+    void withWakingOnAChildsAnnounceMarksTheChatAsHavingReadOutsideContent() {
+        setWaking("true");
+        var chat = chat("wake-mark");
+        var run = run(chat, "alpha", false);
+
+        completeWithChild(chat, run, "alpha");
+
+        assertEquals(MessageRole.USER.value, announce(chat, "alpha").role, "the announce went out as the wake's notice");
+        assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()));
+        assertTrue(storedReadOutsideContent(chat), "the mark is written with the notice");
+    }
+
+    @Test
+    void withWakingUnsetAChildsAnnounceMarksTheChatAsHavingReadOutsideContent() {
+        var chat = chat("wake-unset-mark");
+        var run = run(chat, "alpha", false);
+
+        completeWithChild(chat, run, "alpha");
+
+        assertEquals(MessageRole.SYSTEM.value, announce(chat, "alpha").role, "the announce went out as the card");
+        assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()));
+        assertTrue(storedReadOutsideContent(chat), "the mark is written with the card");
     }
 
     // ==================== a result the turn already read ====================
@@ -750,6 +778,11 @@ class BackgroundCompletionTest extends UnitTest {
                 .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                 .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
                 .toList();
+    }
+
+    private static boolean storedReadOutsideContent(Chat chat) {
+        return Tx.run(() -> JPA.em().createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id",
+                Boolean.class).setParameter("id", chat.conversationId()).getSingleResult());
     }
 
     private static void setWaking(String value) {

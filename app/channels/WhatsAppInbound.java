@@ -145,7 +145,7 @@ public final class WhatsAppInbound {
                 AgentRunner.processInboundForAgentStreaming(
                         agent, CHANNEL_WHATSAPP, peerId, turn.text(),
                         _ -> new WhatsAppStreamingSink(channel, peerId, agent, msg.messageId()),
-                        attachments, msg.chatType(), turn.quotesOutsideText());
+                        attachments, msg.chatType(), turn.carriesOutsideText());
                 return null;
             });
         } catch (Exception e) {

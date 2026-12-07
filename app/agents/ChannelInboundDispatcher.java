@@ -171,14 +171,14 @@ final class ChannelInboundDispatcher {
      *                    text-only path
      * @param chatType    Telegram {@code chat.type} ("private"/"group"/
      *                    "supergroup"), or null
-     * @param quotesOutsideText whether {@code text} quotes a message JClaw sent outside the
-     *                    conversation, such as a task's result
+     * @param carriesOutsideText whether {@code text} carries words its sender did not write,
+     *                    such as a task's result quoted or forwarded into it
      */
     static void processInboundForAgentStreaming(
             Agent agent, String channelType, String peerId, String text,
             Function<Long, ChannelStreamingSink> sinkFactory,
             List<AttachmentService.Input> attachments,
-            @Nullable String chatType, boolean quotesOutsideText) {
+            @Nullable String chatType, boolean carriesOutsideText) {
         // JCLAW-26: intercept slash commands before the LLM round. Reuse the
         // existing sink machinery to deliver the canned response — an unused
         // sink's seal() path falls through to the per-binding TelegramChannel's
@@ -240,8 +240,8 @@ final class ChannelInboundDispatcher {
         var conversation = Tx.run(() -> isStart
                 ? ConversationService.create(agent, channelType, peerId)
                 : ConversationService.findOrCreate(agent, channelType, peerId, chatType));
-        // JF-717: the quoted message can carry whatever its sender read, a task's scraped page among it.
-        if (quotesOutsideText) ConversationService.markReadOutsideContent(conversation.id);
+        // JF-717: those words can carry whatever their writer read, a task's scraped page among it.
+        if (carriesOutsideText) ConversationService.markReadOutsideContent(conversation.id);
         // The sink needs the conversation id so it can persist / clear the
         // stream checkpoint (JCLAW-95). Callers supply a factory — they own
         // botToken / chatId, we own conversation lookup.
