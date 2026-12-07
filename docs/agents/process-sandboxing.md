@@ -186,10 +186,18 @@ two narrow fixes keep the socket in place and its listener from restarting (JF-6
 socket for a dead one, since its live-socket check reads `/proc/net/unix`, where the socket keeps the
 `.java_pid<pid>.tmp` name HotSpot bound before its rename (measured with systemd-tmpfiles 259 at a 2 s age: the socket
 was removed, and once refreshed it was kept and `jcmd` still attached). And bwrap loads a seccomp program
-(`tools.MainFenceSignalFilter`) that refuses with EPERM a SIGQUIT sent by `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`
-or `rt_tgsigqueueinfo` to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts the fence in a
-session of its own) or every process, and whatever the target through a pidfd or as a descriptor's I/O signal
-(`F_SETSIG`). It refuses every `TIOCSTI`, whatever it types: the character, which a terminal turns into a SIGQUIT for
+(`tools.MainFenceSignalFilter`) that refuses with EPERM a SIGQUIT sent by `kill`, `tgkill`, `rt_sigqueueinfo` or
+`rt_tgsigqueueinfo` to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts the fence in a
+session of its own) or every process, and whatever the target by `tkill`, through a pidfd or as a descriptor's I/O
+signal (`F_SETSIG`). `tkill` names one thread, which the program cannot tell from another process's, and HotSpot's VM
+Thread, whose id is not the pid, leaves SIGQUIT unblocked for the JVM's whole life: of a plain JVM's 18 threads only it
+and the first, whose id is the pid, do. Measured in the dev image (Linux 7.0.14 aarch64, JDK 25.0.5, bubblewrap 0.11.1,
+uid 1000; JF-706), with the socket removed outside and the trigger file written: a `tkill` of the VM Thread's id
+started the listener and `jcmd` attached, while one of Common-Cleaner's started nothing. Refusing every `tkill` that
+carries SIGQUIT (the operator's ruling of 2026-12-07) has musl's `raise()` and `pthread_kill()`, which call `tkill`,
+fail with EPERM for a SIGQUIT a fenced program sends itself (inferred from musl's source, not run); glibc's call
+`tgkill`.
+It refuses every `TIOCSTI`, whatever it types: the character, which a terminal turns into a SIGQUIT for
 its foreground group, sits behind a pointer the program cannot read, so a fenced command cannot type into a terminal
 at all. The program covers x86_64 with its x32 and i386 ABIs and aarch64 with arm's; on any other architecture the
 fence starts nothing, nor where the program's file cannot be written, nor where bwrap cannot load it (a kernel without
@@ -215,7 +223,10 @@ when it converts a character set (inferred). Only those names go on an argv ever
 other variables, a credential's included, go through the environment. A custom agent's `exec` and the Main Agent's under
 `shell.sandbox` start bwrap the same way (JF-707, above).
 `SandboxJvmAttachTest.onLinuxAFencedCommandCannotSigquitJclawsPidOnceItsSocketIsRemovedOutside` drives the measured
-route, a `kill` to JClaw's pid, with an unfenced control, `ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
+route, a `kill` to JClaw's pid, with an unfenced control, and
+`onLinuxAFencedCommandCannotTkillJclawsVmThreadOnceItsSocketIsRemovedOutside` a `tkill` to the VM Thread's id (JF-706,
+run in the dev image with dash as `/bin/sh` and bwrap not setuid only),
+`ShellExecSandboxTest.onLinuxTheFencedShellCannotSigquitJclawByAnySyscallTheFilterChecks`
 makes one syscall for each check, `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheFence`,
 `onLinuxTheModelsShellOptionsRunNothingOutsideTheFence`, `onLinuxALoaderVariableTheCommandSharesWithJclawReachesItThroughASetuidBwrapToo`,
 `onLinuxTheFenceStartsNothingWithoutItsSignalFilter` and
@@ -230,17 +241,16 @@ steps, run by hand, loaded the program, set and unset the variables inside, and 
 names while one to another process went through. The x86_64 tables have not run on a kernel.
 
 Left open (JF-686), documented by the same ruling:
-- `kill` takes the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signals the whole process, while
-  the program knows only the pid, and JClaw's threads come and go after it is loaded. `rt_sigqueueinfo` does the same.
-  `tkill` with another thread's id signals that thread alone, which for HotSpot's VM Thread, the one thread HotSpot
-  leaves SIGQUIT unblocked in, for the JVM's whole life, starts the listener too: the program checks `tkill` against
-  the pid alone. Measured in the dev image (Linux 7.0.14 aarch64, JDK 25.0.5, bubblewrap 0.11.1, uid 1000; JF-706),
-  inside the filtered fence, with the socket removed outside and the trigger file written: `kill` and `tkill` of the
-  pid were refused, while `kill` and `rt_sigqueueinfo` of another thread's id and `tkill` of the VM Thread's each
-  started the listener, and `jcmd` attached. A `tkill` of another thread's id (Common-Cleaner's) started nothing: of a
-  plain JVM's 18 threads only the VM Thread and the first, whose id is the pid, leave SIGQUIT unblocked, so elsewhere
-  it stays pending. So a command that knows this still restarts the listener once the socket is gone: the filter
-  closes only a SIGQUIT to JClaw's pid, and the operator's ruling of 2026-12-06 left the thread-id route to JF-706.
+- `kill` and `rt_sigqueueinfo` take the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signal the
+  whole process, while the program knows only the pid, and JClaw's threads come and go after it is loaded. Measured as
+  for `tkill` above (JF-706), inside the filtered fence: `kill` of the pid was refused, while `kill` and
+  `rt_sigqueueinfo` of another thread's id each started the listener, and `jcmd` attached. So a command that knows this
+  still restarts the listener once the socket is gone. The operator's ruling of 2026-12-07 leaves both open: since the
+  freshness job, the route needs the operator's `rm` or a cleaner that ages by birth time, a fenced command still
+  waiting then, and that command knowing thread ids. A list of JClaw's thread ids taken when a fence starts would miss
+  the threads started after it, and a supervisor checking each target's `Tgid` through seccomp user notification needs
+  a first step inside the fence that JClaw does not ship. JF-793 is to close both with Landlock's signal scope, which
+  refused them in JF-783's spike.
 - The socket can still go some other way: the operator removes it, or a cleaner ages by birth time alone or by an age
   under an hour. The listener JClaw's next fenced run (`OwnAttachListener.own()`) or the operator's `jcmd` then starts
   is in reach of every fenced command still running, signal or none (inferred from the measured route).

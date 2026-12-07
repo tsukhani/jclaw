@@ -24,15 +24,16 @@ import java.util.regex.Pattern;
  * {@code --seccomp} reads. Once the socket the fence covers is removed, a SIGQUIT has HotSpot bind a new one, so the
  * program refuses with EPERM a SIGQUIT to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts
  * the fence in a session of its own) or every process. A SIGQUIT to any other process goes through, so the fenced
- * command still attaches to every other JVM. Through a pidfd or as a descriptor's I/O signal the target is named where
- * the program cannot see it, so there a SIGQUIT is refused whoever it targets. Every {@code TIOCSTI} is refused,
- * whatever it types: the character, which a terminal turns into a SIGQUIT for its foreground group, sits behind a
- * pointer the program cannot read.
+ * command still attaches to every other JVM. Where the program cannot tell JClaw's target from another's, a SIGQUIT is
+ * refused whoever it targets: {@code tkill} names a thread, and HotSpot's VM Thread, whose id is not the pid, starts
+ * the listener on one (JF-706); a pidfd or a descriptor's I/O signal names it where the program cannot see. So musl's
+ * {@code raise()} and {@code pthread_kill()}, which call {@code tkill}, fail with EPERM for a SIGQUIT a fenced program
+ * sends itself (inferred from musl's source). Every {@code TIOCSTI} is refused, whatever it types: the character,
+ * which a terminal turns into a SIGQUIT for its foreground group, sits behind a pointer the program cannot read.
  *
- * <p>Another thread of JClaw's is not covered, and JClaw's threads come and go after the program is loaded:
- * {@code kill} and {@code rt_sigqueueinfo} take any thread's id and signal the whole process, and {@code tkill}
- * signals that thread alone, which for HotSpot's VM Thread, the one that leaves SIGQUIT unblocked, starts the listener
- * too (each measured on Linux 7.0 through this program, JF-706).
+ * <p>Left open by the operator's ruling (JF-706): {@code kill} and {@code rt_sigqueueinfo} take the id of any of
+ * JClaw's threads and signal the whole process, while the program knows only the pid, and JClaw's threads come and go
+ * after it is loaded (measured on Linux 7.0 through this program).
  */
 public final class MainFenceSignalFilter {
 
@@ -59,12 +60,12 @@ public final class MainFenceSignalFilter {
     private enum Check {
         /** {@code kill(pid, sig)}: the pid, minus the process group, 0 for the caller's group, -1 for all. */
         KILL,
-        /** {@code tkill(tid, sig)} and {@code rt_sigqueueinfo(tgid, sig, info)}. */
+        /** {@code rt_sigqueueinfo(tgid, sig, info)}. */
         PID_THEN_SIGNAL,
         /** {@code tgkill(tgid, tid, sig)} and {@code rt_tgsigqueueinfo(tgid, tid, sig, info)}. */
         PID_THEN_THREAD_THEN_SIGNAL,
-        /** {@code pidfd_send_signal(pidfd, sig, info, flags)}. */
-        PIDFD,
+        /** {@code tkill(tid, sig)} and {@code pidfd_send_signal(pidfd, sig, info, flags)}: refused whatever the target. */
+        UNSEEN_TARGET_THEN_SIGNAL,
         /** {@code fcntl(fd, F_SETSIG, sig)}: the signal the descriptor's owner, any process or group, gets. */
         IO_SIGNAL,
         /** {@code ioctl(fd, TIOCSTI, &c)}, whatever {@code c}: a control character typed in signals the foreground group. */
@@ -74,13 +75,13 @@ public final class MainFenceSignalFilter {
     private record Abi(int auditArch, Map<Check, List<Integer>> syscalls) {}
 
     private static Abi abi(int auditArch, List<Integer> kill, List<Integer> pidThenSignal,
-                           List<Integer> pidThenThreadThenSignal, List<Integer> pidfd, List<Integer> ioSignal,
-                           List<Integer> terminalInput) {
+                           List<Integer> pidThenThreadThenSignal, List<Integer> unseenTargetThenSignal,
+                           List<Integer> ioSignal, List<Integer> terminalInput) {
         var syscalls = new EnumMap<Check, List<Integer>>(Check.class);
         syscalls.put(Check.KILL, kill);
         syscalls.put(Check.PID_THEN_SIGNAL, pidThenSignal);
         syscalls.put(Check.PID_THEN_THREAD_THEN_SIGNAL, pidThenThreadThenSignal);
-        syscalls.put(Check.PIDFD, pidfd);
+        syscalls.put(Check.UNSEEN_TARGET_THEN_SIGNAL, unseenTargetThenSignal);
         syscalls.put(Check.IO_SIGNAL, ioSignal);
         syscalls.put(Check.TERMINAL_INPUT, terminalInput);
         return new Abi(auditArch, syscalls);
@@ -92,15 +93,15 @@ public final class MainFenceSignalFilter {
      */
     private static final Map<String, List<Abi>> ABIS = Map.of(
             "amd64", List.of(
-                    abi(0xC000003E, List.of(62, X32 | 62), List.of(200, X32 | 200, 129, X32 | 524),
-                            List.of(234, X32 | 234, 297, X32 | 536), List.of(424, X32 | 424), List.of(72, X32 | 72),
-                            List.of(16, X32 | 514)),
-                    abi(0x40000003, List.of(37), List.of(238, 178), List.of(270, 335), List.of(424), List.of(55, 221),
+                    abi(0xC000003E, List.of(62, X32 | 62), List.of(129, X32 | 524),
+                            List.of(234, X32 | 234, 297, X32 | 536), List.of(200, X32 | 200, 424, X32 | 424),
+                            List.of(72, X32 | 72), List.of(16, X32 | 514)),
+                    abi(0x40000003, List.of(37), List.of(178), List.of(270, 335), List.of(238, 424), List.of(55, 221),
                             List.of(54))),
             "aarch64", List.of(
-                    abi(0xC00000B7, List.of(129), List.of(130, 138), List.of(131, 240), List.of(424), List.of(25),
+                    abi(0xC00000B7, List.of(129), List.of(138), List.of(131, 240), List.of(130, 424), List.of(25),
                             List.of(29)),
-                    abi(0x40000028, List.of(37), List.of(238, 178), List.of(268, 363), List.of(424), List.of(55, 221),
+                    abi(0x40000028, List.of(37), List.of(178), List.of(268, 363), List.of(238, 424), List.of(55, 221),
                             List.of(54))));
 
     private MainFenceSignalFilter() {}
@@ -206,7 +207,7 @@ public final class MainFenceSignalFilter {
         p.ret(RET_ALLOW);
         targetThenSignal(p, Check.PID_THEN_SIGNAL, 1, pid);
         targetThenSignal(p, Check.PID_THEN_THREAD_THEN_SIGNAL, 2, pid);
-        p.label(Check.PIDFD.name());
+        p.label(Check.UNSEEN_TARGET_THEN_SIGNAL.name());
         p.load(arg(1));
         p.jumpIfEqual(SIGQUIT, DENY, ALLOW);
         p.label(Check.IO_SIGNAL.name());

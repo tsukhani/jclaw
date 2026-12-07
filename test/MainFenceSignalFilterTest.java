@@ -30,6 +30,8 @@ class MainFenceSignalFilterTest extends UnitTest {
 
     private static final long PID = 4242;
     private static final long GROUP = 4100;
+    /** Another of JClaw's thread ids, as HotSpot's VM Thread's would be. */
+    private static final long VM_THREAD = PID + 11;
     private static final int SIGQUIT = 3;
     private static final int SIGTERM = 15;
     private static final int F_SETOWN = 8;
@@ -121,17 +123,44 @@ class MainFenceSignalFilterTest extends UnitTest {
     void theOtherSignallingSyscallsAreRefusedASigquitForJclawsPidAlone() {
         for (var abi : ABIS) {
             var p = program(abi);
-            for (var nr : List.of(abi.tkill(), abi.sigqueueinfo())) {
-                assertEquals(REFUSED, verdict(p, abi.auditArch(), nr, PID, SIGQUIT), nr + " " + abi);
-                assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, PID + 1, SIGQUIT), nr + " " + abi);
-                assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, PID, SIGTERM), nr + " " + abi);
-            }
+            assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.sigqueueinfo(), PID, SIGQUIT), abi.toString());
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.sigqueueinfo(), PID + 1, SIGQUIT), abi.toString());
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.sigqueueinfo(), PID, SIGTERM), abi.toString());
             for (var nr : List.of(abi.tgkill(), abi.tgsigqueueinfo())) {
                 assertEquals(REFUSED, verdict(p, abi.auditArch(), nr, PID, PID, SIGQUIT), nr + " " + abi);
                 assertEquals(REFUSED, verdict(p, abi.auditArch(), nr, PID, PID + 7, SIGQUIT), "any of its threads: " + abi);
                 assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, PID + 1, PID, SIGQUIT), nr + " " + abi);
                 assertEquals(ALLOWED, verdict(p, abi.auditArch(), nr, PID, PID, SIGTERM), nr + " " + abi);
             }
+        }
+    }
+
+    /**
+     * JF-706: a thread id cannot be told apart from another process's, and HotSpot's VM Thread, whose id is not the
+     * pid, starts the attach listener on a SIGQUIT of its own, so tkill's SIGQUIT is refused whatever thread it names.
+     */
+    @Test
+    void aSigquitByTkillIsRefusedWhateverThreadItNames() {
+        for (var abi : ABIS) {
+            var p = program(abi);
+            for (var tid : List.of(PID, VM_THREAD, PID + 1, 1L, 0L, -1L, PID | 0x7_0000_0000L)) {
+                assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.tkill(), tid, SIGQUIT), tid + " " + abi);
+            }
+            assertEquals(REFUSED, verdict(p, abi.auditArch(), abi.tkill(), VM_THREAD, SIGQUIT | 0x7_0000_0000L),
+                    "the kernel reads a signal from the low half alone: " + abi);
+            for (var signal : List.of(0, SIGQUIT - 1, SIGQUIT + 1, SIGTERM)) {
+                assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.tkill(), VM_THREAD, signal), signal + " " + abi);
+            }
+        }
+    }
+
+    /** JF-706, left open by the operator's ruling: the program knows JClaw's pid and none of its other thread ids. */
+    @Test
+    void killAndSigqueueinfoToAnotherOfJclawsThreadIdsGoThrough() {
+        for (var abi : ABIS) {
+            var p = program(abi);
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.kill(), VM_THREAD, SIGQUIT), abi.toString());
+            assertEquals(ALLOWED, verdict(p, abi.auditArch(), abi.sigqueueinfo(), VM_THREAD, SIGQUIT), abi.toString());
         }
     }
 

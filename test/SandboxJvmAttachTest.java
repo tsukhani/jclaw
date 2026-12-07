@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -342,8 +343,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
      * still runs, which detaches the fence's bind from it, and the command writes the trigger file in the shared
      * {@code /tmp} and sends SIGQUIT to JClaw's pid, on which HotSpot would bind a new socket in its reach. The
      * fence's signal filter refuses that SIGQUIT and the one jcmd sends, so no listener starts. Unfenced, the same
-     * command restarts the listener and attaches. Only the pid is covered: the same {@code kill} to another of JClaw's
-     * thread ids still restarts the listener (JF-706).
+     * command restarts the listener and attaches. The same {@code kill} to another of JClaw's thread ids still restarts
+     * the listener, left open by the operator's ruling (JF-706).
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -377,6 +378,74 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         } finally {
             HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
         }
+    }
+
+    /** {@code tkill(argv[1], SIGQUIT)}, printing 0 or the errno it failed with. */
+    private static final String TKILL = """
+            import ctypes, platform, signal, sys
+            libc = ctypes.CDLL(None, use_errno=True)
+            nr = {"x86_64": 200, "aarch64": 130}[platform.machine()]
+            print("quit=%d" % (ctypes.get_errno() if libc.syscall(nr, int(sys.argv[1]), signal.SIGQUIT) else 0))
+            """;
+
+    /**
+     * JF-706, the same route by a {@code tkill} to HotSpot's VM Thread, whose id the program cannot know and which
+     * leaves SIGQUIT unblocked. The fence's filter refuses it with EPERM, so no listener starts. Unfenced, that
+     * {@code tkill} alone binds the socket, before jcmd sends a SIGQUIT of its own, and jcmd attaches.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFencedCommandCannotTkillJclawsVmThreadOnceItsSocketIsRemovedOutside() throws Exception {
+        assumeWorkingSandbox();
+        assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/python3")), "no python3 to make the raw syscall with");
+        ConfigService.set("shell.allowlist", "touch");
+        var pid = ProcessHandle.current().pid();
+        var vmThread = vmThreadId(pid);
+        var socket = OwnAttachListener.socket(pid);
+        var trigger = Path.of("/tmp/.attach_pid" + pid);
+        sockets.add(trigger);
+        var ready = scratch.resolve("fence-up");
+        var script = Files.writeString(scratch.resolve("tkill.py"), TKILL);
+        var command = ("touch %1$s; n=0; while test -e %2$s && test $n -lt 300; do sleep 0.1; n=$((n+1)); done;"
+                + " test -e %2$s; echo present=$?; touch %3$s; /usr/bin/python3 %4$s %5$d;"
+                + " n=0; while ! test -S %2$s && test $n -lt 30; do sleep 0.1; n=$((n+1)); done; test -S %2$s;"
+                + " echo bound=$?; %6$s %7$d VM.version; echo jcmd=$?")
+                .formatted(ready, socket, trigger, script, vmThread, JCMD, pid);
+
+        var fenced = runWhileRemoving(command, ready, socket);
+        assertEquals(List.of("present=1", "quit=1", "bound=1", "jcmd=1"), statuses(fenced), fenced.toString());
+        assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
+        assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
+
+        Files.deleteIfExists(trigger);
+        Files.delete(ready);
+        assertEquals(socket, OwnAttachListener.own());
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            var control = runWhileRemoving(command, ready, socket);
+            assertEquals(List.of("present=1", "quit=0", "bound=0", "jcmd=0"), statuses(control),
+                    "unfenced, the tkill must start the listener or the refusal proves nothing: " + control);
+            assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+    }
+
+    /** HotSpot names the VM Thread's native thread {@code VM Thread}, which {@code comm} gives back. */
+    private static long vmThreadId(long pid) throws IOException {
+        try (var tasks = Files.list(Path.of("/proc/" + pid + "/task"))) {
+            for (var task : (Iterable<Path>) tasks::iterator) {
+                try {
+                    if (Files.readString(task.resolve("comm")).strip().equals("VM Thread")) {
+                        return Long.parseLong(task.getFileName().toString());
+                    }
+                } catch (NoSuchFileException ended) {
+                    // A thread that ended after the listing is not the VM Thread, which lives as long as the JVM.
+                }
+            }
+        }
+        throw new AssertionError("no thread of " + pid + " is named VM Thread");
     }
 
     /**
