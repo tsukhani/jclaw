@@ -219,7 +219,7 @@ The agent keeps seeing its checklist after older turns are summarized or drop ou
 
 ## Subagent transcripts are read-only
 
-If you arrive at a conversation that was created by a subagent run (for example, via **Open full transcript** in an expanded subagent row, the "View full →" link on an announce card, or by clicking a row on the [Subagents](/subagents) page), the composer is disabled with the note **Subagent transcripts are read-only**. You can read the transcript but not extend it. While the subagent is still working, the full page shows that it is working and adds its messages as it writes them. A run on an [external coding harness](/guide#subagents-acp-harness) is different: the full page shows its messages as of when you opened it. To follow one live, expand its row in the conversation that spawned it. **← Back to conversation** in the banner returns you to the conversation that spawned it.
+If you arrive at a conversation that was created by a subagent run (for example, via **Open full run** in an expanded row of the chat's **Background** section, the "View full →" link on an announce card, or by clicking a row on the [Subagents](/subagents) page), the composer is disabled with the note **Subagent transcripts are read-only**. You can read the transcript but not extend it. While the subagent is still working, the full page shows that it is working and adds its messages as it writes them. A run on an [external coding harness](/guide#subagents-acp-harness) is different: the full page shows its messages as of when you opened it. To follow one live, expand its row in the conversation that spawned it. **← Back to conversation** in the banner returns you to the conversation that spawned it.
 
 ## Where to go next
 
