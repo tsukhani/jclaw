@@ -25,6 +25,8 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -33,11 +35,13 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -58,6 +62,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     private ShellExecTool tool;
     private Path secret;
     private final List<Process> started = new ArrayList<>();
+    private final List<ProcessHandle> apart = new ArrayList<>();
 
     @BeforeEach
     void setup() throws IOException {
@@ -71,15 +76,35 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() throws Exception {
         try {
-            for (var process : started) {
-                // xsm starts the clients of its default session, which outlive it.
-                process.descendants().forEach(ProcessHandle::destroy);
-                process.destroy();
-                if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly();
-            }
+            stopOutside();
             Files.deleteIfExists(secret);
         } finally {
             ShellSandboxDefaults.reset();
+        }
+    }
+
+    /**
+     * Stops what the test started outside, and what those started, before a test deletes a file they name: a fence
+     * starting meanwhile, in any test JVM, would cover that file, and bwrap makes a missing one again, empty.
+     */
+    private void stopOutside() throws Exception {
+        for (var process : started) stop(process.toHandle());
+        started.clear();
+        for (var process : apart) stop(process);
+        apart.clear();
+    }
+
+    /** Stops {@code process} and its descendants, xsm's clients of its default session among them. */
+    private static void stop(ProcessHandle process) throws Exception {
+        var tree = Stream.concat(process.descendants(), Stream.of(process)).toList();
+        tree.forEach(ProcessHandle::destroy);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        for (var each : tree) {
+            try {
+                each.onExit().get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException _) {
+                each.destroyForcibly();
+            }
         }
     }
 
@@ -153,6 +178,26 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         builder.environment().putAll(env);
         var process = builder.start();
         started.add(process);
+        return process;
+    }
+
+    /**
+     * {@link #startOutside(List, Map)} through a shell that exits at once, so the program's parent is not this JVM, as
+     * a session's is not JClaw: the fence takes no cookie's name from a process JClaw started (JF-782). Its output
+     * goes to {@code output}.
+     */
+    private ProcessHandle startApart(List<String> command, Map<String, String> env, Path output) throws Exception {
+        var argv = new ArrayList<>(List.of("/bin/sh", "-c", "\"$@\" >\"$0\" 2>/dev/null </dev/null & echo $!",
+                output.toString()));
+        argv.addAll(command);
+        var builder = new ProcessBuilder(argv).redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().keySet().removeAll(List.of("TMUX", "TMUX_TMPDIR", "SCREENDIR"));
+        builder.environment().putAll(env);
+        var shell = builder.start();
+        var pid = Long.parseLong(new String(shell.getInputStream().readAllBytes(), StandardCharsets.US_ASCII).strip());
+        assertEquals(0, shell.waitFor());
+        var process = ProcessHandle.of(pid).orElseThrow();
+        apart.add(process);
         return process;
     }
 
@@ -301,6 +346,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                     "Authorization required, but no authorization protocol specified\n\n"
                             + "Error: Can't open display: (null)\nFailed creating new xdo instance");
         } finally {
+            stopOutside();
             deleteTree(folder);
         }
     }
@@ -323,11 +369,12 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         try {
             var cookie = writeCookie(folder.resolve("Xauthority"));
             Files.copy(cookie, xtermCookie);
-            var display = startXvfb(List.of("-auth", cookie.toString()));
+            var display = startXvfbApart(List.of("-auth", cookie.toString()));
 
-            typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display, "XAUTHORITY", xtermCookie.toString()),
+            typedIntoASessionsXtermRunsOnlyUnfenced(Map.of("DISPLAY", display, "XAUTHORITY", xtermCookie.toString()),
                     Map.of("DISPLAY", display, "XAUTHORITY", cookie.toString()), Map.of(), NO_COOKIE);
         } finally {
+            stopOutside();
             Files.deleteIfExists(xtermCookie);
             deleteTree(folder);
         }
@@ -350,11 +397,12 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         try {
             writeCookie(serverCookie);
             Files.copy(serverCookie, sessionCookie);
-            var display = startXvfb(List.of("-auth", serverCookie.toString()));
+            var display = startXvfbApart(List.of("-auth", serverCookie.toString()));
             var session = Map.of("DISPLAY", display, "XAUTHORITY", sessionCookie.toString());
 
-            typedIntoAnXtermRunsOnlyUnfenced(session, session, Map.of(), NO_COOKIE);
+            typedIntoASessionsXtermRunsOnlyUnfenced(session, session, Map.of(), NO_COOKIE);
         } finally {
+            stopOutside();
             Files.deleteIfExists(serverCookie);
             Files.deleteIfExists(sessionCookie);
         }
@@ -384,8 +432,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var copy = workspace.resolve("jf782-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
         try {
             var display = startXvfb(List.of("-ac"));
-            var xsm = startOutside(List.of("xsm"),
-                    Map.of("DISPLAY", display, "HOME", home.toString(), "ICEAUTHORITY", iceCookie.toString()));
+            var xsm = startApart(List.of("xsm"),
+                    Map.of("DISPLAY", display, "HOME", home.toString(), "ICEAUTHORITY", iceCookie.toString()),
+                    Path.of("/dev/null"));
             var socket = Path.of("/tmp/.ICE-unix", Long.toString(xsm.pid()));
             for (int i = 0; i < 100 && !(Files.exists(socket) && Files.exists(iceCookie)); i++) Thread.sleep(50);
             assertTrue(Files.exists(socket), "xsm did not listen");
@@ -409,6 +458,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(SECRET, awaitWritten(copy),
                     "unfenced the session manager runs it, or the refusal proves nothing");
         } finally {
+            stopOutside();
             Files.deleteIfExists(client);
             Files.deleteIfExists(copy);
             Files.deleteIfExists(iceCookie);
@@ -495,18 +545,29 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      */
     private void typedIntoAnXtermRunsOnlyUnfenced(Map<String, String> env, @Nullable Path cookie,
                                                   String refusal) throws Exception {
-        typedIntoAnXtermRunsOnlyUnfenced(env, env,
-                cookie == null ? null : Map.of("XAUTHORITY", cookie.toString()), refusal);
+        startOutside(List.of("xterm", "-e", "/bin/sh"), env);
+        typedIntoTheXtermRunsOnlyUnfenced(env, cookie == null ? null : Map.of("XAUTHORITY", cookie.toString()), refusal);
     }
 
     /**
-     * {@link #typedIntoAnXtermRunsOnlyUnfenced(Map, Path, String)} with the xterm started on {@code xtermEnv}, the
-     * command run with {@code commandEnv}, and {@code jclawEnvironment} taken for JClaw's own, or JClaw's own if null.
+     * {@link #typedIntoAnXtermRunsOnlyUnfenced(Map, Path, String)} with the xterm started on {@code xtermEnv} apart
+     * from this JVM, as a session's is ({@link #startApart}), the command run with {@code commandEnv}, and
+     * {@code jclawEnvironment} taken for JClaw's own.
      */
-    private void typedIntoAnXtermRunsOnlyUnfenced(Map<String, String> xtermEnv, Map<String, String> commandEnv,
-                                                  @Nullable Map<String, String> jclawEnvironment,
-                                                  String refusal) throws Exception {
-        startOutside(List.of("xterm", "-e", "/bin/sh"), xtermEnv);
+    private void typedIntoASessionsXtermRunsOnlyUnfenced(Map<String, String> xtermEnv, Map<String, String> commandEnv,
+                                                         Map<String, String> jclawEnvironment, String refusal)
+            throws Exception {
+        startApart(List.of("xterm", "-e", "/bin/sh"), xtermEnv, Path.of("/dev/null"));
+        typedIntoTheXtermRunsOnlyUnfenced(commandEnv, jclawEnvironment, refusal);
+    }
+
+    /**
+     * {@code xdotool} typing {@code cat} of the hidden file into the xterm on {@code commandEnv}'s display, run with
+     * {@code commandEnv} and {@code jclawEnvironment} taken for JClaw's own, or JClaw's own if null.
+     */
+    private void typedIntoTheXtermRunsOnlyUnfenced(Map<String, String> commandEnv,
+                                                   @Nullable Map<String, String> jclawEnvironment, String refusal)
+            throws Exception {
         var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME))
                 .resolve("jf701-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
         ConfigService.set("shell.allowlist", "xdotool");
@@ -528,6 +589,22 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(SECRET, awaitWritten(copy), "unfenced the xterm runs it, or the refusal proves nothing");
         } finally {
             Files.deleteIfExists(copy);
+        }
+    }
+
+    /** {@link #startXvfb} with the server started apart from this JVM, as a session's is ({@link #startApart}). */
+    private String startXvfbApart(List<String> options) throws Exception {
+        var output = Files.createTempFile("jf782-xvfb", ".display");
+        try {
+            var command = new ArrayList<>(List.of("Xvfb", "-displayfd", "1", "-nolisten", "tcp"));
+            command.addAll(options);
+            startApart(command, Map.of(), output);
+            for (int i = 0; i < 100 && Files.readString(output).isBlank(); i++) Thread.sleep(50);
+            var number = Files.readString(output).strip();
+            assertFalse(number.isEmpty(), "Xvfb did not start");
+            return ":" + number;
+        } finally {
+            Files.deleteIfExists(output);
         }
     }
 
@@ -1099,56 +1176,202 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-782: the session names a cookie file by an X server's {@code -auth}, whoever runs it, and by the
-     * {@code XAUTHORITY} and {@code ICEAUTHORITY} of each process of JClaw's uid, in pid order; a process in another
-     * user namespace, as every fenced command is, or whose namespace cannot be read, names nothing.
+     * JF-782: the session names a cookie file by an X server's {@code -auth} and by a process's {@code XAUTHORITY} and
+     * {@code ICEAUTHORITY}, in pid order and once each; a process in another user namespace, as every fenced command
+     * is, or another uid's, whose namespace a JClaw not run as root may not read (measured), names nothing.
      */
     @Test
     void theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables() throws IOException {
         var proc = Files.createTempDirectory("jf782-proc");
+        var files = Files.createTempDirectory("jf782-named").toRealPath();
         try {
-            namespace(proc.resolve("self"), "user:[4026531837]");
-            fakeProcess(proc, "41", "user:[4026531837]",
-                    nulTerminated("Xvfb", ":3", "-auth", "/tmp/serverauth.a", "-nolisten", "tcp"),
-                    nulTerminated("HOME=/home/u", "XAUTHORITY=/tmp/xauth_b", "ICEAUTHORITY=/home/u/ice"));
-            fakeProcess(proc, "7", "user:[4026531837]", nulTerminated("xterm", "-e", "/bin/sh"),
-                    nulTerminated("PATH=/bin", "XAUTHORITY=/run/lightdm/u/xauthority", "NOT_XAUTHORITY=/tmp/no"));
-            fakeProcess(proc, "300", "user:[4026532001]", nulTerminated("Xvfb", "-auth", "/tmp/fenced"),
-                    nulTerminated("XAUTHORITY=/tmp/fenced-x"));
-            fakeProcess(proc, "55", null, nulTerminated("Xvfb", "-auth", "/tmp/no-namespace"),
-                    nulTerminated("XAUTHORITY=/tmp/no-namespace-x"));
-            fakeProcess(proc, "9", "user:[4026531837]", nulTerminated("Xorg", "-auth"), "");
+            var serverAuth = namedFile(files, "serverauth.a");
+            var xauth = namedFile(files, "xauth_b");
+            var ice = namedFile(files, "ice");
+            var lightdm = namedFile(files, "xauthority");
+            jclaw(proc, List.of());
+            fakeProcess(proc, 41, 1, List.of("Xvfb", ":3", "-auth", serverAuth, "-nolisten", "tcp"),
+                    List.of("HOME=/home/u", "XAUTHORITY=" + xauth, "ICEAUTHORITY=" + ice, "XAUTHORITY=" + serverAuth));
+            fakeProcess(proc, 7, 1, List.of("xterm", "-e", "/bin/sh"),
+                    List.of("PATH=/bin", "XAUTHORITY=" + lightdm, "NOT_XAUTHORITY=" + namedFile(files, "not")));
+            var fenced = fakeProcess(proc, 300, 1, List.of("Xvfb", "-auth", namedFile(files, "fenced")),
+                    List.of("XAUTHORITY=" + namedFile(files, "fenced-x")));
+            namespace(fenced, "user:[4026532001]");
+            var otherUid = fakeProcess(proc, 55, 1, List.of("Xvfb", "-auth", namedFile(files, "other-uid")),
+                    List.of("XAUTHORITY=" + namedFile(files, "other-uid-x")));
+            Files.delete(otherUid.resolve("ns/user"));
+            fakeProcess(proc, 9, 1, List.of("Xorg", "-auth"), List.of());
             Files.createDirectory(proc.resolve("sys"));
 
-            assertEquals(List.of("/run/lightdm/u/xauthority", "/tmp/serverauth.a", "/tmp/xauth_b", "/home/u/ice"),
-                    HarnessSandbox.sessionCookieNames(proc, UID));
-            assertEquals(List.of("/tmp/serverauth.a"), HarnessSandbox.sessionCookieNames(proc, UID + 1),
-                    "another user's processes: their servers' -auth alone");
+            assertEquals(List.of(lightdm, serverAuth, xauth, ice), HarnessSandbox.sessionCookieNames(proc, UID));
 
-            Files.delete(proc.resolve("self/ns/user"));
+            Files.delete(proc.resolve("100/ns/user"));
             assertEquals(List.of(), HarnessSandbox.sessionCookieNames(proc, UID), "JClaw's own namespace unknown");
         } finally {
             deleteTree(proc);
+            deleteTree(files);
         }
     }
 
-    private static void fakeProcess(Path proc, String pid, @Nullable String userNamespace, String cmdline,
-                                    String environ) throws IOException {
-        var dir = Files.createDirectory(proc.resolve(pid));
-        if (userNamespace != null) namespace(dir, userNamespace);
-        Files.writeString(dir.resolve("cmdline"), cmdline);
-        Files.writeString(dir.resolve("environ"), environ);
+    /**
+     * JF-782: no process JClaw started names a cookie file for a later fence to cover. The bwrap outside each sandbox
+     * stays in JClaw's user namespace as JClaw's uid, with the command's own environment, the model's {@code env}
+     * included, and a stdio MCP server's arguments on its argv; so does the shell JClaw starts it through, until it
+     * becomes bwrap. Nor does a bwrap that outlived the JClaw that started it, nor JClaw itself, whose own names come
+     * from its environment.
+     */
+    @Test
+    void theProcessesJclawStartedNameNoCookieForALaterFence() throws IOException {
+        var proc = Files.createTempDirectory("jf782-proc");
+        var files = Files.createTempDirectory("jf782-named").toRealPath();
+        try {
+            jclaw(proc, List.of("XAUTHORITY=" + namedFile(files, "jclaw")));
+            fakeProcess(proc, 200, 100, List.of("/usr/bin/bwrap", "--unshare-user", "--dev-bind", "/", "/", "server",
+                    "-auth", namedFile(files, "mcp-argument")), List.of("XAUTHORITY=" + namedFile(files, "model")));
+            fakeProcess(proc, 201, 100, List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", "/tmp/filter", "/usr/bin/bwrap"),
+                    List.of("ICEAUTHORITY=" + namedFile(files, "model-ice")));
+            var grandchild = fakeProcess(proc, 202, 201, List.of("python3", "server.py", "-auth",
+                    namedFile(files, "grandchild")), List.of());
+            Files.writeString(grandchild.resolve("stat"), "202 (a) (b) S 201 202 202 0");
+            fakeProcess(proc, 300, 1, List.of("/usr/bin/bwrap", "--unshare-user", "sh", "-auth",
+                    namedFile(files, "orphan-argument")), List.of("XAUTHORITY=" + namedFile(files, "orphan")));
+            var server = namedFile(files, "server");
+            fakeProcess(proc, 400, 1, List.of("Xvfb", "-auth", server), List.of());
+
+            assertEquals(List.of(server), HarnessSandbox.sessionCookieNames(proc, UID));
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
+     * JF-782: a process names a cookie file only where its real, effective, saved and filesystem uid are all JClaw's
+     * and it started with no privileges its starter lacked. A setuid program another user runs keeps that user's real
+     * uid, argv and environment: su, sudo-rs and sudo.ws at their password prompts held real uid 1000 and the rest 0,
+     * with that user's {@code XAUTHORITY} and AT_SECURE set (measured as root in the dev image). As root, JClaw reads
+     * every user's namespace, so another uid's process is in reach there. A process whose status or auxv cannot be read
+     * names nothing.
+     */
+    @Test
+    void aProcessNamesACookieOnlyWhereItRunsAsJclawsUidAloneAndStartedWithoutPrivileges() throws IOException {
+        var proc = Files.createTempDirectory("jf782-proc");
+        var files = Files.createTempDirectory("jf782-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var own = namedFile(files, "own");
+            fakeProcess(proc, 41, 1, List.of("Xvfb", "-auth", own), List.of());
+            var helper = fakeProcess(proc, 42, 1, List.of("sudo", "sleep", "-auth", namedFile(files, "setuid")),
+                    List.of("XAUTHORITY=" + namedFile(files, "setuid-x")));
+            uids(helper, UID + 1, UID, UID, UID);
+            privileged(helper, true);
+            privileged(fakeProcess(proc, 43, 1, List.of("helper", "-auth", namedFile(files, "secure")), List.of()),
+                    true);
+            uids(fakeProcess(proc, 44, 1, List.of("Xvfb", "-auth", namedFile(files, "another-user")),
+                    List.of("XAUTHORITY=" + namedFile(files, "another-user-x"))), UID + 1, UID + 1, UID + 1, UID + 1);
+            Files.delete(fakeProcess(proc, 45, 1, List.of("Xvfb", "-auth", namedFile(files, "no-auxv")), List.of())
+                    .resolve("auxv"));
+            Files.delete(fakeProcess(proc, 46, 1, List.of("Xvfb", "-auth", namedFile(files, "no-status")), List.of())
+                    .resolve("status"));
+
+            assertEquals(List.of(own), HarnessSandbox.sessionCookieNames(proc, UID));
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
+     * JF-782: a name counts only where it is an absolute path to a file JClaw's uid owns, the only cookie a fenced
+     * command of that uid reads, so a process cannot have the fence cover another user's file or a system one.
+     */
+    @Test
+    void aNamedFileCountsOnlyWhereJclawsUidOwnsIt() throws IOException {
+        var proc = Files.createTempDirectory("jf782-proc");
+        var files = Files.createTempDirectory("jf782-named").toRealPath();
+        try {
+            var owned = namedFile(files, "owned");
+            var link = Files.createSymbolicLink(files.resolve("link"), Path.of(owned)).toString();
+            var relative = Path.of("").toAbsolutePath().relativize(Path.of(owned)).toString();
+            var other = UID + 1;
+            jclaw(proc, List.of());
+            uids(fakeProcess(proc, 41, 1, List.of("Xvfb", "-auth", owned),
+                    List.of("XAUTHORITY=" + link, "ICEAUTHORITY=" + relative)), other, other, other, other);
+            uids(fakeProcess(proc, 42, 1, List.of("Xvfb", "-auth", files.resolve("gone").toString()),
+                    List.of("XAUTHORITY=" + link)), other, other, other, other);
+
+            assertEquals(List.of(), HarnessSandbox.sessionCookieNames(proc, other),
+                    "files another uid owns, a missing one and a relative name");
+
+            uids(proc.resolve("41"), UID, UID, UID, UID);
+            assertEquals(List.of(owned, link), HarnessSandbox.sessionCookieNames(proc, UID));
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /** A file under {@code folder} a process names, owned by the test's uid. */
+    private static String namedFile(Path folder, String name) throws IOException {
+        return Files.writeString(folder.resolve(name), "cookie").toString();
+    }
+
+    /**
+     * JClaw's own process under {@code proc}, pid 100, with {@code self} linked to it as procfs links it, and pid 1,
+     * root's, whose namespace JClaw may not read.
+     */
+    private static void jclaw(Path proc, List<String> environment) throws IOException {
+        fakeProcess(proc, 100, 1, List.of("java", "-jar", "play.jar"), environment);
+        Files.createSymbolicLink(proc.resolve("self"), Path.of("100"));
+        var init = fakeProcess(proc, 1, 0, List.of("/sbin/init"), List.of());
+        uids(init, 0, 0, 0, 0);
+        Files.delete(init.resolve("ns/user"));
+    }
+
+    /**
+     * A process under {@code proc} as procfs shows it: in JClaw's user namespace, its four uids the test's, started
+     * without privileges, child of {@code parent}, with that argv and environment.
+     */
+    private static Path fakeProcess(Path proc, long pid, long parent, List<String> argv, List<String> environment)
+            throws IOException {
+        var dir = Files.createDirectory(proc.resolve(Long.toString(pid)));
+        namespace(dir, "user:[4026531837]");
+        uids(dir, UID, UID, UID, UID);
+        privileged(dir, false);
+        Files.writeString(dir.resolve("stat"), "%d (%s) S %d %d %d 0".formatted(pid, "p" + pid, parent, pid, pid));
+        Files.writeString(dir.resolve("cmdline"), nulTerminated(argv));
+        Files.writeString(dir.resolve("environ"), nulTerminated(environment));
+        return dir;
+    }
+
+    /** The real, effective, saved and filesystem uid in {@code dir}'s {@code status}, as procfs gives them. */
+    private static void uids(Path dir, long real, long effective, long saved, long filesystem) throws IOException {
+        Files.writeString(dir.resolve("status"), "Name:\tp\nUmask:\t0022\nUid:\t%d\t%d\t%d\t%d\nGid:\t0\t0\t0\t0\n"
+                .formatted(real, effective, saved, filesystem));
+    }
+
+    /**
+     * {@code dir}'s {@code auxv} as a 64-bit kernel gives it, native-endian type and value pairs ending in AT_NULL,
+     * with AT_SECURE (23) set where its program started with privileges its starter lacked.
+     */
+    private static void privileged(Path dir, boolean secure) throws IOException {
+        var auxv = ByteBuffer.allocate(6 * Long.BYTES).order(ByteOrder.nativeOrder());
+        auxv.putLong(6).putLong(4096).putLong(23).putLong(secure ? 1 : 0).putLong(0).putLong(0);
+        Files.write(dir.resolve("auxv"), auxv.array());
     }
 
     /** {@code parts} as procfs gives a {@code cmdline} or {@code environ}: each ends in a NUL byte. */
-    private static String nulTerminated(String... parts) {
-        var nul = String.valueOf((char) 0);
-        return String.join(nul, parts) + nul;
+    private static String nulTerminated(List<String> parts) {
+        var out = new StringBuilder();
+        for (var part : parts) out.append(part).append((char) 0);
+        return out.toString();
     }
 
     /** {@code ns/user} under {@code dir}, the link procfs shows, to a target that names the namespace. */
     private static void namespace(Path dir, String userNamespace) throws IOException {
-        Files.createSymbolicLink(Files.createDirectories(dir.resolve("ns")).resolve("user"), Path.of(userNamespace));
+        var link = Files.createDirectories(dir.resolve("ns")).resolve("user");
+        Files.deleteIfExists(link);
+        Files.createSymbolicLink(link, Path.of(userNamespace));
     }
 
     private static Map<String, String> xauthority(String file) {
@@ -1182,6 +1405,46 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                     devNullBindsUnder(root, Map.of("HOME", home.toString()), userHome.toString()));
             assertEquals(List.of(), devNullBindsUnder(root, Map.of(), ""));
         } finally {
+            deleteTree(root);
+        }
+    }
+
+    /**
+     * JF-782: a command JClaw starts behind the fence names no cookie for a later fence to cover, whether JClaw still
+     * runs it, as an exec or a stdio MCP server, or it outlived the JClaw that started it: its bwrap outside the
+     * sandbox carries the model's {@code XAUTHORITY} and the server's {@code -auth} argument. A session's own
+     * process naming the same, started apart from JClaw, still does, or the empty list proves nothing.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxACommandJclawStartedBehindTheFenceNamesNoCookieForALaterFence() throws Exception {
+        assumeWorkingSandbox();
+        var root = Files.createTempDirectory("jf782-fenced").toRealPath();
+        try {
+            var model = namedFile(root, "model");
+            var argument = namedFile(root, "argument");
+            var sessionCookie = namedFile(root, "session");
+            var sessionServer = namedFile(root, "session-server");
+            var environment = new HashMap<>(System.getenv());
+            environment.put("XAUTHORITY", model);
+            var start = HarnessSandbox.wrapMainFence(List.of("sh", "-c", "sleep 30; :", "-auth", argument),
+                    WorkspaceFiles.workspaceRoot().toFile(), environment);
+            var child = new ProcessBuilder(start.argv()).redirectErrorStream(true);
+            child.environment().clear();
+            child.environment().putAll(start.environment());
+            var running = child.start();
+            started.add(running);
+            var outlived = startApart(start.argv(), start.environment(), Path.of("/dev/null"));
+            startApart(List.of("sh", "-c", "sleep 30; :", "-auth", sessionServer), Map.of("XAUTHORITY", sessionCookie),
+                    Path.of("/dev/null"));
+            for (var bwrap : List.of(running.toHandle(), outlived)) {
+                for (int i = 0; i < 100 && bwrap.children().findAny().isEmpty(); i++) Thread.sleep(50);
+                assertTrue(bwrap.children().findAny().isPresent(), "bwrap did not start its sandbox");
+            }
+
+            assertEquals(List.of(sessionServer, sessionCookie), devNullBindsUnder(root, Map.of(), ""));
+        } finally {
+            stopOutside();
             deleteTree(root);
         }
     }

@@ -23,6 +23,8 @@ import utils.UnixFileType;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
@@ -38,6 +40,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -344,6 +347,15 @@ public final class HarnessSandbox {
     private static final String X_SERVER_AUTH = "-auth";
 
     private static final Pattern PID = Pattern.compile("\\d{1,18}");
+
+    /** The real, effective, saved and filesystem uid in a procfs {@code status}. */
+    private static final Pattern STATUS_UIDS = Pattern.compile("^Uid:\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s*$",
+            Pattern.MULTILINE);
+
+    private static final long AT_NULL = 0;
+
+    /** The auxv entry the kernel sets where a program started with privileges its starter lacked. */
+    private static final long AT_SECURE = 23;
 
     private static final String LINUX_PROC = "/proc";
 
@@ -1360,17 +1372,33 @@ public final class HarnessSandbox {
     /**
      * The cookie files the X sessions running here name beyond JClaw's own environment (JF-782), public so a test can
      * aim it at a {@code proc} of its own: each X server's {@code -auth} file, which one run as the user keeps in
-     * {@code /tmp} under {@code xvfb-run} or {@code startx}, and the {@code XAUTHORITY} and {@code ICEAUTHORITY} each
-     * process of JClaw's {@code uid} was started with, where a display manager hands the session a file of its own:
-     * SDDM's {@code /tmp/xauth_*}, LightDM's {@code /run/lightdm/<user>/xauthority}. JClaw started as a service
-     * shares none of these names, and a fenced command read each such file and reached the display or the session
-     * manager with it (measured). In pid order. Only processes in JClaw's user namespace count: every fenced command
-     * runs in one of its own ({@link #inOwnUserNamespace}), so none can name a file for a later fence to cover. A
-     * process that ends while it is read, or whose files JClaw may not read, names nothing.
+     * {@code /tmp} under {@code xvfb-run} or {@code startx}, and the {@code XAUTHORITY} and {@code ICEAUTHORITY} a
+     * process was started with, where a display manager hands the session a file of its own: SDDM's
+     * {@code /tmp/xauth_*}, LightDM's {@code /run/lightdm/<user>/xauthority}. JClaw started as a service shares none
+     * of these names, and a fenced command read each such file and reached the display or the session manager with it
+     * (measured). In pid order, each once, and only an absolute path to a file {@code uid} owns, so that no process
+     * has the fence cover another user's file or a system one.
+     *
+     * <p>Whatever a process names, every fenced start covers, so only a process {@code uid} runs outside every sandbox
+     * and JClaw did not start may name one:
+     * <ul>
+     * <li>in JClaw's user namespace, which a fenced command never is ({@link #inOwnUserNamespace}). A JClaw not run as
+     * root reads no other uid's namespace there (measured);</li>
+     * <li>whose real, effective, saved and filesystem uid are all {@code uid}, started with no privileges its starter
+     * lacked (AT_SECURE): a setuid program keeps its starter's argv and environment, and su, sudo-rs and sudo.ws at
+     * their password prompts kept the starter's real uid (measured);</li>
+     * <li>neither JClaw nor one it started: the bwrap outside each sandbox stays in JClaw's namespace as {@code uid},
+     * with the command's own environment, the model's {@code env} included, and a stdio MCP server's arguments on its
+     * argv (measured), and so does the shell JClaw starts bwrap through until it becomes bwrap;</li>
+     * <li>not a bwrap, which may be one that outlived the JClaw that started it.</li>
+     * </ul>
+     * A process that ends while it is read, or whose files JClaw may not read, names nothing.
      */
     public static List<String> sessionCookieNames(Path proc, long uid) {
-        var own = userNamespace(proc.resolve("self"));
-        if (own == null) return List.of();
+        var self = proc.resolve("self");
+        var own = userNamespace(self);
+        var jclaw = pidOf(self);
+        if (own == null || jclaw < 0) return List.of();
         var pids = new TreeMap<Long, Path>();
         try (var entries = Files.newDirectoryStream(proc)) {
             for (var entry : entries) {
@@ -1380,21 +1408,34 @@ public final class HarnessSandbox {
         } catch (IOException | DirectoryIteratorException _) {
             return List.of();
         }
+        var parents = new HashMap<Long, Long>();
         var out = new LinkedHashSet<String>();
-        for (var dir : pids.values()) {
+        for (var process : pids.entrySet()) {
+            var dir = process.getValue();
             if (!own.equals(userNamespace(dir))) continue;
-            var argv = nulSeparated(dir.resolve("cmdline"));
-            for (int i = 0; i + 1 < argv.size(); i++) {
-                if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
-            }
-            if (ownerUid(dir) != uid) continue;
-            for (var entry : nulSeparated(dir.resolve("environ"))) {
-                for (var variable : COOKIE_VARIABLES) {
-                    if (entry.startsWith(variable + "=")) out.add(entry.substring(variable.length() + 1));
-                }
+            var named = cookieNamesOf(dir);
+            // Most of a desktop session's processes inherit one XAUTHORITY: checking each again would double the scan.
+            if (out.containsAll(named) || !runsAsOnly(dir, uid) || startedPrivileged(dir)
+                    || jclawOrItsDescendant(jclaw, process.getKey(), proc, parents, pids.size())) continue;
+            out.addAll(named);
+        }
+        return out.stream().filter(name -> ownedBy(name, uid)).toList();
+    }
+
+    /** The {@code -auth} file and the cookie variables a process names, in that order; none for a bwrap. */
+    private static List<String> cookieNamesOf(Path processDir) {
+        var argv = nulSeparated(processDir.resolve("cmdline"));
+        if (argv.isEmpty() || argv.getFirst().equals(BWRAP) || argv.getFirst().endsWith("/" + BWRAP)) return List.of();
+        var out = new ArrayList<String>();
+        for (int i = 0; i + 1 < argv.size(); i++) {
+            if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
+        }
+        for (var entry : nulSeparated(processDir.resolve("environ"))) {
+            for (var variable : COOKIE_VARIABLES) {
+                if (entry.startsWith(variable + "=")) out.add(entry.substring(variable.length() + 1));
             }
         }
-        return List.copyOf(out);
+        return out;
     }
 
     private static @Nullable String userNamespace(Path processDir) {
@@ -1405,11 +1446,80 @@ public final class HarnessSandbox {
         }
     }
 
-    private static long ownerUid(Path processDir) {
+    /** The pid procfs's {@code self} links to, or -1. */
+    private static long pidOf(Path self) {
         try {
-            return ((Number) Files.getAttribute(processDir, "unix:uid", LinkOption.NOFOLLOW_LINKS)).longValue();
-        } catch (IOException | UnsupportedOperationException | IllegalArgumentException _) {
+            var target = Files.readSymbolicLink(self).toString();
+            return PID.matcher(target).matches() ? Long.parseLong(target) : -1;
+        } catch (IOException | UnsupportedOperationException _) {
             return -1;
+        }
+    }
+
+    private static boolean runsAsOnly(Path processDir, long uid) {
+        try {
+            var status = new String(Files.readAllBytes(processDir.resolve("status")), StandardCharsets.ISO_8859_1);
+            var uids = STATUS_UIDS.matcher(status);
+            if (!uids.find()) return false;
+            for (int i = 1; i <= uids.groupCount(); i++) {
+                if (Long.parseLong(uids.group(i)) != uid) return false;
+            }
+            return true;
+        } catch (IOException | NumberFormatException _) {
+            return false;
+        }
+    }
+
+    /** AT_SECURE in the process's auxv, a 64-bit kernel's native-endian pairs; true where it cannot be read. */
+    private static boolean startedPrivileged(Path processDir) {
+        ByteBuffer auxv;
+        try {
+            auxv = ByteBuffer.wrap(Files.readAllBytes(processDir.resolve("auxv"))).order(ByteOrder.nativeOrder());
+        } catch (IOException _) {
+            return true;
+        }
+        while (auxv.remaining() >= 2 * Long.BYTES) {
+            var type = auxv.getLong();
+            var value = auxv.getLong();
+            if (type == AT_SECURE) return value != 0;
+            if (type == AT_NULL) break;
+        }
+        return true;
+    }
+
+    /**
+     * Whether {@code pid} is {@code jclaw} or descends from it, walking up the parents {@code stat} gives. A parent
+     * whose {@code stat} cannot be read ends the walk as not JClaw's: JClaw reads the {@code stat} of every process it
+     * starts.
+     */
+    private static boolean jclawOrItsDescendant(long jclaw, long pid, Path proc, Map<Long, Long> parents,
+                                                 int processes) {
+        var at = pid;
+        for (int hops = 0; at > 0 && hops <= processes; hops++) {
+            if (at == jclaw) return true;
+            at = parents.computeIfAbsent(at, p -> parentOf(proc.resolve(Long.toString(p))));
+        }
+        return false;
+    }
+
+    /** The parent pid in a procfs {@code stat}, after the command name, which may hold spaces and parentheses; or -1. */
+    private static long parentOf(Path processDir) {
+        try {
+            var stat = new String(Files.readAllBytes(processDir.resolve("stat")), StandardCharsets.ISO_8859_1);
+            var fields = stat.substring(stat.lastIndexOf(')') + 1).strip().split(" ");
+            return fields.length > 1 ? Long.parseLong(fields[1]) : -1;
+        } catch (IOException | NumberFormatException _) {
+            return -1;
+        }
+    }
+
+    private static boolean ownedBy(String name, long uid) {
+        var path = SandboxHiddenRoots.lexical(name);
+        if (path == null || !path.isAbsolute()) return false;
+        try {
+            return ((Number) Files.getAttribute(path, "unix:uid")).longValue() == uid;
+        } catch (IOException | UnsupportedOperationException | IllegalArgumentException _) {
+            return false;
         }
     }
 
