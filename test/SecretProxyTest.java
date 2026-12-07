@@ -3,6 +3,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,15 +13,26 @@ import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
 import services.secrets.SecretProxy;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -188,20 +200,164 @@ class SecretProxyTest extends UnitTest {
 
     /** A tunnel to {@code tunnelHost} opened with the grant's login, {@code head} sent raw inside it, and the reply. */
     private String throughTunnel(String tunnelHost, String head) throws Exception {
-        var proxyUrl = java.net.URI.create(grant.environment().get("HTTPS_PROXY"));
-        try (var socket = new Socket(InetAddress.getLoopbackAddress(), SecretProxy.portForTest())) {
-            socket.setSoTimeout(30_000);
-            socket.getOutputStream().write(("CONNECT " + tunnelHost + ":" + stub.port() + " HTTP/1.1\r\n"
-                    + "Proxy-Authorization: Basic "
-                    + Base64.getEncoder().encodeToString(proxyUrl.getUserInfo().getBytes(StandardCharsets.UTF_8))
-                    + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-            assertEquals("HTTP/1.1 200 Connection established", readLine(socket.getInputStream()));
-            readLine(socket.getInputStream());
+        try (var socket = openTunnel(tunnelHost, stub.port())) {
             var tls = (SSLSocket) trustingJclaw().createSocket(socket, tunnelHost, stub.port(), true);
             tls.startHandshake();
             tls.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
             return new String(tls.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /** A socket whose CONNECT to {@code host}:{@code port}, sent with the grant's login, the proxy has accepted. */
+    private Socket openTunnel(String host, int port) throws IOException {
+        var proxyUrl = java.net.URI.create(grant.environment().get("HTTPS_PROXY"));
+        var socket = new Socket(InetAddress.getLoopbackAddress(), SecretProxy.portForTest());
+        socket.setSoTimeout(30_000);
+        socket.getOutputStream().write(("CONNECT " + host + ":" + port + " HTTP/1.1\r\nProxy-Authorization: Basic "
+                + Base64.getEncoder().encodeToString(proxyUrl.getUserInfo().getBytes(StandardCharsets.UTF_8))
+                + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        assertEquals("HTTP/1.1 200 Connection established", readLine(socket.getInputStream()));
+        readLine(socket.getInputStream());
+        return socket;
+    }
+
+    /**
+     * A reply as its client decrypts it, and what each TLS record after the reply's last byte held, up to the
+     * close_notify or the end of the stream.
+     */
+    private record TunnelEnd(String reply, List<String> afterTheReply) {
+        String body() {
+            return reply.substring(reply.indexOf("\r\n\r\n") + 4);
+        }
+
+        String statusLine() {
+            return reply.lines().findFirst().orElse("");
+        }
+    }
+
+    /**
+     * {@code head} sent to {@link SecretProxyFixture#BOUND}:{@code port} over {@code protocol}, read one record at a
+     * time: a client reading the whole stream, as {@link #throughTunnel} does, cannot tell what ends the session, and
+     * OpenSSL 3.5 reads a reply as cut short unless a close_notify alone ends it (curl's exit 56, JF-725).
+     */
+    private TunnelEnd tunnelEnd(int port, String head, String protocol) throws Exception {
+        try (var socket = openTunnel(SecretProxyFixture.BOUND, port)) {
+            var in = socket.getInputStream();
+            var out = socket.getOutputStream();
+            var engine = trustingJclawContext().createSSLEngine(SecretProxyFixture.BOUND, port);
+            engine.setUseClientMode(true);
+            engine.setEnabledProtocols(new String[] {protocol});
+            var app = ByteBuffer.allocate(engine.getSession().getApplicationBufferSize());
+            var net = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+            engine.beginHandshake();
+            var status = engine.getHandshakeStatus();
+            while (status != HandshakeStatus.FINISHED && status != HandshakeStatus.NOT_HANDSHAKING) {
+                if (status == HandshakeStatus.NEED_WRAP) {
+                    status = wrap(engine, ByteBuffer.allocate(0), net, out);
+                } else if (status == HandshakeStatus.NEED_TASK) {
+                    runTasks(engine);
+                    status = engine.getHandshakeStatus();
+                } else {
+                    var record = record(in);
+                    if (record == null) throw new EOFException("the proxy ended the tunnel during the handshake");
+                    status = engine.unwrap(ByteBuffer.wrap(record), app.clear()).getHandshakeStatus();
+                }
+            }
+            wrap(engine, ByteBuffer.wrap(head.getBytes(StandardCharsets.US_ASCII)), net, out);
+            var reply = new ByteArrayOutputStream();
+            var after = new ArrayList<String>();
+            while (true) {
+                var record = record(in);
+                if (record == null) {
+                    after.add("end of stream");
+                    break;
+                }
+                var result = engine.unwrap(ByteBuffer.wrap(record), app.clear());
+                runTasks(engine);
+                if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
+                    after.add("close_notify");
+                    break;
+                }
+                if (result.bytesProduced() > 0) {
+                    reply.write(app.array(), 0, result.bytesProduced());
+                    after.clear();
+                } else {
+                    // The JDK drops a user_canceled alert without a trace, so it shows here only as a record with no data.
+                    after.add("a record with no data");
+                }
+            }
+            return new TunnelEnd(reply.toString(StandardCharsets.UTF_8), after);
+        }
+    }
+
+    private static HandshakeStatus wrap(SSLEngine engine, ByteBuffer data, ByteBuffer net, OutputStream out)
+            throws IOException {
+        HandshakeStatus status;
+        do {
+            status = engine.wrap(data, net.clear()).getHandshakeStatus();
+            out.write(net.array(), 0, net.position());
+        } while (data.hasRemaining());
+        out.flush();
+        return status;
+    }
+
+    private static void runTasks(SSLEngine engine) {
+        Runnable task;
+        while ((task = engine.getDelegatedTask()) != null) task.run();
+    }
+
+    /** One whole TLS record, header included, or null when the stream ends between records. */
+    private static byte @Nullable [] record(InputStream in) throws IOException {
+        var header = in.readNBytes(5);
+        if (header.length == 0) return null;
+        if (header.length < 5) throw new EOFException("the stream ended inside a record header");
+        var fragment = in.readNBytes(((header[3] & 0xff) << 8) | (header[4] & 0xff));
+        var record = Arrays.copyOf(header, 5 + fragment.length);
+        System.arraycopy(fragment, 0, record, 5, fragment.length);
+        return record;
+    }
+
+    @Test
+    void aRelayedReplyEndsWithACloseNotifyAloneSoOpenSslReadsItWhole() throws Exception {
+        var end = tunnelEnd(stub.port(), "GET /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
+                + "\r\n\r\n", "TLSv1.3");
+        assertEquals("HTTP/1.1 200 OK", end.statusLine());
+        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", end.body());
+        assertEquals(List.of("close_notify"), end.afterTheReply());
+    }
+
+    /** The JDK ends TLS 1.2 with close_notify alone, so this also shows {@link #tunnelEnd} passes a correct ending. */
+    @Test
+    void underTls12ARelayedReplyEndsWithACloseNotifyAloneToo() throws Exception {
+        var end = tunnelEnd(stub.port(), "GET /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + stub.port()
+                + "\r\n\r\n", "TLSv1.2");
+        assertEquals("HTTP/1.1 200 OK", end.statusLine());
+        assertEquals("method=GET\ntarget=/echo\nx-api-key=null\nauthorization=null\nbody=", end.body());
+        assertEquals(List.of("close_notify"), end.afterTheReply());
+    }
+
+    @Test
+    void aRefusedRequestsReplyEndsWithACloseNotifyAlone() throws Exception {
+        var end = tunnelEnd(stub.port(), "GET /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.OTHER + ":" + stub.port()
+                + "\r\n\r\n", "TLSv1.3");
+        assertEquals("HTTP/1.1 403 Forbidden", end.statusLine());
+        assertEquals("JClaw refused this request: its Host header names " + SecretProxyFixture.OTHER + ":" + stub.port()
+                + " but its tunnel goes to " + SecretProxyFixture.BOUND + ".\n", end.body());
+        assertEquals(List.of("close_notify"), end.afterTheReply());
+        assertEquals(List.of(), stub.received);
+    }
+
+    @Test
+    void theReplyForAServiceThatCannotBeReachedEndsWithACloseNotifyAlone() throws Exception {
+        int closed;
+        try (var listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closed = listener.getLocalPort();
+        }
+        var end = tunnelEnd(closed, "GET /echo HTTP/1.1\r\nHost: " + SecretProxyFixture.BOUND + ":" + closed + "\r\n\r\n",
+                "TLSv1.3");
+        assertEquals("HTTP/1.1 502 Bad Gateway", end.statusLine());
+        assertEquals("JClaw could not reach " + SecretProxyFixture.BOUND + ": ConnectException\n", end.body());
+        assertEquals(List.of("close_notify"), end.afterTheReply());
     }
 
     @Test
@@ -222,14 +378,18 @@ class SecretProxyTest extends UnitTest {
     }
 
     private static SSLSocketFactory trustingJclaw() throws Exception {
+        return trustingJclawContext().getSocketFactory();
+    }
+
+    private static SSLContext trustingJclawContext() throws Exception {
         var store = java.security.KeyStore.getInstance("PKCS12");
         store.load(null, null);
         store.setCertificateEntry("jclaw", SecretProxy.caForTest());
         var tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(store);
-        var context = javax.net.ssl.SSLContext.getInstance("TLS");
+        var context = SSLContext.getInstance("TLS");
         context.init(null, tmf.getTrustManagers(), null);
-        return context.getSocketFactory();
+        return context;
     }
 
     private static String readLine(java.io.InputStream in) throws IOException {

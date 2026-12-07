@@ -165,6 +165,9 @@ public final class SecretProxy {
                 tls.startHandshake();
                 tls.setSoTimeout(IO_TIMEOUT_MS);
                 relay(grant, host, port, tls);
+                // close() alone sends user_canceled before close_notify under TLS 1.3, and OpenSSL 3.5 then reads a reply
+                // ended by the close as cut short (curl exit 56, JF-725); a lone close_notify is RFC 8446 6.1's ending.
+                tls.shutdownOutput();
             }
         } catch (IOException | RuntimeException _) {
             // The command went away or broke the protocol; its end of the tunnel already knows.
