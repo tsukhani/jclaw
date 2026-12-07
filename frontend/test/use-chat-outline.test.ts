@@ -978,4 +978,37 @@ describe('useChatOutline: topic headings (JF-691)', () => {
     expect(announced).toEqual(['', 'That topic has changed; the outline is updated'])
     expect(server.outlineCalls).toBe(OPENED + 1)
   })
+
+  it('fetches the outline again, moving nothing and saying the topic changed, for a first topic whose rows were all deleted since it loaded', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'One', 1, 2), topic(4, 'Two', 3, 300)]
+    const { conv, scroll, outline, announced } = await mountChat()
+    server.rows = server.rows.filter(r => r.id !== 1 && r.id !== 2)
+
+    await outline.jumpToGroup('t-3')
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(3)
+    expect(conv.hasOlderMessages.value).toBe(false)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(conv.messages.value.findIndex(m => m.id === 247) * 100)
+    expect(outline.highlight.value).toBeNull()
+    expect(announced).toEqual(['', 'That topic has changed; the outline is updated'])
+    expect(server.outlineCalls).toBe(OPENED + 1)
+  })
+
+  it('jumps to the row left first in a first topic whose first row was deleted since it loaded, and fetches the outline again', async () => {
+    server.rows = exchanges(172)
+    server.topics = [topic(3, 'One', 1, 150), topic(4, 'Two', 151, 300)]
+    const { conv, scroll, outline, announced } = await mountChat()
+    server.rows = server.rows.filter(r => r.id !== 1)
+
+    await outline.jumpToGroup('t-3')
+    await settle()
+
+    expect(conv.messages.value[0]!.id).toBe(2)
+    expect(scroll.messagesEl.value!.scrollTop).toBe(0)
+    expect(outline.highlight.value).toEqual({ top: -8, left: -12, width: 624, height: 116, fading: false })
+    expect(announced).toEqual(['', 'Showing: One'])
+    expect(server.outlineCalls).toBe(OPENED + 1)
+  })
 })

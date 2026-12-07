@@ -44,19 +44,36 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
     /** Where the models came from, so a caller can say which one failed: an agent's compaction model, the router, or its own. */
     public enum Source { COMPACTION, ROUTER, OWN }
 
+    /** What a call writes, so a failover is logged as its caller's: compaction's summary, or the outline's headings. */
+    public enum Writes {
+        SUMMARY("compaction", "the summary"),
+        OUTLINE("outline", "the outline's headings");
+
+        private final String category;
+        private final String what;
+
+        Writes(String category, String what) {
+            this.category = category;
+            this.what = what;
+        }
+    }
+
     private final List<Choice> choices;
     private final boolean routed;
     private final boolean overridden;
     private final int maxOutput;
     private final @Nullable String channel;
+    private final Writes writes;
     private volatile @Nullable Choice answered;
 
-    private SummaryModels(List<Choice> choices, boolean routed, boolean overridden, @Nullable String channel) {
+    private SummaryModels(List<Choice> choices, boolean routed, boolean overridden, @Nullable String channel,
+                          Writes writes) {
         this.choices = choices;
         this.routed = routed;
         this.overridden = overridden;
         this.maxOutput = SessionCompactor.summaryMaxTokens();
         this.channel = channel;
+        this.writes = writes;
     }
 
     /**
@@ -67,12 +84,18 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
      */
     public static SummaryModels resolve(Agent agent, @Nullable Conversation conversation, Supplier<@Nullable Choice> own,
                                         @Nullable String channel) {
+        return resolve(agent, conversation, own, channel, Writes.SUMMARY);
+    }
+
+    /** As {@link #resolve(Agent, Conversation, Supplier, String)}, for a call that writes {@code writes}. */
+    public static SummaryModels resolve(Agent agent, @Nullable Conversation conversation, Supplier<@Nullable Choice> own,
+                                        @Nullable String channel, Writes writes) {
         var chosen = compactionModelOf(agent);
         if (chosen != null) {
             var fallback = own.get();
             var list = fallback != null && !fallback.label().equals(chosen.label())
                     ? List.of(chosen, fallback) : List.of(chosen);
-            return new SummaryModels(list, false, true, channel);
+            return new SummaryModels(list, false, true, channel, writes);
         }
         var configured = ModelOverrideResolver.configured(conversation, agent);
         var choices = new ArrayList<Choice>(2);
@@ -82,9 +105,9 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
                 if (provider != null) choices.add(new Choice(provider, target.modelId()));
             }
         }
-        if (!choices.isEmpty()) return new SummaryModels(List.copyOf(choices), true, false, channel);
+        if (!choices.isEmpty()) return new SummaryModels(List.copyOf(choices), true, false, channel, writes);
         var fallback = own.get();
-        return new SummaryModels(fallback != null ? List.of(fallback) : List.of(), false, false, channel);
+        return new SummaryModels(fallback != null ? List.of(fallback) : List.of(), false, false, channel, writes);
     }
 
     /** True when the agent's compaction model is the router entry: summaries go to the router's summarize class. */
@@ -159,8 +182,8 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
         } catch (RuntimeException e) {
             if (choices.size() < 2) throw e;
             var next = choices.get(1);
-            EventLogger.warn("compaction", null, channel, "Compaction model %s failed (%s); %s writes the summary"
-                    .formatted(primary.label(), e.getMessage(), next.label()));
+            EventLogger.warn(writes.category, null, channel, "Compaction model %s failed (%s); %s writes %s"
+                    .formatted(primary.label(), e.getMessage(), next.label(), writes.what));
             answered = next;
             return next.provider().chat(next.modelId(), messages, tools, maxOutput, null, channel);
         }

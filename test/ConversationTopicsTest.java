@@ -497,6 +497,111 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void aFailedPartIsAskedAgainFiveMinutesOnThoughNoTurnEndsAndNoChatReads() {
+        var start = recent();
+        var seeded = seed(withCompactionModel(), start, 5);
+        assertFalse(ConversationTopics.runRetryCheckForTest(seeded.conversationId()), "nothing failed yet");
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        var startedAt = start.plusSeconds(60);
+        long before = System.nanoTime();
+        AppClock.runWith(Clock.fixed(startedAt, ZoneOffset.UTC), () -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+        var took = Duration.ofNanos(System.nanoTime() - before);
+        stub.recover(stub.compaction);
+        stub.recover(stub.own);
+
+        boolean armed = AppClock.callWith(Clock.fixed(startedAt.plus(ConversationTopics.RETRY_AFTER).plus(took), ZoneOffset.UTC),
+                () -> ConversationTopics.runRetryCheckForTest(seeded.conversationId()));
+        awaitSummary(seeded.conversationId());
+
+        assertTrue(armed, "the failure armed a check of its own");
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+        assertFalse(ConversationTopics.runRetryCheckForTest(seeded.conversationId()), "a stored part arms none");
+    }
+
+    @Test
+    void aModelThatStaysDownIsAskedByTheTimerThreeTimesThenOnlyOnTheNextNudge() {
+        var start = longAgo();
+        var seeded = seed(withCompactionModel(), start, 5);
+        stub.fail(stub.compaction, 400);
+        stub.fail(stub.own, 400);
+        AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(1)), ZoneOffset.UTC), () -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+
+        for (int hour = 2; hour <= 1 + ConversationTopics.TIMED_RETRIES; hour++) {
+            boolean armed = AppClock.callWith(Clock.fixed(start.plus(Duration.ofHours(hour)), ZoneOffset.UTC),
+                    () -> ConversationTopics.runRetryCheckForTest(seeded.conversationId()));
+            awaitSummary(seeded.conversationId());
+            assertTrue(armed, "failure " + (hour - 1) + " armed a check");
+        }
+
+        assertFalse(ConversationTopics.runRetryCheckForTest(seeded.conversationId()), "failure 4 armed none");
+        assertEquals(4, stub.requests(stub.compaction).size());
+        assertEquals(Unavailable.COMPACTION, ConversationTopics.unavailable(seeded.conversationId()));
+        stub.recover(stub.compaction);
+        assertTrue(AppClock.callWith(Clock.fixed(start.plus(Duration.ofHours(6)), ZoneOffset.UTC),
+                () -> ConversationTopics.nudge(seeded.conversationId(), true)));
+        awaitSummary(seeded.conversationId());
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aPartWhoseModelNamesNoHeadingInThreeAnswersIsHeadedByItsFirstPromptAndTheNextPartGoesOn() {
+        var start = longAgo();
+        var seeded = seed(withCompactionModel(), start, 10);
+        stub.answer(stub.compaction, "\n", "{\"continues\": false}", "Here is the heading:\n{\"heading\": \"Draft\",}");
+        Consumer<Integer> askAt = hour -> AppClock.runWith(Clock.fixed(start.plus(Duration.ofHours(hour)), ZoneOffset.UTC),
+                () -> {
+                    assertTrue(ConversationTopics.nudge(seeded.conversationId(), true), "a part is due at hour " + hour);
+                    awaitSummary(seeded.conversationId());
+                });
+
+        askAt.accept(1);
+        askAt.accept(2);
+        assertEquals(List.of(), topics(seeded.conversationId()), "two answers with no heading store nothing");
+        assertNull(ConversationTopics.unavailable(seeded.conversationId()));
+
+        var logged = EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
+                && seeded.agentName().equals(e.agentId()), _ -> askAt.accept(3));
+
+        assertEquals(List.of(topic("Prompt 1", seeded.lastIdOf(5), stub.compaction),
+                topic("A topic", seeded.lastIdOf(10), stub.compaction)), topics(seeded.conversationId()));
+        var firstPart = NO_LAST_TOPIC + exchanges(1, 5);
+        assertEquals(List.of(firstPart, firstPart, firstPart, "The last topic's heading: Prompt 1" + exchanges(6, 10)),
+                stub.contents(stub.compaction, 1));
+        assertEquals(List.of(
+                        "INFO Outlined 5 exchanges of conversation %d as a new topic headed by its first prompt after 3 answers named none via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                                .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction)),
+                        "INFO Outlined 5 exchanges of conversation %d as a new topic via %s/%s in N ms (412 prompt and 17 completion tokens)"
+                                .formatted(seeded.conversationId(), stub.compaction, stub.model(stub.compaction))),
+                logged.stream().map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList());
+    }
+
+    @Test
+    void aCompactionModelsFailoverIsLoggedAsTheOutlinesAndNamesWhatItWrites() {
+        var seeded = seed(withCompactionModel(), recent(), 5);
+        stub.fail(stub.compaction, 400);
+        var compaction = stub.compaction + "/" + stub.model(stub.compaction);
+
+        var logged = EventLogger.captureMatchingForTest(e -> e.message().startsWith("Compaction model " + compaction), _ -> {
+            assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
+            awaitSummary(seeded.conversationId());
+        });
+
+        assertEquals(List.of("outline WARN Compaction model %s failed (…); %s/%s writes the outline's headings"
+                        .formatted(compaction, stub.own, stub.model(stub.own))),
+                logged.stream().map(e -> e.category() + " " + e.level() + " "
+                        + e.message().replaceFirst("failed \\(.*\\); ", "failed (…); ")).toList());
+        assertEquals(List.of(topic("A topic", seeded.lastIdOf(5), stub.own)), topics(seeded.conversationId()));
+    }
+
+    @Test
     void aFailureIsForgottenOnceItsExchangesNoLongerMakeAPart() {
         var seeded = seed(withCompactionModel(), recent(), 5);
         stub.fail(stub.compaction, 400);
@@ -700,6 +805,26 @@ class ConversationTopicsTest extends UnitTest {
         assertEquals(new Heading(true, "Webhook outage"), ConversationTopics.parse(
                 "The last topic was {billing}.\n</think>\n{\"continues\": true, \"heading\": \"Webhook outage\"}"));
         assertNull(ConversationTopics.parse("<think>The exchanges are about {\"heading\": \"Draft\"} and"));
+        assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse(
+                "The user asked about webhooks.\n</think>\n\nWebhook outage"));
+        assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse(
+                "<think>About </think> tags, no: webhooks.</think>\n{\"continues\": false, \"heading\": \"Webhook outage\"}"));
+    }
+
+    @Test
+    void aHeadingThatNamesAReasoningTagKeepsItsWords() {
+        assertEquals(new Heading(false, "Stripping <think> blocks from Qwen replies"), ConversationTopics.parse(
+                "{\"continues\": false, \"heading\": \"Stripping <think> blocks from Qwen replies\"}"));
+        assertEquals(new Heading(false, "Handling <think> and </think> tags in streams"), ConversationTopics.parse(
+                "{\"continues\": false, \"heading\": \"Handling <think> and </think> tags in streams\"}"));
+        assertEquals(new Heading(true, "Handling </think> in streams"), ConversationTopics.parse(
+                "<think>Maybe {\"continues\": false, \"heading\": \"Draft\"}.</think>\n"
+                        + "{\"continues\": true, \"heading\": \"Handling </think> in streams\"}"));
+        assertEquals(new Heading(false, "Parsing <reasoning> blocks"), ConversationTopics.parse(
+                "The last topic was {billing}.\n</think>\n{\"continues\": false, \"heading\": \"Parsing <reasoning> blocks\"}"));
+        // As a plain line, where nothing tells its words from reasoning left behind, it waits for the retry.
+        assertNull(ConversationTopics.parse("Handling </think> tags in streams"));
+        assertNull(ConversationTopics.parse("<think>Streams.</think>\n\nHandling </think> tags in streams"));
     }
 
     @Test
@@ -708,6 +833,16 @@ class ConversationTopicsTest extends UnitTest {
         assertNull(ConversationTopics.parse("```json\n{continues: false, heading: Webhook outage\n```"));
         assertNull(ConversationTopics.parse("<answer>Webhook outage</answer>"));
         assertEquals(new Heading(false, "Webhook outage"), ConversationTopics.parse("```\nWebhook outage\n```"));
+    }
+
+    @Test
+    void aLineAheadOfJsonThatDidNotParseIsNoHeading() {
+        assertNull(ConversationTopics.parse(
+                "Sure, here is the heading:\n{\"continues\": false, \"heading\": \"Webhook outage\",}"));
+        assertNull(ConversationTopics.parse("Webhook outage\n{\"continues\": false, \"heading\": \"Webhook"));
+        assertNull(ConversationTopics.parse("Here is the heading:\nWebhook outage"));
+        assertEquals(new Heading(false, "Fixing {x} in the template"),
+                ConversationTopics.parse("Fixing {x} in the template\nIt is a new topic."));
     }
 
     @Test

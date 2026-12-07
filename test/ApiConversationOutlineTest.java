@@ -41,6 +41,8 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
     private static final Instant BASE = Instant.parse("2026-12-04T01:02:03Z");
 
+    private final List<Long> conversations = new ArrayList<>();
+
     @BeforeEach
     void seedPassword() {
         AuthFixture.seedAdminPassword("changeme");
@@ -50,6 +52,15 @@ class ApiConversationOutlineTest extends FunctionalTest {
     @AfterEach
     void dropCookieJar() {
         clearCookies();
+    }
+
+    // A read that shows the outline marks the conversation shown and may start a summary, kept in ConversationTopics.
+    @AfterEach
+    void forgetTheOutlines() throws Exception {
+        for (var id : conversations) {
+            awaitSummary(id);
+            ConversationTopics.forget(id);
+        }
     }
 
     @Test
@@ -247,7 +258,6 @@ class ApiConversationOutlineTest extends FunctionalTest {
             assertEquals(json(topic(stored, "A topic", 1, 10, seeded.messageIds().getFirst(), seeded.messageIds().getLast())),
                     answered.getAsJsonArray("topics"));
             assertEquals(1, stub.requests(stub.compaction).size());
-            ConversationTopics.forget(seeded.conversationId());
         }
     }
 
@@ -266,7 +276,6 @@ class ApiConversationOutlineTest extends FunctionalTest {
             assertFalse(outline.get("summarizing").getAsBoolean());
             assertEquals(new JsonArray(), outline.getAsJsonArray("topics"));
             assertEquals(5, outline.getAsJsonArray("prompts").size());
-            ConversationTopics.forget(seeded.conversationId());
         }
     }
 
@@ -327,13 +336,13 @@ class ApiConversationOutlineTest extends FunctionalTest {
 
     /** One row per shape, each saved a second after the last, so its createdAt is {@code BASE} plus its index. */
     @SafeVarargs
-    private static Seeded seed(Consumer<Message>... shapes) {
+    private final Seeded seed(Consumer<Message>... shapes) {
         return seedFor(_ -> {}, shapes);
     }
 
     @SafeVarargs
-    private static Seeded seedFor(Consumer<Agent> agentShape, Consumer<Message>... shapes) {
-        return Tx.run(() -> {
+    private final Seeded seedFor(Consumer<Agent> agentShape, Consumer<Message>... shapes) {
+        var seeded = Tx.run(() -> {
             var agent = AgentService.create("jf232-" + UUID.randomUUID().toString().substring(0, 12), "openrouter",
                     "gpt-4.1");
             agentShape.accept(agent);
@@ -349,6 +358,8 @@ class ApiConversationOutlineTest extends FunctionalTest {
             }
             return new Seeded(agent.id, conversation.id, ids);
         });
+        conversations.add(seeded.conversationId());
+        return seeded;
     }
 
     private static void attach(Message message, String name) {

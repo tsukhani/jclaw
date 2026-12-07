@@ -486,18 +486,16 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
     }
     const token = ++jumps
     const current = () => token === jumps
-    const said = `Showing: ${topic.heading}`
     if (topic.from === 1) {
       if (!await loadEveryPage(current)) return
-      const row = firstRow()
-      if (row && await revealRow(Number(row.dataset.messageId), current)) say(said)
-      return
     }
-    const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= topic.firstId)
-    await loadOlderUntil(reached, current)
-    if (!current()) return
-    // A page that failed to load leaves its first row unknown.
-    if (!reached() && deps.hasOlderMessages.value) return
+    else {
+      const reached = () => messages.value.some(m => typeof m.id === 'number' && m.id <= topic.firstId)
+      await loadOlderUntil(reached, current)
+      if (!current()) return
+      // A page that failed to load leaves its first row unknown.
+      if (!reached() && deps.hasOlderMessages.value) return
+    }
     const held = (from: number, to: number) => messages.value.some(m => typeof m.id === 'number' && m.id >= from && m.id <= to)
     // Rows deleted since the outline loaded have moved the ranges (D37); a topic left with none has gone.
     if (!held(topic.firstId, topic.firstId)) void load()
@@ -512,7 +510,7 @@ export function useChatOutline(deps: UseChatOutlineDeps) {
       jumpToEnd()
       return
     }
-    if (await revealRow(Number(row.dataset.messageId), current)) say(said)
+    if (await revealRow(Number(row.dataset.messageId), current)) say(`Showing: ${topic.heading}`)
   }
 
   /** D42: folds or opens a group, remembered for this conversation in this browser. */

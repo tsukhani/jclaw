@@ -56,6 +56,13 @@ public final class ConversationTopics {
     public static final int QUIET_EXCHANGES = 2;
     /** A model that failed is asked again on the first part due after this long, not on every turn's end. */
     public static final Duration RETRY_AFTER = Duration.ofMinutes(5);
+    /**
+     * A timer asks again after each of a streak's first this many failures; past them only a turn's end or a chat's read
+     * does, so a model that stays down is not called every five minutes for every conversation it failed in.
+     */
+    public static final int TIMED_RETRIES = 3;
+    /** A part whose model answers this many times in a row with no heading is headed by its first prompt, so the parts after it go on. */
+    public static final int UNREAD_ANSWERS = 3;
     /** D31's estimate A: the prompt to this many characters... */
     public static final int PROMPT_CHARS = 600;
     /** ...and the reply to its first this many, tool calls as names only. */
@@ -88,8 +95,12 @@ public final class ConversationTopics {
         }
     }
 
-    /** A failed part and when it failed; {@code why} is null for a failure that is not a model's, which no reason shows. */
-    private record Failure(@Nullable Unavailable why, Instant at) {}
+    /**
+     * A failed part and when it failed; {@code why} is null for a failure that is not a model's, which no reason shows.
+     * {@code streak} counts the failures since the last part stored, and {@code unread} the answers in a row that named no
+     * heading for the part after topic row {@code through}.
+     */
+    private record Failure(@Nullable Unavailable why, Instant at, long through, int unread, int streak) {}
 
     /**
      * The nudge's clock, which decided a part was due, run on by the time since: a failure late in a long call or a
@@ -107,6 +118,7 @@ public final class ConversationTopics {
     /** Conversations known to have topics, so the bus listener passes over every other turn's end in memory. */
     private static final Set<Long> OUTLINED = lastUsed(SHOWN_KEPT);
     private static final Map<Long, ScheduledFuture<?>> QUIET_CHECKS = new ConcurrentHashMap<>();
+    private static final Map<Long, ScheduledFuture<?>> RETRY_CHECKS = new ConcurrentHashMap<>();
     // A platform thread waits out the quiet minutes, not a parked virtual thread per conversation (JDK-8373224).
     private static final ScheduledExecutorService QUIET_TIMER = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("outline-quiet").daemon().factory());
@@ -121,11 +133,12 @@ public final class ConversationTopics {
     private static final Pattern EDGES = Pattern.compile("^[*`]+|[*`]+$");
     private static final Pattern SPACE = Pattern.compile("\\s+");
     private static final Pattern LABEL = Pattern.compile("^(?i:heading|topic|title)\\s*:\\s*");
-    /** Reasoning a model writes inline ahead of its answer, up to its last close; a template that opens the block in the
-     *  prompt leaves only the close. */
-    private static final Pattern THOUGHT = Pattern.compile("(?is)^.*</(?:think|thinking|reasoning)>");
-    /** A reasoning block never closed: the answer was cut off inside it. */
-    private static final Pattern UNCLOSED_THOUGHT = Pattern.compile("(?is)<(?:think|thinking|reasoning)>.*");
+    /** Reasoning a model writes inline opens its answer with one of these... */
+    private static final Pattern OPENS_WITH_THOUGHT = Pattern.compile("(?i)\\s*<(?:think|thinking|reasoning)>");
+    private static final Pattern THOUGHT_CLOSE = Pattern.compile("(?i)</(?:think|thinking|reasoning)>");
+    /** ...and closes it at a line's end: a close inside a sentence or a JSON string is a heading's own words. */
+    private static final Pattern THOUGHT_CLOSE_LINE = Pattern.compile("(?i)</(?:think|thinking|reasoning)>[ \\t]*(?:\\r?\\n|$)");
+    private static final Pattern THOUGHT_TAG = Pattern.compile("(?i)</?(?:think|thinking|reasoning)>");
 
     private ConversationTopics() {}
 
@@ -168,7 +181,7 @@ public final class ConversationTopics {
                     } catch (RuntimeException e) {
                         // Not the model's failure, so no reason shows, but the next part still waits: each run's end
                         // reloads an open chat's outline, whose nudge would otherwise run a lasting fault again at once.
-                        if (recordFailure(conversationId, new Failure(null, started.now()))) {
+                        if (recordFailure(conversationId, failure(conversationId, null, started.now(), -1L, false))) {
                             EventLogger.warn(CATEGORY, null, null, "Outlining conversation %d failed: %s"
                                     .formatted(conversationId, e.getMessage()));
                         }
@@ -187,13 +200,15 @@ public final class ConversationTopics {
         return running != null ? running.copy() : null;
     }
 
-    /** Forgets what is kept in memory for {@code conversationId}, its failure, shown outline and quiet check: it was deleted. */
+    /** Forgets what is kept in memory for {@code conversationId}, its failure, shown outline and checks: it was deleted. */
     public static void forget(Long conversationId) {
         FAILED.remove(conversationId);
         SHOWN.remove(conversationId);
         OUTLINED.remove(conversationId);
-        var check = QUIET_CHECKS.remove(conversationId);
-        if (check != null) check.cancel(false);
+        for (var checks : List.of(QUIET_CHECKS, RETRY_CHECKS)) {
+            var check = checks.remove(conversationId);
+            if (check != null) check.cancel(false);
+        }
     }
 
     /**
@@ -208,15 +223,21 @@ public final class ConversationTopics {
             long conversationId = id.longValue();
             if (!SHOWN.contains(conversationId) && !OUTLINED.contains(conversationId)) return;
             startNudge(conversationId);
-            var holder = new AtomicReference<ScheduledFuture<?>>();
-            var check = QUIET_TIMER.schedule(() -> {
-                QUIET_CHECKS.remove(conversationId, holder.get());
-                startNudge(conversationId);
-            }, QUIET.toSeconds() + 5, TimeUnit.SECONDS);
-            holder.set(check);
-            var earlier = QUIET_CHECKS.put(conversationId, check);
-            if (earlier != null) earlier.cancel(false);
+            arm(QUIET_CHECKS, conversationId, QUIET);
         };
+    }
+
+    /** Nudges {@code conversationId} once {@code after} has passed, in place of a check {@code checks} holds for it. */
+    private static void arm(Map<Long, ScheduledFuture<?>> checks, long conversationId, Duration after) {
+        var holder = new AtomicReference<ScheduledFuture<?>>();
+        // Past the boundary by a margin, so the nudge's clock is too.
+        var check = QUIET_TIMER.schedule(() -> {
+            checks.remove(conversationId, holder.get());
+            startNudge(conversationId);
+        }, after.toSeconds() + 5, TimeUnit.SECONDS);
+        holder.set(check);
+        var earlier = checks.put(conversationId, check);
+        if (earlier != null) earlier.cancel(false);
     }
 
     /**
@@ -226,7 +247,21 @@ public final class ConversationTopics {
      * @return true when a check was armed
      */
     public static boolean runQuietCheckForTest(Long conversationId) {
-        var check = QUIET_CHECKS.remove(conversationId);
+        return runCheckForTest(QUIET_CHECKS, conversationId);
+    }
+
+    /**
+     * Runs {@code conversationId}'s armed retry check now, on the caller's thread at its clock, in place of the timer;
+     * tests only.
+     *
+     * @return true when a check was armed
+     */
+    public static boolean runRetryCheckForTest(Long conversationId) {
+        return runCheckForTest(RETRY_CHECKS, conversationId);
+    }
+
+    private static boolean runCheckForTest(Map<Long, ScheduledFuture<?>> checks, Long conversationId) {
+        var check = checks.remove(conversationId);
         if (check == null || !check.cancel(false)) return false;
         nudge(conversationId, false);
         return true;
@@ -378,7 +413,7 @@ public final class ConversationTopics {
             // asked for a heading.
             var agentsOwn = ModelOverrideResolver.configured(null, agent);
             var models = SummaryModels.resolve(agent, null, () -> SummaryModels.ownModel(agent, agentsOwn),
-                    conversation.channelType);
+                    conversation.channelType, SummaryModels.Writes.OUTLINE);
             var transcript = transcript(conversationId, plan.through(), lastId);
             var lastHeading = plan.last() != null ? Objects.requireNonNull(plan.last()).heading() : null;
             return new Request(agent, conversation.channelType, models, List.of(ChatMessage.system(INSTRUCTIONS),
@@ -386,7 +421,8 @@ public final class ConversationTopics {
         });
         if (request == null) return false;
         if (request.models().isEmpty()) {
-            fail(conversationId, request, Unavailable.NONE, "no model can write its headings", started);
+            fail(conversationId, request, failure(conversationId, Unavailable.NONE, started.now(), plan.through(), false),
+                    "no model can write its headings");
             return false;
         }
         long start = System.nanoTime();
@@ -397,25 +433,35 @@ public final class ConversationTopics {
             answer = Objects.requireNonNullElse(SessionCompactor.firstChoiceText(response), "");
             usage = response.usage();
         } catch (RuntimeException e) {
-            fail(conversationId, request, unavailableOf(request.models()), e.getMessage(), started);
+            fail(conversationId, request,
+                    failure(conversationId, unavailableOf(request.models()), started.now(), plan.through(), false),
+                    e.getMessage());
             return false;
         }
-        var parsed = parse(answer);
-        if (parsed == null) {
-            // The model answered, so it is not unavailable: the part waits for its retry with no reason shown.
-            fail(conversationId, request, null, "its answer held no heading", started);
+        var read = parse(answer);
+        // The model answered, so it is not unavailable: the part waits for its retry with no reason shown.
+        var unread = read == null ? failure(conversationId, null, started.now(), plan.through(), true) : null;
+        var firstPrompt = unread != null && unread.unread() >= UNREAD_ANSWERS
+                ? Tx.run(() -> firstPromptLine(conversationId, plan.through(), lastId)) : null;
+        if (unread != null && firstPrompt == null) {
+            fail(conversationId, request, unread, "its answer held no heading");
             return false;
         }
+        var parsed = read != null ? read : new Heading(false, Objects.requireNonNull(firstPrompt));
         var label = Objects.requireNonNullElse(request.models().answeredBy(), request.models().first().label());
         var stored = Tx.run(() -> store(conversationId, plan.last(), parsed, lastId, label));
         // Deleted while its model answered: nothing was stored, and its delete already forgot it.
         if (stored == null) return false;
         boolean extended = stored;
         FAILED.remove(conversationId);
+        String as;
+        if (extended) as = "its last topic, continued";
+        else if (read != null) as = "a new topic";
+        else as = "a new topic headed by its first prompt after %d answers named none"
+                    .formatted(Objects.requireNonNull(unread).unread());
         EventLogger.info(CATEGORY, Agent.nameOf(request.agent()), request.channel(),
                 "Outlined %d exchange%s of conversation %d as %s via %s in %d ms (%d prompt and %d completion tokens)"
-                        .formatted(part.size(), part.size() == 1 ? "" : "s", conversationId,
-                                extended ? "its last topic, continued" : "a new topic", label,
+                        .formatted(part.size(), part.size() == 1 ? "" : "s", conversationId, as, label,
                                 (System.nanoTime() - start) / 1_000_000L,
                                 usage != null ? usage.promptTokens() : 0, usage != null ? usage.completionTokens() : 0));
         return true;
@@ -429,9 +475,20 @@ public final class ConversationTopics {
         };
     }
 
-    private static void fail(Long conversationId, Request request, @Nullable Unavailable why, @Nullable String reason,
-                             Started started) {
-        if (!recordFailure(conversationId, new Failure(why, started.now()))) return;
+    /**
+     * A failure following the one kept for {@code conversationId}: one more of its streak, and one more answer with no
+     * heading when {@code unreadAnswer} and the last failure was one for the same part.
+     */
+    private static Failure failure(Long conversationId, @Nullable Unavailable why, Instant at, long through,
+                                   boolean unreadAnswer) {
+        var prior = FAILED.get(conversationId);
+        int unread = 0;
+        if (unreadAnswer) unread = prior != null && prior.unread() > 0 && prior.through() == through ? prior.unread() + 1 : 1;
+        return new Failure(why, at, through, unread, prior != null ? prior.streak() + 1 : 1);
+    }
+
+    private static void fail(Long conversationId, Request request, Failure failure, @Nullable String reason) {
+        if (!recordFailure(conversationId, failure)) return;
         EventLogger.warn(CATEGORY, Agent.nameOf(request.agent()), request.channel(),
                 "Outlining conversation %d stopped: %s; its prompts stay under Latest".formatted(conversationId, reason));
     }
@@ -447,31 +504,70 @@ public final class ConversationTopics {
             exists = Boolean.TRUE.equals(Tx.run(() -> JPA.em().find(Conversation.class, conversationId) != null));
         } catch (RuntimeException _) {
             // The database could not say: keep the failure, so the part waits its retry.
-            return true;
+            exists = true;
         }
-        if (!exists) FAILED.remove(conversationId, failure);
-        return exists;
+        if (!exists) {
+            FAILED.remove(conversationId, failure);
+            return false;
+        }
+        // An idle chat has no turn's end or read to ask again on.
+        if (failure.streak() <= TIMED_RETRIES) arm(RETRY_CHECKS, conversationId, RETRY_AFTER);
+        return true;
     }
 
     /** The model's answer: whether the part continues the last topic, and its heading. */
     public record Heading(boolean continues, String heading) {}
 
     /**
-     * Null when {@code answer} names no heading. Its first JSON object with a heading is read, whatever follows it; with
-     * none, its first line, unless that line is JSON or markup that did not parse, which would be stored as the heading
-     * for good (D36).
+     * Null when {@code answer} names no heading. Its first JSON object with a heading after the reasoning ahead of it is
+     * read, whatever follows; with none, its first line, unless what is left could store a wrong heading for good (D36).
      */
     public static @Nullable Heading parse(String answer) {
-        var text = UNCLOSED_THOUGHT.matcher(THOUGHT.matcher(answer).replaceFirst("")).replaceFirst("");
-        for (int open = text.indexOf('{'); open >= 0; open = text.indexOf('{', open + 1)) {
-            var json = jsonObjectAt(text, open);
+        int start = afterThought(answer);
+        if (start < 0) return null;
+        for (int open = answer.indexOf('{', start); open >= 0; open = answer.indexOf('{', open + 1)) {
+            var json = jsonObjectAt(answer, open);
             var heading = json != null ? headingOf(json) : null;
             if (heading != null) return heading;
         }
-        for (var line : text.split("\n")) {
+        return firstLine(answer.substring(start));
+    }
+
+    /**
+     * Where the answer starts after the reasoning a model writes inline ahead of it; -1 when it was cut off inside that
+     * reasoning. A block the answer opens ends at its first close that ends a line, else at its first close; a chat
+     * template that opens the block in the prompt leaves only a close ending its line. A tag anywhere else is the
+     * heading's own words.
+     */
+    private static int afterThought(String answer) {
+        var lineClose = THOUGHT_CLOSE_LINE.matcher(answer);
+        if (OPENS_WITH_THOUGHT.matcher(answer).lookingAt()) {
+            if (lineClose.find()) return lineClose.end();
+            var close = THOUGHT_CLOSE.matcher(answer);
+            return close.find() ? close.end() : -1;
+        }
+        int end = 0;
+        while (lineClose.find()) end = lineClose.end();
+        return end;
+    }
+
+    /**
+     * The first line as a heading, though JSON was asked for; null for JSON or markup that did not parse, a line leading
+     * into JSON, or a reasoning tag left over, where nothing tells a heading's words from the model's other text.
+     */
+    private static @Nullable Heading firstLine(String text) {
+        if (THOUGHT_TAG.matcher(text).find()) return null;
+        int from = 0;
+        while (from < text.length()) {
+            int end = text.indexOf('\n', from);
+            if (end < 0) end = text.length();
+            var line = text.substring(from, end);
+            from = end + 1;
             var heading = line.strip().startsWith("```") ? "" : clean(line);
             if (heading.isEmpty()) continue;
-            return heading.startsWith("{") || heading.startsWith("<") ? null : new Heading(false, heading);
+            boolean notAHeading = heading.startsWith("{") || heading.startsWith("<") || heading.endsWith(":")
+                    || text.indexOf('{', end) >= 0;
+            return notAHeading ? null : new Heading(false, heading);
         }
         return null;
     }
@@ -525,9 +621,9 @@ public final class ConversationTopics {
         return extended;
     }
 
-    /** The part's rows after {@code through} up to {@code lastId}, cut down as D31's estimate A sends them. */
-    static List<String> transcript(Long conversationId, long through, long lastId) {
-        List<Object[]> rows = JPA.em().createQuery("SELECT m.id, m.role, m.messageKind, m.subagentRunId,"
+    /** The part's rows after {@code through} up to {@code lastId}: id, role, kind, run, the content's start, tool calls. */
+    private static List<Object[]> partRows(Long conversationId, long through, long lastId) {
+        return JPA.em().createQuery("SELECT m.id, m.role, m.messageKind, m.subagentRunId,"
                         + " SUBSTRING(m.content, 1, :n), m.toolCalls FROM Message m WHERE m.conversation.id = :c"
                         + " AND m.id > :t AND m.id <= :l ORDER BY m.id", Object[].class)
                 .setParameter("n", ConversationOutline.READ_CHARS)
@@ -535,6 +631,26 @@ public final class ConversationTopics {
                 .setParameter("t", through)
                 .setParameter("l", lastId)
                 .getResultList();
+    }
+
+    /** The part's first prompt line as a heading, else its first file's name; null when its prompts have neither. */
+    private static @Nullable String firstPromptLine(Long conversationId, long through, long lastId) {
+        var prompts = partRows(conversationId, through, lastId).stream().filter(ConversationTopics::isPrompt).toList();
+        for (var r : prompts) {
+            var heading = clean(ConversationOutline.line(ConversationOutline.words((String) r[4])));
+            if (!heading.isEmpty()) return heading;
+        }
+        var files = ConversationOutline.attachmentNames(prompts.stream().map(r -> (Long) r[0]).toList());
+        for (var r : prompts) {
+            var names = files.getOrDefault((Long) r[0], List.of());
+            if (!names.isEmpty()) return clean(names.getFirst());
+        }
+        return null;
+    }
+
+    /** The part's rows after {@code through} up to {@code lastId}, cut down as D31's estimate A sends them. */
+    static List<String> transcript(Long conversationId, long through, long lastId) {
+        var rows = partRows(conversationId, through, lastId);
         var files = ConversationOutline.attachmentNames(rows.stream().filter(ConversationTopics::isPrompt)
                 .map(r -> (Long) r[0]).toList());
         var out = new ArrayList<String>();
