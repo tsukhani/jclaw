@@ -62,6 +62,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -2270,14 +2271,14 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         ToolRegistry.publish(List.of(noop("noop_a"), noop("noop_b")));
         first = exchange -> LlmReplyFixture.send(exchange, twoNoops());
         var turn = new RecordingSink();
-        var stop = new AtomicReference<ConversationQueue.OperatorStop>();
-        turn.onFirstToolProgress = () -> stop.set(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
+        var stop = new CompletableFuture<ConversationQueue.OperatorStop>();
+        turn.onFirstToolProgress = () -> stop.complete(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
 
         streamOnChannel(convo, ASK, turn);
         turn.awaitEnd();
         awaitIdle(convo.id);
 
-        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get());
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));
         assertEquals(List.of("tool noop_a", "stop " + NOTICE), turn.events(),
                 "no tool progress and no fallback text after the stop");
         assertEquals(1, calls.get());

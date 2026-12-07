@@ -1328,34 +1328,34 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void aChannelTurnStoppedWithNowhereToSendItsNoticeOwesItToItsCaller() {
+    void aChannelTurnStoppedWithNowhereToSendItsNoticeOwesItToItsCaller() throws Exception {
         var convo = seedConversation("telegram");
-        var stop = new AtomicReference<ConversationQueue.OperatorStop>();
+        var stop = new CompletableFuture<ConversationQueue.OperatorStop>();
         script.add(exchange -> {
-            stop.set(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
+            stop.complete(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
             LlmReplyFixture.send(exchange, reply("Too late."));
         });
 
         var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
 
-        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get());
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));
         assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, true), outcome);
     }
 
     @Test
-    void aChannelTurnWhoseStopSentItsNoticeOwesNothingMore() {
+    void aChannelTurnWhoseStopSentItsNoticeOwesNothingMore() throws Exception {
         var convo = seedConversation("telegram");
-        var stop = new AtomicReference<ConversationQueue.OperatorStop>();
+        var stop = new CompletableFuture<ConversationQueue.OperatorStop>();
         var notices = new CopyOnWriteArrayList<String>();
         script.add(exchange -> {
-            stop.set(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
+            stop.complete(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
             LlmReplyFixture.send(exchange, reply("Too late."));
         });
 
         var outcome = AgentRunner.runStreamingOnCallerThread(convo.agent, convo, "Hi", null, acquire(),
                 new Tab().callbacks(), false, notices::add);
 
-        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get());
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));
         assertEquals(List.of(AgentRunner.STOP_NOTICE), notices);
         assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
     }
