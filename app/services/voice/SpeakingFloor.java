@@ -18,9 +18,10 @@ public final class SpeakingFloor {
     private volatile boolean alone; // written under lock
 
     /**
-     * A turn's place on the floor: claimed at its start, given back while its utterance waits in the conversation's
-     * queue, claimed again as its queued reply arrives, and given back by {@link #close}. Held from the start, so a
-     * reply is not spoken while the utterance is transcribed, whose transcript frame would land among the reply's;
+     * A turn's place on the floor: claimed as the operator starts saying its utterance, given back while the utterance
+     * waits in the conversation's queue, claimed again as its queued reply arrives, and given back by {@link #close},
+     * or once the speech proves too short to be an utterance. Held from the speech's start, so a reply is not spoken
+     * over the operator, nor while the utterance is transcribed, whose transcript frame would land among the reply's;
      * given back while queued, as the reply's turn holds the conversation the utterance waits on. A reply is spoken
      * before its turn gives the conversation up, and a turn speaks only once it has held the conversation, so a turn
      * never waits for the floor.

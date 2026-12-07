@@ -2,6 +2,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.voice.TurnEndpointer;
 
+import static services.voice.TurnEndpointer.Event.DISCARDED;
 import static services.voice.TurnEndpointer.Event.ENDPOINT;
 import static services.voice.TurnEndpointer.Event.NONE;
 import static services.voice.TurnEndpointer.Event.SPEECH_STARTED;
@@ -61,14 +62,35 @@ class TurnEndpointerTest extends UnitTest {
     }
 
     @Test
-    void dropsSubMinimumUtterance() {
+    void discardsAnUtteranceShorterThanTheMinimum() {
         var ep = complete();
         ep.accept(true, 0);
-        assertEquals(SPEECH_STARTED, ep.accept(true, 100)); // opens, but only 100ms of speech
-        // 550ms of trailing silence exceeds base, but the 100ms span is below the
-        // 200ms minimum, so the blip is dropped (no ENDPOINT emitted).
+        assertEquals(SPEECH_STARTED, ep.accept(true, 100)); // the span counts from 0: 199ms by the last speech frame
+        assertEquals(NONE, ep.accept(true, 199));
         assertEquals(NONE, ep.accept(false, 650));
+        assertEquals(DISCARDED, ep.accept(false, 699));
         assertFalse(ep.isSpeaking());
+    }
+
+    @Test
+    void keepsAnUtteranceExactlyTheMinimumLong() {
+        var ep = complete();
+        ep.accept(true, 0);
+        assertEquals(SPEECH_STARTED, ep.accept(true, 100));
+        assertEquals(NONE, ep.accept(true, 200));
+        assertEquals(ENDPOINT, ep.accept(false, 700));
+        assertFalse(ep.isSpeaking());
+    }
+
+    @Test
+    void reopensAfterADiscard() {
+        var ep = complete();
+        ep.accept(true, 0);
+        ep.accept(true, 100);
+        assertEquals(DISCARDED, ep.accept(false, 600));
+        assertEquals(NONE, ep.accept(false, 700));
+        assertEquals(NONE, ep.accept(true, 1000));
+        assertEquals(SPEECH_STARTED, ep.accept(true, 1100));
     }
 
     @Test

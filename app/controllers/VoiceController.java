@@ -79,8 +79,9 @@ import static controllers.AgentAccess.Level.OPEN;
  * later writes are refused. An utterance that queues behind a turn the overlay did
  * not start is spoken once it runs, as its own turn's reply. The agent's reply
  * once a subagent it yielded on ends, which none of the overlay's utterances asked
- * for, is spoken as a turn of its own: after any utterance the overlay is
- * transcribing, answering or speaking, and ahead of one waiting behind it.
+ * for, is spoken as a turn of its own: after any utterance the operator is still
+ * saying or the overlay is transcribing, answering or speaking, and ahead of one
+ * waiting behind it.
  * Every frame carries a monotonic {@code turn} id so the client discards straggler
  * audio from a superseded turn.
  *
@@ -375,8 +376,7 @@ public class VoiceController extends WebSocketController {
                     // Fresh utterance: drop any stale partial so the confirmer decides
                     // this turn's endpoint on this turn's transcript, not the last one's.
                     latestPartial.set(null);
-                    bargeIn(overlay);
-                    send(out, writeLock, Map.of("type", "state", "value", "capturing"));
+                    startCapture(overlay);
                 }
 
                 @Override
@@ -385,9 +385,15 @@ public class VoiceController extends WebSocketController {
                     var cancel = new AtomicBoolean(false);
                     current.set(cancel);
                     int turnId = turnSeq.incrementAndGet();
+                    var place = overlay.takeCapture();
                     send(out, writeLock, THINKING);
                     Thread.ofVirtual().name("voice-turn-" + turnId).start(() ->
-                            runTurn(overlay, asr, wav, cancel, turnId));
+                            runTurn(overlay, place, asr, wav, cancel, turnId));
+                }
+
+                @Override
+                public void onSpeechDiscarded() {
+                    discardCapture(overlay);
                 }
             }, partialSink, ConfigService.getInt(VoiceSettings.PARTIALS_INTERVAL_MS,
                     VoiceSettings.DEFAULT_PARTIALS_INTERVAL_MS));
@@ -405,6 +411,22 @@ public class VoiceController extends WebSocketController {
             // finally only closes a session it can reach via sessionRef.
             if (vad != null && !handedOff) vad.close();
         }
+    }
+
+    /**
+     * The operator started speaking: hold the overlay's floor for the utterance this speech becomes, so no reply none of
+     * its utterances asked for starts over them, and barge in on one already playing.
+     */
+    private static void startCapture(Overlay overlay) {
+        overlay.holdForCapture(); // ahead of the barge-in, so a reply reaching the floor meanwhile waits too
+        bargeIn(overlay);
+        send(overlay.out, overlay.lock, Map.of("type", "state", "value", "capturing"));
+    }
+
+    /** Give back the floor the capture under way held: its speech was too short to be an utterance, or the overlay closed. */
+    private static void discardCapture(Overlay overlay) {
+        var place = overlay.capture.getAndSet(null);
+        if (place != null) place.close();
     }
 
     /** Server-side barge-in: {@link #abandonTurn(Overlay) abandon} what the overlay has in flight and flush its playback. */
@@ -460,12 +482,17 @@ public class VoiceController extends WebSocketController {
         return overlay;
     }
 
-    /** Withdraw {@code overlay} from its conversation, and cut short the unasked reply it speaks, if any. */
+    /**
+     * Withdraw {@code overlay} from its conversation, cut short the unasked reply it speaks, if any, and give back the
+     * floor a capture under way held, so a reply waiting on it ends unspoken.
+     */
     private static void closeOverlay(@Nullable Overlay overlay) {
         if (overlay == null) return;
+        overlay.closed = true;
         VoiceOverlays.close(overlay.binding.conversationId(), overlay);
         var speech = overlay.unasked.getAndSet(null);
         if (speech != null) TurnCancellation.cancel(speech);
+        discardCapture(overlay);
     }
 
     /** Trip the in-flight turn's cancel flag (if any) and clear the slot. */
@@ -484,8 +511,10 @@ public class VoiceController extends WebSocketController {
 
     /** One voice turn: STT → agent → sentence-chunked streaming TTS. Bails at each
      *  step if superseded (barge-in), and never emits {@code turn_complete} for a
-     *  canceled turn; an operator stop's {@link VoiceTurnSpeaker#endOnStop} sends it instead. */
-    private static void runTurn(Overlay overlay, AsrSidecarClient asr, byte[] wav, AtomicBoolean cancel, int turnId) {
+     *  canceled turn; an operator stop's {@link VoiceTurnSpeaker#endOnStop} sends it instead.
+     *  {@code floor} is the turn's place on the overlay's floor, held since its speech started; the turn closes it. */
+    private static void runTurn(Overlay overlay, SpeakingFloor.Turn floor, AsrSidecarClient asr, byte[] wav,
+                                AtomicBoolean cancel, int turnId) {
         var binding = overlay.binding;
         var agent = binding.agent();
         var username = binding.username();
@@ -494,9 +523,7 @@ public class VoiceController extends WebSocketController {
         var sink = sinkFor(out, lock);
         var engines = SpeechEngines.orStubs(
                 new SpeechEngines(utterance -> transcribe(asr, utterance), TtsRouter::synthesizeForVoice));
-        try (var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink);
-             var floor = overlay.floor.turn()) {
-            floor.claim();
+        try (var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink); floor) {
             long t0 = System.nanoTime(); // ≈ endpoint: the utterance is now in hand
             // Per-stage voice latency (JCLAW-800): STT, first-chunk TTS synth, and the
             // two voice-to-voice numbers, recorded under channel "voice" alongside the
@@ -803,6 +830,9 @@ public class VoiceController extends WebSocketController {
          * or close takes it: the overlay plays a reply on past its last frame, and a barge-in then must still flush it.
          */
         final AtomicReference<AtomicBoolean> unasked = new AtomicReference<>();
+        /** The place on the floor the operator's speech holds from its start until it ends as an utterance or not. */
+        final AtomicReference<SpeakingFloor.Turn> capture = new AtomicReference<>();
+        volatile boolean closed;
         private final VoiceTurnSpeaker.Synthesizer tts;
 
         Overlay(VoiceBinding binding, Http.Outbound out, Object lock, AtomicReference<AtomicBoolean> current,
@@ -815,12 +845,35 @@ public class VoiceController extends WebSocketController {
             this.tts = tts;
         }
 
+        @SuppressWarnings("MustBeClosed") // closed by discardCapture, or by the turn takeCapture hands it to
+        void holdForCapture() {
+            var place = floor.turn();
+            place.claim();
+            var previous = capture.getAndSet(place);
+            if (previous != null) previous.close();
+        }
+
         /**
-         * Once no turn of the overlay is speaking, speak {@code reply} as the next turn: {@code thinking}, so the
-         * overlay plays it as it plays an answer, then the reply's frames and {@code turn_complete}. A reply with
-         * nothing to say aloud is no turn and sends nothing. A barge-in, the overlay's {@code cancel} or its close
-         * cuts it short as they do a turn, with no frame of its own; a stop of the turn that wrote it, from Chat,
-         * flushes and ends it.
+         * The capture's place, held, for the turn its utterance starts to close: handed over rather than claimed anew,
+         * so the floor is never free between the speech's end and the turn. A fresh place where no capture holds one.
+         */
+        @SuppressWarnings("MustBeClosed") // the turn it is returned to closes it
+        SpeakingFloor.Turn takeCapture() {
+            var place = capture.getAndSet(null);
+            if (place == null) {
+                place = floor.turn();
+                place.claim();
+            }
+            return place;
+        }
+
+        /**
+         * Once the operator is not speaking and no turn of the overlay is, speak {@code reply} as the next turn:
+         * {@code thinking}, so the overlay plays it as it plays an answer, then the reply's frames and
+         * {@code turn_complete}. A reply with nothing to say aloud is no turn and sends nothing, and one whose overlay
+         * closed while it waited is spoken nowhere. A barge-in, the overlay's {@code cancel} or its close cuts it
+         * short as they do a turn, with no frame of its own; a stop of the turn that wrote it, from Chat, flushes and
+         * ends it.
          */
         @Override
         public void speak(String reply, AtomicBoolean turnCancel) {
@@ -831,7 +884,7 @@ public class VoiceController extends WebSocketController {
             if (sentences.stream().allMatch(sentence -> TtsText.toSpeakable(sentence).isBlank())) return;
             sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
             floor.alone(() -> {
-                if (turnCancel.get() || !out.isOpen()) return;
+                if (closed || turnCancel.get() || !out.isOpen()) return;
                 int turnId = turnSeq.incrementAndGet();
                 var sink = openingSink(turnCancel);
                 unasked.set(turnCancel);

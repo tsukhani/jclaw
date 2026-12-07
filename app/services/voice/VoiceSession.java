@@ -35,6 +35,9 @@ public final class VoiceSession implements AutoCloseable {
 
         /** A finalized utterance (16 kHz mono WAV) to transcribe and answer. */
         void onUtterance(byte[] wav);
+
+        /** The speech that started ended too short to be an utterance; no {@link #onUtterance} follows it. */
+        void onSpeechDiscarded();
     }
 
     /** Interim (pre-endpoint) transcription hook (JCLAW-798): a growing-utterance
@@ -99,6 +102,12 @@ public final class VoiceSession implements AutoCloseable {
                 utterance.reset();
                 preroll.clear();
                 listener.onUtterance(wrapWav(pcm)); // drops the trailing silence window
+            }
+            case DISCARDED -> {
+                // Back to pre-roll, else the next utterance's onset lands in this buffer, which its start resets.
+                buffering = false;
+                utterance.reset();
+                listener.onSpeechDiscarded();
             }
             case NONE -> {
                 if (buffering) {

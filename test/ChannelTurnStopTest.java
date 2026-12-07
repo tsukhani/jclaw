@@ -39,6 +39,7 @@ import services.Tx;
 import services.transcription.AsrSidecarClient;
 import services.tts.TtsEngine;
 import services.tts.TtsRouter;
+import services.voice.SpeakingFloor;
 import services.voice.SpeechEngines;
 import services.voice.VoiceTurnMetrics;
 import services.voice.VoiceTurnSpeaker;
@@ -1805,6 +1806,123 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
     }
 
+    // --- a subagent's completion ready while the operator speaks to the overlay (JF-722) ---
+
+    @Test
+    void aSubagentsCompletionReadyWhileTheOperatorSpeaksWaitsForTheirUtteranceToQueueAndIsSpokenAheadOfItsReply()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        startCapture(convo, current, overlay);
+        var completion = resumeInBackground(convo);
+        awaitRows(convo.id, 2);
+        assertFalse(overlay.heardMoreThan(1, 500), "the completion spoke over the operator: " + overlay.frames());
+
+        var cancel = new AtomicBoolean();
+        current.set(cancel);
+        var turn = startVoiceTurn(convo, cancel, current, overlay);
+        completion.awaitEnd();
+        turn.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(CAPTURING, heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
+                answered(VOICE_TURN)), overlay.frames(), "the completion is spoken once the utterance has sent its"
+                + " transcript and queued behind it, and the utterance's reply after it");
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED, "user " + ASK, "assistant " + REPLY),
+                rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aSubagentsCompletionReadyWhileTheOperatorSpeaksIsSpokenOnceTheVadDiscardsWhatTheySaid() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        startCapture(convo, current, overlay);
+        var completion = resumeInBackground(convo);
+        awaitRows(convo.id, 2);
+        assertFalse(overlay.heardMoreThan(1, 500), "the completion spoke over the operator: " + overlay.frames());
+
+        discardCapture(convo, current, overlay);
+        completion.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(CAPTURING), completionSpoken(VOICE_TURN)), overlay.frames(),
+                "numbered as the utterance the VAD discarded would have been");
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertNull(current.get());
+    }
+
+    @Test
+    void aSubagentsCompletionWaitingOnTheOperatorsSpeechWhenTheOverlayClosesIsSavedAndSpokenNowhere()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        startCapture(convo, current, overlay);
+        var completion = resumeInBackground(convo);
+        awaitRows(convo.id, 2);
+        assertFalse(overlay.heardMoreThan(1, 500), "the completion spoke over the operator: " + overlay.frames());
+
+        closeOverlay(current, overlay);
+        completion.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(1, 500), "the overlay got " + overlay.frames());
+        assertEquals(wire(CAPTURING), overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+    }
+
+    @Test
+    void aSpeechStartWhileTheOverlaySpeaksASubagentsCompletionCutsItAndTheNextOneWaitsUntilTheSpeechIsDiscarded()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        var synthStarted = new CountDownLatch(1);
+        var synthRelease = new CountDownLatch(1);
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current, _ -> {
+            synthStarted.countDown();
+            await(synthRelease);
+            return SPOKEN;
+        });
+        var completion = resumeInBackground(convo);
+        try {
+            assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the overlay speaks the completion");
+            resumeInBackground(convo).awaitEnd();
+            assertEquals(1, ConversationQueue.getQueueSize(convo.id), "test precondition: the next completion waits");
+            startCapture(convo, current, overlay);
+        } finally {
+            synthRelease.countDown();
+        }
+        completion.awaitEnd();
+        awaitRows(convo.id, 4);
+        assertFalse(overlay.heardMoreThan(4, 500), "the next completion spoke over the operator: " + overlay.frames());
+
+        discardCapture(convo, current, overlay);
+        overlay.awaitFrames(8);
+        awaitIdle(convo.id);
+
+        assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED), FLUSH, CAPTURING,
+                THINKING, replied(NEXT_TURN), spoke(NEXT_TURN), turnComplete(NEXT_TURN)), overlay.frames(),
+                "the sentence synthesizing at the speech start never plays");
+        assertEquals(List.of("user " + ANNOUNCE, "user " + ANNOUNCE, "assistant " + RESUMED, "assistant " + REPLY),
+                rows(convo.id), "the cut reply stays saved, with no stop marker");
+        assertNull(current.get());
+    }
+
     // --- a web turn's Stop keeps the queue (JF-227) ---
 
     @Test
@@ -2593,6 +2711,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private static final Map<String, Object> FLUSH = Map.of("type", "flush");
 
+    /** The frame the overlay gets as the endpointer hears the operator start speaking. */
+    private static final Map<String, Object> CAPTURING = Map.of("type", "state", "value", "capturing");
+
     /**
      * The frame a voice turn whose utterance waits in the queue repeats, so the overlay's stall watchdog holds off; a reply
      * none of the overlay's utterances asked for opens with it.
@@ -2771,8 +2892,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             throws ReflectiveOperationException {
         var session = overlay.openOn(convo, current);
         overlay.turnSeq.accumulateAndGet(turnId, Math::max);
+        var takeCapture = RecordingOverlay.OVERLAY_TYPE.getDeclaredMethod("takeCapture");
+        takeCapture.setAccessible(true);
+        var place = takeCapture.invoke(session);
         var runTurn = VoiceController.class.getDeclaredMethod("runTurn", RecordingOverlay.OVERLAY_TYPE,
-                AsrSidecarClient.class, byte[].class, AtomicBoolean.class, int.class);
+                SpeakingFloor.Turn.class, AsrSidecarClient.class, byte[].class, AtomicBoolean.class, int.class);
         runTurn.setAccessible(true);
         var engines = new SpeechEngines(stt, tts);
         var failure = new AtomicReference<Throwable>();
@@ -2780,7 +2904,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             try {
                 // No ASR client: a transcription that got past the stub fails on it rather than start the sidecar.
                 CallableOp<Object, ReflectiveOperationException> run = () -> SpeechEngines.callWithStubsForTest(engines,
-                        () -> runTurn.invoke(null, session, null, new byte[0], cancel, turnId));
+                        () -> runTurn.invoke(null, session, place, null, new byte[0], cancel, turnId));
                 CallableOp<Object, ReflectiveOperationException> beating =
                         beat == null ? run : () -> WaitingBeat.callWithIntervalForTest(beat, run);
                 if (backstop == null) beating.call();
@@ -2810,19 +2934,35 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
      */
     private static void bargeIn(Conversation convo, AtomicReference<AtomicBoolean> current, RecordingOverlay overlay)
             throws Exception {
-        var session = overlay.openOn(convo, current);
-        var bargeIn = VoiceController.class.getDeclaredMethod("bargeIn", RecordingOverlay.OVERLAY_TYPE);
-        bargeIn.setAccessible(true);
-        onSocketThread(() -> bargeIn.invoke(null, session));
+        onTheSocket("bargeIn", convo, current, overlay);
+    }
+
+    /** {@code VoiceController.startCapture}, as the endpointer's speech start runs it on the overlay's socket. */
+    private static void startCapture(Conversation convo, AtomicReference<AtomicBoolean> current,
+                                     RecordingOverlay overlay) throws Exception {
+        onTheSocket("startCapture", convo, current, overlay);
+    }
+
+    /** {@code VoiceController.discardCapture}, as the endpointer's drop of a too-short capture runs it on the socket. */
+    private static void discardCapture(Conversation convo, AtomicReference<AtomicBoolean> current,
+                                       RecordingOverlay overlay) throws Exception {
+        onTheSocket("discardCapture", convo, current, overlay);
     }
 
     /** {@code VoiceController.abandonTurn}, as the overlay's {@code cancel} frame runs it on the socket's thread. */
     private static boolean abandonTurn(Conversation convo, AtomicReference<AtomicBoolean> current,
                                        RecordingOverlay overlay) throws Exception {
+        return Boolean.TRUE.equals(onTheSocket("abandonTurn", convo, current, overlay));
+    }
+
+    /** The controller's {@code method} of the overlay on {@code convo}, run on a thread of the socket's own. */
+    private static @Nullable Object onTheSocket(String method, Conversation convo,
+                                                AtomicReference<AtomicBoolean> current, RecordingOverlay overlay)
+            throws Exception {
         var session = overlay.openOn(convo, current);
-        var abandon = VoiceController.class.getDeclaredMethod("abandonTurn", RecordingOverlay.OVERLAY_TYPE);
-        abandon.setAccessible(true);
-        return Boolean.TRUE.equals(onSocketThread(() -> abandon.invoke(null, session)));
+        var call = VoiceController.class.getDeclaredMethod(method, RecordingOverlay.OVERLAY_TYPE);
+        call.setAccessible(true);
+        return onSocketThread(() -> call.invoke(null, session));
     }
 
     private static @Nullable Object onSocketThread(Callable<@Nullable Object> body)

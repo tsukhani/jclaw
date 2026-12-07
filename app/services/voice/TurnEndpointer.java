@@ -27,7 +27,9 @@ public final class TurnEndpointer {
         /** An utterance just opened (enough contiguous speech accrued). */
         SPEECH_STARTED,
         /** The utterance just closed — the caller should finalize it now. */
-        ENDPOINT
+        ENDPOINT,
+        /** The utterance just closed shorter than {@code minUtteranceMs}, so nothing was said. */
+        DISCARDED
     }
 
     /** Decides whether the current trailing pause should end the turn now. The
@@ -101,7 +103,7 @@ public final class TurnEndpointer {
         if (silence >= threshold) {
             boolean longEnough = (lastSpeechMs - utteranceStartMs) >= minUtteranceMs;
             reset();
-            return longEnough ? Event.ENDPOINT : Event.NONE; // drop sub-minimum blips
+            return longEnough ? Event.ENDPOINT : Event.DISCARDED;
         }
         return Event.NONE;
     }
