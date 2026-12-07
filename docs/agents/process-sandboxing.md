@@ -344,41 +344,55 @@ beneath the `/run/user` the fence empties. Through XSMP a client that the sessio
 `RestartCommand` with `SmRestartImmediately`, which the manager runs outside the fence once the client goes: xsm,
 started outside with its `ICEAUTHORITY` in `/tmp` and standing in for gnome-session and ksmserver (not run), ran a
 fenced client's `cat` of the hidden file, the client reaching it at `/tmp/.ICE-unix/<pid>` with the cookie read from
-that file. So `sessionCookieNames` reads `/proc` at each fenced start, the `-auth` file and the `XAUTHORITY` and
-`ICEAUTHORITY` of each process that may choose what every later fence covers, and `displayCookies` covers each that is
-an absolute path to a file JClaw's uid owns, with JClaw's own. A process may choose only where it is in JClaw's user
-namespace, which no fenced command is; its real, effective, saved and filesystem uid are all JClaw's, and it started
-with no privileges its starter lacked (AT_SECURE in its `auxv`); it is neither JClaw nor a process JClaw started; and it
-is no bwrap. Measured in the dev image: as uid 1000, `readlink` of a root process's `ns/user` gives nothing while its
+that file. So `sessionCookieNames` reads `/proc` at each fenced start, the `XAUTHORITY` and `ICEAUTHORITY` of each
+process that may choose what every later fence covers, and the `-auth` file of each running under an X server's name or
+xinit's (`X_SERVERS`: `X`, `Xorg`, `Xvfb`, `Xwayland`, `Xephyr`, `Xnest`, `Xvnc`, `Xtigervnc`, `nxagent`, `xinit`, by
+the last part of `argv[0]`), and `displayCookies` covers each that is an absolute path to a file JClaw's uid owns, with
+JClaw's own. Any other program's `-auth` names a file of its own, such as a tool's token, which every fenced command
+would otherwise see empty. A process may choose only where it is in JClaw's user namespace, which no fenced command
+is; its real, effective, saved and filesystem uid are all JClaw's, and it started with no privileges its starter lacked
+(AT_SECURE in its `auxv`); and it is neither a bwrap nor the shell `withSignalFilter` starts bwrap through, matched by
+its exact script. Measured in the dev image: as uid 1000, `readlink` of a root process's `ns/user` gives nothing while its
 `cmdline` reads, so a JClaw not run as root reads no other uid's process; as root, su, sudo-rs and sudo.ws at their
 password prompts, run by uid 1000, held real uid 1000 and the other three 0, with the caller's `XAUTHORITY` and argv and
 AT_SECURE set, so the uid filter keeps another user's names out of a root JClaw's fence. The bwrap JClaw starts for
 each fenced command and stdio MCP server stays outside the sandbox, in JClaw's namespace as JClaw's uid, with the
 command's own environment, the model's `env` included, and the server's arguments on its argv, and the shell JClaw
-starts it through holds the same until it becomes bwrap. Before JClaw's own were left out, a fence started while a
+starts it through holds the same until it becomes bwrap. Before those two were left out, a fence started while a
 fenced command ran covered the file that command's `XAUTHORITY` named (measured with a foreground `exec`) and the one
 after `-auth` on its argv (measured), so a stdio MCP server the Main Agent adds, for as long as it runs, or a custom
 agent's confined command could choose a file the Main Agent's commands and servers started meanwhile would see as
 empty, or, swapping it for a folder, have bwrap refuse to start them (bwrap refused a folder there, measured). A
 background `exec` named nothing once started: its processes ran in the sandbox's namespace and its bwrap had exited
-(measured). A bwrap counts as JClaw's wherever its parent is, since one outlives a JClaw that stops without killing it.
+(measured). A bwrap is left out wherever its parent is, since one outlives a JClaw that stops without killing it.
+Every other process JClaw starts outside the fence still counts: it can change the files it names itself, so naming one
+gains it nothing, and only those two carry the model's `env` and a server's arguments outside the sandbox. A scan that
+left out every process JClaw started dropped the cookie of an Xvfb that `xvfb-run`, run as JClaw's child, started, as a
+stdio MCP server run without the fence starts one for a browser that shows its window: a fenced `xdotool` then typed
+into an xterm on that display (measured in the dev image as uid 1000; the xterm stood in for the browser).
 A process naming nothing the scan has not already taken is not checked further, so in the dev image (arm64, Docker on a
-Mac) with 310 processes the scan took 3.8 ms at the median (5.5 ms p90), as the earlier scan did (3.9 ms); with 100
-more each naming a file of its own it took 6.1 ms, and a fenced `sh -c true` took 15.7 ms with it. xsm refused the fenced client on its path socket once the cookie was hidden, so `/tmp/.ICE-unix`
+Mac) with 306 processes the scan took 2.6 ms at the median (2.8 ms p90), against 2.5 ms for the scan that walked each
+process's parents, timed in turn on the same processes; with 100 more each naming a file of its own it took 4.3 ms
+against 4.8 ms, and a fenced `sh -c true` took 22.7 ms in that run. xsm refused the fenced client on its path socket once the cookie was hidden, so `/tmp/.ICE-unix`
 stays as it is: emptying it would close nothing more there. GNOME keeps ICE's cookie in `/run/user/<uid>`, hidden with
 it (inferred). `SandboxSameUserServiceTest.onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyItsServerNames`,
 `onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyTheSessionNames` and
 `onLinuxASessionManagerStartedOutsideRunsNothingForAFencedCommand` (python3 calling libSM) drive the three routes, each
 with its unfenced control and the program naming the cookie started apart from the test's JVM, as a session's is; they
 failed first on a skeleton that kept the old behaviour, and skip where Xvfb, xterm, xdotool, xsm or libSM is missing.
-`onLinuxACommandJclawStartedBehindTheFenceNamesNoCookieForALaterFence` starts a fenced command naming a cookie both
-ways, one still JClaw's child and one whose parent has gone, beside a session's process naming its own, and failed on
-the scan that took every process in JClaw's namespace. `theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables`,
-`theProcessesJclawStartedNameNoCookieForALaterFence`,
+`onLinuxAFencedCommandNamesNoCookieForALaterFenceWhileAnXServerOutsideDoes` starts a fenced command naming a cookie
+both ways, one still JClaw's child and one whose parent has gone, beside a process running as an X server that JClaw
+started and a session's, each naming its own; it failed on the scan that left out JClaw's descendants, which dropped
+the X server JClaw started, and its earlier form, without that server, on the scan that took every process in JClaw's
+namespace. `onLinuxTheXDisplayOfAnXvfbRunJclawStartedRunsNothingForAFencedCommand`
+drives the `xvfb-run` route above with its unfenced control, and failed on the scan that left out JClaw's descendants.
+`theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables`,
+`aSandboxsBwrapAndItsShellNameNoCookieWhileAnXServerJclawStartedDoes`,
+`onlyAnXServerOrXinitNamesACookieByItsAuthArgument`,
 `aProcessNamesACookieOnlyWhereItRunsAsJclawsUidAloneAndStartedWithoutPrivileges` and
 `aNamedFileCountsOnlyWhereJclawsUidOwnsIt` pin the scan on a `proc` of their own. Each of its filters, the `-auth`
-scan, the variables' scan, `ICEAUTHORITY`, the namespace, the uids, AT_SECURE, JClaw's own, bwrap and the file's owner,
-failed a test when taken out.
+scan, the X servers' names, the variables' scan, `ICEAUTHORITY`, the namespace, the uids, AT_SECURE, bwrap, the
+fence's shell and the file's owner, failed a test when taken out.
 
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
 the same service, which read the hidden file in every case, as uid 1000 and as root:
@@ -429,7 +443,9 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
 - A cookie file that no process `sessionCookieNames` reads names by `-auth`, `XAUTHORITY` or `ICEAUTHORITY` and that
   is no home's `.Xauthority` or `.ICEauthority`: a copy the user keeps elsewhere; one a session in a user namespace of
   its own names, a Flatpak app's or a rootless container's; one only a setgid or setuid program of the session names;
-  and one only an X server or session manager JClaw started names, of which `app/` starts none (all inferred). As uid
+  and one only an X server running under a name `X_SERVERS` does not list names by its `-auth`, such as one a launcher
+  starts under a name of its own (all inferred). An X server that a process JClaw started runs, such as the Xvfb of a
+  stdio MCP server run without the fence, is covered like any other (measured, above). As uid
   1000 JClaw reads no other uid's process (measured, above), and a root X server's `-auth` file, as under LightDM and
   SDDM, is one the user cannot read either (inferred from its mode).
 - A named cookie file deleted, or swapped for a folder, between the scan and bwrap's mount: over a missing path bwrap

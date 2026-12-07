@@ -40,7 +40,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -345,6 +344,21 @@ public final class HarnessSandbox {
     private static final List<String> COOKIE_VARIABLES = List.of("XAUTHORITY", "ICEAUTHORITY");
 
     private static final String X_SERVER_AUTH = "-auth";
+
+    /**
+     * The programs whose {@code -auth} argument names an X display's cookie file, by the name they run under: the X
+     * servers display managers, {@code xvfb-run}, {@code startx} and VNC and remote-desktop servers start, and
+     * {@code xinit}, which passes the server's arguments on. Any other program's {@code -auth} names a file of its own,
+     * such as a token, which every fenced command would then see empty.
+     */
+    private static final Set<String> X_SERVERS = Set.of("X", "Xorg", "Xvfb", "Xwayland", "Xephyr", "Xnest", "Xvnc",
+            "Xtigervnc", "nxagent", "xinit");
+
+    /**
+     * The shell {@link #withSignalFilter} starts bwrap through: its argv's first three entries, before the filter's
+     * path and bwrap's own argv.
+     */
+    private static final List<String> SIGNAL_FILTER_SHELL = List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"");
 
     private static final Pattern PID = Pattern.compile("\\d{1,18}");
 
@@ -1160,8 +1174,8 @@ public final class HarnessSandbox {
      * {@link #withStartVariablesInside} instead. bwrap closes the descriptor before the command starts.
      */
     public static List<String> withSignalFilter(List<String> bwrapArgv, Path bwrap, Path filter) {
-        var out = new ArrayList<String>(List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", filter.toString(),
-                bwrap.toString(), "--seccomp", "9"));
+        var out = new ArrayList<String>(SIGNAL_FILTER_SHELL);
+        out.addAll(List.of(filter.toString(), bwrap.toString(), "--seccomp", "9"));
         out.addAll(bwrapArgv.subList(1, bwrapArgv.size()));
         return List.copyOf(out);
     }
@@ -1379,26 +1393,26 @@ public final class HarnessSandbox {
      * (measured). In pid order, each once, and only an absolute path to a file {@code uid} owns, so that no process
      * has the fence cover another user's file or a system one.
      *
-     * <p>Whatever a process names, every fenced start covers, so only a process {@code uid} runs outside every sandbox
-     * and JClaw did not start may name one:
+     * <p>Whatever a process names, every fenced start covers, so only a process {@code uid} runs outside every sandbox,
+     * and none that starts one, may name one:
      * <ul>
      * <li>in JClaw's user namespace, which a fenced command never is ({@link #inOwnUserNamespace}). A JClaw not run as
      * root reads no other uid's namespace there (measured);</li>
      * <li>whose real, effective, saved and filesystem uid are all {@code uid}, started with no privileges its starter
      * lacked (AT_SECURE): a setuid program keeps its starter's argv and environment, and su, sudo-rs and sudo.ws at
      * their password prompts kept the starter's real uid (measured);</li>
-     * <li>neither JClaw nor one it started: the bwrap outside each sandbox stays in JClaw's namespace as {@code uid},
-     * with the command's own environment, the model's {@code env} included, and a stdio MCP server's arguments on its
-     * argv (measured), and so does the shell JClaw starts bwrap through until it becomes bwrap;</li>
-     * <li>not a bwrap, which may be one that outlived the JClaw that started it.</li>
+     * <li>not one of the two JClaw starts outside each Linux sandbox ({@link #startsASandbox}), which carry the
+     * command's own environment, the model's {@code env} included, and a stdio MCP server's arguments (measured).</li>
      * </ul>
-     * A process that ends while it is read, or whose files JClaw may not read, names nothing.
+     * Any other such process, one JClaw started included, can change the files it names itself, so naming one gains it
+     * nothing. And the Xvfb that a stdio MCP server run without the fence starts through {@code xvfb-run}, for a
+     * browser that shows its window, must name its cookie: skipped as JClaw's, it left a fenced command typing into
+     * that display (measured with an xterm). A process that ends while it is read, or whose files JClaw may not read,
+     * names nothing.
      */
     public static List<String> sessionCookieNames(Path proc, long uid) {
-        var self = proc.resolve("self");
-        var own = userNamespace(self);
-        var jclaw = pidOf(self);
-        if (own == null || jclaw < 0) return List.of();
+        var own = userNamespace(proc.resolve("self"));
+        if (own == null) return List.of();
         var pids = new TreeMap<Long, Path>();
         try (var entries = Files.newDirectoryStream(proc)) {
             for (var entry : entries) {
@@ -1408,27 +1422,38 @@ public final class HarnessSandbox {
         } catch (IOException | DirectoryIteratorException _) {
             return List.of();
         }
-        var parents = new HashMap<Long, Long>();
         var out = new LinkedHashSet<String>();
-        for (var process : pids.entrySet()) {
-            var dir = process.getValue();
+        for (var dir : pids.values()) {
             if (!own.equals(userNamespace(dir))) continue;
-            var named = cookieNamesOf(dir);
+            var argv = nulSeparated(dir.resolve("cmdline"));
+            if (argv.isEmpty() || startsASandbox(argv)) continue;
+            var named = cookieNamesOf(argv, dir);
             // Most of a desktop session's processes inherit one XAUTHORITY: checking each again would double the scan.
-            if (out.containsAll(named) || !runsAsOnly(dir, uid) || startedPrivileged(dir)
-                    || jclawOrItsDescendant(jclaw, process.getKey(), proc, parents, pids.size())) continue;
+            if (out.containsAll(named) || !runsAsOnly(dir, uid) || startedPrivileged(dir)) continue;
             out.addAll(named);
         }
         return out.stream().filter(name -> ownedBy(name, uid)).toList();
     }
 
-    /** The {@code -auth} file and the cookie variables a process names, in that order; none for a bwrap. */
-    private static List<String> cookieNamesOf(Path processDir) {
-        var argv = nulSeparated(processDir.resolve("cmdline"));
-        if (argv.isEmpty() || argv.getFirst().equals(BWRAP) || argv.getFirst().endsWith("/" + BWRAP)) return List.of();
+    /**
+     * Whether {@code argv} is a bwrap's, wherever its parent is, since one outlives a JClaw that stops without killing
+     * it, or the shell {@link #withSignalFilter} starts bwrap through, until it becomes bwrap, by its exact script.
+     */
+    private static boolean startsASandbox(List<String> argv) {
+        var program = argv.getFirst();
+        return program.equals(BWRAP) || program.endsWith("/" + BWRAP)
+                || argv.size() >= SIGNAL_FILTER_SHELL.size()
+                        && argv.subList(0, SIGNAL_FILTER_SHELL.size()).equals(SIGNAL_FILTER_SHELL);
+    }
+
+    /** The {@code -auth} file where {@code argv} runs as an {@linkplain #X_SERVERS X server}, then the cookie variables. */
+    private static List<String> cookieNamesOf(List<String> argv, Path processDir) {
         var out = new ArrayList<String>();
-        for (int i = 0; i + 1 < argv.size(); i++) {
-            if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
+        var program = argv.getFirst();
+        if (X_SERVERS.contains(program.substring(program.lastIndexOf('/') + 1))) {
+            for (int i = 1; i + 1 < argv.size(); i++) {
+                if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
+            }
         }
         for (var entry : nulSeparated(processDir.resolve("environ"))) {
             for (var variable : COOKIE_VARIABLES) {
@@ -1443,16 +1468,6 @@ public final class HarnessSandbox {
             return Files.readSymbolicLink(processDir.resolve("ns").resolve("user")).toString();
         } catch (IOException | UnsupportedOperationException _) {
             return null;
-        }
-    }
-
-    /** The pid procfs's {@code self} links to, or -1. */
-    private static long pidOf(Path self) {
-        try {
-            var target = Files.readSymbolicLink(self).toString();
-            return PID.matcher(target).matches() ? Long.parseLong(target) : -1;
-        } catch (IOException | UnsupportedOperationException _) {
-            return -1;
         }
     }
 
@@ -1485,32 +1500,6 @@ public final class HarnessSandbox {
             if (type == AT_NULL) break;
         }
         return true;
-    }
-
-    /**
-     * Whether {@code pid} is {@code jclaw} or descends from it, walking up the parents {@code stat} gives. A parent
-     * whose {@code stat} cannot be read ends the walk as not JClaw's: JClaw reads the {@code stat} of every process it
-     * starts.
-     */
-    private static boolean jclawOrItsDescendant(long jclaw, long pid, Path proc, Map<Long, Long> parents,
-                                                 int processes) {
-        var at = pid;
-        for (int hops = 0; at > 0 && hops <= processes; hops++) {
-            if (at == jclaw) return true;
-            at = parents.computeIfAbsent(at, p -> parentOf(proc.resolve(Long.toString(p))));
-        }
-        return false;
-    }
-
-    /** The parent pid in a procfs {@code stat}, after the command name, which may hold spaces and parentheses; or -1. */
-    private static long parentOf(Path processDir) {
-        try {
-            var stat = new String(Files.readAllBytes(processDir.resolve("stat")), StandardCharsets.ISO_8859_1);
-            var fields = stat.substring(stat.lastIndexOf(')') + 1).strip().split(" ");
-            return fields.length > 1 ? Long.parseLong(fields[1]) : -1;
-        } catch (IOException | NumberFormatException _) {
-            return -1;
-        }
     }
 
     private static boolean ownedBy(String name, long uid) {
