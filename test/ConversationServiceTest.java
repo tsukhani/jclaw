@@ -1,4 +1,6 @@
+import channels.QuotedReply;
 import jobs.DefaultConfigJob;
+import jobs.ReadOutsideContentBackfillJob;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -13,6 +15,7 @@ import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
 import services.ConversationService;
+import services.DeliveryDispatcher;
 import tools.ConversationSendTool;
 import tools.SubagentSpawnTool;
 import utils.AppClock;
@@ -86,12 +89,74 @@ class ConversationServiceTest extends TransactionalUnitTest {
         var empty = ConversationService.create(agent, "web", "u-empty");
         JPA.em().flush();
 
-        assertEquals(2, ConversationService.markThoseHoldingDeliveredText());
+        assertEquals(2, ConversationService.markThoseHoldingOutsideText());
 
         assertEquals(List.of(true, true, false, false, false),
                 java.util.stream.Stream.of(delivered, announced, otherKind, plain, empty)
                         .map(c -> storedReadOutsideContent(c.id)).toList());
-        assertEquals(0, ConversationService.markThoseHoldingDeliveredText(), "a marked conversation no longer matches");
+        assertEquals(0, ConversationService.markThoseHoldingOutsideText(), "a marked conversation no longer matches");
+    }
+
+    @Test
+    void theBackfillLeavesAChatHoldingOnlyAnAlertOfJClawsOwnTextUnmarked() {
+        // The unreadable-credentials alert goes out once a boot, and a breaker's whenever a provider trips.
+        var agent = newAgent("outside-own-text");
+        var alerted = ConversationService.create(agent, "web", "u-alerted");
+        assertEquals(DeliveryDispatcher.DispatchResult.delivered(),
+                DeliveryDispatcher.dispatchOwnText(agent, "web:" + alerted.id, "JClaw: provider recovered"));
+        JPA.em().flush();
+
+        assertEquals(0, ConversationService.markThoseHoldingOutsideText());
+
+        assertFalse(storedReadOutsideContent(alerted.id));
+    }
+
+    @Test
+    void theBackfillMarksAChatHoldingAQuoteOfOutsideTextButNotOneQuotingAWebChatsOwnTurns() {
+        var agent = newAgent("outside-quotes");
+        var reminder = quoting(agent, "web", QuotedReply.webBlock("reminder", "stretch"));
+        var delivered = quoting(agent, "web", QuotedReply.webBlock("delivered", "Rain from 3pm"));
+        var ownReply = quoting(agent, "web", QuotedReply.webBlock("assistant", "It is now."));
+        var ownMessage = quoting(agent, "web", QuotedReply.webBlock("user", "what time is it?"));
+        // Stored text cannot show whether a channel quote was the sender's own, so every one marks.
+        var channelQuote = quoting(agent, "telegram", QuotedReply.block("an earlier message", "Scraped", true));
+        var channelLookalike = quoting(agent, "slack", QuotedReply.block("an earlier reply from you", "Scraped", false));
+        var typed = quoting(agent, "web", null);
+        JPA.em().flush();
+
+        assertEquals(4, ConversationService.markThoseHoldingOutsideText());
+
+        assertEquals(List.of(true, true, false, false, true, true, false),
+                java.util.stream.Stream.of(reminder, delivered, ownReply, ownMessage, channelQuote, channelLookalike,
+                        typed).map(c -> storedReadOutsideContent(c.id)).toList());
+    }
+
+    @Test
+    void theBackfillRunsOncePerInstallAndRecordsThatItRan() {
+        // A later scan would mark channel turns whose quote was the sender's own, which their turns left unmarked.
+        var agent = newAgent("outside-once");
+        var before = holding(agent, ConversationSendTool.MESSAGE_KIND);
+        JPA.em().flush();
+        try {
+            assertEquals(1, ReadOutsideContentBackfillJob.runOnce());
+            assertEquals("true", ConfigService.get(ReadOutsideContentBackfillJob.APPLIED_KEY));
+            var after = holding(agent, ConversationSendTool.MESSAGE_KIND);
+            JPA.em().flush();
+
+            assertEquals(0, ReadOutsideContentBackfillJob.runOnce());
+
+            assertTrue(storedReadOutsideContent(before.id));
+            assertFalse(storedReadOutsideContent(after.id), "a boot after the first scans nothing");
+        } finally {
+            ConfigService.delete(ReadOutsideContentBackfillJob.APPLIED_KEY);
+        }
+    }
+
+    /** A conversation of {@code agent}'s on {@code channel} holding a user turn that quotes {@code block}, if any. */
+    private static Conversation quoting(Agent agent, String channel, @org.jspecify.annotations.Nullable String block) {
+        var conversation = ConversationService.create(agent, channel, "u-" + UUID.randomUUID());
+        ConversationService.appendUserMessage(conversation, QuotedReply.fold("why?", block));
+        return conversation;
     }
 
     /** A web conversation of {@code agent}'s holding a user row of {@code kind}, and an assistant reply. */

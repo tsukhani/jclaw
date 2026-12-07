@@ -216,7 +216,9 @@ public final class TelegramInboundParser {
         // JCLAW-366: fold the replied-to / natively-quoted context into a
         // supplemental block carried alongside (not inside) text.
         String replyContext = buildReplyContext(msg, botUserId);
-        boolean carriesOutsideText = carriesOutsideText(msg, replyContext);
+        var senderId = msg.getFrom() != null ? msg.getFrom().getId() : null;
+        boolean quotesOutsideText = quotesOutsideText(msg, replyContext, senderId);
+        boolean forwardsOutsideText = isForwarded(msg) && !originIs(msg.getForwardOrigin(), senderId);
 
         // Fully empty updates (no text, no caption, no attachment, no
         // sticker/location/venue note) are nothing we can act on — drop as
@@ -226,7 +228,7 @@ public final class TelegramInboundParser {
 
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, mediaGroupId,
-                messageId, messageThreadId, replyContext, carriesOutsideText);
+                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText);
     }
 
     /**
@@ -454,14 +456,12 @@ public final class TelegramInboundParser {
     }
 
     /**
-     * JF-717: whether the turn {@code msg} becomes carries words its sender did not write here, failing closed. Only a
+     * JF-717: whether {@code replyContext} quotes words {@code msg}'s sender did not write here, failing closed. Only a
      * reply to the sender's own message in this chat quotes their words: a quote of a message in another chat comes
      * with {@code external_reply} and no {@code reply_to_message}, and Telegram does not say whether a message of the
      * bot's was a reply in this conversation or a task's or another agent's delivery.
      */
-    private static boolean carriesOutsideText(Message msg, @Nullable String replyContext) {
-        var senderId = msg.getFrom() != null ? msg.getFrom().getId() : null;
-        if (isForwarded(msg) && !originIs(msg.getForwardOrigin(), senderId)) return true;
+    private static boolean quotesOutsideText(Message msg, @Nullable String replyContext, @Nullable Long senderId) {
         if (replyContext == null) return false;
         var replyTo = msg.getReplyToMessage();
         return replyTo == null || msg.getExternalReplyInfo() != null || !sameChat(replyTo, msg)

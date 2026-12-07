@@ -990,8 +990,10 @@ class ApiChatControllerTest extends FunctionalTest {
     })
     void aReplyQuotingAReminderOrADeliveryMarksTheChatItRunsIn(String endpoint, String kind) throws Exception {
         login();
-        try (var model = HeldModel.answering()) {
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
             var chat = seedWebChat(model);
+            markWhenCalled.watch(chat.agentId());
             try {
                 assertIsOk(POST(endpoint, "application/json", quotingBody(chat, "ok", kind)));
             } finally {
@@ -999,6 +1001,8 @@ class ApiChatControllerTest extends FunctionalTest {
             }
             assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
+            assertEquals(Boolean.TRUE, markWhenCalled.of(chat.conversationId()),
+                    "the turn quoting the text is itself one that may ask for the edit");
             assertTrue(storedReadOutsideContent(chat.conversationId()), "the mark is written, not only held in memory");
             assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()));
         }
@@ -1015,8 +1019,10 @@ class ApiChatControllerTest extends FunctionalTest {
     })
     void aReplyQuotingTheChatsOwnTurnsLeavesItUnmarked(String endpoint, String kind) throws Exception {
         login();
-        try (var model = HeldModel.answering()) {
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
             var chat = seedWebChat(model);
+            markWhenCalled.watch(chat.agentId());
             try {
                 assertIsOk(POST(endpoint, "application/json", quotingBody(chat, "ok", kind)));
             } finally {
@@ -1024,6 +1030,7 @@ class ApiChatControllerTest extends FunctionalTest {
             }
             assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
+            assertEquals(Boolean.FALSE, markWhenCalled.of(chat.conversationId()));
             assertFalse(storedReadOutsideContent(chat.conversationId()));
             assertFalse(ConversationService.hasReadOutsideContent(chat.conversationId()),
                     "an agent's edit of its workspace files here still applies on its own");
@@ -1034,8 +1041,10 @@ class ApiChatControllerTest extends FunctionalTest {
     @ValueSource(strings = {"/api/chat/stream", "/api/chat/turn"})
     void aFreshChatReplyingToAReminderMarksTheConversationItsTurnCreates(String endpoint) throws Exception {
         login();
-        try (var model = HeldModel.answering()) {
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
             var chat = seedWebChat(model);
+            markWhenCalled.watch(chat.agentId());
             var body = "{\"agentId\": %d, \"message\": \"ok\", \"quote\": {\"kind\": \"reminder\", \"text\": %s}}"
                     .formatted(chat.agentId(), new com.google.gson.Gson().toJson(INJECTED));
 
@@ -1047,6 +1056,7 @@ class ApiChatControllerTest extends FunctionalTest {
             awaitIdle(created);
             assertEquals(List.of("user " + QuotedReply.webBlock("reminder", INJECTED) + "\n\nok",
                     "assistant " + TURN_REPLY), transcript(created));
+            assertEquals(Boolean.TRUE, markWhenCalled.of(created), "marked before its first turn reached the model");
             assertTrue(storedReadOutsideContent(created));
             assertFalse(storedReadOutsideContent(chat.conversationId()), "the agent's other chat is left alone");
         }

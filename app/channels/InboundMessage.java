@@ -60,14 +60,17 @@ import java.util.List;
  *                        {@link TelegramInboundTurn} folds it ahead of the
  *                        text, so it is stored with the user turn
  *                        (JCLAW-1296).
- * @param carriesOutsideText whether the turn this message becomes carries
- *                        words its sender did not write here: a
- *                        {@code replyContext} other than a reply to the
- *                        sender's own message in this chat, or a forward of
- *                        someone else's message. A message of the bot's counts:
- *                        Telegram does not say whether it was a reply in this
- *                        conversation or a task's or another agent's delivery,
- *                        which can carry whatever its sender read (JF-717).
+ * @param quotesOutsideText whether {@code replyContext} holds words the
+ *                        sender did not write here: anything but a reply to
+ *                        the sender's own message in this chat. A message of
+ *                        the bot's counts: Telegram does not say whether it was
+ *                        a reply in this conversation or a task's or another
+ *                        agent's delivery, which can carry whatever its sender
+ *                        read (JF-717).
+ * @param forwardsOutsideText whether {@code text} is a forward of someone
+ *                        else's message. Kept apart from the quote because a
+ *                        command drops only the quote: its arguments are the
+ *                        forward's words (JF-717).
  */
 public record InboundMessage(String chatId, @Nullable String chatType, String text,
                              @Nullable String fromId, @Nullable String fromUsername,
@@ -75,11 +78,12 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                              List<PendingAttachment> attachments,
                              @Nullable String mediaGroupId,
                              @Nullable Integer messageId, @Nullable Integer messageThreadId,
-                             @Nullable String replyContext, boolean carriesOutsideText) {
+                             @Nullable String replyContext, boolean quotesOutsideText,
+                             boolean forwardsOutsideText) {
     public InboundMessage(String chatId, @Nullable String chatType, String text,
                           @Nullable String fromId, @Nullable String fromUsername) {
         this(chatId, chatType, text, fromId, fromUsername, null, false,
-                List.of(), null, null, null, null, false);
+                List.of(), null, null, null, null, false, false);
     }
 
     /**
@@ -95,7 +99,7 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                           List<PendingAttachment> attachments,
                           @Nullable String mediaGroupId) {
         this(chatId, chatType, text, fromId, fromUsername, null, false,
-                attachments, mediaGroupId, null, null, null, false);
+                attachments, mediaGroupId, null, null, null, false, false);
     }
 
     /**
@@ -112,7 +116,12 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                           @Nullable Integer messageId, @Nullable Integer messageThreadId) {
         this(chatId, chatType, text, fromId, fromUsername, fromDisplayName,
                 botMentioned, attachments, mediaGroupId, messageId,
-                messageThreadId, null, false);
+                messageThreadId, null, false, false);
+    }
+
+    /** Whether the turn this message becomes carries words its sender did not write here, quoted or forwarded. */
+    public boolean carriesOutsideText() {
+        return quotesOutsideText || forwardsOutsideText;
     }
 
     /**
@@ -136,13 +145,16 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
      * dropped five components (JCLAW-397).
      */
     public InboundMessage coalesced(String text, List<PendingAttachment> attachments) {
-        return coalesced(text, attachments, carriesOutsideText);
+        return coalesced(text, attachments, forwardsOutsideText);
     }
 
-    /** {@link #coalesced(String, List)} for a burst whose merged text carries outside words when any piece's did. */
-    public InboundMessage coalesced(String text, List<PendingAttachment> attachments, boolean carriesOutsideText) {
+    /**
+     * {@link #coalesced(String, List)} for a forward burst, whose merged text is someone else's when any piece's was.
+     * Only this message's {@code replyContext} goes into the turn, so its quote flag stays.
+     */
+    public InboundMessage coalesced(String text, List<PendingAttachment> attachments, boolean forwardsOutsideText) {
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, null,
-                messageId, messageThreadId, replyContext, carriesOutsideText);
+                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText);
     }
 }

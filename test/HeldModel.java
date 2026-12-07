@@ -61,6 +61,14 @@ public final class HeldModel implements AutoCloseable {
         return replying(_ -> replyCompletion());
     }
 
+    /** Each call answers {@link #REPLY} once {@code onCall} has run on the call's thread. */
+    public static HeldModel answering(Runnable onCall) throws IOException {
+        return new HeldModel((model, exchange, request) -> {
+            onCall.run();
+            LlmReplyFixture.send(exchange, replyCompletion());
+        });
+    }
+
     /** Each call answers at once with the completion JSON {@code completion} makes of its request. */
     public static HeldModel replying(Function<JsonObject, String> completion) throws IOException {
         return new HeldModel((model, exchange, request) -> LlmReplyFixture.send(exchange, completion.apply(request)));

@@ -3,18 +3,22 @@ package jobs;
 import play.Play;
 import play.jobs.Job;
 import play.jobs.OnApplicationStart;
+import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 
 /**
- * JF-717: mark, once per boot, each conversation holding text another agent or a task delivered before such text
- * marked the conversation it landed in ({@link ConversationService#markThoseHoldingDeliveredText}).
+ * JF-717: once per install, mark each conversation holding outside text written before such text marked the
+ * conversation it landed in ({@link ConversationService#markThoseHoldingOutsideText}).
  */
 // Run inline ahead of the default-priority jobs, which start the channels' turns (ChannelRunnerJob), and before the
 // web serves one: a turn let through first could apply a persona edit in a conversation not yet marked.
 @OnApplicationStart(priority = -1)
 public class ReadOutsideContentBackfillJob extends Job<Void> {
+
+    /** Written once the backfill has run: every row written since marks its conversation as it is written. */
+    public static final String APPLIED_KEY = "conversation.outsideTextBackfillApplied";
 
     @Override
     public void doJob() {
@@ -22,15 +26,28 @@ public class ReadOutsideContentBackfillJob extends Job<Void> {
             return;
         }
         try {
-            int marked = Tx.run(ConversationService::markThoseHoldingDeliveredText);
+            int marked = runOnce();
             if (marked > 0) {
                 EventLogger.info("system",
-                        "Marked %d conversation(s) holding delivered text as having read outside content"
+                        "Marked %d conversation(s) holding outside text as having read outside content"
                                 .formatted(marked));
             }
         } catch (Exception e) {
-            // They stay unmarked, as the earlier release left them: no reason to stop the boot.
-            EventLogger.warn("system", "Delivered-text mark backfill failed: %s".formatted(e.getMessage()));
+            // They stay unmarked, as the earlier release left them, and the next boot tries again.
+            EventLogger.warn("system", "Outside-text mark backfill failed: %s".formatted(e.getMessage()));
         }
+    }
+
+    /**
+     * The backfill, unless an earlier boot ran it. Once run, a boot no longer scans every message, and a row whose
+     * write left its conversation unmarked on purpose is never marked later by the scan.
+     *
+     * @return how many conversations it marked
+     */
+    public static int runOnce() {
+        if (ConfigService.get(APPLIED_KEY) != null) return 0;
+        int marked = Tx.run(ConversationService::markThoseHoldingOutsideText);
+        ConfigService.set(APPLIED_KEY, "true");
+        return marked;
     }
 }

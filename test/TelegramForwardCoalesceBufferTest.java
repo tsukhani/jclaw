@@ -29,7 +29,7 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
         return new InboundMessage(
                 chatId, "private", text,
                 fromId, "handle", "Display Name", botMentioned,
-                List.of(), null, messageId, threadId, replyContext, false);
+                List.of(), null, messageId, threadId, replyContext, false, false);
     }
 
     @Test
@@ -119,12 +119,12 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
                 "chat", "private", "cap one", "user", "handle", "Display Name", false,
                 List.of(new PendingAttachment(
                         "F1", null, "image/jpeg", 100L, models.MessageAttachment.KIND_IMAGE)),
-                null, 100, 7, null, false);
+                null, 100, 7, null, false, false);
         var photo2 = new InboundMessage(
                 "chat", "private", null, "user", "handle", "Display Name", false,
                 List.of(new PendingAttachment(
                         "F2", null, "image/jpeg", 200L, models.MessageAttachment.KIND_IMAGE)),
-                null, 101, 7, null, false);
+                null, 101, 7, null, false, false);
 
         TelegramForwardCoalesceBuffer.add(photo1, sink);
         TelegramForwardCoalesceBuffer.add(photo2, sink);
@@ -147,7 +147,7 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
                 "chat", "private", "cap", "user", "handle", "Display Name", false,
                 List.of(new PendingAttachment(
                         "F1", null, "image/jpeg", 100L, models.MessageAttachment.KIND_IMAGE)),
-                "group-A", 100, 7, null, false);
+                "group-A", 100, 7, null, false, false);
 
         TelegramForwardCoalesceBuffer.add(photo, dispatched::set);
         TelegramForwardCoalesceBuffer.flushForTest(photo);
@@ -188,7 +188,7 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
 
     private static InboundMessage forwardOf(String text, int messageId, boolean outsideText) {
         return new InboundMessage("chat", "private", text, "user", "handle", "Display Name", false,
-                List.of(), null, messageId, null, null, outsideText);
+                List.of(), null, messageId, null, null, false, outsideText);
     }
 
     @Test

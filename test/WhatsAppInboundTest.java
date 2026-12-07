@@ -389,7 +389,8 @@ class WhatsAppInboundTest extends UnitTest {
 
     /**
      * Runs the owner's DM quoting {@code quotedId} through a WhatsApp-Web binding's dispatch to a turn on a held
-     * model, the binding's Cobalt socket stood in for, and returns the turn's conversation.
+     * model, the binding's Cobalt socket stood in for, and returns the turn's conversation, whose mark the model was
+     * called under is the one the turn left.
      */
     private static Long runOwnersDmTurn(String quotedId) throws Exception {
         var senderField = WhatsAppCobaltChannel.class.getDeclaredField("textSender");
@@ -400,13 +401,15 @@ class WhatsAppInboundTest extends UnitTest {
             sent.add(text);
             return SendResult.OK;
         });
-        try (var model = HeldModel.answering()) {
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
             var agent = Tx.run(() -> {
                 var created = AgentService.create("jf717-wa-" + System.nanoTime(), model.provider, HeldModel.MODEL);
                 created.enabled = true;
                 created.save();
                 return created;
             });
+            markWhenCalled.watch(agent.id);
             var binding = Tx.run(() -> {
                 var b = new WhatsAppBinding();
                 b.transport = WhatsAppTransport.WHATSAPP_WEB;
@@ -431,6 +434,8 @@ class WhatsAppInboundTest extends UnitTest {
                 assertNotNull(conversationId, "the turn ran in the owner's DM conversation");
                 assertTrue(await(() -> !ConversationQueue.isBusy(conversationId)), "the turn never ended");
                 assertEquals(1, model.calls.get(), "the turn reached the model once");
+                assertEquals(Boolean.valueOf(storedReadOutsideContent(conversationId)),
+                        markWhenCalled.of(conversationId), "the mark is in place before the model runs");
                 return conversationId;
             } finally {
                 Tx.run(() -> {

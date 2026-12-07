@@ -68,6 +68,7 @@ public final class ConfigKeyCatalog {
             chat.userMessagePreviewPercent
             chromeBridge.find.model
             chromeBridge.find.provider
+            conversation.outsideTextBackfillApplied
             conversation.queue.idleEvictionMs
             db.backup.dir
             db.backup.retention

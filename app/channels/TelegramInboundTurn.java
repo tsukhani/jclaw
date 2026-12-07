@@ -86,14 +86,14 @@ public final class TelegramInboundTurn {
 
     /**
      * The user turn {@code message} becomes: sender-attributed in a group, any quoted reply ahead of it, and whether
-     * it carries words its sender did not write ({@link InboundMessage#carriesOutsideText}), a forward's text among
-     * them. A command runs without the quote and the model never reads it.
+     * it carries words its sender did not write ({@link InboundMessage#carriesOutsideText}). A command runs without the
+     * quote, but a forward's words stay: they are the command's arguments, which {@code /prompt} stores in its reply.
      */
     public static QuotedReply.Turn turnText(InboundMessage message) {
         var text = AgentRunner.telegramSenderAttributed(
                 message.text(), message.chatType(), message.fromDisplayName(), message.fromId());
         return new QuotedReply.Turn(QuotedReply.fold(text, message.replyContext()),
-                message.carriesOutsideText() && !QuotedReply.isCommand(text));
+                message.forwardsOutsideText() || message.quotesOutsideText() && !QuotedReply.isCommand(text));
     }
 
     /**

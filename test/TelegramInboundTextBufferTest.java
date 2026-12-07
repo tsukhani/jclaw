@@ -34,7 +34,7 @@ class TelegramInboundTextBufferTest extends UnitTest {
         return new InboundMessage(
                 chatId, "private", text,
                 fromId, "handle", "Display Name", botMentioned,
-                List.of(), null, messageId, threadId, replyContext, replyContext != null);
+                List.of(), null, messageId, threadId, replyContext, replyContext != null, false);
     }
 
     @Test

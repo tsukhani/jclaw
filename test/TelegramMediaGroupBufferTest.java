@@ -103,13 +103,13 @@ class TelegramMediaGroupBufferTest extends UnitTest {
                 "Display Name", true,
                 List.of(new PendingAttachment(
                         "F1", null, "image/jpeg", 100L, MessageAttachment.KIND_IMAGE)),
-                "group-E", 100, 7, "in reply to: hi", true);
+                "group-E", 100, 7, "in reply to: hi", true, false);
         var second = new InboundMessage(
                 "chat", "supergroup", "", "user", "handle",
                 "Display Name", false,
                 List.of(new PendingAttachment(
                         "F2", null, "image/jpeg", 200L, MessageAttachment.KIND_IMAGE)),
-                "group-E", 101, 7, null, false);
+                "group-E", 101, 7, null, false, false);
 
         TelegramMediaGroupBuffer.add(first, dispatched::set);
         TelegramMediaGroupBuffer.add(second, dispatched::set);

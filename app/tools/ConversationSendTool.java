@@ -75,6 +75,9 @@ public class ConversationSendTool implements ToolRegistry.Tool {
 
     private static final String TARGET_PARENT = "parent";
     private static final String TARGET_CHILD = "child";
+
+    /** The metadata {@code source} of the row a parent's send writes in its child's conversation. */
+    public static final String SOURCE_PARENT = TARGET_PARENT;
     private static final Set<String> ALLOWED_TARGETS = Set.of(TARGET_PARENT, TARGET_CHILD);
 
     private static final String DEFAULT_PAYLOAD_TYPE = "text";
@@ -261,7 +264,7 @@ public class ConversationSendTool implements ToolRegistry.Tool {
             return ERR_RUN_ID + runId + " has no child conversation (audit row is malformed).";
         }
         var metadata = new LinkedHashMap<String, Object>();
-        metadata.put("source", TARGET_PARENT);
+        metadata.put("source", SOURCE_PARENT);
         metadata.put(PARAM_RUN_ID, run.id);
         metadata.put("parentAgentId", run.parentAgent.id);
         if (!DEFAULT_PAYLOAD_TYPE.equals(payloadType)) metadata.put(PARAM_PAYLOAD_TYPE, payloadType);

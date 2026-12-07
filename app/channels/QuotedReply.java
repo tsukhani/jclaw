@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import slash.Commands;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -38,6 +39,10 @@ public final class QuotedReply {
      */
     private static final Set<String> WEB_OUTSIDE_KINDS = Set.of("delivered", "reminder");
 
+    /** What a {@link #block}'s first line starts with: a whole message quoted, or part of one. */
+    public static final String REPLYING_TO = "[Replying to ";
+    public static final String QUOTING_PART_OF = "[Quoting part of ";
+
     /** The first line {@link #block} writes, to its last {@code ]}: a source can hold one, as a display name can. */
     private static final Pattern BLOCK_HEADER = Pattern.compile("\\[(?:Replying to|Quoting part of) [^\n]*\\]\n");
 
@@ -55,7 +60,7 @@ public final class QuotedReply {
             int cut = Character.isHighSurrogate(body.charAt(MAX_CHARS - 1)) ? MAX_CHARS - 1 : MAX_CHARS;
             body = body.substring(0, cut) + "\n[truncated: the original is %d characters]".formatted(body.length());
         }
-        var sb = new StringBuilder("[").append(partial ? "Quoting part of " : "Replying to ").append(source).append(']');
+        var sb = new StringBuilder(partial ? QUOTING_PART_OF : REPLYING_TO).append(source).append(']');
         body.lines().forEach(line -> sb.append("\n>").append(line.isEmpty() ? "" : " " + line));
         return sb.toString();
     }
@@ -90,6 +95,18 @@ public final class QuotedReply {
         if (kind == null) return null;
         var block = webBlock(kind, quoted);
         return block == null ? null : fold(message, block, WEB_OUTSIDE_KINDS.contains(kind));
+    }
+
+    /**
+     * The first line of the block a web chat reply quoting one of the chat's own turns starts with, one per such kind:
+     * those quotes bring in no outside text, so a pass over stored turns leaves them out as {@link #webTurn} does.
+     */
+    public static List<String> webOwnTurnHeaders() {
+        return WEB_SOURCES.entrySet().stream()
+                .filter(source -> !WEB_OUTSIDE_KINDS.contains(source.getKey()))
+                .map(source -> block(source.getValue(), "", false) + "\n")
+                .sorted()
+                .toList();
     }
 
     /**

@@ -191,6 +191,9 @@ final class ChannelInboundDispatcher {
             // A refusal is all a non-owner's owner-only command gets, so it starts no conversation and no typing cue.
             boolean refused = Commands.refuses(cmd, args, channelType, peerId, ownerInitiated);
             var current = slashConversation(cmd, refused, agent, channelType, peerId, chatType);
+            // JF-717: a command's arguments can be someone else's forwarded words, which /prompt stores in its reply
+            // and /btw hands to a model.
+            if (carriesOutsideText && current != null) ConversationService.markReadOutsideContent(current.id);
             // A /compact runs for as long as its summary calls take, so its sink shows the typing cue and the
             // compaction notice while it does, and delivers the ack afterwards.
             var compactSink = cmd == Commands.Command.COMPACT && !refused && current != null

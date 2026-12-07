@@ -166,6 +166,12 @@ public final class DeliveryDispatcher {
     }
 
     /**
+     * The metadata {@code source} of a web row {@link #dispatchOwnText} writes, so a later pass over stored rows
+     * ({@code ConversationService.markThoseHoldingOutsideText}) can leave it out as the dispatch did.
+     */
+    public static final String OWN_TEXT_SOURCE = "jclaw";
+
+    /**
      * {@link #dispatchSpec(Agent, String, String)} for text JClaw wrote from its own state and the operator's settings
      * alone, with nothing an agent named in it, such as the unreadable-credentials alert: a web conversation it lands
      * in is not marked as having read outside content (JF-717).
@@ -371,8 +377,8 @@ public final class DeliveryDispatcher {
      * so the chat UI renders it through the existing "agent-initiated
      * message" path with no special-case in the frontend. Source is
      * distinguished from conversation_send via metadata
-     * ({@code source="message_tool"}) for analytics/debug, but the UI
-     * treatment is the same.
+     * ({@code source="message_tool"}, or {@link #OWN_TEXT_SOURCE} for
+     * {@link #dispatchOwnText}), but the UI treatment is the same.
      *
      * <p>Task auto-delivery (the
      * {@link services.TaskExecutor} → {@link #dispatchTaskDelivery} wire) stamps
@@ -430,7 +436,7 @@ public final class DeliveryDispatcher {
             conv = conv.parentConversation;
         }
         var metadata = new LinkedHashMap<String, Object>();
-        metadata.put("source", "message_tool");
+        metadata.put("source", outsideText ? "message_tool" : OWN_TEXT_SOURCE);
         metadata.put("agentId", agent.id);
         metadata.put("agentName", agent.name);
         var msg = ConversationService.appendMessage(conv, MessageRole.USER, text,

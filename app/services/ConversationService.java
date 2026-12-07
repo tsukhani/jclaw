@@ -1,6 +1,7 @@
 package services;
 
 import agents.BackgroundCompletion;
+import channels.QuotedReply;
 import jakarta.persistence.Query;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
@@ -21,6 +22,7 @@ import utils.JpqlFilter;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -220,18 +222,41 @@ public class ConversationService {
     }
 
     /**
-     * JF-717: marks each conversation holding a delivery or a subagent's announce written before such a row marked the
-     * conversation it landed in. The model reads those rows on every turn, so a persona edit their text asked for would
-     * otherwise apply unasked. Idempotent: a marked conversation no longer matches.
+     * JF-717: marks each conversation holding outside text written before such text marked the conversation it landed
+     * in: a delivery, a child's send, a subagent's announce, or a user turn quoting another message, each of which the
+     * model reads on every turn. A stored channel turn cannot show whether its quote was the sender's own, so every one
+     * marks. Left out, as their writes leave them: a parent's send to its child (JF-719), a row of JClaw's own text,
+     * and a web chat turn quoting one of that chat's own turns.
      *
      * @return how many conversations it marked
      */
-    public static int markThoseHoldingDeliveredText() {
-        return JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true"
-                        + " WHERE c.readOutsideContent = false AND c.id IN"
-                        + " (SELECT m.conversation.id FROM Message m WHERE m.messageKind IN :kinds)")
-                .setParameter("kinds", List.of(ConversationSendTool.MESSAGE_KIND, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE))
-                .executeUpdate();
+    public static int markThoseHoldingOutsideText() {
+        var ownTurnQuotes = QuotedReply.webOwnTurnHeaders();
+        var notQuotingOwnTurn = new StringJoiner(" AND ", "(", ")");
+        for (int i = 0; i < ownTurnQuotes.size(); i++) notQuotingOwnTurn.add("m.content NOT LIKE :own" + i);
+        var update = JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true"
+                        + " WHERE c.readOutsideContent = false AND c.id IN (SELECT m.conversation.id FROM Message m"
+                        + " WHERE m.messageKind = :announce"
+                        + " OR (m.messageKind = :send AND (m.metadata IS NULL"
+                        + " OR (m.metadata NOT LIKE :fromParent AND m.metadata NOT LIKE :ownText)))"
+                        + " OR (m.role = :user AND (m.content LIKE :replying OR m.content LIKE :quoting)"
+                        + " AND (m.conversation.channelType IS NULL OR m.conversation.channelType <> :web"
+                        + " OR " + notQuotingOwnTurn + ")))")
+                .setParameter("announce", SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE)
+                .setParameter("send", ConversationSendTool.MESSAGE_KIND)
+                .setParameter("fromParent", metadataSource(ConversationSendTool.SOURCE_PARENT))
+                .setParameter("ownText", metadataSource(DeliveryDispatcher.OWN_TEXT_SOURCE))
+                .setParameter("user", MessageRole.USER.value)
+                .setParameter("replying", QuotedReply.REPLYING_TO + "%")
+                .setParameter("quoting", QuotedReply.QUOTING_PART_OF + "%")
+                .setParameter("web", ChannelType.WEB.value);
+        for (int i = 0; i < ownTurnQuotes.size(); i++) update.setParameter("own" + i, ownTurnQuotes.get(i) + "%");
+        return update.executeUpdate();
+    }
+
+    /** A LIKE pattern for message metadata whose {@code source} is {@code source}: Gson writes it unspaced. */
+    private static String metadataSource(String source) {
+        return "%\"source\":\"" + source + "\"%";
     }
 
     /** Whether the conversation has read outside text: a mark counts here at once, before its transaction commits. */

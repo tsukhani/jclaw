@@ -199,6 +199,19 @@ class ConversationSendToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theBackfillLeavesAChildHoldingItsParentsSendUnmarked() throws Exception {
+        // A child conversation holding what its parent sent down is JF-719's gap, unmarked as it is written.
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        invokeTool(parentAgent.id, "{\"target\":\"child\",\"runId\":\"" + run.id + "\",\"message\":\"check radarr\"}");
+        assertEquals(1, childMessagesFor(childConv).size(), "the send landed in the child's conversation");
+
+        assertEquals(0, ConversationService.markThoseHoldingOutsideText());
+        commitAndReopen();
+
+        assertFalse(storedReadOutsideContent(childConv.id));
+    }
+
+    @Test
     void childToParentRecordsPayloadTypeInMetadata() throws Exception {
         seedRun(SubagentRun.Status.RUNNING);
         var json = invokeTool(childAgent.id,
