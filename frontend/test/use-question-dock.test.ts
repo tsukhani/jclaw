@@ -236,27 +236,20 @@ describe('useQuestionDock — the progress line while the turn waits on the oper
 
 describe('dockFit — what gives way to a question', () => {
   it('leaves the column as it is while no question with a floor docks', () => {
-    expect(dockFit({ floor: 0, rows: 40, room: 100, shade: 30, composer: 150 })).toEqual(LOOSE_FIT)
+    expect(dockFit({ floor: 0, room: 100, composer: 150 })).toEqual(LOOSE_FIT)
   })
 
   it('shrinks the details first, so the transcript keeps the 48 px of its padding while they can give way', () => {
-    expect(dockFit({ floor: 200, rows: 50, room: 400, shade: 40, composer: 150 }))
-      .toEqual({ pad: true, shade: true, short: false, dockMin: 250, dockMax: 312 })
+    expect(dockFit({ floor: 250, room: 400, composer: 150 }))
+      .toEqual({ pad: true, short: false, dockMin: 250, dockMax: 352 })
   })
 
-  it('drops the transcript\'s padding, then the shade, then hides the message box, in that order', () => {
-    const fit = (room: number) => dockFit({ floor: 200, rows: 50, room, shade: 40, composer: 150 })
-    expect(fit(338)).toEqual({ pad: true, shade: true, short: false, dockMin: 250, dockMax: 250 })
-    expect(fit(337)).toEqual({ pad: false, shade: true, short: false, dockMin: 250, dockMax: 250 })
-    expect(fit(290)).toEqual({ pad: false, shade: true, short: false, dockMin: 250, dockMax: 250 })
-    expect(fit(289)).toEqual({ pad: false, shade: false, short: false, dockMin: 250, dockMax: 250 })
-    expect(fit(250)).toEqual({ pad: false, shade: false, short: false, dockMin: 250, dockMax: 250 })
+  it('drops the transcript\'s padding, then hides the message box, in that order', () => {
+    const fit = (room: number) => dockFit({ floor: 250, room, composer: 150 })
+    expect(fit(298)).toEqual({ pad: true, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(297)).toEqual({ pad: false, short: false, dockMin: 250, dockMax: 250 })
+    expect(fit(250)).toEqual({ pad: false, short: false, dockMin: 250, dockMax: 250 })
     expect(fit(249), 'the question takes the message box\'s height too, and the transcript none')
-      .toEqual({ pad: false, shade: false, short: true, dockMin: 399, dockMax: 399 })
-  })
-
-  it('counts no shade where none is drawn', () => {
-    expect(dockFit({ floor: 200, rows: 0, room: 220, shade: 0, composer: 150 }))
-      .toEqual({ pad: false, shade: true, short: false, dockMin: 200, dockMax: 200 })
+      .toEqual({ pad: false, short: true, dockMin: 399, dockMax: 399 })
   })
 })

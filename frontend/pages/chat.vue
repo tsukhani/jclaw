@@ -1127,14 +1127,10 @@ const dockFit = useDockFit({
   hostHeight: chatShell.hostHeight,
   cardsHeight: chatShell.cardsHeight,
   dockEl,
-  shadeEl: ref<HTMLElement | null>(null),
   composerEl,
-  hasMonitor: computed(() => false),
-  hasShade: computed(() => false),
 })
 const dockFitMode = computed(() => {
   if (dockFit.value.short) return 'short'
-  if (!dockFit.value.shade) return 'no-shade'
   return dockFit.value.pad ? 'normal' : 'tight'
 })
 const dockStyle = computed(() => {
@@ -1145,9 +1141,8 @@ const dockStyle = computed(() => {
   }
 })
 
-// D27: focus in a question that closes, or in a part of the dock that collapses or hides under it, moves to the next
-// question's first stop that is no answer, else the composer; never onto an Approve or a Submit, so Enter pressed twice
-// cannot answer two questions.
+// D27: focus in a question that closes moves to the next question's first stop that is no answer, else the composer;
+// never onto an Approve or a Submit, so Enter pressed twice cannot answer two questions.
 const promptRef = ref<InstanceType<typeof SelfEditApprovalPrompt> | null>(null)
 const elicitationRef = ref<InstanceType<typeof McpElicitationForm> | null>(null)
 function questionRoot(): HTMLElement | null {
@@ -1175,8 +1170,8 @@ watch(() => dockQuestion.value?.id, () => {
     if (!focusDockQuestion()) focusInput()
   })
 }, { flush: 'pre' })
-// Only once short mode has hidden what held focus, the message box or the monitor row: a fit that leaves it on screen
-// leaves focus where the operator put it.
+// Only once short mode has hidden what held focus, the message box: a fit that leaves it on screen leaves focus where
+// the operator put it.
 watch(() => dockFit.value.short, (short) => {
   const active = document.activeElement
   if (!short || !(active instanceof HTMLElement) || active === document.body || questionRoot()?.contains(active)) return
@@ -1722,8 +1717,7 @@ function exportConversation() {
       <template #dock>
         <!--
           One stack above the composer (D21), capped at half the viewport and free to shrink below that, so the composer
-          stays on screen: the oldest waiting question first, one at a time, then the coding run, which collapses to a
-          row while a question waits.
+          stays on screen: the oldest waiting question first, one at a time.
         -->
         <div
           v-if="dockQuestion"
