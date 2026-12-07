@@ -2418,6 +2418,73 @@ class ApiSkillsControllerTest extends FunctionalTest {
         assertEquals(java.util.List.of("SKILL.md", "credentials/api.json"), libraryFiles("old-notes"));
     }
 
+    /**
+     * A library skill the converter fails on answers the viewer's dry run with a 500 naming the failure by its type
+     * alone, and logs it so: a parser's message can quote the value it failed on, and Play's own error handler would
+     * log that message unmasked.
+     */
+    @Test
+    void aDryRunTheConverterFailsOnAnswersWithTheFailuresTypeAlone() throws Exception {
+        login();
+        seedGlobalSkill("dry-run-fails", "dry-run-fails", "Fails to convert.");
+        var marker = "hunter2-dry-run";
+        services.SkillVaultConverter.setFileReadHookForTest(_ -> {
+            throw new IllegalStateException("For input string: \"" + marker + "\"");
+        });
+        try {
+            var response = new play.mvc.Http.Response[1];
+            var logged = services.EventLogger.captureMatchingForTest(
+                    e -> e.message().contains("dry-run-fails") || e.message().contains(marker)
+                            || String.valueOf(e.details()).contains(marker),
+                    _ -> response[0] = GET("/api/skills/dry-run-fails/conversion"));
+
+            assertStatus(500, response[0]);
+            var body = jsonBody(response[0]);
+            assertEquals("internal_error", body.get("code").getAsString());
+            assertEquals("Could not convert the skill to the vault format: IllegalStateException",
+                    body.get("message").getAsString());
+            assertFalse(getContent(response[0]).contains(marker), getContent(response[0]));
+            assertEquals(List.of(new services.EventLogger.Captured("ERROR", "skills", null, null,
+                    "Could not convert the library skill 'dry-run-fails' to the vault format: IllegalStateException",
+                    null)), logged);
+        } finally {
+            services.SkillVaultConverter.setFileReadHookForTest(null);
+        }
+    }
+
+    /**
+     * An upload the converter fails on is refused naming that cause, and the failure reaches the log and the
+     * notification by its type alone.
+     */
+    @Test
+    void anUploadTheConverterFailsOnIsRefusedAsNotConverted() throws Exception {
+        login();
+        var marker = "hunter2-upload";
+        var upload = zipFile("unconvertible/SKILL.md",
+                "---\nname: unconvertible\ndescription: Fails to convert.\nmetadata:\n  jclaw-tools: \"\"\n---\n# Body\n");
+        services.SkillVaultConverter.setFileReadHookForTest(_ -> {
+            throw new IllegalStateException("For input string: \"" + marker + "\"");
+        });
+        try {
+            var answer = new String[1];
+            var logged = services.EventLogger.captureMatchingForTest(
+                    e -> e.message().contains("convert") || e.message().contains(marker)
+                            || String.valueOf(e.details()).contains(marker),
+                    _ -> answer[0] = getContent(POST("/api/skills/import", java.util.Map.of(),
+                            java.util.Map.of("file", upload))));
+
+            assertEquals("{\"status\":\"failed\",\"skillName\":null,"
+                    + "\"message\":\"skill could not be converted to the vault format\",\"warnings\":[],"
+                    + "\"conversion\":null,\"version\":null,\"replacedVersion\":null,\"heldByAgents\":false,"
+                    + "\"replacesOldFormat\":false}", answer[0]);
+            assertEquals(List.of(new services.EventLogger.Captured("ERROR", "skills", null, null,
+                    "Failed to convert skill files: IllegalStateException", null)), logged);
+            assertFalse(Files.exists(globalSkillsDir.resolve("unconvertible")));
+        } finally {
+            services.SkillVaultConverter.setFileReadHookForTest(null);
+        }
+    }
+
     @Test
     void theConversionOfAnUnknownSkillIs404() {
         login();

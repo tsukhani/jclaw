@@ -10,6 +10,7 @@ import utils.TikaHolder;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.CharBuffer;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -48,11 +50,23 @@ import java.util.regex.Pattern;
  *
  * <p>The converter reads values only to name and classify them. It returns the converted files and a record of what
  * it did, which the Skills page shows and an event carries, so it never holds a value, a masked value or a value's
- * length; and it logs nothing.
+ * length; and converting logs nothing. {@link #isOldFormat} logs only the type of a failure it meets.
  */
 public final class SkillVaultConverter {
 
     private SkillVaultConverter() {}
+
+    private static final String EVENT_CATEGORY = "skills";
+
+    private static volatile @Nullable Consumer<String> fileReadHook;
+
+    /**
+     * Test-only: call {@code beforeRead} with each file's path, relative to the skill, just before the converter reads
+     * it as text, or call nothing again given null, so a test can fail a read as a parser's bug would.
+     */
+    public static void setFileReadHookForTest(@Nullable Consumer<String> beforeRead) {
+        fileReadHook = beforeRead;
+    }
 
     static final String SKILL_MD = "SKILL.md";
     static final String TOOLS = "tools/";
@@ -327,27 +341,40 @@ public final class SkillVaultConverter {
     private record Fingerprinted(String fingerprint, boolean oldFormat) {}
 
     /**
-     * Whether the library skill in {@code skillDir} is in the old format, from the converter's own dry run. The answer
-     * is kept while the folder's files keep their sizes and times, so listing the library reads each skill once.
+     * Whether the library skill in {@code skillDir} is in the old format, from the converter's own dry run; one the
+     * converter fails on counts as old. The answer is kept while the folder's files keep their sizes and times, so
+     * listing the library reads each skill once.
      */
     public static boolean isOldFormat(Path skillDir) {
         var folder = skillDir.getFileName();
         // Built-ins never take the mark: no import can replace one, so nothing could clear it.
         if (folder == null || BuiltInSkills.isBuiltIn(folder.toString())) return false;
+        String fingerprint;
+        boolean old;
         try {
-            var fingerprint = fingerprint(skillDir);
-            var cached = OLD_FORMAT_CACHE.get(skillDir);
-            if (cached != null && cached.fingerprint().equals(fingerprint)) return cached.oldFormat();
-            var old = new Run(skillDir, false).run().conversion().oldFormat();
-            // A deleted, renamed or staging folder's answer would otherwise stay for the life of the process.
-            OLD_FORMAT_CACHE.keySet().removeIf(p -> !Files.isDirectory(p));
-            OLD_FORMAT_CACHE.put(skillDir, new Fingerprinted(fingerprint, old));
-            return old;
-        } catch (IOException | RuntimeException _) {
-            // Files.walk throws unchecked when a folder goes while it is walked, as an import's staging folder does,
-            // and one skill a parser fails on must not fail the library's list.
+            fingerprint = fingerprint(skillDir);
+        } catch (IOException | UncheckedIOException _) {
+            // Files.walk throws unchecked when a folder goes while it is walked, as an import's staging folder does.
             return false;
         }
+        var cached = OLD_FORMAT_CACHE.get(skillDir);
+        if (cached != null && cached.fingerprint().equals(fingerprint)) return cached.oldFormat();
+        try {
+            old = new Run(skillDir, false).run().conversion().oldFormat();
+        } catch (IOException | UncheckedIOException _) {
+            return false;
+        } catch (RuntimeException e) {
+            // One skill the converter fails on must not fail the library's list. It keeps the mark, so promoting a copy
+            // is not skipped as converted and the failure shows there; a parser's message can quote the value it
+            // failed on, so only the failure's type is logged, once while the folder stays as it is.
+            EventLogger.warn(EVENT_CATEGORY, "Could not tell whether the library skill '%s' is in the vault format: %s"
+                    .formatted(folder, e.getClass().getSimpleName()));
+            old = true;
+        }
+        // A deleted, renamed or staging folder's answer would otherwise stay for the life of the process.
+        OLD_FORMAT_CACHE.keySet().removeIf(p -> !Files.isDirectory(p));
+        OLD_FORMAT_CACHE.put(skillDir, new Fingerprinted(fingerprint, old));
+        return old;
     }
 
     private static String fingerprint(Path dir) throws IOException {
@@ -513,6 +540,13 @@ public final class SkillVaultConverter {
         /** Folders that move whole, old {@code folder/} to new, so the relative paths inside them hold. */
         private final Map<String, String> keptFolders = new LinkedHashMap<>();
         /**
+         * tools/ or references/ spelled with a capital, as {@code Tools/}, to the format's spelling. The files that land
+         * at their own path in the format's folder move with it, so SKILL.md's links to the folder itself follow too.
+         */
+        private final Map<String, String> recasedFolders = new LinkedHashMap<>();
+        /** Each file that moves with a recased folder, to the folder's old spelling. */
+        private final Map<String, String> recasedFiles = new HashMap<>();
+        /**
          * Folders that move whole into tools/, decided before any file is read, so a document in one is used as it is
          * when it is read: they hold code or a file used as it is, a file of named values aside.
          */
@@ -554,7 +588,9 @@ public final class SkillVaultConverter {
             }
             for (var path : kept) {
                 var folder = movingFolder(path);
-                if (folder == null || credentialsValues.contains(path) || isNamedValuesFile(path)) continue;
+                // A translation named for a credential's word may stay, so it decides its folder like any file.
+                boolean values = credentialsValues.contains(path) || (isNamedValuesFile(path) && !isTranslation(path));
+                if (folder == null || values) continue;
                 var kind = kind(path);
                 if (kind == Kind.CODE || kind == Kind.AS_IS) toToolsFolders.add(folder);
             }
@@ -739,12 +775,16 @@ public final class SkillVaultConverter {
          * never is. Other JSON or YAML is data unless it holds a real value, or is flat and holds a value beside a
          * credential's name, since a spec, a file of endpoints and a page's labels all name keys; another file of
          * {@code NAME=value} lines is one when the redactor masks a value in it; and any other file is one when it
-         * holds keys and nothing else, as a PEM file does. In a translation only a real value counts.
+         * holds keys and nothing else, as a PEM file does. In a translation only a real value counts, whatever its
+         * name.
          */
         private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
             if (SkillValueFiles.isDocument(path)) return false;
             boolean template = isTemplate(path);
-            if (!template && (isNamedValuesFile(path) || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) return true;
+            if (!template && ((isNamedValuesFile(path) && !isLabels(path, text, found))
+                    || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) {
+                return true;
+            }
             // A page's labels name a password field in their own words ("Mot de passe"), so in a translations
             // folder only a key's shape makes a flat file one of values.
             boolean labels = template || isTranslation(path);
@@ -778,6 +818,16 @@ public final class SkillVaultConverter {
                 if ((c == '_' || c == '.') && isLocaleCode(stem.substring(i + 1))) return true;
             }
             return false;
+        }
+
+        /**
+         * Whether {@code path} is a translation of flat labels holding no key's shape, as i18next's
+         * {@code locales/en/auth.json} is: a page's labels, though its name is a credential's word. Only the formats
+         * translations come in count, so a {@code .env} or a one-word {@code password.txt} there is still values.
+         */
+        private static boolean isLabels(String path, String text, List<SkillKeyFinder.Found> found) {
+            if (!found.isEmpty() || !isTranslation(path) || !SkillValueFiles.onlyValues(path, text)) return false;
+            return SkillValueFiles.isStructured(path, text) || path.toLowerCase(Locale.ROOT).endsWith(".properties");
         }
 
         /**
@@ -1091,7 +1141,33 @@ public final class SkillVaultConverter {
                 }
                 keptFolders.put(folder, target + "/");
             }
+            for (var entry : placed.entrySet()) {
+                var spelled = recasedFolder(entry.getKey(), entry.getValue());
+                if (spelled == null) continue;
+                recasedFiles.put(entry.getKey(), spelled);
+                recasedFolders.putIfAbsent(spelled, spelled.toLowerCase(Locale.ROOT));
+            }
             return placed;
+        }
+
+        /**
+         * The capitalized spelling of tools/ or references/ that {@code path} sits in, when it lands at its own path in
+         * the format's folder; null for any other file, as one that leaves the folder or takes another name.
+         */
+        private static @Nullable String recasedFolder(String path, String to) {
+            for (var folder : List.of(TOOLS, REFERENCES)) {
+                if (under(path, folder) && !path.startsWith(folder) && to.equals(folder + path.substring(folder.length()))) {
+                    return path.substring(0, folder.length());
+                }
+            }
+            return null;
+        }
+
+        /** Every folder that moves whole, old {@code folder/} to new: the format's folders recased and those kept. */
+        private Map<String, String> folderMoves() {
+            var out = new LinkedHashMap<String, String>(recasedFolders);
+            out.putAll(keptFolders);
+            return out;
         }
 
         /**
@@ -1170,6 +1246,7 @@ public final class SkillVaultConverter {
         private Map<String, String> fileMoves(Map<String, String> placed) {
             var out = new LinkedHashMap<String, String>();
             for (var entry : placed.entrySet()) {
+                if (recasedFiles.containsKey(entry.getKey())) continue;
                 if (movingFolderOf(entry.getKey()) == null || renamed.contains(entry.getKey())) {
                     out.put(entry.getKey(), entry.getValue());
                 }
@@ -1180,8 +1257,17 @@ public final class SkillVaultConverter {
         private List<Moved> movedRecords(Map<String, String> placed) throws IOException {
             var out = new ArrayList<Moved>();
             var inFolders = new LinkedHashMap<String, Integer>();
+            var inRecased = new HashMap<String, Integer>();
+            for (var spelled : recasedFiles.values()) inRecased.merge(spelled, 1, Integer::sum);
             for (var entry : placed.entrySet()) {
                 var path = entry.getKey();
+                var spelled = recasedFiles.get(path);
+                if (spelled != null) {
+                    // A recased folder takes the place of its first file.
+                    var files = inRecased.remove(spelled);
+                    if (files != null) out.add(new Moved(spelled, spelled.toLowerCase(Locale.ROOT), files, false, null));
+                    continue;
+                }
                 var folder = movingFolderOf(path);
                 if (folder != null) {
                     inFolders.merge(folder, 1, Integer::sum);
@@ -1243,7 +1329,7 @@ public final class SkillVaultConverter {
             if (original == null) return null;
             var text = rewritten.getOrDefault(SKILL_MD, original);
             var named = new HashSet<String>();
-            text = SkillMdPaths.rewrite(text, fileMoves(placed), keptFolders, folderName, named);
+            text = SkillMdPaths.rewrite(text, fileMoves(placed), folderMoves(), folderName, named);
             for (int i = 0; i < moved.size(); i++) {
                 var m = moved.get(i);
                 if (named.contains(m.from())) moved.set(i, new Moved(m.from(), m.to(), m.files(), true, m.note()));
@@ -1267,7 +1353,7 @@ public final class SkillVaultConverter {
 
         private void scriptChecks(Map<String, String> placed) throws IOException {
             var movedPaths = new ArrayList<Map.Entry<String, String>>(fileMoves(placed).entrySet());
-            movedPaths.addAll(keptFolders.entrySet());
+            movedPaths.addAll(folderMoves().entrySet());
             for (var path : listedScripts(placed)) {
                 var source = sourceOf(path, placed);
                 var text = rewritten.containsKey(source) ? rewritten.get(source) : text(source);
@@ -1329,6 +1415,8 @@ public final class SkillVaultConverter {
 
         /** The file's text, as {@link #decode} reads it, or null when it is none or too large to read. */
         private @Nullable String text(String path) throws IOException {
+            var hook = fileReadHook;
+            if (hook != null) hook.accept(path);
             var file = dir.resolve(path);
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_SCANNED_BYTES) return null;
             return decode(Files.readAllBytes(file));

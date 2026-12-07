@@ -14,6 +14,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
 
 /**
@@ -222,9 +223,14 @@ public final class RegistrySkillImporter {
 
         var libraryDir = SkillLoader.globalSkillsPath().resolve(name);
         var replaced = SkillLoader.parseSkillFile(libraryDir.resolve("SKILL.md"));
-        var conversion = SkillPromotionService.publish(staged, name, null);
+        var published = SkillPromotionService.publish(staged, name, null);
+        var conversion = published.conversion();
         if (conversion == null) {
-            return ImportResult.fail("skill failed the malware scan or could not be written to the registry");
+            return ImportResult.fail(switch (Objects.requireNonNull(published.refusal())) {
+                case MALWARE -> "skill failed the malware scan";
+                case CONVERSION -> "skill could not be converted to the vault format";
+                case WRITE -> "skill could not be written to the registry";
+            });
         }
 
         EventLogger.info(CATEGORY, "Imported skill '%s' from %s".formatted(name, origin));

@@ -8,10 +8,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.EventLogger;
 import services.NotificationBus;
 import services.SkillPromotionService;
 import services.SkillSanitizer;
 import services.SkillSecrets;
+import services.SkillVaultConverter;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -763,6 +765,44 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
         } finally {
             SkillPromotionService.deleteRecursive(staged);
             SkillRegistryTool.deleteBySkill("layout-probe");
+        }
+    }
+
+    /**
+     * A skill the converter fails on is refused before anything reaches the registry, the refusal naming conversion as
+     * its cause; the log and the skill.promote_failed notification name the failure by its type alone, since a
+     * parser's message can quote the value it failed on.
+     */
+    @Test
+    void aSkillTheConverterFailsOnIsRefusedNamingTheFailuresTypeAlone() throws Exception {
+        var staged = Files.createTempDirectory("skill-convert-fails-");
+        var marker = "hunter2-promote";
+        try {
+            Files.writeString(staged.resolve("SKILL.md"), "---\nname: convert-fails\ndescription: d\n---\n# Body\n");
+            SkillVaultConverter.setFileReadHookForTest(_ -> {
+                throw new IllegalStateException("For input string: \"" + marker + "\"");
+            });
+            var published = new AtomicReference<SkillPromotionService.Published>();
+            var events = new java.util.ArrayList<EventLogger.Captured>();
+
+            var payload = waitForEvent("skill.promote_failed", () -> events.addAll(EventLogger.captureForTest(
+                    () -> published.set(SkillPromotionService.publish(staged, "convert-fails", null)))),
+                    Duration.ofSeconds(5));
+
+            assertEquals(new SkillPromotionService.Published(null, SkillPromotionService.Refusal.CONVERSION),
+                    published.get());
+            assertEquals(java.util.List.of(new EventLogger.Captured("ERROR", "skills", null, null,
+                    "Failed to convert skill files: IllegalStateException", null)), events);
+            assertNotNull(payload);
+            assertEquals(com.google.gson.JsonParser.parseString("{\"skillName\": \"convert-fails\","
+                            + " \"error\": \"Could not convert the skill's files to the vault format.\"}"),
+                    com.google.gson.JsonParser.parseString(payload.substring("data: ".length()))
+                            .getAsJsonObject().get("data"));
+            assertFalse(payload.contains(marker), payload);
+            assertFalse(Files.exists(globalSkillsDir.resolve("convert-fails")));
+        } finally {
+            SkillVaultConverter.setFileReadHookForTest(null);
+            SkillPromotionService.deleteRecursive(staged);
         }
     }
 

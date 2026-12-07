@@ -284,7 +284,17 @@ public class SkillPromotionService {
 
     /** As {@link #publish}, for a caller that needs only whether the skill reached the registry. */
     public static boolean publishToGlobal(Path skillDir, @Nullable String skillName) {
-        return publish(skillDir, skillName, null) != null;
+        return publish(skillDir, skillName, null).conversion() != null;
+    }
+
+    /** The gate that refused a skill {@link #publish} was given. */
+    public enum Refusal { MALWARE, CONVERSION, WRITE }
+
+    /** What {@link #publish} did: what converting did once the skill is in the registry, or the gate that refused it. */
+    public record Published(SkillVaultConverter.@Nullable Conversion conversion, @Nullable Refusal refusal) {
+        private static Published refused(Refusal refusal) {
+            return new Published(null, refusal);
+        }
     }
 
     /**
@@ -293,13 +303,12 @@ public class SkillPromotionService {
      * before the sanitizer, so no value a credentials or key file held reaches the sanitizer's model, the registry or
      * a log; an import's conformance pass runs before this and reads SKILL.md as it came. The caller owns any
      * source-specific gating beforehand — promotion's capability + hash-noop checks, or the registry importer's
-     * conformance pass. {@code skillDir} is only read. Returns what converting did on a completed write, or
-     * null when a gate (malware scan, unreadable files, a failed write) refused; the refusal is already logged and
+     * conformance pass. {@code skillDir} is only read. Returns what converting did on a completed write, or the gate
+     * that refused (the malware scan, a conversion that failed, a failed write), the refusal already logged and
      * notified. {@code promotedFrom}: the agent whose copy a promotion publishes, for the {@code skill.promoted} event.
      */
-    public static SkillVaultConverter.@Nullable Conversion publish(Path skillDir, @Nullable String skillName,
-                                                                   @Nullable String promotedFrom) {
-        if (!checkMalwareScan(skillDir, skillName)) return null;
+    public static Published publish(Path skillDir, @Nullable String skillName, @Nullable String promotedFrom) {
+        if (!checkMalwareScan(skillDir, skillName)) return Published.refused(Refusal.MALWARE);
 
         SkillVaultConverter.Converted converted;
         try {
@@ -309,14 +318,14 @@ public class SkillPromotionService {
             NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, String.valueOf(skillName),
                     KEY_ERROR, "Could not read the skill's files: " + e.getMessage()));
-            return null;
+            return Published.refused(Refusal.CONVERSION);
         } catch (RuntimeException e) {
             // A parser's message can quote the value it failed on, so only the failure's type is logged.
             EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to convert skill files: " + e.getClass().getSimpleName());
             NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
                     KEY_SKILL_NAME, String.valueOf(skillName),
                     KEY_ERROR, "Could not convert the skill's files to the vault format."));
-            return null;
+            return Published.refused(Refusal.CONVERSION);
         }
         var textFiles = new LinkedHashMap<String, String>();
         var copiedFiles = new LinkedHashMap<String, SkillVaultConverter.Output>();
@@ -345,7 +354,8 @@ public class SkillPromotionService {
         reinjectFrontmatter(originalSplit, sanitized);
 
         var conversion = converted.conversion();
-        return writeToGlobalRegistry(skillName, sanitized, copiedFiles, conversion, promotedFrom) ? conversion : null;
+        return writeToGlobalRegistry(skillName, sanitized, copiedFiles, conversion, promotedFrom)
+                ? new Published(conversion, null) : Published.refused(Refusal.WRITE);
     }
 
     /**

@@ -248,11 +248,22 @@ public class ApiSkillsController extends Controller {
     public static void conversion(String name) {
         var dir = resolveSkillName(SkillLoader.globalSkillsPath(), name);
         if (!Files.isRegularFile(dir.resolve(SKILL_MD))) notFound();
+        SkillVaultConverter.Conversion conversion;
         try {
-            renderJSON(gson.toJson(SkillVaultConverter.convert(dir).conversion()));
+            conversion = SkillVaultConverter.convert(dir).conversion();
         } catch (IOException | UncheckedIOException e) {
             ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Failed to read skill: " + e.getMessage());
+            throw ApiResponses.unreachable();
+        } catch (RuntimeException e) {
+            // Play's own handler would log the message unmasked, and a parser's message can quote the value it failed
+            // on, so only the failure's type is logged and answered.
+            var failure = e.getClass().getSimpleName();
+            EventLogger.error("skills", "Could not convert the library skill '%s' to the vault format: %s"
+                    .formatted(name, failure));
+            ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Could not convert the skill to the vault format: " + failure);
+            throw ApiResponses.unreachable();
         }
+        renderJSON(gson.toJson(conversion));
     }
 
     /** GET /api/skills/catalogs — List the configured catalogs for the selector. */

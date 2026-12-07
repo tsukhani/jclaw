@@ -2,6 +2,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.SkillPromotionService;
 import services.SkillSecrets;
 import services.SkillVaultConverter;
@@ -1385,7 +1386,9 @@ class SkillVaultConverterTest extends UnitTest {
      * translations folder under a locale's name (i18n/fr.json) or in a locale's folder (locales/es/common.json, as
      * i18next lays them out), and a check names it, since a label in another language looks like any value. One
      * holding a key's shape there still goes to the vault, and a file in such a folder under another name
-     * (messages/account.json) is read as any other file is.
+     * (messages/account.json) is read as any other file is. A locale's code after the name, as Java's
+     * messages_fr.properties and Symfony's messages.fr.yaml give it, names a translation too; a word that is not one
+     * (messages_api.json) does not.
      */
     @Test
     void aTranslationFileStaysWithACheckWhateverItsPasswordLabelSays() throws Exception {
@@ -1393,29 +1396,77 @@ class SkillVaultConverterTest extends UnitTest {
         var es = "{\"title\": \"Entrar\", \"password\": \"Clave de acceso\"}";
         var en = "{\"title\": \"Sign in\", \"password\": \"Password\"}";
         var app = "const t = require('./i18n/fr.json')\n";
+        var properties = "password=Mot de passe\n";
+        var yaml = "password: Mot de passe\n";
         var dir = skill("SKILL.md", HEAD, "tools/app.js", app, "tools/i18n/en-US.json", en, "tools/i18n/fr.json", fr,
+                "tools/i18n/messages_api.json", "{\"user\": \"ann\", \"password\": \"staple battery horse\"}",
+                "tools/i18n/messages_fr.properties", properties,
                 "tools/locales/de.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}", "tools/locales/es/common.json", es,
-                "tools/messages/account.json", "{\"user\": \"bob\", \"password\": \"correct horse battery\"}");
+                "tools/messages/account.json", "{\"user\": \"bob\", \"password\": \"correct horse battery\"}",
+                "tools/translations/messages.fr.yaml", yaml);
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("DE_API_KEY", SECRET, "tools/locales/de.json (api_key)"),
+        assertEquals(List.of(new Declared("MESSAGES_API_USER", SETTING, "tools/i18n/messages_api.json (user)"),
+                new Declared("MESSAGES_API_PASSWORD", SECRET, "tools/i18n/messages_api.json (password)"),
+                new Declared("DE_API_KEY", SECRET, "tools/locales/de.json (api_key)"),
                 new Declared("ACCOUNT_USER", SETTING, "tools/messages/account.json (user)"),
                 new Declared("ACCOUNT_PASSWORD", SECRET, "tools/messages/account.json (password)")), c.declared());
-        assertEquals(List.of(new ValueFile("tools/locales/de.json", "removed", List.of("DE_API_KEY"), null),
+        assertEquals(List.of(new ValueFile("tools/i18n/messages_api.json", "removed",
+                        List.of("MESSAGES_API_USER", "MESSAGES_API_PASSWORD"), null),
+                new ValueFile("tools/locales/de.json", "removed", List.of("DE_API_KEY"), null),
                 new ValueFile("tools/messages/account.json", "removed", List.of("ACCOUNT_USER", "ACCOUNT_PASSWORD"), null)),
                 c.valueFiles());
         assertEquals(List.of(
                 Check.warning("tools/i18n/fr.json looks like it holds a value JClaw did not replace: check it."),
-                Check.warning("tools/locales/es/common.json looks like it holds a value JClaw did not replace: check it.")),
+                Check.warning("tools/i18n/messages_fr.properties looks like it holds a value JClaw did not replace:"
+                        + " check it."),
+                Check.warning("tools/locales/es/common.json looks like it holds a value JClaw did not replace: check it."),
+                Check.warning("tools/translations/messages.fr.yaml looks like it holds a value JClaw did not replace:"
+                        + " check it.")),
                 c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "MESSAGES_API_PASSWORD=   # From tools/i18n/messages_api.json (password)\n"
                 + "DE_API_KEY=   # From tools/locales/de.json (api_key)\n"
                 + "ACCOUNT_PASSWORD=   # From tools/messages/account.json (password)\n"
+                + "setting MESSAGES_API_USER=   # From tools/i18n/messages_api.json (user)\n"
                 + "setting ACCOUNT_USER=   # From tools/messages/account.json (user)\n```\n",
                 "tools/app.js", app, "tools/i18n/en-US.json", en, "tools/i18n/fr.json", fr,
-                "tools/locales/es/common.json", es), written(converted));
+                "tools/i18n/messages_fr.properties", properties, "tools/locales/es/common.json", es,
+                "tools/translations/messages.fr.yaml", yaml), written(converted));
+    }
+
+    /**
+     * A translation named for a credential's word, as i18next names a sign-in page's labels locales/en/auth.json, is a
+     * page's labels as any other file in a locale's folder is: it stays, with a check when it labels a credential in
+     * another word ("Mot de passe"), and goes to the vault only when it holds a key's shape. A .env there is still a
+     * file of values.
+     */
+    @Test
+    void aTranslationNamedForACredentialStaysAPagesLabels() throws Exception {
+        var en = "{\"title\": \"Sign in\", \"password\": \"Password\", \"submit\": \"Sign in\"}";
+        var fr = "{\"title\": \"Connexion\", \"password\": \"Mot de passe\", \"submit\": \"Envoyer\"}";
+        var token = "{\"label\": \"Access token\", \"hint\": \"Paste the token from your profile\"}";
+        var dir = skill("SKILL.md", HEAD, "tools/locales/de/password.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}",
+                "tools/locales/en/.env", "SMTP_PASSWORD=correct horse battery\n", "tools/locales/en/auth.json", en,
+                "tools/locales/en/token.json", token, "tools/locales/fr/auth.json", fr);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD_API_KEY", SECRET, "tools/locales/de/password.json (api_key)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/locales/en/.env (SMTP_PASSWORD)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/locales/de/password.json", "removed", List.of("PASSWORD_API_KEY"), null),
+                new ValueFile("tools/locales/en/.env", "removed", List.of("SMTP_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(
+                Check.warning("tools/locales/fr/auth.json looks like it holds a value JClaw did not replace: check it.")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD_API_KEY=   # From tools/locales/de/password.json (api_key)\n"
+                + "SMTP_PASSWORD=   # From tools/locales/en/.env (SMTP_PASSWORD)\n```\n",
+                "tools/locales/en/auth.json", en, "tools/locales/en/token.json", token, "tools/locales/fr/auth.json", fr),
+                written(converted));
     }
 
     /**
@@ -1434,14 +1485,18 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * A folder of the format spelled with a capital is that folder, as a disk that ignores case lets a skill made on
-     * macOS spell it: a file in Credentials/ is read as values, and Tools/ and References/ land as tools/ and
-     * references/, SKILL.md's link following, never one inside the other.
+     * macOS spell it: a file in Credentials/ is read as values, and Tools/ and References/ each move whole to tools/
+     * and references/, never one inside the other, so SKILL.md's links to a file in them and to the folders themselves
+     * follow. A file that leaves such a folder, as code in References/ does, keeps its own move and link.
      */
     @Test
-    void aCredentialsFolderSpelledWithACapitalIsReadAsValues() throws Exception {
-        var dir = skill("SKILL.md", HEAD + "\nRun [the sync](Tools/run.py), as [usage](References/usage.md) says.\n",
+    void aFormatFolderSpelledWithACapitalIsThatFolder() throws Exception {
+        var dir = skill("SKILL.md", HEAD + "\nRun [the sync](Tools/run.py), as [usage](References/usage.md) says.\n"
+                        + "See the [examples](References/examples/). The scripts are in `Tools/`, [the check](References/check.py)"
+                        + " too.\n",
                 "Credentials/notes.txt", "password: correct horse battery staple\n",
-                "Docs/guide.md", "Guide.\n", "References/examples/one.md", "One.\n", "References/usage.md", "Usage.\n",
+                "Docs/guide.md", "Guide.\n", "References/check.py", "pass\n", "References/examples/one.md", "One.\n",
+                "References/usage.md", "Usage.\n",
                 "Tools/lib/util.py", "pass\n", "Tools/run.py", "print('sync')\n");
 
         var converted = SkillVaultConverter.convert(dir);
@@ -1449,17 +1504,46 @@ class SkillVaultConverterTest extends UnitTest {
         var c = converted.conversion();
         assertEquals(List.of(new Declared("PASSWORD", SECRET, "Credentials/notes.txt (password)")), c.declared());
         assertEquals(List.of(new ValueFile("Credentials/notes.txt", "removed", List.of("PASSWORD"), null)), c.valueFiles());
-        assertEquals(List.of(new Moved("Tools/lib/util.py", "tools/lib/util.py", 1, false, null),
-                new Moved("Tools/run.py", "tools/run.py", 1, true, null),
-                new Moved("References/usage.md", "references/usage.md", 1, true, null),
-                new Moved("References/examples/one.md", "references/examples/one.md", 1, false, null),
+        assertEquals(List.of(new Moved("Tools/", "tools/", 2, true, null),
+                new Moved("References/check.py", "tools/check.py", 1, true, null),
+                new Moved("References/", "references/", 2, true, null),
                 new Moved("Docs/guide.md", "references/guide.md", 1, false, null)), c.moved());
         assertEquals(List.of(), c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + "\nRun [the sync](tools/run.py), as [usage](references/usage.md) says.\n"
+                        + "See the [examples](references/examples/). The scripts are in `tools/`, [the check](tools/check.py)"
+                        + " too.\n"
                         + "\n## Secrets\n\nThe operator adds these in this skill's Secrets panel on the agent that uses it."
                         + " An agent cannot.\n\n```secrets\nPASSWORD=   # From Credentials/notes.txt (password)\n```\n",
                 "references/examples/one.md", "One.\n", "references/guide.md", "Guide.\n", "references/usage.md", "Usage.\n",
-                "tools/lib/util.py", "pass\n", "tools/run.py", "print('sync')\n"), written(converted));
+                "tools/check.py", "pass\n", "tools/lib/util.py", "pass\n", "tools/run.py", "print('sync')\n"),
+                written(converted));
+    }
+
+    /**
+     * A skill the converter fails on keeps the Old format mark, so promoting a copy of it is never skipped as already
+     * converted and the failure comes to light there. It is logged once while the folder stays as it is, by the
+     * failure's type alone, since a parser's message can quote the value it failed on.
+     */
+    @Test
+    void aSkillTheConverterFailsOnKeepsTheOldFormatMark() throws Exception {
+        var dir = skill("SKILL.md", HEAD);
+        SkillVaultConverter.setFileReadHookForTest(_ -> {
+            throw new IllegalStateException("For input string: \"" + STRIPE_KEY + "\"");
+        });
+        try {
+            var answers = new ArrayList<Boolean>();
+            var events = EventLogger.captureForTest(() -> {
+                answers.add(SkillVaultConverter.isOldFormat(dir));
+                answers.add(SkillVaultConverter.isOldFormat(dir));
+            });
+
+            assertEquals(List.of(true, true), answers);
+            assertEquals(List.of(new EventLogger.Captured("WARN", "skills", null, null,
+                    "Could not tell whether the library skill 'probe' is in the vault format: IllegalStateException",
+                    null)), events);
+        } finally {
+            SkillVaultConverter.setFileReadHookForTest(null);
+        }
     }
 
     /**
