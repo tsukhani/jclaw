@@ -1,4 +1,5 @@
 import agents.AgentRunner;
+import agents.BackgroundCompletion;
 import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.ToolRegistry;
@@ -22,6 +23,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.NotificationBus;
 import services.SessionCompactor;
+import services.TaskRunReports;
 import services.Tx;
 import slash.Commands;
 import utils.CircuitBreakers;
@@ -29,9 +31,11 @@ import utils.LatencyStats;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -234,6 +238,48 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         assertTrue(openGateAndAwait(convo.id).compacted(), "the saved error reply carries the ledger call's count");
         assertEquals(2, turns.size(), "the ledger call, then the refused continuation");
         assertEquals(1, summaries.size());
+    }
+
+    // A completion landing while the turn's tool runs is saved ahead of the round, whose rows are written together once
+    // its tools end, and no turn reads it before its wake's. The summary this reply brings near must keep the turn's
+    // prompt, the latest message the user wrote, so the next request does not open on the round's tool call.
+    @Test
+    void aNoticePostedWhileTheTurnsToolRanIsNotWhereTheSummaryAfterTheReplyEnds() throws Exception {
+        var agent = createAgent();
+        var convo = conversation(agent);
+        seed(convo, 26, 1200);
+        var notice = new AtomicReference<Long>();
+        ToolRegistry.publish(List.of(ledgerToolPostingANotice(convo.id, notice)));
+        commit();
+        int trigger = nextTurnTokens(agent, convo.id) * 100 / 95;
+        ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, String.valueOf(trigger));
+        // No tail budget: the kept rows start at the latest user message the summary may not take.
+        ConfigService.set(SessionCompactor.KEEP_PERCENT_KEY, "0");
+        ledgerPrompt.set(trigger);
+        reportedPrompt.set(trigger);
+        summaryGate = new CountDownLatch(1);
+
+        try {
+            run(agent, convo, "Next?");
+            assertNotNull(notice.get(), "test precondition: the tool posted the notice");
+            var result = openGateAndAwait(convo.id);
+
+            assertTrue(result.compacted(), result.skipReason());
+            assertEquals(26, result.turnsCompacted(), "the seeded rows, up to the turn's prompt");
+            commit();
+            JPA.em().clear();
+            assertEquals(Set.of(notice.get()), BackgroundCompletion.untaken(convo.id),
+                    "test precondition: no turn has read the notice");
+            Instant prompt = JPA.em().createQuery("SELECT m.createdAt FROM Message m WHERE m.conversation.id = :c"
+                    + " AND m.content = 'Next?'", Instant.class).setParameter("c", convo.id).getSingleResult();
+            assertEquals(prompt, ((Conversation) Conversation.findById(convo.id)).compactionSince);
+            var next = CompactionGate.nextTurnRequest(agent, convo.id);
+            assertNotNull(next);
+            assertEquals(List.of("user: Next?", "assistant calls " + LEDGER_TOOL, "tool: []", "assistant: Reply 2"),
+                    shown(next.messages()));
+        } finally {
+            if (notice.get() != null) BackgroundCompletion.release(convo.id, notice.get());
+        }
     }
 
     @Test
@@ -619,6 +665,31 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
             }
             @Override public String execute(String argsJson, Agent agent) { return result; }
         };
+    }
+
+    /**
+     * {@link #ledgerTool} answering {@code []}, whose run is when a task's report lands in {@code conversationId}: its
+     * notice, held for a wake, goes in {@code notice}.
+     */
+    private static ToolRegistry.Tool ledgerToolPostingANotice(Long conversationId, AtomicReference<Long> notice) {
+        var ledger = ledgerTool("[]");
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return ledger.name(); }
+            @Override public String description() { return ledger.description(); }
+            @Override public Map<String, Object> parameters() { return ledger.parameters(); }
+            @Override public String execute(String argsJson, Agent agent) {
+                notice.set(Tx.run(() -> BackgroundCompletion.post(Conversation.findById(conversationId),
+                        "Task 'digest' (run 4) completed.", TaskRunReports.MESSAGE_KIND_RESULT, "{}").id));
+                return ledger.execute(argsJson, agent);
+            }
+        };
+    }
+
+    /** A request's messages after its system prompt, an assistant's tool calls by name. */
+    private static List<String> shown(List<ChatMessage> messages) {
+        return messages.subList(1, messages.size()).stream().map(m -> m.toolCalls() != null && !m.toolCalls().isEmpty()
+                ? m.role() + " calls " + String.join(", ", m.toolCalls().stream().map(c -> c.function().name()).toList())
+                : m.role() + ": " + m.content()).toList();
     }
 
     /** A JSON array of ledger entries of at least {@code tokens} tokens, which the JSON compressor cuts to a few. */

@@ -21,6 +21,7 @@ import models.SubagentRun;
 import models.Task;
 import models.TaskRun;
 import models.TelegramBinding;
+import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,13 +38,17 @@ import services.TaskRunReports;
 import services.Tx;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
+import utils.AppClock;
 import utils.CircuitBreakers;
 import utils.GsonHolder;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -52,6 +57,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -621,7 +627,83 @@ class BackgroundCompletionTest extends UnitTest {
                 "assistant: reply 1"), parentContext(chat));
     }
 
+    // A summary's store moves a held notice onto its floor in its own transaction while the woken turn can take it in
+    // another. Reading committed rows only, as the live database does, the store's UPDATE matches the time the notice
+    // was saved, waits on the take's row lock, and H2 tests its condition again on the row the take committed
+    // (DataChangeStatement.lockAndRecheckCondition in H2 2.5.252).
+    @Test
+    void aNoticeItsTurnTakesWhileACompactionMovesItOntoTheFloorKeepsTheTimeItsTurnGaveIt() throws Exception {
+        var chat = chat("floor-race");
+        var notice = post(chat, "Scrape job 7 finished: 6 of 6 pages read.");
+        var saved = Tx.run(() -> ((Message) Message.findById(notice)).createdAt);
+        var takenAt = saved.plusSeconds(3_600);
+        var take = BackgroundCompletion.class.getDeclaredMethod("take", Long.class, Long.class);
+        take.setAccessible(true);
+        var moved = new CountDownLatch(1);
+        var commit = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        var turn = Thread.ofPlatform().start(() -> {
+            try {
+                AppClock.runWith(Clock.fixed(takenAt, ZoneOffset.UTC), () -> Tx.run(() -> {
+                    try {
+                        assertEquals(true, take.invoke(null, chat.conversationId(), notice), "the notice was held");
+                        moved.countDown();
+                        assertTrue(commit.await(30, TimeUnit.SECONDS), "the test lets the take commit");
+                    } catch (ReflectiveOperationException | InterruptedException e) {
+                        throw new AssertionError(e);
+                    }
+                }));
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+                moved.countDown();
+            }
+        });
+        assertTrue(moved.await(30, TimeUnit.SECONDS), "the take moved the notice");
+        var compaction = Thread.ofPlatform().start(() -> {
+            try {
+                readingCommittedRowsOnly(() -> BackgroundCompletion.keepAboveFloor(Set.of(notice), saved.plusSeconds(1)));
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+            }
+        });
+
+        await(() -> blockedSessions() > 0 || !compaction.isAlive(), "the store's UPDATE waits or ends");
+        boolean waited = compaction.isAlive();
+        commit.countDown();
+        turn.join(30_000);
+        compaction.join(30_000);
+
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        assertTrue(waited, "test precondition: the store's UPDATE waited on the take's row lock");
+        assertEquals(takenAt, Tx.run(() -> ((Message) Message.findById(notice)).createdAt),
+                "the woken turn reads the notice last, where its take moved it");
+    }
+
     // ==================== helpers ====================
+
+    /** {@code write} in a transaction whose connection reads committed rows only, as every one on the live database does. */
+    private static void readingCommittedRowsOnly(Runnable write) {
+        Tx.run(() -> {
+            var session = JPA.em().unwrap(Session.class);
+            var original = new AtomicInteger();
+            session.doWork(c -> {
+                original.set(c.getTransactionIsolation());
+                c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            });
+            try {
+                write.run();
+            } finally {
+                session.doWork(c -> c.setTransactionIsolation(original.get()));
+            }
+        });
+    }
+
+    /** The database sessions waiting on another's lock. */
+    private static long blockedSessions() {
+        return Tx.run(() -> ((Number) JPA.em().createNativeQuery(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL").getSingleResult())
+                .longValue());
+    }
 
     private record Chat(Long agentId, String agentName, Long conversationId, String peer) {}
 

@@ -1745,10 +1745,12 @@ public final class SessionCompactor {
             return planAt(oldest, reach, false, true, 0, held);
         }
         var oldestRoles = cutRoles(oldest, held);
-        int boundary = latestCut(oldestRoles, 1, Math.min(reach, fit));
+        // A cut summarizes a row the plan takes: a held notice a compaction moved onto the floor sorts first there.
+        int from = firstTaken(oldest, held) + 1;
+        int boundary = latestCut(oldestRoles, from, Math.min(reach, fit));
         if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
         // One chunk over the budget beats none: the call may still fit, and one that fails only stops the catch-up.
-        boundary = earliestCut(oldestRoles, fit + 1, reach);
+        boundary = earliestCut(oldestRoles, Math.max(fit + 1, from), reach);
         if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
         if (total <= limit) return Optional.empty();
         EventLogger.info("compaction", null, null, ("Compaction for conversation %d found no user message or tool "
@@ -1968,7 +1970,8 @@ public final class SessionCompactor {
         return tailStart(rows, Set.of(), keepTokens, minTokens, 1);
     }
 
-    // lowest is 0 for the newest rows of a chat past its history limit: a cut at the first summarizes those before it.
+    // lowest counts the rows before the cut a summary takes, held notices left out: 0 for the newest rows of a chat past
+    // its history limit, where a cut at the first summarizes those before it.
     private static int tailStart(List<Message> rows, Set<Long> held, long keepTokens, long minTokens, int lowest) {
         int n = rows.size();
         var roles = cutRoles(rows, held);
@@ -1983,9 +1986,11 @@ public final class SessionCompactor {
         }
         int enough = -1;
         long head = 0;
+        int taken = 0;
         for (int i = 0; i < n && enough < 0; i++) {
-            if (i >= lowest && head >= minTokens) enough = i;
+            if (taken >= lowest && head >= minTokens) enough = i;
             head += tokens[i];
+            if (!isHeld(rows.get(i), held)) taken++;
         }
         if (enough < 0) return -1;
         int user = latestUserRow(roles, 0, n - 1);
@@ -2019,6 +2024,13 @@ public final class SessionCompactor {
     // keptTailStart takes unsaved rows, which have no id, and Set.of refuses contains(null).
     private static boolean isHeld(Message m, Set<Long> held) {
         return m.id != null && held.contains(m.id);
+    }
+
+    /** The index of the first of {@code rows} not {@code held}, or their count when every one is. */
+    private static int firstTaken(List<Message> rows, Set<Long> held) {
+        int i = 0;
+        while (i < rows.size() && isHeld(rows.get(i), held)) i++;
+        return i;
     }
 
     private static boolean callsOrAnswersATool(Message m) {

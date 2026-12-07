@@ -1392,6 +1392,134 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(expected, shown(turnMessages(conv.id)), "its turn reads the notice last, after every row");
     }
 
+    // A chunk ending on the turn's prompt moves the held notice onto that floor, where it sorts ahead of the prompt
+    // by id: the next chunk still takes the prompt and the tool rounds after it.
+    @Test
+    void aCatchUpPastTheLimitGoesOnThroughTheToolRoundsAfterAFloorAHeldNoticeWasMovedOnto() {
+        ConfigService.set("chat.maxContextMessages", "40");
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 4, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedMessages(conv, 6, "Later");
+            seedOneLongTurn(conv, 25);
+        });
+        commitAndReopen();
+        var rows = new ArrayList<>(allRows(conv.id));
+        rows.remove(4);
+        var calls = new ArrayList<List<ChatMessage>>();
+
+        try {
+            var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
+                    new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                        calls.add(msgs);
+                        return reply(asSummary("SUMMARY " + calls.size()));
+                    });
+
+            assertTrue(result.compacted(), result.skipReason());
+            assertEquals(3, result.calls());
+            int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
+            assertEquals(List.of(transcript(rows, 0, 10, toolChars), transcript(rows, 10, 49, toolChars),
+                    transcript(rows, 49, 51, toolChars)), calls.stream().map(List::getLast).toList(),
+                    "Early and Later; the prompt and rounds 0 to 18; round 19");
+            assertEquals(51, result.turnsCompacted(), "Early, Later, the prompt and rounds 0 to 19, the notice left out");
+            assertEquals(0, result.rowsLeft());
+            commitAndReopen();
+            assertEquals(Stream.concat(Stream.of("user: " + SessionCompactor.LEADING_USER_NOTE), roundLines(20, 25))
+                    .toList(), shown(turnMessages(conv.id)));
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.get().id);
+        }
+        commitAndReopen();
+
+        assertEquals(Stream.concat(Stream.of("user: " + NOTICE), roundLines(20, 25)).toList(),
+                shown(turnMessages(conv.id)), "released, the notice opens the kept rows");
+    }
+
+    // With no minimum set ("0 sets no minimum"), only the rule that a summary takes a row keeps the cut off the prompt
+    // the held notice sits ahead of.
+    @Test
+    void withNoMinimumTheNextCompactionTakesThePromptAndRoundsAfterAFloorAHeldNoticeWasMovedOnto() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 10, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedOneLongTurn(conv, 12);
+        });
+        commitAndReopen();
+        var rows = new ArrayList<>(allRows(conv.id));
+        rows.remove(10);
+        var seen = new ArrayList<ChatMessage>();
+        SessionCompactor.Summarizer summarizer = msgs -> {
+            seen.add(msgs.getLast());
+            return asSummary("summary " + seen.size());
+        };
+
+        try {
+            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer);
+            assertTrue(first.compacted(), first.skipReason());
+            assertEquals(10, first.turnsCompacted(), "Early 0 to 9, up to the turn's prompt");
+            commitAndReopen();
+            ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "0");
+
+            var second = SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer);
+
+            assertTrue(second.compacted(), second.skipReason());
+            assertEquals(15, second.turnsCompacted(), "the prompt and rounds 0 to 6");
+            int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
+            assertEquals(List.of(transcript(rows, 0, 10, toolChars), transcript(rows, 10, 25, toolChars)), seen);
+            commitAndReopen();
+            assertEquals(Stream.concat(Stream.of("user: " + SessionCompactor.LEADING_USER_NOTE), roundLines(7, 12))
+                    .toList(), shown(turnMessages(conv.id)));
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.get().id);
+        }
+    }
+
+    // Counted at its own size, the notice would fill the tail's last row, and the cut would move on to Later 2.
+    @Test
+    void aHeldNoticeInTheKeptTailTakesNoneOfItsBudgetAndTheProgressCountsOnlyTheRowsSummarized() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 10, "Early");
+            seedMessages(conv, 4, "Later");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedMessages(conv, 6, "After");
+        });
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        var seen = new ArrayList<ChatMessage>();
+        var frames = new ArrayList<String>();
+
+        try {
+            var result = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
+                    services.CompactionProgress.open(5_000).around(() ->
+                            SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+                                seen.add(msgs.getLast());
+                                return asSummary("summary of Early");
+                            })));
+
+            assertTrue(result.compacted(), result.skipReason());
+            assertEquals(List.of(transcript(rows, 0, 10, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
+                    "the tail holds Later 0 to 3 and After 0 to 5, ten rows of its budget of ten");
+            assertEquals(List.of("{\"compaction\":{\"phase\":\"start\",\"tokensBefore\":5000,\"rows\":10}}",
+                    "{\"compaction\":{\"phase\":\"progress\",\"done\":10,\"total\":10}}"), frames);
+            commitAndReopen();
+            var expected = new ArrayList<String>();
+            for (int i = 0; i < 4; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+            for (int i = 0; i < 6; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": After " + i + " content");
+            assertEquals(expected, shown(turnMessages(conv.id)));
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.get().id);
+        }
+    }
+
     @Test
     void compact_skipsWhenTheRowsBeforeTheTailAreBelowTheMinimum() {
         var conv = ConversationService.create(agent, "web", "user1");

@@ -21,8 +21,6 @@ import tools.SubagentSpawnTool;
 import utils.JpqlFilter;
 
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -659,11 +657,8 @@ public class ConversationService {
     public static List<Message> loadRecentMessages(Conversation conversation) {
         var maxMessages = effectiveHistoryLimit(conversation);
         var floor = latestOf(conversation.contextSince, conversation.compactionSince);
-        // Rows of one time in id order, as loadOldestMessages returns them: findRecent leaves ties to the database, and a
-        // notice a compaction moved onto its floor shares the time of the row the floor is on (JF-732).
-        var rows = new ArrayList<Message>(Message.findRecent(conversation, maxMessages, floor));
-        rows.sort(Comparator.comparing((Message m) -> m.createdAt).thenComparing(m -> m.id));
-        return rows;
+        // findRecent returns DESC order; reversed() is the ASC view, without copying.
+        return Message.findRecent(conversation, maxMessages, floor).reversed();
     }
 
     /** The rows {@link #loadRecentMessages} chooses from, every one since the floor, counted rather than loaded (JF-159). */
@@ -681,7 +676,7 @@ public class ConversationService {
         var floor = latestOf(conversation.contextSince, conversation.compactionSince);
         // Ordered as findRecent orders: a row strictly older than the oldest it loads is never loaded, whatever the tie order.
         List<Instant> edge = JPA.em().createQuery("SELECT m.createdAt FROM Message m WHERE m.conversation = :conversation"
-                        + " AND m.createdAt >= :floor ORDER BY m.createdAt DESC", Instant.class)
+                        + " AND m.createdAt >= :floor ORDER BY m.createdAt DESC, m.id DESC", Instant.class)
                 .setParameter("conversation", conversation)
                 .setParameter("floor", floor != null ? floor : Instant.EPOCH)
                 .setFirstResult(Math.max(0, effectiveHistoryLimit(conversation) - 1))

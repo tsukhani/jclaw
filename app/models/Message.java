@@ -212,11 +212,12 @@ public class Message extends Model {
      * optionally bounded below by {@code since} — messages with
      * {@code createdAt < since} are excluded. Used by {@code /reset}
      * (JCLAW-26) where a watermark on the Conversation row hides pre-reset
-     * messages from LLM context without deleting them.
+     * messages from LLM context without deleting them. Rows of one time come newest id first, the reverse of
+     * {@link #findOldest}, so the two order a tie alike, as a notice a compaction moved onto its floor makes (JF-732).
      */
     public static List<Message> findRecent(Conversation conversation, int limit, Instant since) {
         if (since == null) {
-            return Message.find("conversation = ?1 ORDER BY createdAt DESC", conversation)
+            return Message.find("conversation = ?1 ORDER BY createdAt DESC, id DESC", conversation)
                     .fetch(limit);
         }
         // Inclusive ">=" so a post-reset user message that lands in the
@@ -225,7 +226,7 @@ public class Message extends Model {
         // /reset no longer persists its ack (see Commands.executeReset),
         // so there's no equal-to-watermark ack to exclude.
         return Message.find(
-                "conversation = ?1 AND createdAt >= ?2 ORDER BY createdAt DESC",
+                "conversation = ?1 AND createdAt >= ?2 ORDER BY createdAt DESC, id DESC",
                 conversation, since).fetch(limit);
     }
 
