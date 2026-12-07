@@ -74,6 +74,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     private static final int ROW_CHARS = 4 * ROW_TOKENS;
     private static final Pattern SEEDED_LABEL = Pattern.compile("\\b((?:Early|Later) \\d+) content\\b");
     private static final String NOTICE = "Task 'digest' (run 4) completed.";
+    private static final String ANNOUNCE = "Subagent 'helper' finished: the report is ready.";
 
     private Agent agent;
 
@@ -1271,6 +1272,36 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(expected, shown(turnMessages(conv.id)), "the turn reads the notice after the round it landed in");
     }
 
+    // An announce card is saved from another thread too: one between the call and the notice leaves the notice inside
+    // the round.
+    @Test
+    void aReleasedNoticeSavedAfterAnAnnounceCardBetweenAToolCallAndItsResultIsNeverWhereASummaryEnds() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 12, "Early");
+            notice.set(appendTurnWithNoticeAfterItsFirstCall(conv, 6, ANNOUNCE));
+        });
+        BackgroundCompletion.release(conv.id, notice.get().id);
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        var seen = new ArrayList<ChatMessage>();
+
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            seen.add(msgs.getLast());
+            return asSummary("summary of the earlier exchanges");
+        });
+
+        assertTrue(result.compacted(), result.skipReason());
+        assertEquals(List.of(transcript(rows, 0, 12, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
+                "the summary ends before the turn's prompt, not on the notice after call 0");
+        commitAndReopen();
+        var expected = new ArrayList<>(List.of("user: do the long task", "assistant: step call-0", "tool: result call-0",
+                "assistant: " + ANNOUNCE, "user: " + NOTICE));
+        expected.addAll(roundLines(1, 6).toList());
+        assertEquals(expected, shown(turnMessages(conv.id)), "the card and the notice follow the round they landed in");
+    }
+
     @Test
     void aShorterTryAtASummaryNeverEndsOnANoticeSavedInsideAToolRound() {
         var conv = ConversationService.create(agent, "web", "user1");
@@ -1330,15 +1361,23 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(expected, shown(turnMessages(conv.id)), "the next turn reads the notice where the kept rows start");
 
         var sinceFloor = allRows(conv.id).stream().filter(r -> !r.createdAt().isBefore(floor)).toList();
+        assertEquals(List.of(sized(MessageRole.USER, NOTICE), sized(MessageRole.USER, "Later 16 content")),
+                contents(sinceFloor.subList(0, 2)), "test precondition: the notice shares the floor with Later 16");
+        assertEquals(floor, sinceFloor.get(1).createdAt());
         var seen = new ArrayList<ChatMessage>();
         var next = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
             seen.add(msgs.getLast());
             return asSummary("second summary");
         }, true, null);
         assertTrue(next.compacted(), next.skipReason());
-        assertEquals(List.of(transcript(sinceFloor, 0, 1, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
-                "the next summary reads it");
-        assertEquals(sized(MessageRole.USER, NOTICE), sinceFloor.getFirst().content());
+        assertEquals(List.of(transcript(sinceFloor, 0, 3, SessionCompactor.DEFAULT_TOOL_RESULT_CHARS)), seen,
+                "the next summary reads it with Later 16, which shares its floor, and ends on the next user row");
+        commitAndReopen();
+        assertEquals(sinceFloor.get(3).createdAt(), Conversation.<Conversation>findById(conv.id).compactionSince,
+                "the floor moves past the notice");
+        var after = new ArrayList<String>();
+        for (int i = 18; i < 25; i++) after.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        assertEquals(after, shown(turnMessages(conv.id)), "a turn reads the notice in the summary only");
     }
 
     @Test
@@ -1410,15 +1449,23 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var rows = new ArrayList<>(allRows(conv.id));
         rows.remove(4);
         var calls = new ArrayList<List<ChatMessage>>();
+        var frames = new ArrayList<String>();
 
         try {
-            var result = SessionCompactor.compact(conv.id, "openrouter/test-model",
-                    new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
-                        calls.add(msgs);
-                        return reply(asSummary("SUMMARY " + calls.size()));
-                    });
+            var result = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
+                    services.CompactionProgress.open(5_000).around(() ->
+                            SessionCompactor.compact(conv.id, "openrouter/test-model",
+                                    new TurnRequest(turnMessages(conv.id), TOOLS), (msgs, defs) -> {
+                                        calls.add(msgs);
+                                        return reply(asSummary("SUMMARY " + calls.size()));
+                                    })));
 
             assertTrue(result.compacted(), result.skipReason());
+            assertEquals(List.of("{\"compaction\":{\"phase\":\"start\",\"tokensBefore\":5000,\"rows\":51}}",
+                    "{\"compaction\":{\"phase\":\"progress\",\"done\":10,\"total\":51}}",
+                    "{\"compaction\":{\"phase\":\"progress\",\"done\":49,\"total\":51}}",
+                    "{\"compaction\":{\"phase\":\"progress\",\"done\":51,\"total\":51}}"), frames,
+                    "the held notice, below the newest rows the turn loads, is no row the catch-up summarizes");
             assertEquals(3, result.calls());
             int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
             assertEquals(List.of(transcript(rows, 0, 10, toolChars), transcript(rows, 10, 49, toolChars),
@@ -1436,6 +1483,56 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
         assertEquals(Stream.concat(Stream.of("user: " + NOTICE), roundLines(20, 25)).toList(),
                 shown(turnMessages(conv.id)), "released, the notice opens the kept rows");
+    }
+
+    // Released, the notice the first chunk moved onto the turn's prompt is a row the next chunk takes, and only past the
+    // prompt that shares its floor does the floor move.
+    @Test
+    void aCatchUpPastTheLimitTakesAReleasedNoticeOnTheFloorWithThePromptBesideItAndGoesOn() {
+        ConfigService.set("chat.maxContextMessages", "40");
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 4, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedMessages(conv, 6, "Later");
+            seedOneLongTurn(conv, 25);
+        });
+        commitAndReopen();
+        var calls = new ArrayList<List<ChatMessage>>();
+        SessionCompactor.ModelCall call = (msgs, defs) -> {
+            calls.add(msgs);
+            return reply(asSummary("SUMMARY " + calls.size()));
+        };
+
+        SessionCompactor.CompactionResult first;
+        try {
+            first = SessionCompactor.compact(conv.id, "openrouter/test-model",
+                    new TurnRequest(turnMessages(conv.id), TOOLS), call, false, null, Integer.MAX_VALUE, 1);
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.get().id);
+        }
+        commitAndReopen();
+        var rows = allRows(conv.id);
+        assertEquals(10, first.turnsCompacted(), "test precondition: one chunk, Early and Later");
+        assertEquals(List.of(sized(MessageRole.USER, NOTICE), sized(MessageRole.USER, "do the long task")),
+                contents(rows.subList(10, 12)), "test precondition: the notice sits on the prompt's floor");
+
+        var next = SessionCompactor.compact(conv.id, "openrouter/test-model",
+                new TurnRequest(turnMessages(conv.id), TOOLS), call);
+
+        assertTrue(next.compacted(), next.skipReason());
+        assertEquals(2, next.calls());
+        int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
+        assertEquals(List.of(transcript(rows, 10, 50, toolChars), transcript(rows, 50, 52, toolChars)),
+                calls.subList(1, 3).stream().map(List::getLast).toList(),
+                "the notice, the prompt and rounds 0 to 18; round 19");
+        assertEquals(42, next.turnsCompacted());
+        assertEquals(0, next.rowsLeft());
+        commitAndReopen();
+        assertEquals(Stream.concat(Stream.of("user: " + SessionCompactor.LEADING_USER_NOTE), roundLines(20, 25))
+                .toList(), shown(turnMessages(conv.id)));
     }
 
     // With no minimum set ("0 sets no minimum"), only the rule that a summary takes a row keeps the cut off the prompt
@@ -1465,11 +1562,17 @@ class SessionCompactorTest extends TransactionalUnitTest {
             assertEquals(10, first.turnsCompacted(), "Early 0 to 9, up to the turn's prompt");
             commitAndReopen();
             ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "0");
+            var frames = new ArrayList<String>();
 
-            var second = SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer);
+            var second = ScopedValue.where(services.CompactionProgress.SINK, frames::add).call(() ->
+                    services.CompactionProgress.open(5_000).around(() ->
+                            SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer)));
 
             assertTrue(second.compacted(), second.skipReason());
             assertEquals(15, second.turnsCompacted(), "the prompt and rounds 0 to 6");
+            assertEquals(List.of("{\"compaction\":{\"phase\":\"start\",\"tokensBefore\":5000,\"rows\":15}}",
+                    "{\"compaction\":{\"phase\":\"progress\",\"done\":15,\"total\":15}}"), frames,
+                    "the held notice on the floor is no row the summary takes");
             int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
             assertEquals(List.of(transcript(rows, 0, 10, toolChars), transcript(rows, 10, 25, toolChars)), seen);
             commitAndReopen();
@@ -1478,6 +1581,46 @@ class SessionCompactorTest extends TransactionalUnitTest {
         } finally {
             BackgroundCompletion.release(conv.id, notice.get().id);
         }
+    }
+
+    // The half-share try of 16 rows cut back from row 8 would end on the prompt, row 1, and summarize the notice alone.
+    @Test
+    void aShorterTryAtASummaryTakesAReleasedNoticeOnTheFloorWithThePromptBesideIt() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        var notice = new AtomicReference<Message>();
+        millisecondsApart(() -> {
+            seedMessages(conv, 10, "Early");
+            notice.set(BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE), TaskRunReports.MESSAGE_KIND_RESULT,
+                    "{}"));
+            seedOneLongTurn(conv, 12);
+        });
+        commitAndReopen();
+        try {
+            var first = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> asSummary("summary of Early"));
+            assertEquals(10, first.turnsCompacted(), "test precondition: Early 0 to 9, up to the turn's prompt");
+        } finally {
+            BackgroundCompletion.release(conv.id, notice.get().id);
+        }
+        commitAndReopen();
+        ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, "0");
+        var rows = allRows(conv.id).subList(10, 36);
+        assertEquals(sized(MessageRole.USER, NOTICE), rows.getFirst().content(), "test precondition: on the floor");
+        var seen = new ArrayList<ChatMessage>();
+
+        var result = SessionCompactor.compact(conv.id, "openrouter/test-model", msgs -> {
+            seen.add(msgs.getLast());
+            if (seen.size() < 3) throw new IllegalStateException();
+            return asSummary("summary " + seen.size());
+        });
+
+        assertTrue(result.compacted(), result.skipReason());
+        int toolChars = SessionCompactor.DEFAULT_TOOL_RESULT_CHARS;
+        assertEquals(List.of(transcript(rows, 0, 16, toolChars), transcript(rows, 0, 16, 0), transcript(rows, 0, 8, 0),
+                transcript(rows, 8, 16, toolChars)), seen,
+                "the half-share try takes the notice, the prompt and rounds 0 to 2; the next summary rounds 3 to 6");
+        commitAndReopen();
+        assertEquals(Stream.concat(Stream.of("user: " + SessionCompactor.LEADING_USER_NOTE), roundLines(7, 12))
+                .toList(), shown(turnMessages(conv.id)));
     }
 
     // Counted at its own size, the notice would fill the tail's last row, and the cut would move on to Later 2.
@@ -3455,10 +3598,23 @@ class SessionCompactorTest extends TransactionalUnitTest {
     }
 
     private static Message appendTurnWithNoticeAfterItsFirstCall(Conversation conv, int rounds) {
+        return appendTurnWithNoticeAfterItsFirstCall(conv, rounds, null);
+    }
+
+    /**
+     * {@link #appendTurnWithNoticeAfterItsFirstCall(Conversation, int)}, with a subagent's announce card of {@code card}
+     * saved before the notice when given.
+     */
+    private static Message appendTurnWithNoticeAfterItsFirstCall(Conversation conv, int rounds, String card) {
         Message notice = null;
         var turn = oneLongTurn(rounds);
         for (int i = 0; i < turn.size(); i++) {
             if (i == 2) {
+                if (card != null) {
+                    var announce = ConversationService.appendMessage(conv, MessageRole.SYSTEM, card, null, null, null);
+                    announce.messageKind = tools.SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE;
+                    announce.save();
+                }
                 notice = BackgroundCompletion.post(conv, sized(MessageRole.USER, NOTICE),
                         TaskRunReports.MESSAGE_KIND_RESULT, "{}");
             }

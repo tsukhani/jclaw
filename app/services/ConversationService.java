@@ -656,14 +656,21 @@ public class ConversationService {
      */
     public static List<Message> loadRecentMessages(Conversation conversation) {
         var maxMessages = effectiveHistoryLimit(conversation);
-        var floor = latestOf(conversation.contextSince, conversation.compactionSince);
         // findRecent returns DESC order; reversed() is the ASC view, without copying.
-        return Message.findRecent(conversation, maxMessages, floor).reversed();
+        return Message.findRecent(conversation, maxMessages, historyFloor(conversation)).reversed();
+    }
+
+    /**
+     * The floor {@link #loadRecentMessages} loads from: the later of {@link Conversation#contextSince} and
+     * {@link Conversation#compactionSince}, or null when neither is set.
+     */
+    public static @Nullable Instant historyFloor(Conversation conversation) {
+        return latestOf(conversation.contextSince, conversation.compactionSince);
     }
 
     /** The rows {@link #loadRecentMessages} chooses from, every one since the floor, counted rather than loaded (JF-159). */
     public static long countSinceFloor(Conversation conversation) {
-        var floor = latestOf(conversation.contextSince, conversation.compactionSince);
+        var floor = historyFloor(conversation);
         return floor == null ? Message.count("conversation = ?1", conversation)
                 : Message.count("conversation = ?1 AND createdAt >= ?2", conversation, floor);
     }
@@ -673,7 +680,7 @@ public class ConversationService {
      * or the oldest row it loads when more rows since the floor exist than it loads. Null when it loads every row.
      */
     public static @Nullable Instant historyStart(Conversation conversation) {
-        var floor = latestOf(conversation.contextSince, conversation.compactionSince);
+        var floor = historyFloor(conversation);
         // Ordered as findRecent orders: a row strictly older than the oldest it loads is never loaded, whatever the tie order.
         List<Instant> edge = JPA.em().createQuery("SELECT m.createdAt FROM Message m WHERE m.conversation = :conversation"
                         + " AND m.createdAt >= :floor ORDER BY m.createdAt DESC, m.id DESC", Instant.class)
@@ -687,7 +694,7 @@ public class ConversationService {
 
     /** The oldest {@code limit} rows since the floor, in chronological order: where a compaction starts (JF-159). */
     public static List<Message> loadOldestMessages(Conversation conversation, int limit) {
-        return Message.findOldest(conversation, limit, latestOf(conversation.contextSince, conversation.compactionSince));
+        return Message.findOldest(conversation, limit, historyFloor(conversation));
     }
 
     /**

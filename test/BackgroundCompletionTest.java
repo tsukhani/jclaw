@@ -658,20 +658,27 @@ class BackgroundCompletionTest extends UnitTest {
                 moved.countDown();
             }
         });
-        assertTrue(moved.await(30, TimeUnit.SECONDS), "the take moved the notice");
-        var compaction = Thread.ofPlatform().start(() -> {
-            try {
-                readingCommittedRowsOnly(() -> BackgroundCompletion.keepAboveFloor(Set.of(notice), saved.plusSeconds(1)));
-            } catch (Throwable t) {
-                failure.compareAndSet(null, t);
-            }
-        });
-
-        await(() -> blockedSessions() > 0 || !compaction.isAlive(), "the store's UPDATE waits or ends");
-        boolean waited = compaction.isAlive();
-        commit.countDown();
-        turn.join(30_000);
-        compaction.join(30_000);
+        var compaction = new AtomicReference<Thread>();
+        boolean waited;
+        // A failed wait must still let the take commit: its open transaction holds the notice's row lock, which the
+        // next test's database reset would wait on.
+        try {
+            assertTrue(moved.await(30, TimeUnit.SECONDS), "the take moved the notice");
+            compaction.set(Thread.ofPlatform().start(() -> {
+                try {
+                    readingCommittedRowsOnly(() -> BackgroundCompletion.keepAboveFloor(Set.of(notice),
+                            saved.plusSeconds(1)));
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            }));
+            await(() -> blockedSessions() > 0 || !compaction.get().isAlive(), "the store's UPDATE waits or ends");
+            waited = compaction.get().isAlive();
+        } finally {
+            commit.countDown();
+            turn.join(30_000);
+            if (compaction.get() != null) compaction.get().join(30_000);
+        }
 
         if (failure.get() != null) throw new AssertionError(failure.get());
         assertTrue(waited, "test precondition: the store's UPDATE waited on the take's row lock");

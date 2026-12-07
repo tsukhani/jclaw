@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -602,8 +603,10 @@ public final class SessionCompactor {
         tries.add(new SummaryTry(plan, false, "all %d messages".formatted(rows)));
         tries.add(new SummaryTry(plan, true, "all %d messages without tool output".formatted(rows)));
         int shortest = rows;
+        // As firstCut: a try ending among the rows on the floor would set the floor they are on.
+        int from = Math.max(1, onFloor(plan.toSummarize(), MessageSnapshot::createdAt, plan.floor()));
         for (int share : RETRY_SHARES) {
-            int cut = latestCut(plan.cutRoles(), 1, rows * share / 100);
+            int cut = latestCut(plan.cutRoles(), from, rows * share / 100);
             if (cut <= 0 || cut >= shortest) continue;
             shortest = cut;
             tries.add(new SummaryTry(shortened(plan, cut), true,
@@ -624,7 +627,7 @@ public final class SessionCompactor {
             }
         }
         return new CompactionPlan(List.copyOf(head), plan.cutRoles().subList(0, cut), plan.toSummarize().get(cut),
-                plan.turnsOwnHistory(), false, plan.skipped(), userRows, plan.held());
+                plan.turnsOwnHistory(), false, plan.skipped(), userRows, plan.held(), plan.floor());
     }
 
     /**
@@ -1471,16 +1474,32 @@ public final class SessionCompactor {
         return chars;
     }
 
-    /** Rows since the floor ahead of where a compaction would keep the tail: what one that stopped short leaves. */
+    /**
+     * Rows since the floor ahead of where a compaction would keep the tail, but for the notices no turn has read, which
+     * no summary takes: what one that stopped short leaves.
+     */
     private static int rowsBeforeTail(Long conversationId, boolean force, int callTokens) {
         var conv = Conversation.<Conversation>findById(conversationId);
         if (conv == null) return 0;
         long total = ConversationService.countSinceFloor(conv);
         var recent = ConversationService.loadRecentMessages(conv);
+        var held = BackgroundCompletion.untaken(conversationId);
+        var floor = ConversationService.historyFloor(conv);
         boolean pastLimit = total > recent.size();
-        int boundary = tailStart(recent, BackgroundCompletion.untaken(conversationId), tailBudget(force, callTokens),
-                pastLimit ? 0 : summaryMinimum(force), pastLimit ? 0 : 1);
-        return (int) Math.max(0, total - recent.size() + Math.max(0, boundary));
+        int boundary = Math.max(0, tailStart(recent, held, floor, tailBudget(force, callTokens),
+                pastLimit ? 0 : summaryMinimum(force), pastLimit ? 0 : 1));
+        long heldBefore = recent.subList(0, boundary).stream().filter(m -> isHeld(m, held)).count();
+        // Past the limit, a held notice a compaction moved onto the floor sits below the rows loaded.
+        if (pastLimit && !held.isEmpty()) {
+            long heldInWindow = recent.stream().filter(m -> isHeld(m, held)).count();
+            heldBefore += JPA.em().createQuery("SELECT COUNT(m) FROM Message m WHERE m.conversation = :conversation"
+                            + " AND m.id IN :ids AND m.createdAt >= :floor", Long.class)
+                    .setParameter("conversation", conv)
+                    .setParameter("ids", held)
+                    .setParameter("floor", floor != null ? floor : Instant.EPOCH)
+                    .getSingleResult() - heldInWindow;
+        }
+        return (int) Math.max(0, total - recent.size() + boundary - heldBefore);
     }
 
     // ─── Summaries written before JF-161 ────────────────────────────────
@@ -1710,11 +1729,11 @@ public final class SessionCompactor {
      * {@code last} when {@code firstKept} starts the conversation's kept tail rather than the next chunk; {@code
      * skipped}, the rows the newest-rows fallback leaves behind it unsummarized; {@code userRows}, those of {@code
      * toSummarize} the user wrote, which a summary's check reads; {@code held}, the notices no turn had read when the
-     * plan was made, left out of {@code toSummarize}.
+     * plan was made, left out of {@code toSummarize}; {@code floor}, the conversation's floor when it was made.
      */
     record CompactionPlan(List<MessageSnapshot> toSummarize, List<@Nullable String> cutRoles,
                           MessageSnapshot firstKept, boolean turnsOwnHistory, boolean last, int skipped,
-                          List<MessageSnapshot> userRows, Set<Long> held) {}
+                          List<MessageSnapshot> userRows, Set<Long> held, @Nullable Instant floor) {}
 
     /**
      * The next summary call's rows (JF-159): within the history limit, every row before the kept tail
@@ -1732,31 +1751,33 @@ public final class SessionCompactor {
         long total = ConversationService.countSinceFloor(conv);
         var recent = ConversationService.loadRecentMessages(conv);
         var held = BackgroundCompletion.untaken(conversationId);
+        var floor = ConversationService.historyFloor(conv);
         if (firstCall && total <= limit) {
-            return planAt(recent, tailStart(recent, held, keep, summaryMinimum(force), 1), true, true, 0, held);
+            return planAt(recent, tailStart(recent, held, floor, keep, summaryMinimum(force), 1), floor, true, true, 0,
+                    held);
         }
         // No minimum: past the limit, and through the rest of a catch-up begun there, rows not summarized are dropped unread.
-        int inWindow = tailStart(recent, held, keep, 0, total > recent.size() ? 0 : 1);
+        int inWindow = tailStart(recent, held, floor, keep, 0, total > recent.size() ? 0 : 1);
         long tail = total - recent.size() + Math.max(0, inWindow);
         var oldest = ConversationService.loadOldestMessages(conv, (int) Math.min(total, limit + 1L));
         int reach = (int) Math.min(limit, tail);
         int fit = rowsWithin(oldest, callTokens);
         if (inWindow >= 0 && tail > 0 && tail <= Math.min(reach, fit)) {
-            return planAt(oldest, reach, false, true, 0, held);
+            return planAt(oldest, reach, floor, false, true, 0, held);
         }
         var oldestRoles = cutRoles(oldest, held);
-        // A cut summarizes a row the plan takes: a held notice a compaction moved onto the floor sorts first there.
-        int from = firstTaken(oldest, held) + 1;
+        int from = firstCut(oldest, held, floor, 1);
         int boundary = latestCut(oldestRoles, from, Math.min(reach, fit));
-        if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
+        if (boundary > 0) return planAt(oldest, boundary, floor, false, false, 0, held);
         // One chunk over the budget beats none: the call may still fit, and one that fails only stops the catch-up.
         boundary = earliestCut(oldestRoles, Math.max(fit + 1, from), reach);
-        if (boundary > 0) return planAt(oldest, boundary, false, false, 0, held);
+        if (boundary > 0) return planAt(oldest, boundary, floor, false, false, 0, held);
         if (total <= limit) return Optional.empty();
         EventLogger.info("compaction", null, null, ("Compaction for conversation %d found no user message or tool "
                 + "round to end a summary on among its oldest rows; the %d rows before its newest %d are not summarized")
                 .formatted(conversationId, total - limit, limit));
-        return planAt(recent, tailStart(recent, held, keep, 0, 1), firstCall, true, (int) (total - limit), held);
+        return planAt(recent, tailStart(recent, held, floor, keep, 0, 1), floor, firstCall, true, (int) (total - limit),
+                held);
     }
 
     /**
@@ -1765,8 +1786,8 @@ public final class SessionCompactor {
      * moved onto that floor when the summary is stored (JF-732). The turn's own list leaves them out too, so its
      * prefix still lines up with the rows summarized.
      */
-    private static Optional<CompactionPlan> planAt(List<Message> rows, int boundary, boolean turnsOwnHistory,
-                                                   boolean last, int skipped, Set<Long> held) {
+    private static Optional<CompactionPlan> planAt(List<Message> rows, int boundary, @Nullable Instant floor,
+                                                   boolean turnsOwnHistory, boolean last, int skipped, Set<Long> held) {
         if (boundary <= 0) return Optional.empty();
         var roles = cutRoles(rows, held);
         var snaps = new ArrayList<MessageSnapshot>(boundary);
@@ -1781,7 +1802,7 @@ public final class SessionCompactor {
         }
         if (snaps.isEmpty()) return Optional.empty();
         return Optional.of(new CompactionPlan(snaps, snapRoles, snapshot(rows.get(boundary)), turnsOwnHistory, last,
-                skipped, userRows, held));
+                skipped, userRows, held, floor));
     }
 
     /** How many of {@code rows}, from the first, fit in {@code tokens} at four characters a token as a transcript renders them. */
@@ -1967,12 +1988,13 @@ public final class SessionCompactor {
      * never a background notice saved inside a tool round ({@link #cutRoles}).
      */
     public static int keptTailStart(List<Message> rows, long keepTokens, long minTokens) {
-        return tailStart(rows, Set.of(), keepTokens, minTokens, 1);
+        return tailStart(rows, Set.of(), null, keepTokens, minTokens, 1);
     }
 
-    // lowest counts the rows before the cut a summary takes, held notices left out: 0 for the newest rows of a chat past
-    // its history limit, where a cut at the first summarizes those before it.
-    private static int tailStart(List<Message> rows, Set<Long> held, long keepTokens, long minTokens, int lowest) {
+    // lowest is as firstCut takes it: 0 for the newest rows of a chat past its history limit, where a cut at the first
+    // summarizes those before it.
+    private static int tailStart(List<Message> rows, Set<Long> held, @Nullable Instant floor, long keepTokens,
+                                 long minTokens, int lowest) {
         int n = rows.size();
         var roles = cutRoles(rows, held);
         var tokens = new long[n];
@@ -1984,13 +2006,12 @@ public final class SessionCompactor {
             tail += tokens[fits - 1];
             fits--;
         }
+        int from = firstCut(rows, held, floor, lowest);
         int enough = -1;
         long head = 0;
-        int taken = 0;
         for (int i = 0; i < n && enough < 0; i++) {
-            if (taken >= lowest && head >= minTokens) enough = i;
+            if (i >= from && head >= minTokens) enough = i;
             head += tokens[i];
-            if (!isHeld(rows.get(i), held)) taken++;
         }
         if (enough < 0) return -1;
         int user = latestUserRow(roles, 0, n - 1);
@@ -2006,8 +2027,9 @@ public final class SessionCompactor {
     /**
      * {@code rows}' roles as a cut reads them (JF-732): null for a notice no turn has read yet ({@code held}), which is
      * no request a turn answers, and for a notice saved after a tool call or result, as a completion is saved whenever
-     * it ends, where a cut would summarize the call and keep its result. No cut lands on a null role, and a tool round
-     * opens past one.
+     * it ends, where a cut would summarize the call and keep its result. A subagent's announce card, a SYSTEM row, is
+     * saved from another thread too, so the notice is read against the row before any card. No cut lands on a null
+     * role, and a tool round opens past one.
      */
     private static List<@Nullable String> cutRoles(List<Message> rows, Set<Long> held) {
         var roles = new ArrayList<@Nullable String>(rows.size());
@@ -2016,7 +2038,7 @@ public final class SessionCompactor {
             boolean unseen = isHeld(m, held)
                     || (BackgroundCompletion.isNotice(m) && before != null && callsOrAnswersATool(before));
             roles.add(unseen ? null : m.role);
-            if (!unseen) before = m;
+            if (!unseen && !MessageRole.SYSTEM.value.equals(m.role)) before = m;
         }
         return roles;
     }
@@ -2026,10 +2048,24 @@ public final class SessionCompactor {
         return m.id != null && held.contains(m.id);
     }
 
-    /** The index of the first of {@code rows} not {@code held}, or their count when every one is. */
-    private static int firstTaken(List<Message> rows, Set<Long> held) {
+    /**
+     * The lowest index of {@code rows}, oldest first from {@code floor}, a summary may end at: past at least {@code
+     * lowest} rows it takes, held notices left out, and past every row on the floor (JF-732). A summary ending among the
+     * rows on the floor sets the floor they are already on, so the next turn loads them beside their summary; a notice a
+     * compaction moved onto the floor is one of them, held or released.
+     */
+    private static int firstCut(List<Message> rows, Set<Long> held, @Nullable Instant floor, int lowest) {
         int i = 0;
-        while (i < rows.size() && isHeld(rows.get(i), held)) i++;
+        for (int taken = 0; i < rows.size() && taken < lowest; i++) {
+            if (!isHeld(rows.get(i), held)) taken++;
+        }
+        return Math.max(i, onFloor(rows, m -> m.createdAt, floor));
+    }
+
+    /** How many of {@code rows}, oldest first, sit on {@code floor}: none when it is null. */
+    private static <T> int onFloor(List<T> rows, Function<T, Instant> savedAt, @Nullable Instant floor) {
+        int i = 0;
+        while (floor != null && i < rows.size() && !savedAt.apply(rows.get(i)).isAfter(floor)) i++;
         return i;
     }
 
