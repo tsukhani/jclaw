@@ -12,6 +12,7 @@ import tools.DeliveryResolver;
 import tools.SubagentSpawnTool;
 import utils.SecretRedactor;
 import utils.Strings;
+import utils.VirtualThreads;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -41,7 +42,10 @@ public final class BackgroundWork {
      * transcript's own cards are the record.
      */
     public static final Duration ENDED_WINDOW = Duration.ofMinutes(10);
-    /** Most items of one kind each list carries; each kind's own page lists the rest. */
+    /**
+     * Most items one read puts in each list: subagent and coding runs are read together and share it, while scrape
+     * jobs and task runs each have their own. Each kind's own page lists the rest.
+     */
     public static final int MAX_PER_KIND = 100;
     /** Longest {@link Item#outcome}, cut to one line. */
     public static final int OUTCOME_CHARS = 200;
@@ -106,8 +110,8 @@ public final class BackgroundWork {
     /**
      * @param asOf    the server's time the listing was read at, which {@link Item#elapsedMs} counts to
      * @param running work that has not ended: running, waiting or paused, oldest start first; never crowded out
-     *                by ended work, each kind keeping its {@link #MAX_PER_KIND} oldest
-     * @param ended   work that ended within {@link #ENDED_WINDOW} of {@code asOf}, latest end first, each kind
+     *                by ended work, each read keeping its {@link #MAX_PER_KIND} oldest
+     * @param ended   work that ended within {@link #ENDED_WINDOW} of {@code asOf}, latest end first, each read
      *                keeping its {@link #MAX_PER_KIND} latest
      */
     public record Listing(String asOf, List<Item> running, List<Item> ended) {}
@@ -178,8 +182,7 @@ public final class BackgroundWork {
         try {
             if (JPA.isInsideTransaction()) {
                 // A commit callback is no place to open the next transaction.
-                Tx.afterCommit(() -> Thread.ofVirtual().name("background-work-announce")
-                        .inheritInheritableThreadLocals(false).start(() -> announceTaskRun(runId)));
+                Tx.afterCommit(() -> VirtualThreads.startUnbound("background-work-announce", () -> announceTaskRun(runId)));
                 return;
             }
             Tx.run(() -> {
