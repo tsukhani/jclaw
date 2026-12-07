@@ -160,12 +160,16 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var fenced = run(command, env);
 
         assertEquals(1, exit(fenced), fenced.toString());
-        assertEquals(root
-                ? """
-                  System has not been booted with systemd as init system (PID 1). Can't operate.
-                  Failed to connect to system scope bus via local transport: Host is down"""
-                : "Failed to connect to user scope bus via local transport: No such file or directory",
-                output(fenced));
+        if (root) {
+            assertEquals("""
+                    System has not been booted with systemd as init system (PID 1). Can't operate.
+                    Failed to connect to system scope bus via local transport: Host is down""", output(fenced));
+        } else {
+            // systemd 255 (Ubuntu 24.04, the build host) gives the first wording; the dev image's newer one names the scope.
+            assertTrue(Set.of("Failed to connect to bus: No such file or directory",
+                            "Failed to connect to user scope bus via local transport: No such file or directory")
+                    .contains(output(fenced)), output(fenced));
+        }
         unfenced();
         var control = run(command, env);
         assertEquals(0, exit(control), "unfenced the manager reads it, or the refusal proves nothing: " + control);
@@ -182,7 +186,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertEquals(0, startOutside(List.of("tmux", "-L", label, "new-session", "-d", "-s", "outside", "sleep 300"))
                 .waitFor(), "the tmux server outside did not start");
         ConfigService.set("shell.allowlist", "tmux");
-        var command = "tmux -L %s run-shell 'cat %s'".formatted(label, secret);
+        // tmux 3.4 prints nothing for a run-shell from a command line with no client attached, so the server writes a copy.
+        var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME)).resolve(label + ".txt");
+        var command = "tmux -L %s run-shell 'cat %s > %s'".formatted(label, secret, copy);
         var env = Map.of("TMUX_TMPDIR", "");
         try {
             var fenced = run(command, env);
@@ -191,12 +197,15 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(bwrapTakesPerms()
                     ? "error connecting to /tmp/tmux-%d/%s (No such file or directory)".formatted(UID, label)
                     : "directory /tmp/tmux-%d has unsafe permissions".formatted(UID), output(fenced));
+            Thread.sleep(1_000);
+            assertFalse(Files.exists(copy), "the server outside ran the command");
             unfenced();
             var control = run(command, env);
-            assertEquals(0, exit(control), "unfenced the server reads it, or the refusal proves nothing: " + control);
-            assertEquals(SECRET, output(control));
+            assertEquals(0, exit(control), control.toString());
+            assertEquals(SECRET, awaitWritten(copy), "unfenced the server reads it, or the refusal proves nothing");
         } finally {
             startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
+            Files.deleteIfExists(copy);
         }
     }
 

@@ -480,7 +480,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     /**
      * JF-682: main confined under shell.sandbox=true reaches no socket where a container runtime keeps its own, which
-     * its fenced exec, the control, still reaches.
+     * its fenced exec, the control, still reaches, or for a socket under {@code /run} a run with no sandbox at all.
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
@@ -495,9 +495,12 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
                 assertEquals(0, server.accepted(), "no connection may reach the server at " + socket);
 
                 ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "");
-                var fenced = run(main(), connectTo(socket));
-                assertEquals(answeredBy(socket), lines(fenced),
-                        "fenced, the same connection must be answered or the test proves nothing: " + fenced);
+                // The fence hides /run/user, and all of /run as root (JF-684), so there only an unfenced run answers.
+                var control = socket.startsWith("/run")
+                        ? unfenced(() -> run(main(), connectTo(socket)))
+                        : run(main(), connectTo(socket));
+                assertEquals(answeredBy(socket), lines(control),
+                        "unconfined, the same connection must be answered or the test proves nothing: " + control);
                 assertEquals(1, server.accepted(), socket.toString());
             }
         }
