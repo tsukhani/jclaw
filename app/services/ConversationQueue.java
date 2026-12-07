@@ -1365,8 +1365,9 @@ public class ConversationQueue {
 
     /**
      * Store each request's place and pause, so a restart keeps both (JF-228 D5). Never under the state lock, which a
-     * row-lock wait here would hold for H2's lock timeout against the conversation's Stop, sends and reads. A line
-     * taken after this one holds the whole line as it stands, so this one is skipped once another was taken.
+     * row-lock wait here would hold for H2's lock timeout against the conversation's Stop, sends and reads; and after
+     * the start, stop or cue its write was for, since only a restart reads what it stores. A line taken after this one
+     * holds the whole line as it stands, so this one is skipped once another was taken.
      */
     private static void storeLine(Long conversationId, QueueState state, @Nullable LineStore line) {
         if (line == null) return;
@@ -1693,8 +1694,8 @@ public class ConversationQueue {
             handed = paused ? Handed.NONE : startIdle(state);
             busy = state.processing;
         }
-        storeLine(conversationId, state, line);
         afterChange(conversationId, busy, handed);
+        storeLine(conversationId, state, line);
         return ItemChange.DONE;
     }
 
@@ -1722,8 +1723,8 @@ public class ConversationQueue {
             handed = paused ? Handed.NONE : startIdle(state);
             busy = state.processing;
         }
-        storeLine(conversationId, state, line);
         afterChange(conversationId, busy, handed);
+        storeLine(conversationId, state, line);
         return changed;
     }
 
@@ -1757,8 +1758,8 @@ public class ConversationQueue {
             stored = takeLine(state);
             busy = state.processing;
         }
-        storeLine(conversationId, state, stored);
         announceBusy(conversationId, busy);
+        storeLine(conversationId, state, stored);
         return ItemChange.DONE;
     }
 
@@ -1810,19 +1811,22 @@ public class ConversationQueue {
             handed = startIdle(state);
             stopNamed = handed == Handed.NONE && turn != null && state.ownerTurn == turn;
         }
-        storeLine(conversationId, state, line);
-        if (handed != Handed.NONE) {
-            afterChange(conversationId, true, handed);
-            return RunNow.STARTED;
+        try {
+            if (handed != Handed.NONE) {
+                afterChange(conversationId, true, handed);
+                return RunNow.STARTED;
+            }
+            // Outside the lock, as the operator's Stop runs it: the stop hands the conversation to the front request.
+            if (stopNamed && stopOperatorTurn(conversationId, channelType, true, turn) == OperatorStop.STOPPED) {
+                EventLogger.info(QUEUE, agentName, channelType,
+                        "Run now stopped the turn in conversation %d to run a waiting request next".formatted(conversationId));
+                return RunNow.STOPPED;
+            }
+            announceBusy(conversationId, true);
+            return RunNow.PROMOTED;
+        } finally {
+            storeLine(conversationId, state, line);
         }
-        // Outside the lock, as the operator's Stop runs it: the stop hands the conversation to the front request.
-        if (stopNamed && stopOperatorTurn(conversationId, channelType, true, turn) == OperatorStop.STOPPED) {
-            EventLogger.info(QUEUE, agentName, channelType,
-                    "Run now stopped the turn in conversation %d to run a waiting request next".formatted(conversationId));
-            return RunNow.STOPPED;
-        }
-        announceBusy(conversationId, true);
-        return RunNow.PROMOTED;
     }
 
     // A Chat send into a channel conversation waits as "web" from the operator, never as the channel's sender.

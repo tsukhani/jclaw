@@ -16,6 +16,7 @@ import services.ConversationQueue.Restored;
 import services.ConversationQueue.RunNow;
 import services.ConversationService;
 import services.EventLogger;
+import services.NotificationBus;
 import services.Tx;
 import services.scrape.ScrapeJobService;
 import utils.AppClock;
@@ -35,11 +36,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Chat's Queue panel on the server's line (JF-228): pause, resume, move, cancel and Run now, the limit of 20 a Chat send
  * meets, and the order and pauses a restart keeps. Conversations behind ids 22800 and up exist only in the queue, so a
- * request handed on finds no conversation and its run only releases it.
+ * request handed on finds no conversation and its run only releases it. Their requests carry an agent with no id,
+ * which the queue stores no row for; a test that seeds a conversation queues under the saved agent, so its rows are
+ * stored.
  */
 class ConversationQueueLineTest extends UnitTest {
 
     private Agent agent;
+    /** What {@link #web} and {@link #telegram} requests carry: {@link #agent} once the test seeds a conversation. */
+    private Agent requestAgent;
     private final List<Long> used = new ArrayList<>();
 
     @BeforeEach
@@ -53,6 +58,8 @@ class ConversationQueueLineTest extends UnitTest {
             a.save();
             return a;
         });
+        requestAgent = new Agent();
+        requestAgent.name = agent.name;
     }
 
     @AfterEach
@@ -66,11 +73,11 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     private QueuedMessage web(String text) {
-        return new QueuedMessage(text, "web", "admin", agent);
+        return new QueuedMessage(text, "web", "admin", requestAgent);
     }
 
     private QueuedMessage telegram(String text) {
-        return new QueuedMessage(text, "telegram", "4242", agent);
+        return new QueuedMessage(text, "telegram", "4242", requestAgent);
     }
 
     /** {@code first} takes the conversation on a flag the test holds; the rest queue behind it in order. */
@@ -653,6 +660,8 @@ class ConversationQueueLineTest extends UnitTest {
         ConversationQueue.move(convo.id, id(convo.id, "D"), 0, ids(convo.id));
         ConversationQueue.setPaused(convo.id, id(convo.id, "D"), true);
         ConversationQueue.tryAcquire(convo.id, web("E"));
+        assertEquals(List.of("B 1", "C 2", "D 0 paused", "E null"), stored(convo.id),
+                "E arrived after the last write, so it has no place stored and is restored behind the rest");
 
         ConversationQueue.forgetForTest(convo.id);
         var restored = Tx.run(() -> ConversationQueue.restoreLine(rowsOf(convo.id)));
@@ -669,6 +678,7 @@ class ConversationQueueLineTest extends UnitTest {
         used.add(convo.id);
         busyWith(convo.id, "A", "B", "C", "D", "E");
         assertEquals(ItemChange.DONE, ConversationQueue.move(convo.id, id(convo.id, "E"), 1, ids(convo.id)));
+        assertEquals(List.of("B 0", "C 2", "D 3", "E 1"), stored(convo.id));
 
         ConversationQueue.forgetForTest(convo.id);
         var restored = Tx.run(() -> ConversationQueue.restoreLine(rowsOf(convo.id)));
@@ -691,6 +701,7 @@ class ConversationQueueLineTest extends UnitTest {
         // B's run consumes its stored row when it saves B's USER row (ConversationSink); no run happens here.
         ConversationQueue.discardPending(ConversationQueue.pendingIdsOf(handed));
         assertEquals(RunNow.PROMOTED, ConversationQueue.runNow(convo.id, "web", id(convo.id, "D"), turn));
+        assertEquals(List.of("C 1", "D 0"), stored(convo.id));
 
         ConversationQueue.forgetForTest(convo.id);
         var restored = Tx.run(() -> ConversationQueue.restoreLine(rowsOf(convo.id)));
@@ -707,6 +718,7 @@ class ConversationQueueLineTest extends UnitTest {
         used.add(convo.id);
         busyWith(convo.id, "A", "B", "C");
         ConversationQueue.setAllPaused(convo.id, true);
+        assertEquals(List.of("B 0 paused", "C 1 paused"), stored(convo.id));
 
         ConversationQueue.forgetForTest(convo.id);
         var restored = Tx.run(() -> ConversationQueue.restoreLine(rowsOf(convo.id)));
@@ -844,6 +856,115 @@ class ConversationQueueLineTest extends UnitTest {
                 "the store landed once the row was free");
     }
 
+    @Test
+    void aPauseWhoseStoreWaitsOnTheDatabaseTellsEveryTabFirst() throws Exception {
+        var convo = seedWeb();
+        used.add(convo.id);
+        busyWith(convo.id, "A", "B", "C");
+        long b = id(convo.id, "B");
+
+        var change = new ItemChange[1];
+        cuedWhileTheStoreWaits(convo.id, () -> change[0] = ConversationQueue.setPaused(convo.id, b, true));
+
+        assertEquals(ItemChange.DONE, change[0]);
+        assertEquals(List.of("B 0 paused", "C 1"), stored(convo.id), "the store landed once the row was free");
+    }
+
+    @Test
+    void aRunNowWhoseStoreWaitsOnTheDatabaseTellsEveryTabFirst() throws Exception {
+        var convo = seedWeb();
+        used.add(convo.id);
+        busyWith(convo.id, "A", "B", "C");
+        long c = id(convo.id, "C");
+
+        var outcome = new RunNow[1];
+        cuedWhileTheStoreWaits(convo.id, () -> outcome[0] = ConversationQueue.runNow(convo.id, "web", c, null));
+
+        assertEquals(RunNow.PROMOTED, outcome[0]);
+        assertEquals(List.of("B 1", "C 0"), stored(convo.id), "the store landed once the row was free");
+    }
+
+    /**
+     * Runs {@code write} while another transaction holds the conversation's first stored row, and asserts every tab is
+     * told of it before its store gets the row: the store exists only for a restart, so it holds up nothing else.
+     */
+    private static void cuedWhileTheStoreWaits(Long convId, Runnable write) throws Exception {
+        var holding = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var holder = Thread.ofPlatform().start(() -> Tx.run(() -> {
+            JPA.em().createQuery("UPDATE PendingInbound p SET p.queueOrder = 7 WHERE p.id = :id")
+                    .setParameter("id", rowsOf(convId).getFirst().id).executeUpdate();
+            holding.countDown();
+            awaitUninterruptibly(release);
+        }));
+        assertTrue(holding.await(10, TimeUnit.SECONDS), "test precondition: the row is held");
+        var cued = new CountDownLatch(1);
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_CONVERSATION_BUSY.equals(type) && convId.equals(data.get("conversationId"))) {
+                cued.countDown();
+            }
+        });
+        var writing = new Thread[1];
+        var notStored = "Queue order of conversation %d not stored".formatted(convId);
+        List<EventLogger.Captured> failedWhileHeld;
+        try {
+            failedWhileHeld = EventLogger.captureMatchingForTest(e -> e.message().startsWith(notStored), _ -> {
+                writing[0] = Thread.ofPlatform().start(write);
+                try {
+                    assertTrue(cued.await(5, TimeUnit.SECONDS), "no tab was told while the store waited on the row");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+            });
+        } finally {
+            release.countDown();
+            holder.join();
+            unsubscribe.run();
+        }
+        writing[0].join();
+        assertEquals(List.of(), failedWhileHeld, "the tabs were told while the store still waited, not after it gave up");
+    }
+
+    @Test
+    void aStoreOvertakenByANewerOneLandsNothingSoARestartRestoresTheNewerLine() throws Exception {
+        var convo = seedWeb();
+        used.add(convo.id);
+        busyWith(convo.id, "A", "B", "C");
+        long b = id(convo.id, "B");
+        long c = id(convo.id, "C");
+        // The pause's thread is held in its cue to the tabs, after it took its line and before it stores it.
+        var older = new Thread[1];
+        var held = new CountDownLatch(1);
+        var newerStored = new CountDownLatch(1);
+        var unsubscribe = NotificationBus.subscribeEvents((_, _) -> {
+            if (Thread.currentThread() != older[0]) return;
+            held.countDown();
+            awaitUninterruptibly(newerStored);
+        });
+        try {
+            older[0] = Thread.ofPlatform().unstarted(() -> ConversationQueue.setPaused(convo.id, b, true));
+            older[0].start();
+            assertTrue(held.await(10, TimeUnit.SECONDS), "test precondition: the pause took its line");
+
+            assertEquals(ItemChange.DONE, ConversationQueue.setPaused(convo.id, b, false));
+            assertEquals(ItemChange.DONE, ConversationQueue.move(convo.id, c, 0, List.of(b, c)));
+            assertEquals(List.of("B 1", "C 0"), stored(convo.id), "test precondition: the newer line landed");
+        } finally {
+            newerStored.countDown();
+            older[0].join();
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of("B 1", "C 0"), stored(convo.id), "the pause's older line, B paused ahead of C, never landed");
+        ConversationQueue.forgetForTest(convo.id);
+        var restored = Tx.run(() -> ConversationQueue.restoreLine(rowsOf(convo.id)));
+        var started = ConversationQueue.tryAcquireRestoredLine(convo.id, "web", restored);
+        assertNotNull(started);
+        assertEquals("C", started.message().text());
+        assertEquals(List.of("B"), line(convo.id));
+    }
+
     private static void sleepUninterruptibly(long ms) {
         try {
             Thread.sleep(ms);
@@ -959,6 +1080,7 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     private Conversation seed(String channelType) {
+        requestAgent = agent;
         return Tx.run(() -> {
             var convo = new Conversation();
             convo.agent = Agent.findById(agent.id);
@@ -971,6 +1093,12 @@ class ConversationQueueLineTest extends UnitTest {
 
     private static List<PendingInbound> rowsOf(Long convId) {
         return PendingInbound.find("conversation.id = ?1 ORDER BY id", convId).fetch();
+    }
+
+    /** Each stored row in the order it arrived: its text, its stored place, and whether it is paused. */
+    private static List<String> stored(Long convId) {
+        return Tx.run(() -> rowsOf(convId).stream()
+                .map(r -> r.text + " " + r.queueOrder + (r.paused ? " paused" : "")).toList());
     }
 
     private static List<String> storedTexts(Long convId) {

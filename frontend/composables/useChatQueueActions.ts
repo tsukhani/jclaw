@@ -57,7 +57,7 @@ export interface UseChatQueueActions {
 }
 
 /** The first words a control's name and a note's announcement quote (M1-16). */
-export function firstWords(text: string, n = 6): string {
+function firstWords(text: string, n = 6): string {
   const words = text.trim().split(/\s+/)
   return words.length > n ? `${words.slice(0, n).join(' ')}…` : text.trim()
 }
@@ -303,13 +303,15 @@ export function useChatQueueActions(deps: UseChatQueueActionsDeps): UseChatQueue
       next.splice(from, 1)
       next.splice(to, 0, item.id)
       order.value = next
-      announce(movedTo(items.value, item.id))
+      // Said only once the server took it: a refusal said a tick after a success can go unheard.
+      const moved = movedTo(items.value, item.id)
       movesInFlight++
       const ok = await itemWrite(item, 'move', '/move', 'POST', () => void move(item, where), { to, order: seen })
         .finally(() => {
           movesInFlight--
         })
-      if (!ok) order.value = null
+      if (ok) announce(moved)
+      else order.value = null
     }
     const queued = moveChain.then(run)
     moveChain = queued.catch(() => {})

@@ -20,6 +20,7 @@ import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import ChatQueueIconButton from '~/components/chat/queue/ChatQueueIconButton.vue'
 import ChatQueueMoveMenu from '~/components/chat/queue/ChatQueueMoveMenu.vue'
 import ChatQueueNote from '~/components/chat/queue/ChatQueueNote.vue'
+import ChatQueueDropLine from '~/components/chat/queue/ChatQueueDropLine.vue'
 import type { RunningRequestView } from '~/composables/useChatBackgroundTurn'
 import {
   displayWords,
@@ -33,7 +34,8 @@ import {
 } from '~/composables/useChatQueueActions'
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
 import { formatElapsed } from '~/composables/useStreamProgress'
-import { compactTime, fullTime } from '~/utils/compact-time'
+import { compactTime } from '~/utils/compact-time'
+import { fullTime } from '~/utils/outline-time'
 
 const props = withDefaults(defineProps<{
   /** The page's, over the line GET /api/conversations/{id}/queue last listed. */
@@ -478,25 +480,11 @@ const draggedRank = computed(() => {
             v-for="({ item, words, quote, subject }, index) in rows"
             :key="item.id"
           >
-            <!-- M1-26 drop line: 2 px emerald (3:1 on both rail backgrounds), a node at its start, the lifted copy under it. -->
-            <li
+            <ChatQueueDropLine
               v-if="dragging && dragging.before === item.id"
-              data-testid="queue-drop-line"
-              aria-hidden="true"
-              class="relative h-0 -my-px"
-            >
-              <span class="absolute left-1 right-1 -top-px h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-500" />
-              <span class="absolute left-0 -top-[4px] w-2 h-2 rounded-full border-2 border-emerald-600 dark:border-emerald-500 bg-(--rail-bg)" />
-              <div
-                v-if="draggedItem"
-                class="absolute z-[2] left-5 -right-1 top-1.5 flex gap-2 rounded-md bg-surface-elevated px-2 py-1.5 shadow-lg ring-1 ring-border rotate-[-1.5deg] pointer-events-none"
-              >
-                <span class="mt-0.5 w-5 h-5 shrink-0 inline-flex items-center justify-center rounded-full border border-border text-xs tabular-nums text-fg-muted">{{ draggedRank || '' }}</span>
-                <p class="min-w-0 text-sm leading-5 text-fg-primary line-clamp-2">
-                  {{ displayWords(draggedItem) }}
-                </p>
-              </div>
-            </li>
+              :item="draggedItem"
+              :rank="draggedRank"
+            />
 
             <!-- M1-14 waiting / M1-15 paused; while dragged, the gap it left. -->
             <li
@@ -665,15 +653,12 @@ const draggedRank = computed(() => {
               </template>
             </li>
           </template>
-          <li
+          <ChatQueueDropLine
             v-if="dragging && dragging.before === null"
-            data-testid="queue-drop-line"
-            aria-hidden="true"
-            class="relative h-0 -my-px"
-          >
-            <span class="absolute left-1 right-1 -top-px h-0.5 rounded-full bg-emerald-600 dark:bg-emerald-500" />
-            <span class="absolute left-0 -top-[4px] w-2 h-2 rounded-full border-2 border-emerald-600 dark:border-emerald-500 bg-(--rail-bg)" />
-          </li>
+            :item="draggedItem"
+            :rank="draggedRank"
+            at-end
+          />
         </ol>
       </TooltipProvider>
     </div>

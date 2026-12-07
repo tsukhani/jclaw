@@ -67,9 +67,14 @@ export function promptTime(iso: string, groupStart: string, zone: string, now: D
   return sameDay(iso, groupStart, zone) ? zonedClock(iso, zone) : dayClock(iso, zone, now)
 }
 
-/** The time a preview and an accessible description give: "Sat 5 Dec 2026 · 9:44 am", formatDateTime's form. */
-export function fullTime(iso: string, zone: string): string {
-  const weekday = new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', timeZone: zone })
+/**
+ * The time a preview, a tooltip and an accessible description give: "Sat 5 Dec 2026 · 9:44 am", formatDateTime's form.
+ * A null zone is the browser's.
+ */
+export function fullTime(iso: string, zone: string | null): string {
+  const at = Date.parse(iso)
+  if (!Number.isFinite(at)) return iso
+  const weekday = new Date(at).toLocaleDateString('en-GB', { weekday: 'short', ...(zone ? { timeZone: zone } : {}) })
   return `${weekday} ${formatDateTime(iso, zone)}`
 }
 

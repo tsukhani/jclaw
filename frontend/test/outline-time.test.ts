@@ -64,6 +64,14 @@ describe('outline times (M1 D39)', () => {
     expect(fullTime('2026-12-05T01:44:12Z', KL)).toBe('Sat 5 Dec 2026 · 9:44:12 am')
   })
 
+  it('reads the full time\'s weekday in the zone it is given', () => {
+    expect(fullTime('2026-12-05T03:00:00Z', 'America/New_York')).toBe('Fri 4 Dec 2026 · 10 pm')
+  })
+
+  it('echoes a full time it cannot read', () => {
+    expect(fullTime('not a time', KL)).toBe('not a time')
+  })
+
   it('gives a time element its offset and at most the milliseconds HTML\'s date-time allows', () => {
     expect(isoWithOffset('2026-12-05T01:44:00Z')).toBe('2026-12-05T01:44:00+00:00')
     expect(isoWithOffset('2026-12-05T01:44:00.123Z')).toBe('2026-12-05T01:44:00.123+00:00')

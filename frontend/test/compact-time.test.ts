@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compactTime, fullTime } from '~/utils/compact-time'
+import { compactTime } from '~/utils/compact-time'
 
 const SGT = 'Asia/Singapore'
 const NEW_YORK = 'America/New_York'
@@ -50,19 +50,5 @@ describe('compactTime (M1 D39)', () => {
   it('echoes a time it cannot read', () => {
     expect(compactTime('not a time', NOW, SGT)).toBe('not a time')
     expect(compactTime('', NOW, SGT)).toBe('')
-  })
-})
-
-describe('fullTime', () => {
-  it('gives the weekday, the date and the clock with its seconds', () => {
-    expect(fullTime('2026-12-05T07:39:05Z', SGT)).toBe('Sat 5 Dec 2026 · 3:39:05 pm')
-  })
-
-  it('reads the weekday in the zone it is given', () => {
-    expect(fullTime('2026-12-05T03:00:00Z', NEW_YORK)).toBe('Fri 4 Dec 2026 · 10 pm')
-  })
-
-  it('echoes a time it cannot read', () => {
-    expect(fullTime('not a time', SGT)).toBe('not a time')
   })
 })

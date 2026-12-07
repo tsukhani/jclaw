@@ -26,11 +26,3 @@ export function compactTime(iso: string, nowMs: number, zone: string | null = nu
   }
   return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', ...opts })
 }
-
-/** The whole time a tooltip gives: "Fri 5 Dec 2026 · 3:39:05 pm". */
-export function fullTime(iso: string, zone: string | null = null): string {
-  const at = Date.parse(iso)
-  if (!Number.isFinite(at)) return iso
-  const weekday = new Date(at).toLocaleDateString('en-GB', { weekday: 'short', ...(zone ? { timeZone: zone } : {}) })
-  return `${weekday} ${formatDateTime(iso, zone)}`
-}

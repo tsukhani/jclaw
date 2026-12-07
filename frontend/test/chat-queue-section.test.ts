@@ -378,17 +378,20 @@ describe('ChatQueueSection: its writes', () => {
     expect(live()).toBe('Canceled “Draft a short apology for the…”')
   })
 
-  it('asks before Clear all when two or more wait, and canceling the confirmation clears nothing', async () => {
+  // D8 and M1-09: two waiting is the fewest it asks for; the next test pins one, which it clears unasked.
+  it('asks before Clear all when two wait, and canceling the confirmation clears nothing', async () => {
+    line = [item(42, 'Compare these two nginx configs'), item(43, 'Draft a short apology', { paused: true })]
+    renumber()
     const w = await mountQueue()
 
     await button(w, 'Clear all').trigger('click')
     await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
-    expect(useConfirm()._state.message).toBe('Clear 3 waiting messages? They won’t run.')
+    expect(useConfirm()._state.message).toBe('Clear 2 waiting messages? They won’t run.')
     useConfirm()._resolve(false)
     await settle()
 
     expect(requests).toEqual([])
-    expect(w.findAll('[data-item-id]')).toHaveLength(3)
+    expect(w.findAll('[data-item-id]')).toHaveLength(2)
 
     await button(w, 'Clear all').trigger('click')
     await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
@@ -398,6 +401,19 @@ describe('ChatQueueSection: its writes', () => {
     expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
     expect(w.find('[data-testid="queue-empty"]').exists()).toBe(false)
     expect(w.findAll('[data-item-id]')).toHaveLength(0)
+    expect(live()).toBe('Cleared 2 waiting messages.')
+  })
+
+  it('asks before Clear all when three wait, naming all three', async () => {
+    const w = await mountQueue()
+
+    await button(w, 'Clear all').trigger('click')
+    await vi.waitFor(() => expect(useConfirm()._state.open).toBe(true))
+    expect(useConfirm()._state.message).toBe('Clear 3 waiting messages? They won’t run.')
+    useConfirm()._resolve(true)
+    await settle()
+
+    expect(requests).toEqual([{ method: 'DELETE', path: BASE, body: undefined }])
     expect(live()).toBe('Cleared 3 waiting messages.')
   })
 
@@ -481,6 +497,42 @@ describe('ChatQueueSection: moving', () => {
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-note"]').text())
       .toBe('Couldn’t move it: the line changed in another tab. Nothing changed.')
     expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists()).toBe(false)
+    // The move it shows at once is never said: the live region holds only the refusal.
+    expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: the line changed in another tab'])
+  })
+
+  it('says a move only once the server took it', async () => {
+    let answer!: () => void
+    override[`POST ${BASE}/44/move`] = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'done' })
+    })
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '44', '43'])
+    expect(announced).toEqual([])
+
+    answer()
+    await settle()
+
+    expect(announced).toEqual(['Moved to position 2 of 3.'])
+  })
+
+  it('a move the server failed to save says only that, and offers Retry', async () => {
+    override[`POST ${BASE}/44/move`] = (event) => {
+      setResponseStatus(event, 503)
+      return { type: 'error', code: 'internal_error', message: 'Unavailable.' }
+    }
+    const w = await mountQueue()
+
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['42', '43', '44'])
+    expect(announced).toEqual(['Couldn’t move “Then open a JF ticket for…”: JClaw couldn’t save it'])
+    expect(w.find('[data-item-id="44"] [data-testid="queue-item-retry"]').exists()).toBe(true)
   })
 
   it('the Move menu says the row, offers only the moves that apply, and a choice moves it there', async () => {
@@ -556,6 +608,30 @@ describe('ChatQueueSection: moving', () => {
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }])
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['44', '42', '43'])
     expect(document.querySelector('[data-testid="queue-move-menu"]')).toBeNull()
+  })
+
+  it('dragging past the last request shows the drop line at the end with the rank it would run at, and the drop moves it there', async () => {
+    const w = await mountQueue()
+    const rows = w.findAll('[data-item-id]')
+    rows.forEach((row, i) => {
+      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({ top: 100 + i * 70, height: 68, bottom: 168 + i * 70,
+        left: 0, right: 280, width: 280, x: 0, y: 100 + i * 70, toJSON: () => ({}) } as DOMRect)
+    })
+
+    await w.find('[data-item-id="42"] [data-testid="queue-item-handle"]').trigger('pointerdown', { button: 0, clientY: 130 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 300 }))
+    await settle()
+
+    const drop = w.find('[data-testid="queue-drop-line"]')
+    // Behind the paused 43 and 44, which runs next, it would run second.
+    expect(drop.text()).toBe('2Compare these two nginx configs and tell me which one dropped the webhook location block')
+    expect(w.findAll('li').map(li => li.attributes('data-testid')).filter(Boolean).at(-1)).toBe('queue-drop-line')
+
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 300 }))
+    await settle()
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 2, order: [42, 43, 44] } }])
+    expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43', '44', '42'])
   })
 
   it('Escape mid-drag puts the request back, and the release that follows moves nothing and opens no menu', async () => {
