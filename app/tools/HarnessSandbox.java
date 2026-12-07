@@ -9,6 +9,7 @@ import play.Play;
 import services.ConfigService;
 import services.EventLogger;
 import services.ExecutableProbeSupport;
+import services.GitCheckout;
 import services.KeptSkillFiles;
 import services.OwnAttachListener;
 import services.WorkspaceFiles;
@@ -42,7 +43,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -918,58 +918,112 @@ public final class HarnessSandbox {
      * What a coding run the operator approved to edit JClaw's own files may reach (JF-339), as canonical paths, the
      * form Seatbelt and bwrap match.
      *
-     * @param checkout the one folder it writes besides the temp folders and its harness's own state: JClaw's
-     *                 application folder, which on a source install is the checkout
-     * @param readOnly inside {@code checkout}, what it reads but never writes, whether or not each exists yet: what
-     *                 runs as the operator outside the run, unreviewed, which {@code git diff} may never show. Git runs
-     *                 {@code .githooks/} at the next commit and {@code .git/config} names the hooks path and aliases
-     *                 (the operator's ruling D6a); Claude Code runs the hooks {@code .claude/}'s settings name, the
-     *                 gitignored {@code settings.local.json} included, on every tool call in the checkout or a worktree
-     *                 in {@code .claude/worktrees/}, and the one in the tracked settings is
-     *                 {@code bin/policy-guard.mjs} (the operator's ruling of 2026-12-05 on JF-339). The gitignored code
-     *                 that runs outside the run is here too: the jars in {@code lib/} and the classes in
-     *                 {@code precompiled/} JClaw loads at its next start, and {@code frontend/node_modules}, whose
-     *                 lint-staged the pre-commit hook runs (the operator's ruling of 2026-12-06 on JF-339). The run
-     *                 leaves its changes uncommitted.
-     * @param hidden   neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
-     *                 ({@link SandboxHiddenRoots#secrets()}) and every agent's workspace, whose persona files an
-     *                 agent's own edit waits on the operator to change (JF-136, D6a)
-     * @param gradle   Gradle's state in {@code checkout}, which the run never changes either, since the next build loads
-     *                 its configuration cache and jclaw.sh runs the classes in {@code build/}; the run's Gradle keeps
-     *                 its own in the run's temp folder instead (the same ruling), so the run still compiles and tests
+     * @param checkout  the one folder it writes besides the temp folders and its harness's own state: JClaw's
+     *                  application folder, which on a source install is the checkout
+     * @param readOnly  inside {@code checkout}, what it reads but never writes, whether or not each exists yet: what
+     *                  runs as the operator outside the run, unreviewed, which {@code git diff} may never show. Git runs
+     *                  {@code .githooks/} at the next commit and {@code .git/config} names the hooks path and aliases
+     *                  (the operator's ruling D6a); Claude Code runs the hooks {@code .claude/}'s settings name, the
+     *                  gitignored {@code settings.local.json} included, on every tool call in the checkout or a worktree
+     *                  in {@code .claude/worktrees/}, and the one in the tracked settings is
+     *                  {@code bin/policy-guard.mjs} (the operator's ruling of 2026-12-05 on JF-339). Every other path
+     *                  git ignores is here too but the hidden folders, the run's scratch and its test results (the
+     *                  operator's rulings of 2026-12-06): the jars in {@code lib/} and the classes in
+     *                  {@code precompiled/} JClaw loads at its next start, the web interface in {@code public/spa/}, the
+     *                  sidecars' Python environments, and the lint-staged in {@code frontend/node_modules} the pre-commit
+     *                  hook runs. The run leaves its changes uncommitted.
+     * @param hidden    neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
+     *                  ({@link SandboxHiddenRoots#secrets()}) and every agent's workspace, whose persona files an
+     *                  agent's own edit waits on the operator to change (JF-136, D6a)
+     * @param ownCopies the run's scratch that runs code outside it, which it never changes in the checkout: Gradle's
+     *                  configuration cache and build folder, which the next build loads and whose classes jclaw.sh runs,
+     *                  the classes Play loads from {@code tmp/} at its next start, and the {@code frontend/.nuxt} the
+     *                  pre-commit hook's ESLint imports. The run gets its own of each where it can: an empty one on
+     *                  Linux, and on macOS, where Seatbelt cannot put another folder at a path, its Gradle's in its
+     *                  temp folder ({@link #newJclawEditGradleHome}), while there {@code tmp/} and {@code .nuxt} stay
+     *                  as they are, unwritable
      */
-    public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> gradle) {
+    public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies) {
 
-        /** What inside the checkout an approved run reads but never writes, folders and one file. */
+        /**
+         * What inside the checkout an approved run reads but never writes whether or not git ignores it: folders and
+         * one file a bundle install, which has no repository to ask, keeps too, and the ignored ones whose absence the
+         * listing would miss but macOS still keeps unmade.
+         */
         public static final List<String> READ_ONLY = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs",
-                "lib", "precompiled", "frontend/node_modules");
+                "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules");
 
-        /** Gradle's project cache and build folder, inside the checkout. */
-        public static final List<String> GRADLE = List.of(".gradle", "build");
+        /** {@link #ownCopies}, inside the checkout. */
+        public static final List<String> OWN_COPIES = List.of(".gradle", "build", "tmp", "frontend/.nuxt");
+
+        /** Ignored folders the run's tests write their results to, which stay writable where they are. */
+        public static final List<String> TEST_RESULTS = List.of("test-result", "coverage", ".nyc_output",
+                "frontend/test-report", "frontend/test-results", "frontend/playwright-report", "frontend/coverage");
 
         public JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden) {
             this(checkout, readOnly, hidden, List.of());
         }
 
-        /** The fence for this install. */
+        /**
+         * The fence for this install.
+         *
+         * @throws SandboxUnavailableException when the checkout is a git repository whose ignored paths git cannot list
+         */
         public static JclawEditFence current() {
             var hidden = new LinkedHashSet<>(SandboxHiddenRoots.secrets());
             hidden.add(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot()));
-            return of(Play.applicationPath.toPath(), List.copyOf(hidden));
+            return around(Play.applicationPath.toPath(), List.copyOf(hidden));
         }
 
-        /** The fence around {@code checkout}, with {@link #READ_ONLY} and {@link #GRADLE} in it, hiding {@code hidden}. */
-        public static JclawEditFence of(Path checkout, List<Path> hidden) {
+        /**
+         * The fence around {@code checkout} with what git ignores there read-only, hiding {@code hidden}. A folder with
+         * no {@code .git} is no repository, as on a bundle install, and only {@link #READ_ONLY} is kept from writes.
+         *
+         * @throws SandboxUnavailableException when {@code checkout} has a {@code .git} and git cannot list what it ignores
+         */
+        public static JclawEditFence around(Path checkout, List<Path> hidden) {
             var root = SandboxHiddenRoots.canonical(checkout);
-            return new JclawEditFence(root,
-                    READ_ONLY.stream().map(name -> SandboxHiddenRoots.canonical(root.resolve(name))).toList(), hidden,
-                    GRADLE.stream().map(name -> SandboxHiddenRoots.canonical(root.resolve(name))).toList());
+            if (!Files.exists(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return of(root, hidden, List.of());
+            var ignored = GitCheckout.ignoredPaths(root);
+            if (ignored == null) {
+                throw new SandboxUnavailableException(("sandbox: git could not list what %s ignores, which the run may"
+                        + " not change").formatted(root));
+            }
+            return of(root, hidden, ignored);
         }
 
-        /** What in the checkout the run never changes, as the approval prompt lists it: {@link #readOnly}, then {@link #gradle}. */
+        /** The fence around {@code checkout}, with {@link #READ_ONLY} and {@link #OWN_COPIES} in it, hiding {@code hidden}. */
+        public static JclawEditFence of(Path checkout, List<Path> hidden) {
+            return of(checkout, hidden, List.of());
+        }
+
+        /**
+         * {@link #of(Path, List)} with {@code ignored}, git's names for what it ignores relative to {@code checkout},
+         * read-only as well, but for what is hidden, the run's own or its test results, and what a read-only entry
+         * already holds. An ignored entry is kept at its own path, a link's included, never where a link leads.
+         */
+        public static JclawEditFence of(Path checkout, List<Path> hidden, List<String> ignored) {
+            var root = SandboxHiddenRoots.canonical(checkout);
+            var ownCopies = OWN_COPIES.stream().map(name -> SandboxHiddenRoots.canonical(root.resolve(name))).toList();
+            var open = new ArrayList<Path>(hidden);
+            open.addAll(ownCopies);
+            for (var name : TEST_RESULTS) open.add(SandboxHiddenRoots.canonical(root.resolve(name)));
+            var readOnly = new LinkedHashSet<Path>();
+            for (var name : READ_ONLY) readOnly.add(SandboxHiddenRoots.canonical(root.resolve(name)));
+            for (var name : ignored) {
+                var path = root.resolve(name).normalize();
+                if (!path.startsWith(root) || path.equals(root)) continue;
+                if (open.stream().anyMatch(path::startsWith) || readOnly.stream().anyMatch(path::startsWith)) continue;
+                readOnly.removeIf(entry -> entry.startsWith(path));
+                readOnly.add(path);
+            }
+            return new JclawEditFence(root, List.copyOf(readOnly), hidden, ownCopies);
+        }
+
+        /** What in the checkout the run never changes, as the approval prompt lists it: {@link #readOnly}, then {@link #ownCopies}. */
         public List<Path> unchanged() {
             var out = new ArrayList<>(readOnly);
-            out.addAll(gradle);
+            out.addAll(ownCopies);
             return List.copyOf(out);
         }
 
@@ -987,12 +1041,12 @@ public final class HarnessSandbox {
         }
 
         /**
-         * The folders between a {@link #readOnly} entry and the checkout, outermost first, once each: moving one aside
-         * would carry the entry away from the path its rule names and leave that path free.
+         * The folders between an {@link #unchanged} entry and the checkout, outermost first, once each: moving one aside
+         * would carry the entry away from the path its rule names, to be changed there and moved back.
          */
-        public List<Path> aboveReadOnly() {
+        public List<Path> aboveUnchanged() {
             var out = new LinkedHashSet<Path>();
-            for (var p : readOnly) {
+            for (var p : unchanged()) {
                 var chain = new ArrayList<Path>();
                 for (var up = p.getParent(); up != null && up.startsWith(checkout) && !up.equals(checkout); up = up.getParent()) {
                     chain.addFirst(up);
@@ -1027,8 +1081,9 @@ public final class HarnessSandbox {
 
     /**
      * Why a coding run the operator would approve to edit JClaw's own files could not be confined here, or null when it
-     * can: what {@link #wrapJclawEdit} would throw for {@code command}, the harness's. The request is refused before the
-     * operator is asked then (D18). On macOS it checks the run's folders can be named and made, short of making them.
+     * can: what {@link #wrapJclawEdit} would throw for {@code command}, the harness's, or {@link JclawEditFence#current}
+     * would. The request is refused before the operator is asked then (D18). On macOS it checks the run's folders can be
+     * named and made, short of making them.
      */
     public static @Nullable String jclawEditUnavailable(List<String> command) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
@@ -1037,6 +1092,7 @@ public final class HarnessSandbox {
         var ready = availability();
         if (!ready.available()) return ready.reason();
         try {
+            JclawEditFence.current();
             if (ready.mechanism().equals(BWRAP)) {
                 confinedRunPids();
                 return null;
@@ -1139,17 +1195,22 @@ public final class HarnessSandbox {
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var home = System.getProperty("user.home", "");
         if (ready.mechanism().equals(BWRAP)) {
-            // The tmpfs over each needs its mount point, and one missing would let the run make it on the host.
-            for (var dir : fence.gradle()) {
+            // The tmpfs over each needs its mount point, and one missing would let the run make it on the host. One
+            // whose folder is missing, frontend/.nuxt on a bundle, is left out: nothing outside the run reads it there.
+            var ownCopies = new ArrayList<Path>();
+            for (var dir : fence.ownCopies()) {
+                var parent = dir.getParent();
+                if (parent == null || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) continue;
                 try {
                     Files.createDirectories(dir);
                 } catch (IOException e) {
                     throw new SandboxUnavailableException("sandbox: the folder %s could not be made: %s"
                             .formatted(dir, e.getMessage()));
                 }
+                ownCopies.add(dir);
             }
             var present = new JclawEditFence(fence.checkout(), fence.readOnly(),
-                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.gradle());
+                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), ownCopies);
             return jclawEditLinuxArgv(argv, present, withTrustFolder(allowances), home, RUNS_AS_ROOT,
                     linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
         }
@@ -1173,7 +1234,7 @@ public final class HarnessSandbox {
     /**
      * Makes an approved self-edit run's Gradle user home in its own temp folder on macOS, and returns it: the run may not
      * write the operator's {@code ~/.gradle}, whose init scripts and build cache the operator's own builds would load,
-     * nor the checkout's {@code .gradle/} and {@code build/} ({@link JclawEditFence#gradle}). Its
+     * nor the checkout's {@code .gradle/} and {@code build/} ({@link JclawEditFence#ownCopies}). Its
      * {@code gradle.properties} moves the project cache there and turns the daemon off, so no Gradle the run starts
      * outlives its build, and an init script moves every project's build folder there. On Linux the run's home folder is
      * an empty tmpfs of its own already, and {@link #jclawEditLinuxArgv} gives it an empty {@code .gradle/} and
@@ -1203,8 +1264,11 @@ public final class HarnessSandbox {
     /**
      * The approved self-edit run's Seatbelt profile, public so a test can pin its text on any host: a coding run's
      * {@link #keyConfinedMacosProfile} around the checkout, its LaunchServices, signal and attach denies included, then
-     * {@code fence.unchanged()} kept from writes and hard links, and the folders above an entry
-     * ({@link JclawEditFence#aboveReadOnly}) from being renamed or removed.
+     * {@code fence.unchanged()} kept from writes and hard links, the folders above an entry
+     * ({@link JclawEditFence#aboveUnchanged}) from being renamed or removed, and a {@code .git} at any depth in the
+     * checkout, in any case, from being made or changed (the operator's ruling of 2026-12-06): git would run the hooks
+     * and the configuration of one made in a folder the operator runs git from. A folder holding one that the run moves
+     * in from its temp folder is not caught, since Seatbelt checks the paths a rename names and not what they hold.
      *
      * @param attachName the run's {@link #newAttachFolder}
      */
@@ -1215,13 +1279,14 @@ public final class HarnessSandbox {
         var sb = new StringBuilder(keyConfinedMacosProfile(fence.checkout().toFile(), allowances, home, fence.hidden(),
                 false, declaredSockets, folders, attachName, jvmPid));
         for (var p : fence.unchanged()) sb.append(rule("deny", "file-write* file-link", p.toString()));
-        var above = fence.aboveReadOnly();
+        var above = fence.aboveUnchanged();
         if (!above.isEmpty()) {
             sb.append("(deny file-write-unlink (require-any");
             for (var dir : above) sb.append(" (literal \"").append(escapeSeatbelt(dir.toString())).append("\")");
             sb.append("))\n");
         }
-        return sb.toString();
+        return sb.append("(deny file-write* file-link (require-all ").append(subpath(fence.checkout().toString()))
+                .append(" (regex #\"/\\.[Gg][Ii][Tt](/|$)\")))\n").toString();
     }
 
     /**
@@ -1229,14 +1294,16 @@ public final class HarnessSandbox {
      * {@link #linuxArgv(List, File, List, String, List, boolean, boolean, List, LinuxPids)} around the checkout, in a
      * user namespace, a PID namespace and a session of its own, with runtime folders of its own, and
      * {@code fence.readOnly()} bound read-only over the checkout's writable bind, each folder above an entry
-     * ({@link JclawEditFence#aboveReadOnly}) bound onto itself first. The kernel renames and removes no mount point, so
-     * neither an entry nor a folder holding one can be moved aside. bwrap binds only a path that exists, so one missing
-     * stays writable here, where the macOS rule covers it either way; a source checkout tracks {@code .githooks/},
-     * {@code .claude/} and {@code bin/policy-guard.mjs}, and a bundle has none of them. Each of
-     * {@code fence.gradle()} gets an empty tmpfs of the run's own, as a hidden folder does, so the run's Gradle writes
-     * there and the checkout's stays as it was; Gradle's user home is in the run's own home tmpfs already.
+     * ({@link JclawEditFence#aboveUnchanged}) bound onto itself right after it. The kernel renames and removes no mount
+     * point, so neither an entry nor a folder holding one can be moved aside. bwrap binds only a path that exists, so one
+     * missing stays writable here, where the macOS rule covers it either way; a source checkout tracks
+     * {@code .githooks/}, {@code .claude/} and {@code bin/policy-guard.mjs}, and a bundle has none of them. Each of
+     * {@code fence.ownCopies()} gets an empty tmpfs of the run's own, as a hidden folder does, so the run writes its
+     * Gradle state, {@code tmp/} and {@code frontend/.nuxt} there and the checkout's stay as they were; Gradle's user
+     * home is in the run's own home tmpfs already. No rule here keeps a {@code .git} from being made below the
+     * checkout: a mount covers a path that exists, never a name.
      *
-     * @param fence      with only the hidden folders that exist and its Gradle folders made: a tmpfs needs its mount
+     * @param fence      with only the hidden folders that exist and its own copies made: a tmpfs needs its mount
      *                   point
      * @param allowances the harness's own state and the trust folder ({@link #withTrustFolder})
      */
@@ -1245,24 +1312,17 @@ public final class HarnessSandbox {
                                                   String home, boolean asRoot, List<String> ownRuntime, LinuxPids pids) {
         var reads = new ArrayList<>(allowances);
         for (var p : fence.readOnly()) reads.add(p.toString());
-        var ownCopies = new ArrayList<>(fence.hidden());
-        ownCopies.addAll(fence.gradle());
+        var emptied = new ArrayList<>(fence.hidden());
+        emptied.addAll(fence.ownCopies());
         var out = new ArrayList<>(inOwnUserNamespace(linuxArgv(argv, fence.checkout().toFile(), reads, home,
-                ownCopies, false, asRoot, ownRuntime, pids)));
-        var pinned = new HashSet<Path>();
-        for (var entry : fence.readOnly()) {
-            var holders = new ArrayList<Path>();
-            for (var dir : fence.aboveReadOnly()) {
-                if (entry.startsWith(dir) && pinned.add(dir)) holders.add(dir);
-            }
-            if (holders.isEmpty()) continue;
-            for (int i = 0; i + 1 < out.size(); i++) {
-                if ("--ro-bind-try".equals(out.get(i)) && entry.toString().equals(out.get(i + 1))) {
-                    var binds = new ArrayList<String>();
-                    for (var dir : holders) binds.addAll(List.of("--bind-try", dir.toString(), dir.toString()));
-                    out.addAll(i, binds);
-                    break;
-                }
+                emptied, false, asRoot, ownRuntime, pids)));
+        var checkout = fence.checkout().toString();
+        for (int i = 0; i + 2 < out.size(); i++) {
+            if ("--bind".equals(out.get(i)) && checkout.equals(out.get(i + 1)) && checkout.equals(out.get(i + 2))) {
+                var holders = new ArrayList<String>();
+                for (var dir : fence.aboveUnchanged()) holders.addAll(List.of("--bind-try", dir.toString(), dir.toString()));
+                out.addAll(i + 3, holders);
+                break;
             }
         }
         return List.copyOf(out);

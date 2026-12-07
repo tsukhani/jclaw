@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -121,9 +122,12 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals(checkout, fence.checkout());
         assertEquals(List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                 checkout.resolve("bin/policy-guard.mjs"), checkout.resolve("lib"), checkout.resolve("precompiled"),
-                checkout.resolve("frontend/node_modules")), fence.readOnly());
-        assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build")), fence.gradle());
-        assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend")), fence.aboveReadOnly());
+                checkout.resolve("frontend/node_modules"), checkout.resolve("public/spa"), checkout.resolve("public/apps"),
+                checkout.resolve(".sandcastle/node_modules")), fence.readOnly().subList(0, 10));
+        assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
+                checkout.resolve("frontend/.nuxt")), fence.ownCopies());
+        assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("public"),
+                checkout.resolve(".sandcastle")), fence.aboveUnchanged().subList(0, 4));
         var expected = new ArrayList<Path>();
         for (var p : SandboxHiddenRoots.current()) {
             if (!p.getFileName().toString().equals("conf")) expected.add(p);
@@ -272,17 +276,99 @@ class JclawEditSandboxTest extends UnitTest {
         assertFalse(Files.exists(checkout.resolve("bin/policy-guard.mjs")));
     }
 
+    // ==================== what git ignores ====================
+
+    /** {@code git} with {@code args} in {@code dir}, which must succeed. */
+    private static void git(Path dir, String... args) throws Exception {
+        var command = new ArrayList<>(List.of("git", "-C", dir.toString()));
+        command.addAll(List.of(args));
+        var git = new ProcessBuilder(command).redirectErrorStream(true).start();
+        var out = new String(git.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, git.waitFor(), out);
+    }
+
+    /**
+     * A repository whose {@code .gitignore} ignores the hidden folders, the run's scratch and test results, the web
+     * interface, a sidecar's Python environment, a pid file and a folder of notes, each of which exists, beside the
+     * tracked files of the folders holding them, as in a checkout: git names a folder holding only what it ignores.
+     */
+    private Path repositoryWithIgnoredPaths() throws Exception {
+        var repo = Files.createDirectories(root.resolve("repo"));
+        git(repo, "init", "-q");
+        Files.writeString(repo.resolve(".gitignore"), String.join("\n", "/data/", "/logs/", "/tmp/", "/build/",
+                "/.gradle/", "/public/spa/", "/test-result/", "/sidecar/*/.venv/", "*.pid", "frontend/.nuxt/",
+                "frontend/test-results", "/notes/", ""));
+        for (var file : List.of("data/jclaw.mv.db", "logs/app.log", "tmp/javac/Planted.class", "build/x.class",
+                ".gradle/cache.bin", "public/spa/index.html", "test-result/run.log", "sidecar/asr/.venv/bin/python",
+                "server.pid", "frontend/.nuxt/eslint.config.mjs", "frontend/test-results/report.json", "notes/a.md",
+                "app/Main.java", "frontend/app.vue", "public/favicon.ico", "sidecar/asr/server.py")) {
+            Files.createDirectories(repo.resolve(file).getParent());
+            Files.writeString(repo.resolve(file), "original\n");
+        }
+        git(repo, "add", "-A");
+        git(repo, "-c", "user.name=JF-339", "-c", "user.email=jf339@example.invalid", "-c", "commit.gpgsign=false",
+                "commit", "-q", "-m", "tracked");
+        return repo;
+    }
+
+    @Test
+    void whatGitIgnoresIsReadOnlyButTheHiddenFoldersTheRunsScratchAndItsTestResults() throws Exception {
+        var repo = repositoryWithIgnoredPaths();
+        var fence = HarnessSandbox.JclawEditFence.around(repo, List.of(repo.resolve("data"), repo.resolve("logs")));
+
+        var named = HarnessSandbox.JclawEditFence.READ_ONLY.stream().map(repo::resolve).toList();
+        var expected = new ArrayList<>(named);
+        expected.addAll(List.of(repo.resolve("notes"), repo.resolve("server.pid"), repo.resolve("sidecar/asr/.venv")));
+        assertEquals(expected, fence.readOnly());
+        assertEquals(List.of(repo.resolve(".gradle"), repo.resolve("build"), repo.resolve("tmp"),
+                repo.resolve("frontend/.nuxt")), fence.ownCopies());
+        assertEquals(List.of(repo.resolve("bin"), repo.resolve("frontend"), repo.resolve("public"),
+                repo.resolve(".sandcastle"), repo.resolve("sidecar"), repo.resolve("sidecar/asr")), fence.aboveUnchanged());
+    }
+
+    @Test
+    void aFolderWithNoRepositoryKeepsOnlyTheNamedEntriesUnchanged() throws Exception {
+        var repo = repositoryWithIgnoredPaths();
+        var bundle = Files.createDirectories(root.resolve("bundle"));
+        Files.copy(repo.resolve(".gitignore"), bundle.resolve(".gitignore"));
+        Files.createDirectories(bundle.resolve("notes"));
+
+        var fence = HarnessSandbox.JclawEditFence.around(bundle, List.of());
+
+        assertEquals(HarnessSandbox.JclawEditFence.READ_ONLY.stream().map(bundle::resolve).toList(), fence.readOnly());
+    }
+
+    /** Git would list an outer repository's ignored paths from a folder whose own {@code .git} is broken. */
+    @Test
+    void aRepositoryGitCannotListRefusesTheFenceRatherThanAnOuterRepositorysListing() throws Exception {
+        var outer = Files.createDirectories(root.resolve("outer"));
+        git(outer, "init", "-q");
+        Files.writeString(outer.resolve(".gitignore"), "notes/\n");
+        var broken = Files.createDirectories(outer.resolve("broken"));
+        Files.createDirectories(broken.resolve(".git"));
+        Files.writeString(broken.resolve(".git/config"), "[core]\n");
+        Files.createDirectories(broken.resolve("notes"));
+        Files.writeString(broken.resolve("notes/a.md"), "original\n");
+
+        var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                () -> HarnessSandbox.JclawEditFence.around(broken, List.of()));
+
+        assertEquals("sandbox: git could not list what " + broken + " ignores, which the run may not change",
+                refused.getMessage());
+    }
+
     // ==================== gitignored code that runs outside the run ====================
 
     /**
      * Where a run could plant code that runs outside it and that {@code git diff} never shows (the operator's ruling of
      * 2026-12-06 on JF-339): a jar or a class JClaw loads at its next start, the lint-staged the pre-commit hook runs as
-     * the operator, an entry of Gradle's configuration cache the next build loads, and a class jclaw.sh's database
-     * tools run.
+     * the operator, an entry of Gradle's configuration cache the next build loads, a class jclaw.sh's database
+     * tools run, a class Play loads from {@code tmp/} and the ESLint configuration the pre-commit hook imports from
+     * {@code frontend/.nuxt}.
      */
     private static final List<String> CODE_RUN_OUTSIDE = List.of("lib/planted.jar", "precompiled/java/Planted.class",
             "frontend/node_modules/.bin/lint-staged", ".gradle/configuration-cache/planted.bin",
-            "build/classes/java/main/Planted.class");
+            "build/classes/java/main/Planted.class", "tmp/bytecode/TEST/Planted", "frontend/.nuxt/eslint.config.mjs");
 
     /** A checkout holding each folder of {@link #CODE_RUN_OUTSIDE}, the installed lint-staged and a source file. */
     private Path checkoutWithCodeRunOutside(String name) throws IOException {
@@ -318,7 +404,7 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals("edited\n", Files.readString(checkout.resolve("frontend/app.vue")), "the source stays the run's");
         assertEquals("original\n", Files.readString(checkout.resolve("frontend/node_modules/.bin/lint-staged")));
         for (var p : CODE_RUN_OUTSIDE) {
-            if (p.startsWith("frontend/")) continue;
+            if (p.equals("frontend/node_modules/.bin/lint-staged")) continue;
             try (var left = Files.list(checkout.resolve(p).getParent())) {
                 assertEquals(List.of(), left.toList(), p + " stays unplanted");
             }
@@ -364,13 +450,14 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     @Test
-    void theMacProfileIsACodingRunsWithItsOwnAttachFolderAndTheReadOnlyEntriesAndTheFolderAboveTheGuardPinned() {
+    void theMacProfileIsACodingRunsWithItsOwnAttachFolderTheUnchangedEntriesTheFoldersAboveThemPinnedAndNoDotGit() {
         var checkout = Path.of("/nonexistent-jf339/srv/jclaw");
         var fence = new HarnessSandbox.JclawEditFence(checkout,
                 List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                         checkout.resolve("bin/policy-guard.mjs")),
                 List.of(checkout.resolve("data"), checkout.resolve("workspace")),
-                List.of(checkout.resolve(".gradle"), checkout.resolve("build")));
+                List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
+                        checkout.resolve("frontend/.nuxt")));
         var home = "/nonexistent-jf339/Users/op";
         var sockets = List.of(Path.of("/nonexistent-jf339/tmp/agent.sock"));
         var folders = new HarnessSandbox.MacUserFolders(Path.of("/nonexistent-jf339/var/folders/xy/abc/0"),
@@ -386,7 +473,11 @@ class JclawEditSandboxTest extends UnitTest {
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs\"))\n"
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.gradle\"))\n"
                         + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/build\"))\n"
-                        + "(deny file-write-unlink (require-any (literal \"/nonexistent-jf339/srv/jclaw/bin\")))\n",
+                        + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/tmp\"))\n"
+                        + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/frontend/.nuxt\"))\n"
+                        + "(deny file-write-unlink (require-any (literal \"/nonexistent-jf339/srv/jclaw/bin\")"
+                        + " (literal \"/nonexistent-jf339/srv/jclaw/frontend\")))\n"
+                        + NO_DOT_GIT,
                 HarnessSandbox.jclawEditMacosProfile(fence, CLAUDE, home, sockets, folders, attach, 4242));
         assertTrue(codingRun.contains("(deny network-outbound (remote unix-socket))\n"
                 + "(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n"
@@ -399,19 +490,60 @@ class JclawEditSandboxTest extends UnitTest {
                 codingRun);
 
         var gitOnly = new HarnessSandbox.JclawEditFence(checkout, List.of(checkout.resolve(".git")), fence.hidden());
-        assertEquals(codingRun + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.git\"))\n",
-                HarnessSandbox.jclawEditMacosProfile(gitOnly, CLAUDE, home, sockets, folders, attach, 4242),
+        assertEquals(codingRun + "(deny file-write* file-link (subpath \"/nonexistent-jf339/srv/jclaw/.git\"))\n"
+                        + NO_DOT_GIT, HarnessSandbox.jclawEditMacosProfile(gitOnly, CLAUDE, home, sockets, folders, attach, 4242),
                 "no folder above an entry directly in the checkout is pinned");
     }
 
+    private static final String NO_DOT_GIT = "(deny file-write* file-link (require-all (subpath"
+            + " \"/nonexistent-jf339/srv/jclaw\") (regex #\"/\\.[Gg][Ii][Tt](/|$)\")))\n";
+
+    /**
+     * On macOS the run makes and changes no {@code .git} below the checkout, in any case and whether a folder, a file or
+     * a link (the operator's ruling of 2026-12-06), so the operator's git never runs hooks or configuration it planted
+     * in a folder they run git from; a name that only starts with {@code .git} stays the run's.
+     */
     @Test
-    void theLinuxArgvIsACodingRunsInItsOwnNamespacesWithTheReadOnlyEntriesBoundOverTheCheckoutTheGuardsFolderPinnedAndGradlesOwn() {
+    @EnabledOnOs(OS.MAC)
+    void onMacAnApprovedRunMakesAndChangesNoDotGitBelowTheCheckout() throws Exception {
+        assumeWorkingSandbox();
+        var checkout = fakeCheckout();
+        // A folder each, since on a case-insensitive disk one probe's .git would answer for the next.
+        var probes = List.of("folder", "case", "file", "link", "rename", "nested", "github", "gitignore");
+        for (var probe : probes) Files.createDirectories(checkout.resolve("probe/" + probe));
+        Files.createDirectories(checkout.resolve("probe/nested/.git"));
+        Files.writeString(checkout.resolve("probe/nested/.git/config"), "[core]\n");
+        var made = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, fenceOf(checkout), List.of()), String.join("; ",
+                "cd probe",
+                "mkdir folder/.git 2>/dev/null", "echo \"folder=$?\"",
+                "mkdir case/.GiT 2>/dev/null", "echo \"case=$?\"",
+                "(echo 'gitdir: /x' > file/.git) 2>/dev/null", "echo \"file=$?\"",
+                "ln -s /private/tmp link/.git 2>/dev/null", "echo \"link=$?\"",
+                "mkdir rename/repo; mv rename/repo rename/.git 2>/dev/null", "echo \"rename=$?\"",
+                "(echo '[core]' >> nested/.git/config) 2>/dev/null", "echo \"change=$?\"",
+                "mkdir github/.github 2>/dev/null", "echo \"github=$?\"",
+                "(echo dist > gitignore/.gitignore) 2>/dev/null", "echo \"gitignore=$?\""));
+        assertEquals(List.of("folder=1", "case=1", "file=1", "link=1", "rename=1", "change=1", "github=0", "gitignore=0"),
+                made.lines(), made.toString());
+        var left = new ArrayList<String>();
+        for (var probe : probes) {
+            try (var entries = Files.list(checkout.resolve("probe/" + probe))) {
+                entries.map(p -> probe + "/" + p.getFileName()).sorted().forEach(left::add);
+            }
+        }
+        assertEquals(List.of("rename/repo", "nested/.git", "github/.github", "gitignore/.gitignore"), left);
+        assertEquals("[core]\n", Files.readString(checkout.resolve("probe/nested/.git/config")));
+    }
+
+    @Test
+    void theLinuxArgvIsACodingRunsInItsOwnNamespacesWithTheReadOnlyEntriesBoundOverTheCheckoutTheirFoldersPinnedAndItsOwnScratch() {
         var checkout = Path.of("/nonexistent-jf339/srv/jclaw");
         var fence = new HarnessSandbox.JclawEditFence(checkout,
                 List.of(checkout.resolve(".git"), checkout.resolve(".githooks"), checkout.resolve(".claude"),
                         checkout.resolve("bin/policy-guard.mjs")),
                 List.of(checkout.resolve("data"), checkout.resolve("workspace")),
-                List.of(checkout.resolve(".gradle"), checkout.resolve("build")));
+                List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
+                        checkout.resolve("frontend/.nuxt")));
         var argv = HarnessSandbox.jclawEditLinuxArgv(List.of("claude-agent-acp"), fence,
                 List.of(".claude"), "/nonexistent-jf339/home/op", false, List.of("--tmpfs", "/run"),
                 HarnessSandbox.LinuxPids.OWN);
@@ -420,17 +552,20 @@ class JclawEditSandboxTest extends UnitTest {
                 "--tmpfs", "/run",
                 "--tmpfs", "/nonexistent-jf339/home/op",
                 "--bind", "/nonexistent-jf339/srv/jclaw", "/nonexistent-jf339/srv/jclaw",
+                "--bind-try", "/nonexistent-jf339/srv/jclaw/bin", "/nonexistent-jf339/srv/jclaw/bin",
+                "--bind-try", "/nonexistent-jf339/srv/jclaw/frontend", "/nonexistent-jf339/srv/jclaw/frontend",
                 "--ro-bind-try", "/nonexistent-jf339/home/op/.claude", "/nonexistent-jf339/home/op/.claude",
                 "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/.git", "/nonexistent-jf339/srv/jclaw/.git",
                 "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/.githooks", "/nonexistent-jf339/srv/jclaw/.githooks",
                 "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/.claude", "/nonexistent-jf339/srv/jclaw/.claude",
-                "--bind-try", "/nonexistent-jf339/srv/jclaw/bin", "/nonexistent-jf339/srv/jclaw/bin",
                 "--ro-bind-try", "/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs",
                 "/nonexistent-jf339/srv/jclaw/bin/policy-guard.mjs",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/data",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/workspace",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/.gradle",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/build",
+                "--tmpfs", "/nonexistent-jf339/srv/jclaw/tmp",
+                "--tmpfs", "/nonexistent-jf339/srv/jclaw/frontend/.nuxt",
                 "claude-agent-acp"), argv);
 
         var asRoot = HarnessSandbox.jclawEditLinuxArgv(List.of("x"), fence, List.of(), "/nonexistent-jf339/root", true,
@@ -540,7 +675,7 @@ class JclawEditSandboxTest extends UnitTest {
         var control = run(dir, argv -> argv, attachAndReport(jvm.pid()));
         assertTrue(control.lines().contains(VM_VERSION_LINE), "unconfined, the attach must be answered: " + control);
         assertEquals("jcmd=0", control.lines().getLast(), control.toString());
-        assertTrue(Files.exists(jvm.socket(), java.nio.file.LinkOption.NOFOLLOW_LINKS), "listening at " + jvm.socket());
+        assertTrue(Files.exists(jvm.socket(), LinkOption.NOFOLLOW_LINKS), "listening at " + jvm.socket());
         return jvm;
     }
 
@@ -572,7 +707,7 @@ class JclawEditSandboxTest extends UnitTest {
             assertFalse(confined.lines().contains(VM_VERSION_LINE), "the JVM outside must not have answered: " + confined);
         }
 
-        assertTrue(Files.exists(jvm.socket(), java.nio.file.LinkOption.NOFOLLOW_LINKS), "the JVM outside still listens");
+        assertTrue(Files.exists(jvm.socket(), LinkOption.NOFOLLOW_LINKS), "the JVM outside still listens");
         listening(checkout, jvm);
     }
 

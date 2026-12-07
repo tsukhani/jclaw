@@ -51,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,6 +83,8 @@ class JclawEditSpawnTest extends UnitTest {
 
     /** In the checkout, where an approved run may write on every platform; a temp folder is the sandbox's own. */
     private Path dir;
+    /** Where the harness leaves its sentinel: a test-result folder, which an approved run writes in place. */
+    private Path results;
     private Path harness;
     private Path sentinel;
 
@@ -94,7 +97,9 @@ class JclawEditSpawnTest extends UnitTest {
         ShellSandboxDefaults.resetUnconfined();
         dir = Files.createDirectories(Play.applicationPath.toPath()
                 .resolve("tmp/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
-        sentinel = dir.resolve("harness-ran");
+        results = Files.createDirectories(Play.applicationPath.toPath()
+                .resolve("test-result/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
+        sentinel = results.resolve("harness-ran");
         harness = dir.resolve("harness.sh");
         Files.writeString(harness, "#!/bin/sh\ncat >/dev/null 2>&1\ntouch " + sentinel + "\npwd -P\n");
         assertTrue(harness.toFile().setExecutable(true, false));
@@ -113,8 +118,10 @@ class JclawEditSpawnTest extends UnitTest {
         ConfigService.clearCache();
         DangerousActionGate.clearGrantsForTest();
         ShellSandboxDefaults.reset();
-        try (var files = Files.walk(dir)) {
-            for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+        for (var folder : List.of(dir, results)) {
+            try (var files = Files.walk(folder)) {
+                for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            }
         }
     }
 
@@ -257,21 +264,51 @@ class JclawEditSpawnTest extends UnitTest {
         }
     }
 
+    /** What git ignores in {@code root} and that exists, as git names it, asked apart from the code under test. */
+    private static List<String> gitIgnoredIn(Path root) throws Exception {
+        var git = new ProcessBuilder("git", "-C", root.toString(), "ls-files", "-z", "--others", "--ignored",
+                "--exclude-standard", "--directory").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        var out = new String(git.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, git.waitFor());
+        return Arrays.stream(out.split("\0")).filter(n -> !n.isEmpty()).toList();
+    }
+
     /**
-     * What in {@code root} the run never changes and that exists, as the prompt names it, a folder's with a trailing
-     * slash: git's, Claude Code's and the policy guard (D6a, 2026-12-05), the gitignored code JClaw and the pre-commit
-     * hook load, and Gradle's state (2026-12-06).
+     * What in {@code root} the run never changes and that exists, relative to it: git's, Claude Code's and the policy
+     * guard (D6a, 2026-12-05), the code JClaw and the pre-commit hook load, then whatever else git ignores but the
+     * hidden folders, the run's scratch and its test results, then the scratch it gets its own copies of (2026-12-06).
      */
-    private static List<String> readOnlyNamesIn(Path root) {
-        var out = new ArrayList<String>();
-        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
-                "frontend/node_modules", ".gradle", "build")) {
-            var p = root.resolve(n);
-            if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
-                out.add(Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? n + "/" : n);
-            }
+    private static List<String> unchangedIn(Path root) throws Exception {
+        var ownCopies = List.of(".gradle", "build", "tmp", "frontend/.nuxt");
+        var open = new ArrayList<>(ownCopies);
+        open.addAll(List.of("certs", "data", "logs", "workspace-test/" + TestJvm.number(), "test-result", "coverage",
+                ".nyc_output", "frontend/test-report", "frontend/test-results", "frontend/playwright-report",
+                "frontend/coverage"));
+        var names = new ArrayList<>(List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
+                "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules"));
+        for (var ignored : gitIgnoredIn(root)) {
+            var n = ignored.endsWith("/") ? ignored.substring(0, ignored.length() - 1) : ignored;
+            var covered = new ArrayList<>(open);
+            covered.addAll(names);
+            if (covered.stream().noneMatch(o -> n.equals(o) || n.startsWith(o + "/"))) names.add(n);
         }
-        return out;
+        names.addAll(ownCopies);
+        return names.stream().filter(n -> Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)).toList();
+    }
+
+    /** {@link #unchangedIn} as the prompt names it, a folder's with a trailing slash. */
+    private static List<String> readOnlyNamesIn(Path root) throws Exception {
+        return unchangedIn(root).stream()
+                .map(n -> Files.isDirectory(root.resolve(n), LinkOption.NOFOLLOW_LINKS) ? n + "/" : n).toList();
+    }
+
+    /** The top-level names an approved run may not write in {@code root}: the unchanged and the hidden ones. */
+    private static Set<String> closedIn(Path root) throws Exception {
+        var closed = new HashSet<>(Set.of("certs", "data", "logs"));
+        for (var n : unchangedIn(root)) {
+            if (!n.contains("/")) closed.add(n);
+        }
+        return closed;
     }
 
     private static long runsStartedBy(Chat chat) {
@@ -316,8 +353,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertNotNull(request.recordId());
         assertEquals(new JclawEditApprovals.Request(request.id(), chat.conversationId(), request.recordId(), "call-1",
                 request.turn(), 1, chat.agentName(), TASK, "generic", "harness.sh", harness.toString(), root.toString(),
-                writableIn(root, Set.of(".git", ".githooks", ".claude", "lib", "precompiled", ".gradle", "build", "certs",
-                        "data", "logs")), readOnly,
+                writableIn(root, closedIn(root)), readOnly,
                 List.of("certs", "data", "logs", "tmp/test-skill-kept/" + jvm, "workspace-test/" + jvm), hiddenOutside,
                 OS.MAC.isCurrentOs() ? List.of("/private/tmp", "/private/var/folders") : List.of(),
                 List.of(".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".netrc"),
@@ -400,13 +436,9 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     /** The approved run's step line, worked out apart from the code under test. */
-    private static String approvedStep(Path root) {
+    private static String approvedStep(Path root) throws Exception {
         var jvm = TestJvm.number();
-        var readOnly = new ArrayList<String>();
-        for (var n : List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs", "lib", "precompiled",
-                "frontend/node_modules", ".gradle", "build")) {
-            if (Files.exists(root.resolve(n), LinkOption.NOFOLLOW_LINKS)) readOnly.add(root.resolve(n).toString());
-        }
+        var readOnly = unchangedIn(root).stream().map(n -> root.resolve(n).toString()).toList();
         return "editing JClaw's own files, as the operator approved: writes " + root + "; hidden: "
                 + String.join(", ", root.resolve("certs").toString(), root.resolve("data").toString(),
                 root.resolve("logs").toString(), root.resolve("tmp/test-skill-kept/" + jvm).toString(),

@@ -339,6 +339,8 @@ public final class JclawEditApprovals {
         var turnCancel = ToolContext.turnCancel();
         if (ToolContext.cancelled() || (turnCancel != null && turnCancel.get())) return new NotStarted(stopped);
 
+        // Before the record, so a fence that cannot be built leaves no request the operator could answer.
+        var fence = HarnessSandbox.JclawEditFence.current();
         var place = place();
         var id = UUID.randomUUID().toString();
         var toolCallId = ToolContext.toolCallId();
@@ -351,7 +353,6 @@ public final class JclawEditApprovals {
         fields.put("deadline", expiresAt.toString());
         var recordId = JclawEditRecords.insert(conversationId, fields);
 
-        var fence = HarnessSandbox.JclawEditFence.current();
         var checkout = fence.checkout();
         var request = new Request(id, conversationId, recordId, toolCallId, place.turn(), place.ordinal(),
                 spawning.name, task, String.valueOf(fields.get("harness")), String.valueOf(fields.get("harnessName")),
