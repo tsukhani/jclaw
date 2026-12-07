@@ -1180,8 +1180,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             Consumer<String> onToken, Consumer<String> onReasoning,
             @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel, boolean watched,
             CallStop stop) {
-        var attempts = watched ? Attempts.watched(onToken, onReasoning, stop)
-                : new Attempts(onToken, onReasoning, new Seen(), stop);
+        var attempts = Attempts.unread(onToken, onReasoning, watched, stop);
         boolean canFailOver = fallback != null && fallback.coversFor(primary);
         try {
             return primary.chatStreamedAccumulate(model, messages, tools, maxTokens, thinkingMode, channel, canFailOver,
@@ -1199,6 +1198,26 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             } catch (LlmException fallbackFailure) {
                 return failedCall(fallbackFailure, attempts);
             }
+        }
+    }
+
+    /**
+     * {@link #chatStreamAccumulateUnread} on {@code primary} alone, for a caller that asks the agent's fallback itself
+     * once this call settles: {@code timeoutEndsCall} is true when that fallback covers the primary, as the failover
+     * call sets it, so a timed-out attempt is not retried before the fallback is asked.
+     */
+    @SuppressWarnings("java:S107") // chatStreamAccumulateUnread's call surface, the timeout rule in place of the fallback
+    public static StreamAccumulator chatStreamAccumulateUnreadAlone(
+            LlmProvider primary, String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
+            Consumer<String> onToken, Consumer<String> onReasoning,
+            @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel,
+            boolean timeoutEndsCall, boolean watched, CallStop stop) {
+        var attempts = Attempts.unread(onToken, onReasoning, watched, stop);
+        try {
+            return primary.chatStreamedAccumulate(model, messages, tools, maxTokens, thinkingMode, channel,
+                    timeoutEndsCall, attempts);
+        } catch (LlmException e) {
+            return failedCall(e, attempts);
         }
     }
 
@@ -1243,6 +1262,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                             @Nullable CallStop stop) {
         /** The sync loop's: nothing reads its deltas, so a failure after one is still retried. */
         static final Attempts UNSEEN = new Attempts(_ -> { }, _ -> { }, new Seen(), null);
+
+        /** A no-reader call's: its deltas count as seen only when {@code watched}. */
+        static Attempts unread(Consumer<String> onToken, Consumer<String> onReasoning, boolean watched, CallStop stop) {
+            return watched ? watched(onToken, onReasoning, stop) : new Attempts(onToken, onReasoning, new Seen(), stop);
+        }
 
         static Attempts watched(Consumer<String> onToken, Consumer<String> onReasoning, CallStop stop) {
             var seen = new Seen();
@@ -1292,18 +1316,15 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         return failed;
     }
 
-    /** {@link #chat}'s contract, retries included, over a streamed exchange. */
+    /**
+     * {@link #chat}'s contract, retries included, over a streamed exchange, with one breaker outcome for the whole call
+     * as {@link #chat} records. {@code timeoutEndsCall} is {@link #executeWithRetry}'s, true where a fallback can take
+     * the call.
+     */
+    @SuppressWarnings("java:S107")
     public ChatResponse chatStreamed(String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
                                      @Nullable Integer maxTokens, @Nullable String thinkingMode,
-                                     @Nullable String channel) {
-        return chatStreamed(model, messages, tools, maxTokens, thinkingMode, channel, false);
-    }
-
-    /** One breaker outcome for the whole call, retries included, as {@link #chat} records; {@code timeoutEndsCall} is {@link #executeWithRetry}'s. */
-    @SuppressWarnings("java:S107")
-    private ChatResponse chatStreamed(String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
-                                      @Nullable Integer maxTokens, @Nullable String thinkingMode,
-                                      @Nullable String channel, boolean timeoutEndsCall) {
+                                     @Nullable String channel, boolean timeoutEndsCall) {
         var stream = chatStreamedAccumulate(model, messages, tools, maxTokens, thinkingMode, channel, timeoutEndsCall,
                 Attempts.UNSEEN);
         if (TURN_ROUNDS.isBound()) TURN_ROUNDS.get().addRound(stream);

@@ -53,11 +53,39 @@ final class StreamedCall {
             return LlmProvider.chatStreamAccumulateWithFailover(primary, fallback, model, messages, tools, onToken,
                     onReasoning, maxTokens, thinkingMode, channel);
         }
+        return stoppable((watched, stop) -> LlmProvider.chatStreamAccumulateUnread(primary, fallback, model, messages,
+                tools, onToken, onReasoning, maxTokens, thinkingMode, channel, watched, stop));
+    }
+
+    /**
+     * {@link #start} on {@code primary} alone, for a caller that asks the agent's fallback itself once this call
+     * settles. An unread call ends at its first timed-out attempt when {@code timeoutEndsCall}, as it does when a
+     * fallback covers the primary; a read call makes one attempt either way.
+     */
+    @SuppressWarnings("java:S107") // start's call surface, the timeout rule in place of the fallback
+    static LlmProvider.StreamAccumulator startAlone(LlmProvider primary, boolean timeoutEndsCall,
+                                                    String model, List<ChatMessage> messages,
+                                                    @Nullable List<ToolDef> tools, Consumer<String> onToken,
+                                                    Consumer<String> onReasoning, @Nullable Integer maxTokens,
+                                                    @Nullable String thinkingMode, @Nullable String channel) {
+        if (!unread()) {
+            return LlmProvider.chatStreamAccumulateWithFailover(primary, null, model, messages, tools, onToken,
+                    onReasoning, maxTokens, thinkingMode, channel);
+        }
+        return stoppable((watched, stop) -> LlmProvider.chatStreamAccumulateUnreadAlone(primary, model, messages,
+                tools, onToken, onReasoning, maxTokens, thinkingMode, channel, timeoutEndsCall, watched, stop));
+    }
+
+    /** An unread call, given whether watchers see its deltas and the stop the turn's flag ends it through. */
+    private interface UnreadCall {
+        LlmProvider.StreamAccumulator start(boolean watched, LlmProvider.CallStop stop);
+    }
+
+    private static LlmProvider.StreamAccumulator stoppable(UnreadCall call) {
         var mode = MODE.get();
         var stop = new LlmProvider.CallStop();
         try (var _ = TurnCancellation.register(mode.cancel(), stop::stop)) {
-            return LlmProvider.chatStreamAccumulateUnread(primary, fallback, model, messages, tools, onToken,
-                    onReasoning, maxTokens, thinkingMode, channel, mode.watched(), stop);
+            return call.start(mode.watched(), stop);
         }
     }
 }

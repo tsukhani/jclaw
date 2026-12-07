@@ -603,14 +603,16 @@ public final class ToolCallLoopRunner {
                 ModelResolver.effectiveModelId(agent, conversation), NO_MODEL_CONFIGURED);
         var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, retryMessages, tools);
 
-        var retry = syncRetry(agent, primary, modelId, retryMessages, tools, maxTokens, conversation.channelType);
+        // A timeout ends the primary's call at once when the fallback asked below can take it.
+        var retry = syncRetry(agent, primary, modelId, retryMessages, tools, maxTokens, conversation.channelType,
+                fallback != null && fallback.coversFor(primary));
         if (retry != null) return retry;
         if (fallback != null) {
             EventLogger.warn("llm", agent.name, conversation.channelType,
                     "Synthesis retry also empty — retrying on fallback %s / %s"
                             .formatted(fallback.provider().config().name(), fallback.modelId()));
             var second = syncRetry(agent, fallback.provider(), fallback.modelId(), retryMessages, tools, maxTokens,
-                    conversation.channelType);
+                    conversation.channelType, false);
             if (second != null) return second;
         }
         EventLogger.warn("llm", agent.name, conversation.channelType,
@@ -618,12 +620,17 @@ public final class ToolCallLoopRunner {
         return null;
     }
 
-    /** One reasoning-off retry on {@code provider}; null when it answered nothing or failed. */
+    /**
+     * One reasoning-off retry on {@code provider}, {@code timeoutEndsCall} as {@link LlmProvider#chatStreamed} takes it;
+     * null when it answered nothing or failed.
+     */
+    @SuppressWarnings("java:S107") // the retry's request plus who logs it and the timeout rule
     private static @Nullable LoopOutcome syncRetry(Agent agent, LlmProvider provider, String modelId,
                                                    List<ChatMessage> messages, @Nullable List<ToolDef> tools,
-                                                   @Nullable Integer maxTokens, @Nullable String channel) {
+                                                   @Nullable Integer maxTokens, @Nullable String channel,
+                                                   boolean timeoutEndsCall) {
         try {
-            var response = provider.chatStreamed(modelId, messages, tools, maxTokens, null, channel);
+            var response = provider.chatStreamed(modelId, messages, tools, maxTokens, null, channel, timeoutEndsCall);
             if (response == null || response.choices() == null || response.choices().isEmpty()) return null;
             var choice = response.choices().getFirst();
             var text = MessageHydrator.contentAsString(choice.message().content());
@@ -1263,8 +1270,9 @@ public final class ToolCallLoopRunner {
         var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(), retryMessages, tools);
 
         // On the primary alone, as the sync twin asks it: had this call failed over, the fallback asked below would
-        // be asked a second time.
-        var retry = StreamedCall.start(ctx.provider(), null,
+        // be asked a second time. A timeout still ends it at once when that fallback can take it.
+        var fallback = ctx.fallback();
+        var retry = StreamedCall.startAlone(ctx.provider(), fallback != null && fallback.coversFor(ctx.provider()),
                 modelId, retryMessages, tools, ctx.cb().onToken(), ctx.cb().onReasoning(),
                 maxTokens, null, ctx.channelType());
         var cancelled = awaitOrCancel(ctx, retry, priorContent, round);
@@ -1273,7 +1281,6 @@ public final class ToolCallLoopRunner {
         if (hasContent(retry)) return SynthesisRecovery.answered(retry.content(), retry.finishReason());
         logUnanswered(ctx, ctx.provider(), retry);
 
-        var fallback = ctx.fallback();
         if (fallback != null && retry.error() != null && retry.textSent()) {
             EventLogger.warn("llm", ctx.agent().name, null,
                     ("Not asking fallback %s / %s: the synthesis retry failed after its answer began to stream, so the "
