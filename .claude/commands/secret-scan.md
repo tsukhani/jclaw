@@ -69,6 +69,13 @@ Each hit reads `messages.txt:<n>:<sha>: <the message line>`. Nothing is subtract
 - Telegram bot token `\b\d{8,10}:[0-9A-Za-z_-]{35}\b` · Twilio `\bAC[0-9a-f]{32}\b` · SendGrid `\bSG\.[0-9A-Za-z_-]{22}\.[0-9A-Za-z_-]{43}\b` · npm `\bnpm_[0-9A-Za-z]{36}\b`
 - JWT `\beyJ[0-9A-Za-z_-]+\.eyJ[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+\b`
 
+*Formats GitHub's push protection refuses (CRITICAL when the value could be live, HIGH when it is made up; either fails the release):*
+GitHub refuses a push carrying one of these, real or made up, and `/deploy` pushes `origin` before `github`, so one reaching a release splits the two remotes: v1.1.1's push stopped at GitHub on four made-up test fixtures after Bitbucket had taken it (JF-819). Each pattern follows the provider's real token structure rather than its prefix alone, so a word placeholder such as `xoxb-test-token` does not match, and a match is a finding wherever it sits and whatever it holds: Phase 3's test-data, placeholder and `MemorySafety` dismissals do not apply to it, only *already released* does. The list follows GitHub's supported-patterns table, read 2026-12-08. That table pairs the AWS access key ID with its secret access key, so a lone key ID is left to the battery above, and it does not push-protect the Telegram bot token, the Google API key or JWTs.
+- Stripe `\bsk_(live|test)_[0-9A-Za-z]{20,}` · Slack webhook address `\bhooks\.slack\.com/(services|workflows)/[0-9A-Za-z]+/[0-9A-Za-z]+/[0-9A-Za-z]{16,}` · Slack token `\bxox[abposr]-[0-9]{8,}-[0-9]{8,}-[0-9A-Za-z-]{20,}`
+- GitLab `\bgl(pat|oas|dt|rt|rtr|cbt|ft|imt|agent|soat|ffct)-[0-9A-Za-z_-]{20,}` · GitHub `\bgh[pousr]_[0-9A-Za-z]{36}\b` / `\bgithub_pat_[0-9A-Za-z_]{82}\b`
+- OpenAI `\bsk-(proj-|svcacct-|admin-)?[0-9A-Za-z_-]{20,}T3BlbkFJ[0-9A-Za-z_-]{20,}` · Anthropic `\bsk-ant-(api|admin)[0-9]{2}-[0-9A-Za-z_-]{80,}` · Google OAuth client secret `\bGOCSPX-[0-9A-Za-z_-]{28}\b`
+- Twilio `\b(AC|SK)[0-9a-f]{32}\b` · SendGrid and npm as in the battery above
+
 *Generic hardcoded secrets (HIGH — verify the value is real, not an env-ref/placeholder/key-name):*
 - `(?i)(passwd|password|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|client[_-]?secret|private[_-]?key|encryption[_-]?key)\s*[:=]\s*["'][^"'\n]{8,}["']`
 - Connection strings with inline creds: `\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s:/@]+@` and `(?i)jdbc:[^\s"']*password=[^\s"'&]+`
@@ -84,7 +91,7 @@ Do **not** report a candidate that is any of the following. Note it in the "chec
 
 - **Externalized to the environment** — the *correct* pattern in source, not a leak: `System.getenv(...)`, `Play.configuration.getProperty(...)`, `${VAR}` / `${PLAY_SECRET}`, `process.env.X`, `import.meta.env`, `@Value("${...}")`, `os.environ`. A key *name* next to one of these is fine; only a literal value is a finding.
 - **Config-key-name constants**, not values — e.g. `KEY_SIGNING_SECRET = "signingSecret"`, `"webhookSecret"`, `"appSecret"`: the string is a config *identifier*, not a credential. Read the context to tell a key name from a value.
-- **This repo's deliberate design**: runtime secrets live in the gitignored `certs/.env` (not in code); `application.secret=${PLAY_SECRET}` is env-sourced; API tokens and passwords are stored **hashed** (`TokenHasher` SHA-256, `PasswordHasher` PBKDF2) — a stored hash is not a plaintext secret; the internal-API token for live tests is read from H2/env, not committed. The codebase's own `MemorySafety.looksLikeSecret` guard has test fixtures containing *fake* key-shaped strings — those are test data, not leaks.
+- **This repo's deliberate design**: runtime secrets live in the gitignored `certs/.env` (not in code); `application.secret=${PLAY_SECRET}` is env-sourced; API tokens and passwords are stored **hashed** (`TokenHasher` SHA-256, `PasswordHasher` PBKDF2) — a stored hash is not a plaintext secret; the internal-API token for live tests is read from H2/env, not committed. The codebase's own `MemorySafety.looksLikeSecret` guard has test fixtures containing *fake* key-shaped strings — those are test data, not leaks, unless one is in a format GitHub's push protection refuses (Phase 2).
 - **Placeholders / examples**: `YOUR_…`, `<…>`, `xxx…`, `changeme`, `example`, `dummy`, `placeholder`, `redacted`, `****`, all-identical-character strings, and anything shown as illustration in a comment.
 - **Public material**: publishable/public keys, public certificates without a private key, public JWKS.
 - **PII noise**: `@example.com` / `@test` addresses, `noreply@`, the org's own domains (e.g. `abundent.com`) used as config defaults, obviously-fabricated fixture data.
@@ -92,7 +99,7 @@ Do **not** report a candidate that is any of the following. Note it in the "chec
 
 - **Already released** (the range only): the recipe drops a line `BASE` held, but one moved or re-indented in the range comes back. When `git log -S<value>` shows the value was already in `BASE`, list it among the dismissed as released in `BASE`, which a `history` scan audits.
 
-A real-looking secret is still a finding **even inside a test file** — it's committed and, if live, compromised. Fake-but-real-shaped test data is not.
+A real-looking secret is still a finding **even inside a test file** — it's committed and, if live, compromised. Fake-but-real-shaped test data is not, unless its format is one GitHub's push protection refuses (Phase 2).
 
 **Phase 4 — (history mode only) scan the source history**
 
@@ -124,5 +131,7 @@ Most urgent action: <the single thing to do first>
 **Remediation always leads with rotation.** A secret that reached the repo is compromised the moment it's pushed or cloned — deleting the line does **not** un-leak it (it survives in git history and in every existing clone/CI cache). Order: **(1) rotate/revoke the credential at its source**, (2) replace the literal with an env/secret-manager reference (the pattern already used across `app/`), (3) if it was ever committed, purge it from history (`git filter-repo` or BFG) and force-push — flag this as a coordinated action, don't do it as a side effect. For PII: remove it and note any retention/deletion obligations.
 
 A finding from the range has not reached GitHub yet, since `/deploy` is the only push of `main`, but it is in this clone and on `origin` in any candidate branch that carries it, so rotate it all the same. A new commit fixes the tree, not the range: `/deploy` would still publish the commit that added it, and a secret in a commit message can only be reworded out of that commit. Whether to rewrite the unreleased commits so the value never reaches GitHub is the operator's call, made before the release and never as a side effect; nothing here force-pushes.
+
+A made-up value in a format GitHub's push protection refuses has nothing to rotate. A new commit rewrites it as a literal assembled at runtime, such as `"sk_" + "live_" + "…"`, which no pattern matches, but the commit that added it still goes out with the push. So the operator decides, as above, whether to reword that unreleased commit or to allow the value at GitHub when it refuses the push.
 
 **Rules of engagement:** read-only — do not edit, stage, commit, or fetch/send anything. Redact all secrets in the output. If a CRITICAL live credential is present, say so plainly and put rotation at the very top. If nothing survives verification, report **CLEAN** with the scope and the categories checked, so the green result is trustworthy rather than a shrug. Run by `/release-check`, the scan changes nothing either: the release check acts on its verdict.
