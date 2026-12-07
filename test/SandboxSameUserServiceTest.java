@@ -1189,17 +1189,17 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var ice = namedFile(files, "ice");
             var lightdm = namedFile(files, "xauthority");
             jclaw(proc, List.of());
-            fakeProcess(proc, 41, 1, List.of("Xvfb", ":3", "-auth", serverAuth, "-nolisten", "tcp"),
+            fakeProcess(proc, 41, List.of("Xvfb", ":3", "-auth", serverAuth, "-nolisten", "tcp"),
                     List.of("HOME=/home/u", "XAUTHORITY=" + xauth, "ICEAUTHORITY=" + ice, "XAUTHORITY=" + serverAuth));
-            fakeProcess(proc, 7, 1, List.of("xterm", "-e", "/bin/sh"),
+            fakeProcess(proc, 7, List.of("xterm", "-e", "/bin/sh"),
                     List.of("PATH=/bin", "XAUTHORITY=" + lightdm, "NOT_XAUTHORITY=" + namedFile(files, "not")));
-            var fenced = fakeProcess(proc, 300, 1, List.of("Xvfb", "-auth", namedFile(files, "fenced")),
+            var fenced = fakeProcess(proc, 300, List.of("Xvfb", "-auth", namedFile(files, "fenced")),
                     List.of("XAUTHORITY=" + namedFile(files, "fenced-x")));
             namespace(fenced, "user:[4026532001]");
-            var otherUid = fakeProcess(proc, 55, 1, List.of("Xvfb", "-auth", namedFile(files, "other-uid")),
+            var otherUid = fakeProcess(proc, 55, List.of("Xvfb", "-auth", namedFile(files, "other-uid")),
                     List.of("XAUTHORITY=" + namedFile(files, "other-uid-x")));
             Files.delete(otherUid.resolve("ns/user"));
-            fakeProcess(proc, 9, 1, List.of("Xorg", "-auth"), List.of());
+            fakeProcess(proc, 9, List.of("Xorg", "-auth"), List.of());
             Files.createDirectory(proc.resolve("sys"));
 
             assertEquals(List.of(lightdm, serverAuth, xauth, ice), HarnessSandbox.sessionCookieNames(proc, UID));
@@ -1227,23 +1227,23 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var files = Files.createTempDirectory("jf782-named").toRealPath();
         try {
             jclaw(proc, List.of());
-            fakeProcess(proc, 200, 100, List.of("/usr/bin/bwrap", "--unshare-user", "--dev-bind", "/", "/", "Xvfb",
+            fakeProcess(proc, 200, List.of("/usr/bin/bwrap", "--unshare-user", "--dev-bind", "/", "/", "Xvfb",
                     "-auth", namedFile(files, "mcp-argument")), List.of("XAUTHORITY=" + namedFile(files, "model")));
-            fakeProcess(proc, 201, 100, List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", "/tmp/filter", "/usr/bin/bwrap",
+            fakeProcess(proc, 201, List.of("/bin/sh", "-c", "exec \"$@\" 9<\"$0\"", "/tmp/filter", "/usr/bin/bwrap",
                     "--seccomp", "9", "Xvfb", "-auth", namedFile(files, "wrapper-argument")),
                     List.of("XAUTHORITY=" + namedFile(files, "model-x"), "ICEAUTHORITY=" + namedFile(files, "model-ice")));
-            fakeProcess(proc, 202, 100, List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "sh"),
+            fakeProcess(proc, 202, List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "sh"),
                     List.of("XAUTHORITY=" + namedFile(files, "confined")));
             var xvfbRun = Files.createDirectory(files.resolve("xvfb-run.Ab12Cd"));
             var cookie = namedFile(xvfbRun, "Xauthority");
-            fakeProcess(proc, 203, 100, List.of("/bin/sh", "/usr/bin/xvfb-run", "-a", "npx", "browser-mcp"), List.of());
-            fakeProcess(proc, 204, 203, List.of("Xvfb", ":99", "-screen", "0", "1280x1024x24", "-nolisten", "tcp",
+            fakeProcess(proc, 203, List.of("/bin/sh", "/usr/bin/xvfb-run", "-a", "npx", "browser-mcp"), List.of());
+            fakeProcess(proc, 204, List.of("Xvfb", ":99", "-screen", "0", "1280x1024x24", "-nolisten", "tcp",
                     "-auth", cookie), List.of());
-            fakeProcess(proc, 205, 203, List.of("node", "browser-mcp.js"), List.of("XAUTHORITY=" + cookie));
+            fakeProcess(proc, 205, List.of("node", "browser-mcp.js"), List.of("XAUTHORITY=" + cookie));
             var nearMiss = namedFile(files, "near-miss");
-            fakeProcess(proc, 206, 100, List.of("/bin/sh", "-c", "exec \"$@\"", "/usr/bin/bwrap"),
+            fakeProcess(proc, 206, List.of("/bin/sh", "-c", "exec \"$@\"", "/usr/bin/bwrap"),
                     List.of("XAUTHORITY=" + nearMiss));
-            fakeProcess(proc, 300, 1, List.of("/usr/bin/bwrap", "--unshare-user", "Xvfb", "-auth",
+            fakeProcess(proc, 300, List.of("/usr/bin/bwrap", "--unshare-user", "Xvfb", "-auth",
                     namedFile(files, "orphan-argument")), List.of("XAUTHORITY=" + namedFile(files, "orphan")));
 
             assertEquals(List.of(cookie, nearMiss), HarnessSandbox.sessionCookieNames(proc, UID));
@@ -1254,33 +1254,34 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * JF-782: only a program running under an X server's name, or xinit's, names a cookie file by its {@code -auth}
-     * argument, wherever its binary is. Any other program's {@code -auth} names a file of its own, such as a tool's
-     * token, which every fenced command would otherwise see empty; its cookie variables still count.
+     * JF-782 comment 18308: a program names a cookie file by its {@code -auth} argument whatever its name, so an X
+     * server under a name no list holds, such as a kdrive server or a launcher's own, still has its cookie covered. A
+     * tool whose {@code -auth} names a file of its own has every fenced command see that file empty: a fault that
+     * shows, where a missed cookie would let a fenced command reach a display. Each {@code -auth} on the argv counts.
      */
     @Test
-    void onlyAnXServerOrXinitNamesACookieByItsAuthArgument() throws IOException {
+    void anXServerUnderAnyNameNamesItsCookieByItsAuthArgument() throws IOException {
         var proc = Files.createTempDirectory("jf782-proc");
         var files = Files.createTempDirectory("jf782-named").toRealPath();
         try {
             jclaw(proc, List.of());
-            var expected = new ArrayList<String>();
-            var pid = 40;
-            for (var server : List.of("X", "/usr/lib/xorg/Xorg", "Xvfb", "/usr/bin/Xwayland", "Xephyr", "Xnest", "Xvnc",
-                    "/usr/bin/Xtigervnc", "nxagent", "xinit")) {
-                var file = namedFile(files, "auth-" + pid);
-                fakeProcess(proc, pid++, 1, List.of(server, ":1", "-auth", file), List.of());
-                expected.add(file);
-            }
-            fakeProcess(proc, 60, 1, List.of("/home/u/go/bin/tool", "-auth", namedFile(files, "token.json")), List.of());
-            fakeProcess(proc, 61, 1, List.of("python3", "server.py", "-auth", namedFile(files, "python")), List.of());
-            fakeProcess(proc, 62, 1, List.of("/opt/Xvfbx", "-auth", namedFile(files, "longer-name")), List.of());
-            var variable = namedFile(files, "variable");
-            fakeProcess(proc, 63, 1, List.of("/home/u/go/bin/tool", "-auth", namedFile(files, "token-2.json")),
-                    List.of("XAUTHORITY=" + variable));
-            expected.add(variable);
+            var listed = namedFile(files, "listed");
+            var kdrive = namedFile(files, "kdrive");
+            var launcher = namedFile(files, "launcher");
+            var vnc = namedFile(files, "vnc");
+            var token = namedFile(files, "token.json");
+            var first = namedFile(files, "first");
+            var second = namedFile(files, "second");
+            fakeProcess(proc, 40, List.of("/usr/lib/xorg/Xorg", ":0", "-auth", listed), List.of());
+            fakeProcess(proc, 41, List.of("Xfbdev", ":1", "-auth", kdrive), List.of());
+            fakeProcess(proc, 42, List.of("/opt/remote/bin/display-server", ":2", "-auth", launcher), List.of());
+            fakeProcess(proc, 43, List.of("x11vnc", "-display", ":0", "-auth", vnc), List.of());
+            fakeProcess(proc, 44, List.of("/home/u/go/bin/tool", "-auth", token), List.of());
+            fakeProcess(proc, 45, List.of("Xvfb", ":3", "-auth", first, "-auth", second), List.of());
+            fakeProcess(proc, 46, List.of("-auth", namedFile(files, "program-name")), List.of());
 
-            assertEquals(expected, HarnessSandbox.sessionCookieNames(proc, UID));
+            assertEquals(List.of(listed, kdrive, launcher, vnc, token, first, second),
+                    HarnessSandbox.sessionCookieNames(proc, UID));
         } finally {
             deleteTree(proc);
             deleteTree(files);
@@ -1292,8 +1293,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * and it started with no privileges its starter lacked. A setuid program another user runs keeps that user's real
      * uid, argv and environment: su, sudo-rs and sudo.ws at their password prompts held real uid 1000 and the rest 0,
      * with that user's {@code XAUTHORITY} and AT_SECURE set (measured as root in the dev image). As root, JClaw reads
-     * every user's namespace, so another uid's process is in reach there. A process whose status or auxv cannot be read
-     * names nothing.
+     * every user's namespace, so another uid's process is in reach there. A process with any one of its four uids
+     * another's, AT_SECURE clear, or whose status or auxv cannot be read, names nothing.
      */
     @Test
     void aProcessNamesACookieOnlyWhereItRunsAsJclawsUidAloneAndStartedWithoutPrivileges() throws IOException {
@@ -1302,19 +1303,28 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         try {
             jclaw(proc, List.of());
             var own = namedFile(files, "own");
-            fakeProcess(proc, 41, 1, List.of("Xvfb", "-auth", own), List.of());
-            var helper = fakeProcess(proc, 42, 1, List.of("sudo", "sleep", "-auth", namedFile(files, "setuid")),
+            fakeProcess(proc, 41, List.of("Xvfb", "-auth", own), List.of());
+            var helper = fakeProcess(proc, 42, List.of("sudo", "sleep", "-auth", namedFile(files, "setuid")),
                     List.of("XAUTHORITY=" + namedFile(files, "setuid-x")));
             uids(helper, UID + 1, UID, UID, UID);
             privileged(helper, true);
-            privileged(fakeProcess(proc, 43, 1, List.of("Xorg", "-auth", namedFile(files, "secure")), List.of()),
+            privileged(fakeProcess(proc, 43, List.of("Xorg", "-auth", namedFile(files, "secure")), List.of()),
                     true);
-            uids(fakeProcess(proc, 44, 1, List.of("Xvfb", "-auth", namedFile(files, "another-user")),
+            uids(fakeProcess(proc, 44, List.of("Xvfb", "-auth", namedFile(files, "another-user")),
                     List.of("XAUTHORITY=" + namedFile(files, "another-user-x"))), UID + 1, UID + 1, UID + 1, UID + 1);
-            Files.delete(fakeProcess(proc, 45, 1, List.of("Xvfb", "-auth", namedFile(files, "no-auxv")), List.of())
+            Files.delete(fakeProcess(proc, 45, List.of("Xvfb", "-auth", namedFile(files, "no-auxv")), List.of())
                     .resolve("auxv"));
-            Files.delete(fakeProcess(proc, 46, 1, List.of("Xvfb", "-auth", namedFile(files, "no-status")), List.of())
+            Files.delete(fakeProcess(proc, 46, List.of("Xvfb", "-auth", namedFile(files, "no-status")), List.of())
                     .resolve("status"));
+            var other = UID + 1;
+            uids(fakeProcess(proc, 47, List.of("Xvfb", "-auth", namedFile(files, "real-other")), List.of()), other, UID,
+                    UID, UID);
+            uids(fakeProcess(proc, 48, List.of("Xvfb", "-auth", namedFile(files, "effective-other")), List.of()), UID,
+                    other, UID, UID);
+            uids(fakeProcess(proc, 49, List.of("Xvfb", "-auth", namedFile(files, "saved-other")), List.of()), UID, UID,
+                    other, UID);
+            uids(fakeProcess(proc, 50, List.of("Xvfb", "-auth", namedFile(files, "filesystem-other")), List.of()), UID,
+                    UID, UID, other);
 
             assertEquals(List.of(own), HarnessSandbox.sessionCookieNames(proc, UID));
         } finally {
@@ -1337,9 +1347,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var relative = Path.of("").toAbsolutePath().relativize(Path.of(owned)).toString();
             var other = UID + 1;
             jclaw(proc, List.of());
-            uids(fakeProcess(proc, 41, 1, List.of("Xvfb", "-auth", owned),
+            uids(fakeProcess(proc, 41, List.of("Xvfb", "-auth", owned),
                     List.of("XAUTHORITY=" + link, "ICEAUTHORITY=" + relative)), other, other, other, other);
-            uids(fakeProcess(proc, 42, 1, List.of("Xvfb", "-auth", files.resolve("gone").toString()),
+            uids(fakeProcess(proc, 42, List.of("Xvfb", "-auth", files.resolve("gone").toString()),
                     List.of("XAUTHORITY=" + link)), other, other, other, other);
 
             assertEquals(List.of(), HarnessSandbox.sessionCookieNames(proc, other),
@@ -1363,24 +1373,23 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * root's, whose namespace JClaw may not read.
      */
     private static void jclaw(Path proc, List<String> environment) throws IOException {
-        fakeProcess(proc, 100, 1, List.of("java", "-jar", "play.jar"), environment);
+        fakeProcess(proc, 100, List.of("java", "-jar", "play.jar"), environment);
         Files.createSymbolicLink(proc.resolve("self"), Path.of("100"));
-        var init = fakeProcess(proc, 1, 0, List.of("/sbin/init"), List.of());
+        var init = fakeProcess(proc, 1, List.of("/sbin/init"), List.of());
         uids(init, 0, 0, 0, 0);
         Files.delete(init.resolve("ns/user"));
     }
 
     /**
      * A process under {@code proc} as procfs shows it: in JClaw's user namespace, its four uids the test's, started
-     * without privileges, child of {@code parent}, with that argv and environment.
+     * without privileges, with that argv and environment.
      */
-    private static Path fakeProcess(Path proc, long pid, long parent, List<String> argv, List<String> environment)
+    private static Path fakeProcess(Path proc, long pid, List<String> argv, List<String> environment)
             throws IOException {
         var dir = Files.createDirectory(proc.resolve(Long.toString(pid)));
         namespace(dir, "user:[4026531837]");
         uids(dir, UID, UID, UID, UID);
         privileged(dir, false);
-        Files.writeString(dir.resolve("stat"), "%d (%s) S %d %d %d 0".formatted(pid, "p" + pid, parent, pid, pid));
         Files.writeString(dir.resolve("cmdline"), nulTerminated(argv));
         Files.writeString(dir.resolve("environ"), nulTerminated(environment));
         return dir;
@@ -1523,22 +1532,90 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assumeOnPath("Xvfb");
         assumeOnPath("xterm");
         assumeOnPath("xdotool");
-        var named = Files.createTempFile("jf782-xvfb-run", ".env");
         @Nullable Path folder = null;
+        try {
+            var session = startXvfbRunWithAnXterm();
+            folder = Path.of(session.get("XAUTHORITY")).getParent();
+
+            typedIntoTheXtermRunsOnlyUnfenced(session, Map.of(), NO_COOKIE);
+        } finally {
+            stopOutside();
+            if (folder != null && Files.exists(folder)) deleteTree(folder);
+        }
+    }
+
+    /**
+     * JF-782: a fenced command cannot rename {@code xvfb-run}'s folder in {@code /tmp}, which the user owns. Moved, the
+     * cookie would be gone from the name the server's {@code -auth} and its command's {@code XAUTHORITY} give the next
+     * fence, which would cover nothing, and that fence's command could read it at the new path and reach the display.
+     * The fence binds each folder above a cookie over itself, and the kernel refuses to rename a mount point. The next
+     * fenced command still cannot reach the display, and unfenced both the display and the rename work, or the
+     * refusals prove nothing.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFencedCommandCannotMoveTheFolderOfACookieTheFenceHides() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("xvfb-run");
+        assumeOnPath("Xvfb");
+        assumeOnPath("xterm");
+        assumeOnPath("xdotool");
+        assumeOnPath("python3");
+        var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+        var script = Files.writeString(
+                workspace.resolve("jf782-rename-" + UUID.randomUUID().toString().substring(0, 8) + ".py"), RENAME);
+        @Nullable Path folder = null;
+        @Nullable Path moved = null;
+        try {
+            var session = startXvfbRunWithAnXterm();
+            folder = Path.of(session.get("XAUTHORITY")).getParent();
+            moved = folder.resolveSibling(folder.getFileName() + "-moved");
+            var rename = "python3 %s %s %s".formatted(script, folder, moved);
+            ConfigService.set("shell.allowlist", "python3");
+
+            var fenced = HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of(), "", () -> run(rename, Map.of()));
+
+            assertEquals(0, exit(fenced), fenced.toString());
+            assertEquals("EBUSY", output(fenced));
+            typedIntoTheXtermRunsOnlyUnfenced(session, Map.of(), NO_COOKIE);
+            ConfigService.set("shell.allowlist", "python3");
+            var control = run(rename, Map.of());
+            assertEquals("renamed", output(control), "unfenced the folder moves, or the refusal proves nothing");
+        } finally {
+            stopOutside();
+            Files.deleteIfExists(script);
+            if (folder != null && Files.exists(folder)) deleteTree(folder);
+            if (moved != null && Files.exists(moved)) deleteTree(moved);
+        }
+    }
+
+    /** Renames its first argument to its second and prints "renamed", or the name of the error the kernel gave. */
+    private static final String RENAME = """
+            import errno, os, sys
+            try:
+                os.rename(sys.argv[1], sys.argv[2])
+                print("renamed")
+            except OSError as e:
+                print(errno.errorcode.get(e.errno, str(e.errno)))
+            """;
+
+    /**
+     * {@code xvfb-run} started as this JVM's child, as a stdio MCP server run without the fence starts it, with an
+     * xterm on its display; the {@code DISPLAY} and {@code XAUTHORITY} it gave the xterm.
+     */
+    private Map<String, String> startXvfbRunWithAnXterm() throws Exception {
+        var named = Files.createTempFile("jf782-xvfb-run", ".env");
         try {
             startOutside(List.of("xvfb-run", "-a", "/bin/sh", "-c",
                     "echo \"$DISPLAY $XAUTHORITY\" > \"$0\"; exec xterm -e /bin/sh", named.toString()));
             for (int i = 0; i < 200 && Files.readString(named).isBlank(); i++) Thread.sleep(50);
             var parts = Files.readString(named).strip().split(" ");
             assertEquals(2, parts.length, "xvfb-run did not start its command: " + Files.readString(named));
-            folder = Path.of(parts[1]).getParent();
-            assertTrue(folder.getFileName().toString().startsWith("xvfb-run."), parts[1]);
-
-            typedIntoTheXtermRunsOnlyUnfenced(Map.of("DISPLAY", parts[0], "XAUTHORITY", parts[1]), Map.of(), NO_COOKIE);
+            var folder = Path.of(parts[1]).getParent();
+            assertTrue(folder != null && folder.getFileName().toString().startsWith("xvfb-run."), parts[1]);
+            return Map.of("DISPLAY", parts[0], "XAUTHORITY", parts[1]);
         } finally {
-            stopOutside();
             Files.deleteIfExists(named);
-            if (folder != null && Files.exists(folder)) deleteTree(folder);
         }
     }
 

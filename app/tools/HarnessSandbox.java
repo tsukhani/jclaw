@@ -346,15 +346,6 @@ public final class HarnessSandbox {
     private static final String X_SERVER_AUTH = "-auth";
 
     /**
-     * The programs whose {@code -auth} argument names an X display's cookie file, by the name they run under: the X
-     * servers display managers, {@code xvfb-run}, {@code startx} and VNC and remote-desktop servers start, and
-     * {@code xinit}, which passes the server's arguments on. Any other program's {@code -auth} names a file of its own,
-     * such as a token, which every fenced command would then see empty.
-     */
-    private static final Set<String> X_SERVERS = Set.of("X", "Xorg", "Xvfb", "Xwayland", "Xephyr", "Xnest", "Xvnc",
-            "Xtigervnc", "nxagent", "xinit");
-
-    /**
      * The shell {@link #withSignalFilter} starts bwrap through: its argv's first three entries, before the filter's
      * path and bwrap's own argv.
      */
@@ -1133,12 +1124,13 @@ public final class HarnessSandbox {
 
     /**
      * The Main Agent's bwrap argv, public so a test can pin its order. bwrap applies mounts in argument order: the
-     * whole filesystem as it is, the same-user services' folders emptied over it, the program files read-only, the
-     * workspaces writable inside them, a tmpfs over each secret folder, a readable path bound back read-only over its
-     * tmpfs, and {@code /dev/null} over each cookie file and JClaw's attach socket last, where no bind of a folder
-     * above one can bring it back. The run has a user namespace of its own whoever starts it, in which the kernel refuses
-     * {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the other way to the host's
-     * {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
+     * whole filesystem as it is, each folder above a cookie file bound over itself ({@link #cookieFolders}) before
+     * anything can be mounted beneath it, the same-user services' folders emptied over it, the program files
+     * read-only, the workspaces writable inside them, a tmpfs over each secret folder, a readable path bound back
+     * read-only over its tmpfs, and {@code /dev/null} over each cookie file and JClaw's attach socket last, where no
+     * bind of a folder above one can bring it back. The run has a user namespace of its own whoever starts it, in
+     * which the kernel refuses {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the
+     * other way to the host's {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
      *
      * @param attachSocket   JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                       null when this JVM has none: over a missing path bwrap would leave an empty file in the
@@ -1151,9 +1143,15 @@ public final class HarnessSandbox {
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
+        var cookieFolders = cookieFolders(displayCookies);
+        for (var folder : cookieFolders) out.addAll(pinned(folder));
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
+        // That bind comes from the host, where no folder is pinned. A read-only one needs no pin: no rename works there.
+        for (var folder : cookieFolders) {
+            if (folder.startsWith(fence.writable()) && !folder.equals(fence.writable())) out.addAll(pinned(folder));
+        }
         for (var p : fence.hidden()) out.addAll(List.of("--tmpfs", p.toString()));
         for (var p : fence.readable()) {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
@@ -1163,6 +1161,31 @@ public final class HarnessSandbox {
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
         return inOwnUserNamespace(out);
+    }
+
+    /**
+     * The folders above each of {@code cookies} but {@code /}, outermost first, since a bind from the host over a
+     * folder would undo the pin on one below it. Inside the fence the kernel refuses to rename a mount point (EBUSY).
+     * Unpinned, a fenced command renamed {@code xvfb-run}'s folder in {@code /tmp}, which took the cookie away from the
+     * name the next fence finds, so that fence covered nothing (JF-782, both measured).
+     */
+    private static List<Path> cookieFolders(List<Path> cookies) {
+        var out = new LinkedHashSet<Path>();
+        for (var cookie : cookies) {
+            var above = new ArrayList<Path>();
+            var folder = cookie.getParent();
+            for (; folder != null && folder.getParent() != null; folder = folder.getParent()) above.add(folder);
+            out.addAll(above.reversed());
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * {@code folder} bound over itself as the root bind binds it, devices and all, so only its being a mount point
+     * changes. {@code -try}, since its owner may remove it between the scan and the mount.
+     */
+    private static List<String> pinned(Path folder) {
+        return List.of("--dev-bind-try", folder.toString(), folder.toString());
     }
 
     /**
@@ -1386,12 +1409,12 @@ public final class HarnessSandbox {
     /**
      * The cookie files the X sessions running here name beyond JClaw's own environment (JF-782), public so a test can
      * aim it at a {@code proc} of its own: each X server's {@code -auth} file, which one run as the user keeps in
-     * {@code /tmp} under {@code xvfb-run} or {@code startx}, and the {@code XAUTHORITY} and {@code ICEAUTHORITY} a
-     * process was started with, where a display manager hands the session a file of its own: SDDM's
-     * {@code /tmp/xauth_*}, LightDM's {@code /run/lightdm/<user>/xauthority}. JClaw started as a service shares none
-     * of these names, and a fenced command read each such file and reached the display or the session manager with it
-     * (measured). In pid order, each once, and only an absolute path to a file {@code uid} owns, so that no process
-     * has the fence cover another user's file or a system one.
+     * {@code /tmp} under {@code xvfb-run} or {@code startx}, whatever the server's name ({@link #cookieNamesOf}), and
+     * the {@code XAUTHORITY} and {@code ICEAUTHORITY} a process was started with, where a display manager hands the
+     * session a file of its own: SDDM's {@code /tmp/xauth_*}, LightDM's {@code /run/lightdm/<user>/xauthority}. JClaw
+     * started as a service shares none of these names, and a fenced command read each such file and reached the
+     * display or the session manager with it (measured). In pid order, each once, and only an absolute path to a file
+     * {@code uid} owns, so that no process has the fence cover another user's file or a system one.
      *
      * <p>Whatever a process names, every fenced start covers, so only a process {@code uid} runs outside every sandbox,
      * and none that starts one, may name one:
@@ -1446,14 +1469,16 @@ public final class HarnessSandbox {
                         && argv.subList(0, SIGNAL_FILTER_SHELL.size()).equals(SIGNAL_FILTER_SHELL);
     }
 
-    /** The {@code -auth} file where {@code argv} runs as an {@linkplain #X_SERVERS X server}, then the cookie variables. */
+    /**
+     * The {@code -auth} files on {@code argv}, then the cookie variables. Any program's {@code -auth} counts, not only
+     * an X server's by name: a list of names misses a server it does not list, which leaves that display's cookie
+     * readable, while a tool's own {@code -auth} file that fenced commands then see empty is a visible fault that
+     * keeps no secret from anyone (JF-782 comment 18308).
+     */
     private static List<String> cookieNamesOf(List<String> argv, Path processDir) {
         var out = new ArrayList<String>();
-        var program = argv.getFirst();
-        if (X_SERVERS.contains(program.substring(program.lastIndexOf('/') + 1))) {
-            for (int i = 1; i + 1 < argv.size(); i++) {
-                if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
-            }
+        for (int i = 1; i + 1 < argv.size(); i++) {
+            if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
         }
         for (var entry : nulSeparated(processDir.resolve("environ"))) {
             for (var variable : COOKIE_VARIABLES) {
