@@ -81,7 +81,10 @@ class JclawEditSpawnTest extends UnitTest {
     private static final String READ_OUTSIDE = CANNOT_ASK + "this conversation has read outside content, which could"
             + " have written the request. No coding run started.";
 
-    /** In the checkout, where an approved run may write on every platform; a temp folder is the sandbox's own. */
+    /**
+     * The harness's folder, outside the checkout as one on the PATH is: on Linux an approved run gets empty folders of
+     * its own at the home folder, {@code /tmp} and the checkout's {@code tmp/}, from which no harness starts.
+     */
     private Path dir;
     /** Where the harness leaves its sentinel: a test-result folder, which an approved run writes in place. */
     private Path results;
@@ -95,8 +98,7 @@ class JclawEditSpawnTest extends UnitTest {
         DangerousActionGate.clearGrantsForTest();
         // Only the test that runs the harness needs the real sandbox; the rest ask on any host.
         ShellSandboxDefaults.resetUnconfined();
-        dir = Files.createDirectories(Play.applicationPath.toPath()
-                .resolve("tmp/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
+        dir = Files.createTempDirectory(Path.of("/var/tmp"), "jclaw-jf339-").toRealPath();
         results = Files.createDirectories(Play.applicationPath.toPath()
                 .resolve("test-result/test-jclaw-edit/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
         sentinel = results.resolve("harness-ran");
