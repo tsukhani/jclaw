@@ -316,8 +316,9 @@ left the abstract socket, through which the fenced client still reached the serv
 path socket, where the server refused the client as it did on the abstract one (both measured by hand). So, by
 the operator's ruling (comment 17541), `mainFenceServiceMounts` empties `/tmp/.X11-unix` too, writable by all as on
 the host, so a command's own Xvfb still listens there (measured), and `mainFenceLinuxArgv` puts `/dev/null` over the
-cookie file, last beside the attach socket (`HarnessSandbox.displayCookies`): the file JClaw's `XAUTHORITY` names and
-`.Xauthority` in JClaw's `HOME` and in the user's home, each at its real path, where it is a regular file and not
+cookie files, last beside the attach socket (`HarnessSandbox.displayCookies`): the files JClaw's `XAUTHORITY` and
+`ICEAUTHORITY` name, `.Xauthority` and `.ICEauthority` in JClaw's `HOME` and in the user's home, and the files the
+running session names (`sessionCookieNames`, JF-782), each at its real path, where it is a regular file and not
 beneath a folder the fence already empties. The folder is never made where it is missing, since an X server wants it
 root's. A Wayland compositor's socket is under `/run/user`, so hidden with it (inferred). The cost the operator
 accepted: the Main Agent's commands, and every stdio MCP server, open no window on a display that checks the cookie; a
@@ -329,6 +330,34 @@ own mount taken out; `ShellExecSandboxTest` pins the mounts and their order. The
 missing, as on the build host. `onLinuxTheFenceHidesTheCookiesJclawsEnvironmentAndTheUsersHomeName` pins that the
 fence takes the cookie's names from JClaw's own `XAUTHORITY` and `HOME` and from the user's home in the password
 database, which it covers even where JClaw's environment sets neither, as for JClaw started by a service.
+
+**Nor can it read a cookie file only the running session names, nor have the X session manager run a command for it
+(JF-782).** JClaw started as a service shares no variable with the desktop session, and display managers keep the
+session's cookie away from `~/.Xauthority`. Measured in the dev image as uid 1000 with an Xvfb and an xterm outside, the
+cookie at each place named only by the server's `-auth` or the xterm's `XAUTHORITY`, JClaw's environment naming none,
+and an unfenced control that had the xterm write the hidden file out every time: before the fix a fenced `xdotool`
+reached the display with SDDM's `/tmp/xauth_*` (sddm 0.21's tmpfiles.d in Ubuntu 26.04 names them "xauth files passed
+to user sessions"), LightDM's `/run/lightdm/<user>/xauthority` (its `user-authority-in-system-dir`), `xvfb-run`'s
+`/tmp/xvfb-run.*/Xauthority` and a `startx`-style `/tmp/serverauth.*` that only the server's `-auth` names; it was
+refused with GDM's `$XDG_RUNTIME_DIR/gdm/Xauthority`, mutter's `.mutter-Xwaylandauth.*` and KWin's `xauth_*` there,
+beneath the `/run/user` the fence empties. Through XSMP a client that the session manager admits registers its
+`RestartCommand` with `SmRestartImmediately`, which the manager runs outside the fence once the client goes: xsm,
+started outside with its `ICEAUTHORITY` in `/tmp` and standing in for gnome-session and ksmserver (not run), ran a
+fenced client's `cat` of the hidden file, the client reaching it at `/tmp/.ICE-unix/<pid>` with the cookie read from
+that file. So `sessionCookieNames` reads `/proc` at each fenced start: each X server's `-auth` file, whoever runs it,
+and the `XAUTHORITY` and `ICEAUTHORITY` of each process of JClaw's uid, and `displayCookies` covers them with JClaw's
+own. Only processes in JClaw's user namespace count: every fenced command runs in one of its own, so none can name a
+file for a later fence to cover (measured: a fenced `sh -c 'sleep 30' -auth <file>` was skipped and the same outside
+listed). With 311 processes the scan took 3.9 ms median (p90 5.6 ms, 30 runs), and a fenced `true` 13 ms with it.
+xsm refused the fenced client on its path socket once the cookie was hidden, so `/tmp/.ICE-unix` stays as it is:
+emptying it would close nothing more there. GNOME keeps ICE's cookie in `/run/user/<uid>`, hidden with it (inferred).
+`SandboxSameUserServiceTest.onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyItsServerNames`,
+`onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyTheSessionNames` and
+`onLinuxASessionManagerStartedOutsideRunsNothingForAFencedCommand` (python3 calling libSM) drive the three routes, each
+with its unfenced control, and failed first on a skeleton that kept the old behaviour; they skip where Xvfb, xterm,
+xdotool, xsm or libSM is missing. `theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables` pins the scan on a
+`proc` of its own, and each of its filters, the `-auth` scan, the variables' scan, `ICEAUTHORITY`, the namespace and
+the uid, failed a test when taken out.
 
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
 the same service, which read the hidden file in every case, as uid 1000 and as root:
@@ -361,18 +390,26 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   which drops the entry, so a by-hand run without an xterm needs `-noreset`. Landlock's abstract-socket scope would
   close this route, since the fence already hides the path socket: under that scope with `/tmp/.X11-unix` hidden, X
   refused the fenced client (comment 17508, a python3 stand-in). JF-783 measures that scope for the fence.
-- The cookie while a fenced command runs: `xauth` writes a new file and renames it over the old one, which detaches
-  the fence's bind, as removing JClaw's attach socket detaches its (above). Measured by hand as uid 1000: after an
-  `xauth add` outside, a fenced command that could not read the cookie before then read the new one and reached the
-  display. Likewise a cookie file, or `/tmp/.X11-unix`, made after the command started is not covered: an Xvfb started
-  later with a new cookie file was reached on its abstract socket (measured by hand). A cookie file named neither by
-  JClaw's `XAUTHORITY` nor as a home's `.Xauthority`, such as one a display manager keeps elsewhere when JClaw's
-  environment names none, stays readable (inferred).
-- The X session manager beside the display (inferred from the protocols, not measured): `gnome-session` and
-  `ksmserver` listen at `/tmp/.ICE-unix/<pid>`, in the `/tmp` the fence keeps, and on an abstract socket, and admit a
-  client holding the cookie in `~/.ICEauthority`, which the fence leaves readable. Through XSMP a client sets its own
-  `RestartCommand` with `SmRestartImmediately`, which the session manager may then run outside the fence. JF-782
-  measures it with the other cookie cases.
+- A cookie written while a fenced command runs: `xauth` writes the new file as `<file>-n` and renames it over the old
+  one (traced in the dev image), which detaches the fence's bind, as removing JClaw's attach socket detaches its
+  (above). Measured as uid 1000 through `ShellExecTool` (JF-782): a fenced background command waiting for the cookie
+  file to fill found it empty until an `xauth add` outside, then read the new one and had the xterm write the hidden
+  file out; and a fenced loop reading `<file>-n` while `xauth` rewrote the file outside 300 times read a whole cookie
+  file. No mount on the file closes this: the bind sits on the file the rename replaces, and `-n` is a new file beside
+  it, so only a mount over the folder would, which for `~/.Xauthority` is the home folder. Likewise a cookie file, an X
+  server or `/tmp/.X11-unix` made after the command started is not covered: an Xvfb started later with a new cookie
+  file was reached on its abstract socket (measured by hand, JF-701). For the X display, Landlock's abstract-socket
+  scope, which JF-793 builds, closes all of these whatever the cookie, since the fence already empties
+  `/tmp/.X11-unix` (JF-783 comment 18101). `iceauth`, which writes the session manager's cookie, writes `<file>-n`,
+  unlinks the file and links the new one in its place (traced), which detaches the bind too: a command in a bwrap
+  with the file bound to `/dev/null` read the whole new file after an `iceauth add` outside (measured). The manager
+  also listens at `/tmp/.ICE-unix/<pid>`, which the fence leaves in place, so a cookie written after the start stays
+  usable on that path socket until the fence empties the folder too (JF-796).
+- A cookie file that no process in JClaw's user namespace names by `-auth`, `XAUTHORITY` or `ICEAUTHORITY` and that is
+  no home's `.Xauthority` or `.ICEauthority`, such as a copy the user keeps elsewhere, or one a session in a user
+  namespace of its own names, a Flatpak app's or a rootless container's (inferred). As uid 1000 JClaw reads no other
+  uid's variables, and a root X server's `-auth` file, as under LightDM and SDDM, is one the user cannot read either
+  (inferred from its mode).
 - A TCP service that runs commands: an `sshd` on `127.0.0.1:2222` that takes `~/.ssh/id_ed25519` ran a fenced
   `ssh -F /dev/null … cat <file>`. `~/.ssh` stays readable so that `ssh` and `git` over SSH keep working; hidden, the
   `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie

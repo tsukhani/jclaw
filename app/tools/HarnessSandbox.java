@@ -332,6 +332,21 @@ public final class HarnessSandbox {
 
     private static final String XAUTHORITY_FILE = ".Xauthority";
 
+    /**
+     * Where libICE keeps the cookie an X session manager (gnome-session, ksmserver, xsm) admits a client by. Through
+     * XSMP a client it admits registers a command, which the manager runs outside the fence once the client goes.
+     */
+    private static final String ICEAUTHORITY_FILE = ".ICEauthority";
+
+    /** The variables that name the X display's cookie file and its session manager's, in that order. */
+    private static final List<String> COOKIE_VARIABLES = List.of("XAUTHORITY", "ICEAUTHORITY");
+
+    private static final String X_SERVER_AUTH = "-auth";
+
+    private static final Pattern PID = Pattern.compile("\\d{1,18}");
+
+    private static final String LINUX_PROC = "/proc";
+
     private static final String UID_UNKNOWN = "JClaw's own uid cannot be read here, so the fence cannot find the folders"
             + " of the services that run as JClaw's user";
 
@@ -730,10 +745,10 @@ public final class HarnessSandbox {
      * Wrap the Main Agent's {@code exec} when {@link #SHELL_SANDBOX_KEY} does not confine it (JF-325). The command
      * keeps everything it had, network, home folder and paths outside the workspace included, except JClaw's own
      * files ({@link MainFence}), the services that run as JClaw's own user and would start a process for it outside
-     * the fence (on Linux {@link #mainFenceServiceMounts} and the X display's cookie, {@link #displayCookies}, on macOS
-     * a tmux server, a screen session, LaunchServices and an app's Apple Events, {@link #mainFenceMacosProfile}) and,
-     * on Linux, a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails closed: where no sandbox starts the run is
-     * refused, never launched unfenced.
+     * the fence (on Linux {@link #mainFenceServiceMounts} and the cookies of the X display and its session manager,
+     * {@link #displayCookies}, on macOS a tmux server, a screen session, LaunchServices and an app's Apple Events,
+     * {@link #mainFenceMacosProfile}) and, on Linux, a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails
+     * closed: where no sandbox starts the run is refused, never launched unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
      * @param environment the command's whole environment, which on Linux the processes outside the sandbox get only in
@@ -789,7 +804,8 @@ public final class HarnessSandbox {
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
             var display = DISPLAY_ENVIRONMENT_FOR_TEST.isBound() ? DISPLAY_ENVIRONMENT_FOR_TEST.get()
                     : new DisplayEnvironment(System.getenv(), System.getProperty("user.home", ""));
-            var cookies = displayCookies(display.variables(), display.userHome(), services);
+            var session = sessionCookieNames(Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_PROC)), UID);
+            var cookies = displayCookies(display.variables(), display.userHome(), session, services);
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
                     RUNS_AS_ROOT, services, cookies), bwrap, filter), inside.environment());
@@ -1093,7 +1109,7 @@ public final class HarnessSandbox {
      * The Main Agent's bwrap argv, public so a test can pin its order. bwrap applies mounts in argument order: the
      * whole filesystem as it is, the same-user services' folders emptied over it, the program files read-only, the
      * workspaces writable inside them, a tmpfs over each secret folder, a readable path bound back read-only over its
-     * tmpfs, and {@code /dev/null} over each X cookie file and JClaw's attach socket last, where no bind of a folder
+     * tmpfs, and {@code /dev/null} over each cookie file and JClaw's attach socket last, where no bind of a folder
      * above one can bring it back. The run has a user namespace of its own whoever starts it, in which the kernel refuses
      * {@code /proc/<pid>/root} and {@code /proc/<pid>/cwd} of every process outside, the other way to the host's
      * {@code /tmp}; a root bwrap's commands have no capabilities in it, so no real root either.
@@ -1299,26 +1315,33 @@ public final class HarnessSandbox {
     }
 
     /**
-     * The X cookie files the Main Agent's fence puts {@code /dev/null} over (JF-701), public so a test can aim it at
-     * files of its own: the one {@code XAUTHORITY} names in {@code jclawEnvironment}, JClaw's own, then
-     * {@code .Xauthority} in that environment's {@code HOME}, which JClaw's commands inherit, and in {@code userHome},
-     * the user's home from the password database, each at its real path and once. Without the cookie an X server that
-     * checks it refuses a fenced client on its abstract socket too, which {@link #mainFenceServiceMounts} leaves in
-     * reach (measured). Only a regular file named by an absolute path is covered: over a missing one bwrap would leave
-     * an empty file in the home folder, over a folder it would start nothing. One beneath a folder
-     * {@code serviceMounts} empties is out of reach already.
+     * The cookie files the Main Agent's fence puts {@code /dev/null} over (JF-701, JF-782), the X display's and its
+     * session manager's, public so a test can aim it at files of its own: the ones {@code XAUTHORITY} and
+     * {@code ICEAUTHORITY} name in {@code jclawEnvironment}, JClaw's own, then {@code .Xauthority} and
+     * {@code .ICEauthority} in that environment's {@code HOME}, which JClaw's commands inherit, and in
+     * {@code userHome}, the user's home from the password database, then {@code sessionNamed}
+     * ({@link #sessionCookieNames}), each at its real path and once. Without the cookie an X server that checks it
+     * refuses a fenced client on its abstract socket too, which {@link #mainFenceServiceMounts} leaves in reach, and
+     * xsm, a session manager, refuses one on its socket in {@code /tmp/.ICE-unix} (both measured). Only a regular file
+     * named by an absolute path is covered: over a missing one bwrap would leave an empty file in its folder, over a
+     * folder it would start nothing. One beneath a folder {@code serviceMounts} empties is out of reach already.
      */
     public static List<Path> displayCookies(Map<String, String> jclawEnvironment, String userHome,
-                                            List<String> serviceMounts) {
+                                            List<String> sessionNamed, List<String> serviceMounts) {
         var emptied = new ArrayList<Path>();
         for (int i = 0; i + 1 < serviceMounts.size(); i++) {
             if (serviceMounts.get(i).equals("--tmpfs")) emptied.add(SandboxHiddenRoots.canonical(serviceMounts.get(i + 1)));
         }
         var named = new ArrayList<@Nullable Path>();
-        var xauthority = jclawEnvironment.get("XAUTHORITY");
-        if (xauthority != null) named.add(SandboxHiddenRoots.lexical(xauthority));
-        named.add(cookieIn(jclawEnvironment.get("HOME")));
-        named.add(cookieIn(userHome));
+        for (var variable : COOKIE_VARIABLES) {
+            var value = jclawEnvironment.get(variable);
+            if (value != null) named.add(SandboxHiddenRoots.lexical(value));
+        }
+        for (var home : List.of(Objects.requireNonNullElse(jclawEnvironment.get("HOME"), ""), userHome)) {
+            named.add(cookieIn(home, XAUTHORITY_FILE));
+            named.add(cookieIn(home, ICEAUTHORITY_FILE));
+        }
+        for (var name : sessionNamed) named.add(SandboxHiddenRoots.lexical(name));
         var out = new LinkedHashSet<Path>();
         for (var path : named) {
             if (path == null || !path.isAbsolute()) continue;
@@ -1329,9 +1352,75 @@ public final class HarnessSandbox {
         return List.copyOf(out);
     }
 
-    private static @Nullable Path cookieIn(@Nullable String home) {
-        var path = home == null ? null : SandboxHiddenRoots.lexical(home);
-        return path == null ? null : path.resolve(XAUTHORITY_FILE);
+    private static @Nullable Path cookieIn(String home, String file) {
+        var path = SandboxHiddenRoots.lexical(home);
+        return path == null ? null : path.resolve(file);
+    }
+
+    /**
+     * The cookie files the X sessions running here name beyond JClaw's own environment (JF-782), public so a test can
+     * aim it at a {@code proc} of its own: each X server's {@code -auth} file, which one run as the user keeps in
+     * {@code /tmp} under {@code xvfb-run} or {@code startx}, and the {@code XAUTHORITY} and {@code ICEAUTHORITY} each
+     * process of JClaw's {@code uid} was started with, where a display manager hands the session a file of its own:
+     * SDDM's {@code /tmp/xauth_*}, LightDM's {@code /run/lightdm/<user>/xauthority}. JClaw started as a service
+     * shares none of these names, and a fenced command read each such file and reached the display or the session
+     * manager with it (measured). In pid order. Only processes in JClaw's user namespace count: every fenced command
+     * runs in one of its own ({@link #inOwnUserNamespace}), so none can name a file for a later fence to cover. A
+     * process that ends while it is read, or whose files JClaw may not read, names nothing.
+     */
+    public static List<String> sessionCookieNames(Path proc, long uid) {
+        var own = userNamespace(proc.resolve("self"));
+        if (own == null) return List.of();
+        var pids = new TreeMap<Long, Path>();
+        try (var entries = Files.newDirectoryStream(proc)) {
+            for (var entry : entries) {
+                var name = entry.getFileName().toString();
+                if (PID.matcher(name).matches()) pids.put(Long.parseLong(name), entry);
+            }
+        } catch (IOException | DirectoryIteratorException _) {
+            return List.of();
+        }
+        var out = new LinkedHashSet<String>();
+        for (var dir : pids.values()) {
+            if (!own.equals(userNamespace(dir))) continue;
+            var argv = nulSeparated(dir.resolve("cmdline"));
+            for (int i = 0; i + 1 < argv.size(); i++) {
+                if (argv.get(i).equals(X_SERVER_AUTH)) out.add(argv.get(i + 1));
+            }
+            if (ownerUid(dir) != uid) continue;
+            for (var entry : nulSeparated(dir.resolve("environ"))) {
+                for (var variable : COOKIE_VARIABLES) {
+                    if (entry.startsWith(variable + "=")) out.add(entry.substring(variable.length() + 1));
+                }
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static @Nullable String userNamespace(Path processDir) {
+        try {
+            return Files.readSymbolicLink(processDir.resolve("ns").resolve("user")).toString();
+        } catch (IOException | UnsupportedOperationException _) {
+            return null;
+        }
+    }
+
+    private static long ownerUid(Path processDir) {
+        try {
+            return ((Number) Files.getAttribute(processDir, "unix:uid", LinkOption.NOFOLLOW_LINKS)).longValue();
+        } catch (IOException | UnsupportedOperationException | IllegalArgumentException _) {
+            return -1;
+        }
+    }
+
+    /** A procfs {@code cmdline} or {@code environ} as its entries, or none where it cannot be read. */
+    private static List<String> nulSeparated(Path file) {
+        try {
+            var text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+            return text.isEmpty() ? List.of() : List.of(text.split(String.valueOf((char) 0)));
+        } catch (IOException _) {
+            return List.of();
+        }
     }
 
     /**
@@ -1593,9 +1682,11 @@ public final class HarnessSandbox {
 
     /**
      * Test seam (JF-701): run {@code body} with {@code environment} taken as JClaw's own and {@code userHome} as the
-     * user's home where the fence looks for the X cookie ({@link #displayCookies}), so a test has the fence hide cookie
+     * user's home where the fence looks for the cookies ({@link #displayCookies}), so a test has the fence hide cookie
      * files of its own: it cannot change JClaw's environment or the password database, and the home folder's
-     * {@code .Xauthority} is the operator's display's. Bound on this thread only, which the fence wraps on.
+     * {@code .Xauthority} is the operator's display's. The files the running session names
+     * ({@link #sessionCookieNames}) still come from the processes running. Bound on this thread only, which the fence
+     * wraps on.
      * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
     public static <T> T callWithDisplayEnvironmentForTest(Map<String, String> environment, String userHome,

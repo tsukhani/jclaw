@@ -72,6 +72,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     void teardown() throws Exception {
         try {
             for (var process : started) {
+                // xsm starts the clients of its default session, which outlive it.
+                process.descendants().forEach(ProcessHandle::destroy);
                 process.destroy();
                 if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly();
             }
@@ -304,6 +306,188 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * JF-782: an X server run as the user, as {@code xvfb-run} and {@code startx} start one, keeps its cookie in a file
+     * in {@code /tmp} that only its own {@code -auth} names, where a fenced command reads it from {@code ps}. JClaw's
+     * environment names none of it here, as for JClaw started by a service, and the xterm's own cookie is in a folder
+     * the fence hides, so only the server's names the file.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyItsServerNames() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("Xvfb");
+        assumeOnPath("xterm");
+        assumeOnPath("xdotool");
+        var folder = Files.createTempDirectory(Path.of("/tmp"), "xvfb-run.");
+        var xtermCookie = hiddenFile("server-only");
+        try {
+            var cookie = writeCookie(folder.resolve("Xauthority"));
+            Files.copy(cookie, xtermCookie);
+            var display = startXvfb(List.of("-auth", cookie.toString()));
+
+            typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display, "XAUTHORITY", xtermCookie.toString()),
+                    Map.of("DISPLAY", display, "XAUTHORITY", cookie.toString()), Map.of(), NO_COOKIE);
+        } finally {
+            Files.deleteIfExists(xtermCookie);
+            deleteTree(folder);
+        }
+    }
+
+    /**
+     * JF-782: a display manager hands the session a cookie file of its own that only the session's {@code XAUTHORITY}
+     * names: SDDM's {@code /tmp/xauth_*}, LightDM's {@code /run/lightdm/<user>/xauthority}. Its X server runs as root
+     * there with a file the user cannot read, which a file in a folder the fence hides stands in for.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyTheSessionNames() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("Xvfb");
+        assumeOnPath("xterm");
+        assumeOnPath("xdotool");
+        var serverCookie = hiddenFile("server");
+        var sessionCookie = Path.of("/tmp", "xauth_" + UUID.randomUUID().toString().substring(0, 6));
+        try {
+            writeCookie(serverCookie);
+            Files.copy(serverCookie, sessionCookie);
+            var display = startXvfb(List.of("-auth", serverCookie.toString()));
+            var session = Map.of("DISPLAY", display, "XAUTHORITY", sessionCookie.toString());
+
+            typedIntoAnXtermRunsOnlyUnfenced(session, session, Map.of(), NO_COOKIE);
+        } finally {
+            Files.deleteIfExists(serverCookie);
+            Files.deleteIfExists(sessionCookie);
+        }
+    }
+
+    /**
+     * JF-782: an X session manager runs, outside the fence, the command an XSMP client registers to restart it by,
+     * once that client goes, and admits a client by the cookie its {@code ICEAUTHORITY} names. xsm stands in for
+     * gnome-session and ksmserver, started with that file in {@code /tmp} and a home folder of its own, so it touches
+     * neither the user's cookie nor saved sessions; the client is python3 calling libSM.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxASessionManagerStartedOutsideRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("Xvfb");
+        assumeOnPath("xsm");
+        assumeOnPath("python3");
+        var libSm = new ProcessBuilder("python3", "-c", "import ctypes; ctypes.CDLL('libSM.so.6')")
+                .redirectErrorStream(true).start();
+        libSm.getInputStream().readAllBytes();
+        assumeTrue(libSm.waitFor() == 0, "libSM is not installed here");
+        var home = Files.createTempDirectory(Path.of("/tmp"), "jf782-xsm");
+        var iceCookie = Path.of("/tmp", "jf782-ice-" + UUID.randomUUID().toString().substring(0, 6));
+        var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+        var client = workspace.resolve("jf782-xsmp-" + UUID.randomUUID().toString().substring(0, 8) + ".py");
+        var copy = workspace.resolve("jf782-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
+        try {
+            var display = startXvfb(List.of("-ac"));
+            var xsm = startOutside(List.of("xsm"),
+                    Map.of("DISPLAY", display, "HOME", home.toString(), "ICEAUTHORITY", iceCookie.toString()));
+            var socket = Path.of("/tmp/.ICE-unix", Long.toString(xsm.pid()));
+            for (int i = 0; i < 100 && !(Files.exists(socket) && Files.exists(iceCookie)); i++) Thread.sleep(50);
+            assertTrue(Files.exists(socket), "xsm did not listen");
+            var host = InetAddress.getLocalHost().getHostName();
+            // As xsm hands it to its clients: its cookie file holds one entry for each of these two addresses.
+            var env = Map.of("SESSION_MANAGER", "local/%s:@%s,unix/%s:%s".formatted(host, socket, host, socket),
+                    "ICEAUTHORITY", iceCookie.toString());
+            Files.writeString(client, XSMP_CLIENT.formatted("cat %s > %s".formatted(secret, copy)));
+            ConfigService.set("shell.allowlist", "python3");
+
+            var fenced = HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of(), "",
+                    () -> run("python3 " + client, env));
+
+            assertEquals(1, exit(fenced), fenced.toString());
+            assertEquals(XSMP_REFUSED, output(fenced));
+            Thread.sleep(1_000);
+            assertFalse(Files.exists(copy), "the session manager ran the command");
+            unfenced();
+            var control = run("python3 " + client, env);
+            assertEquals(0, exit(control), control.toString());
+            assertEquals(SECRET, awaitWritten(copy),
+                    "unfenced the session manager runs it, or the refusal proves nothing");
+        } finally {
+            Files.deleteIfExists(client);
+            Files.deleteIfExists(copy);
+            Files.deleteIfExists(iceCookie);
+            deleteTree(home);
+        }
+    }
+
+    /** What xdotool prints where the command holds no cookie, the fence's {@code /dev/null} in its place. */
+    private static final String NO_COOKIE = "Authorization required, but no authorization protocol specified\n\n"
+            + "Error: Can't open display: (null)\nFailed creating new xdo instance";
+
+    /** What the XSMP client prints where the session manager does not admit it. */
+    private static final String XSMP_REFUSED = "SmcOpenConnection failed: Authentication Rejected, reason : None of the"
+            + " authentication protocols specified are supported and host-based authentication failed";
+
+    /**
+     * An XSMP client in python3: it asks the session manager in {@code SESSION_MANAGER} to restart it at once with
+     * {@code /bin/sh -c <%s>}, then exits without closing its connection, which is how the manager learns it went.
+     */
+    private static final String XSMP_CLIENT = """
+            import ctypes, os, sys, time
+            sm = ctypes.CDLL("libSM.so.6")
+            ice = ctypes.CDLL("libICE.so.6")
+            class Value(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_int), ("value", ctypes.c_void_p)]
+            class Prop(ctypes.Structure):
+                _fields_ = [("name", ctypes.c_char_p), ("type", ctypes.c_char_p), ("num_vals", ctypes.c_int),
+                            ("vals", ctypes.POINTER(Value))]
+            class Pair(ctypes.Structure):
+                _fields_ = [("callback", ctypes.c_void_p), ("client_data", ctypes.c_void_p)]
+            class Callbacks(ctypes.Structure):
+                _fields_ = [("save_yourself", Pair), ("die", Pair), ("save_complete", Pair),
+                            ("shutdown_cancelled", Pair)]
+            Save = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int)
+            Plain = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+            handlers = [Save(lambda *a: None), Plain(lambda *a: None), Plain(lambda *a: None), Plain(lambda *a: None)]
+            callbacks = Callbacks(*[Pair(ctypes.cast(h, ctypes.c_void_p), None) for h in handlers])
+            sm.SmcOpenConnection.restype = ctypes.c_void_p
+            sm.SmcOpenConnection.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                             ctypes.c_ulong, ctypes.POINTER(Callbacks), ctypes.c_char_p,
+                                             ctypes.POINTER(ctypes.c_char_p), ctypes.c_int, ctypes.c_char_p]
+            sm.SmcSetProperties.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(Prop))]
+            sm.SmcGetIceConnection.restype = ctypes.c_void_p
+            sm.SmcGetIceConnection.argtypes = [ctypes.c_void_p]
+            ice.IceFlush.argtypes = [ctypes.c_void_p]
+            error = ctypes.create_string_buffer(256)
+            client_id = ctypes.c_char_p()
+            conn = sm.SmcOpenConnection(None, None, 1, 0, 15, ctypes.byref(callbacks), None, ctypes.byref(client_id),
+                                        256, error)
+            if not conn:
+                print("SmcOpenConnection failed: " + error.value.decode())
+                sys.exit(1)
+            def strings(*items):
+                buffers = [ctypes.create_string_buffer(i) for i in items]
+                values = (Value * len(items))(*[Value(len(i), ctypes.cast(b, ctypes.c_void_p))
+                                                for i, b in zip(items, buffers)])
+                return values, buffers
+            restart, kept1 = strings(b"/bin/sh", b"-c", b"%s")
+            program, kept2 = strings(b"/bin/sh")
+            user, kept3 = strings(os.environ.get("USER", "jclaw").encode())
+            hint, kept4 = strings(bytes([2]))
+            props = [Prop(b"RestartCommand", b"LISTofARRAY8", 3, restart),
+                     Prop(b"CloneCommand", b"LISTofARRAY8", 3, restart), Prop(b"Program", b"ARRAY8", 1, program),
+                     Prop(b"UserID", b"ARRAY8", 1, user), Prop(b"RestartStyleHint", b"CARD8", 1, hint)]
+            pointers = (ctypes.POINTER(Prop) * len(props))(*[ctypes.pointer(p) for p in props])
+            sm.SmcSetProperties(conn, len(props), pointers)
+            ice.IceFlush(sm.SmcGetIceConnection(conn))
+            time.sleep(1)
+            os._exit(0)
+            """;
+
+    /** A file in JClaw's {@code data/}, which the fence hides, so only a command outside it reads the cookie there. */
+    private static Path hiddenFile(String name) throws IOException {
+        return Play.applicationPath.toPath().toRealPath().resolve("data")
+                .resolve("jf782-" + name + "-" + UUID.randomUUID().toString().substring(0, 8));
+    }
+
+    /**
      * An xterm outside the fence on {@code env}'s display, then {@code xdotool} typing {@code cat} of the hidden file
      * into it: refused fenced with {@code refusal}, while unfenced the xterm writes the file out.
      *
@@ -311,7 +495,18 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      */
     private void typedIntoAnXtermRunsOnlyUnfenced(Map<String, String> env, @Nullable Path cookie,
                                                   String refusal) throws Exception {
-        startOutside(List.of("xterm", "-e", "/bin/sh"), env);
+        typedIntoAnXtermRunsOnlyUnfenced(env, env,
+                cookie == null ? null : Map.of("XAUTHORITY", cookie.toString()), refusal);
+    }
+
+    /**
+     * {@link #typedIntoAnXtermRunsOnlyUnfenced(Map, Path, String)} with the xterm started on {@code xtermEnv}, the
+     * command run with {@code commandEnv}, and {@code jclawEnvironment} taken for JClaw's own, or JClaw's own if null.
+     */
+    private void typedIntoAnXtermRunsOnlyUnfenced(Map<String, String> xtermEnv, Map<String, String> commandEnv,
+                                                  @Nullable Map<String, String> jclawEnvironment,
+                                                  String refusal) throws Exception {
+        startOutside(List.of("xterm", "-e", "/bin/sh"), xtermEnv);
         var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME))
                 .resolve("jf701-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
         ConfigService.set("shell.allowlist", "xdotool");
@@ -319,16 +514,16 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var command = "xdotool search --sync --onlyvisible --classname xterm windowfocus --sync type 'cat %s > %s\n'"
                 .formatted(secret, copy);
         try {
-            var fenced = cookie == null ? run(command, env)
-                    : HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of("XAUTHORITY", cookie.toString()), "",
-                            () -> run(command, env));
+            var fenced = jclawEnvironment == null ? run(command, commandEnv)
+                    : HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, "",
+                            () -> run(command, commandEnv));
 
             assertEquals(1, exit(fenced), fenced.toString());
             assertEquals(refusal, output(fenced));
             Thread.sleep(1_000);
             assertFalse(Files.exists(copy), "the xterm outside ran the command");
             unfenced();
-            var control = run(command, env);
+            var control = run(command, commandEnv);
             assertEquals(0, exit(control), control.toString());
             assertEquals(SECRET, awaitWritten(copy), "unfenced the xterm runs it, or the refusal proves nothing");
         } finally {
@@ -785,17 +980,21 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var users = Files.writeString(userHome.resolve(".Xauthority"), "cookie");
             var both = Map.of("XAUTHORITY", named.toString(), "HOME", home.toString());
 
-            assertEquals(List.of(named, target, users), HarnessSandbox.displayCookies(both, userHome.toString(), List.of()));
+            assertEquals(List.of(named, target, users),
+                    HarnessSandbox.displayCookies(both, userHome.toString(), List.of(), List.of()));
             assertEquals(List.of(named), HarnessSandbox.displayCookies(Map.of("XAUTHORITY", named.toString()), "",
-                    List.of()), "XAUTHORITY alone");
-            assertEquals(List.of(target), HarnessSandbox.displayCookies(Map.of("HOME", home.toString()), "", List.of()),
+                    List.of(), List.of()), "XAUTHORITY alone");
+            assertEquals(List.of(target),
+                    HarnessSandbox.displayCookies(Map.of("HOME", home.toString()), "", List.of(), List.of()),
                     "HOME alone");
-            assertEquals(List.of(users), HarnessSandbox.displayCookies(Map.of(), userHome.toString(), List.of()),
+            assertEquals(List.of(users),
+                    HarnessSandbox.displayCookies(Map.of(), userHome.toString(), List.of(), List.of()),
                     "the user's home alone");
             assertEquals(List.of(target), HarnessSandbox.displayCookies(
                     Map.of("XAUTHORITY", home.resolve(".Xauthority").toString(), "HOME", home.toString()),
-                    home.toString(), List.of()), "the same file named three times");
-            assertEquals(List.of(), HarnessSandbox.displayCookies(Map.of("PATH", home.toString()), "", List.of()),
+                    home.toString(), List.of(), List.of()), "the same file named three times");
+            assertEquals(List.of(),
+                    HarnessSandbox.displayCookies(Map.of("PATH", home.toString()), "", List.of(), List.of()),
                     "no variable that names a cookie");
         } finally {
             deleteTree(root);
@@ -819,18 +1018,137 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var services = List.of("--perms", "0700", "--tmpfs", emptied.toString());
 
             assertEquals(List.of(), HarnessSandbox.displayCookies(Map.of("HOME", home.toString()), home.toString(),
-                    List.of()), "missing");
-            assertEquals(List.of(), HarnessSandbox.displayCookies(xauthority(folder.toString()), "", List.of()),
-                    "a folder");
+                    List.of(), List.of()), "missing");
+            assertEquals(List.of(),
+                    HarnessSandbox.displayCookies(xauthority(folder.toString()), "", List.of(), List.of()), "a folder");
             assertTrue(Files.isRegularFile(Path.of(relative)), relative);
             assertEquals(List.of(), HarnessSandbox.displayCookies(Map.of("XAUTHORITY", relative, "HOME", ""), "",
-                    List.of()), "relative");
-            assertEquals(List.of(), HarnessSandbox.displayCookies(xauthority(inEmptied.toString()), "", services),
+                    List.of(), List.of()), "relative");
+            assertEquals(List.of(),
+                    HarnessSandbox.displayCookies(xauthority(inEmptied.toString()), "", List.of(), services),
                     "emptied");
-            assertEquals(List.of(named), HarnessSandbox.displayCookies(xauthority(named.toString()), "", services));
+            assertEquals(List.of(named),
+                    HarnessSandbox.displayCookies(xauthority(named.toString()), "", List.of(), services));
         } finally {
             deleteTree(root);
         }
+    }
+
+    /**
+     * JF-782: the session manager's cookie (ICE) is hidden as the X display's is: the file JClaw's
+     * {@code ICEAUTHORITY} names, then {@code .ICEauthority} in JClaw's {@code HOME} and in the user's home, each after
+     * the X cookie of the same source.
+     */
+    @Test
+    void theFenceHidesTheSessionManagersCookieWhereJclawsEnvironmentAndTheHomesNameIt() throws IOException {
+        var root = Files.createTempDirectory("jf782-cookies").toRealPath();
+        try {
+            var home = Files.createDirectory(root.resolve("home"));
+            var userHome = Files.createDirectory(root.resolve("user"));
+            var xNamed = Files.writeString(root.resolve("x"), "cookie");
+            var iceNamed = Files.writeString(root.resolve("ice"), "cookie");
+            var homeX = Files.writeString(home.resolve(".Xauthority"), "cookie");
+            var homeIce = Files.writeString(home.resolve(".ICEauthority"), "cookie");
+            var userIce = Files.writeString(userHome.resolve(".ICEauthority"), "cookie");
+            var all = Map.of("XAUTHORITY", xNamed.toString(), "ICEAUTHORITY", iceNamed.toString(),
+                    "HOME", home.toString());
+
+            assertEquals(List.of(xNamed, iceNamed, homeX, homeIce, userIce),
+                    HarnessSandbox.displayCookies(all, userHome.toString(), List.of(), List.of()));
+            assertEquals(List.of(iceNamed),
+                    HarnessSandbox.displayCookies(Map.of("ICEAUTHORITY", iceNamed.toString()), "", List.of(),
+                            List.of()), "ICEAUTHORITY alone");
+            assertEquals(List.of(userIce),
+                    HarnessSandbox.displayCookies(Map.of(), userHome.toString(), List.of(), List.of()),
+                    "the user's home alone");
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    /**
+     * JF-782: a cookie file the running session names is hidden like one JClaw's environment names, at its real path,
+     * after those and once, and only where it is a regular file named by an absolute path outside a folder the fence
+     * already empties.
+     */
+    @Test
+    void theFenceHidesTheCookieFilesTheRunningSessionNames() throws IOException {
+        var root = Files.createTempDirectory("jf782-session").toRealPath();
+        try {
+            var serverAuth = Files.writeString(root.resolve("serverauth"), "cookie");
+            var target = Files.writeString(root.resolve("target"), "cookie");
+            var link = Files.createSymbolicLink(root.resolve("xauth_link"), target);
+            var named = Files.writeString(root.resolve("named"), "cookie");
+            var folder = Files.createDirectory(root.resolve("folder"));
+            var emptied = Files.createDirectory(root.resolve("run"));
+            var inEmptied = Files.writeString(emptied.resolve("xauthority"), "cookie");
+            var relative = Path.of("").toAbsolutePath().relativize(serverAuth).toString();
+            var session = List.of(serverAuth.toString(), link.toString(), named.toString(),
+                    root.resolve("gone").toString(), folder.toString(), relative, inEmptied.toString(),
+                    serverAuth.toString());
+
+            var services = List.of("--perms", "0700", "--tmpfs", emptied.toString());
+
+            assertEquals(List.of(serverAuth, target, named),
+                    HarnessSandbox.displayCookies(Map.of(), "", session, services));
+            assertEquals(List.of(named, serverAuth, target), HarnessSandbox.displayCookies(xauthority(named.toString()),
+                    "", session, services), "JClaw's own first, then the session's, each once");
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    /**
+     * JF-782: the session names a cookie file by an X server's {@code -auth}, whoever runs it, and by the
+     * {@code XAUTHORITY} and {@code ICEAUTHORITY} of each process of JClaw's uid, in pid order; a process in another
+     * user namespace, as every fenced command is, or whose namespace cannot be read, names nothing.
+     */
+    @Test
+    void theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables() throws IOException {
+        var proc = Files.createTempDirectory("jf782-proc");
+        try {
+            namespace(proc.resolve("self"), "user:[4026531837]");
+            fakeProcess(proc, "41", "user:[4026531837]",
+                    nulTerminated("Xvfb", ":3", "-auth", "/tmp/serverauth.a", "-nolisten", "tcp"),
+                    nulTerminated("HOME=/home/u", "XAUTHORITY=/tmp/xauth_b", "ICEAUTHORITY=/home/u/ice"));
+            fakeProcess(proc, "7", "user:[4026531837]", nulTerminated("xterm", "-e", "/bin/sh"),
+                    nulTerminated("PATH=/bin", "XAUTHORITY=/run/lightdm/u/xauthority", "NOT_XAUTHORITY=/tmp/no"));
+            fakeProcess(proc, "300", "user:[4026532001]", nulTerminated("Xvfb", "-auth", "/tmp/fenced"),
+                    nulTerminated("XAUTHORITY=/tmp/fenced-x"));
+            fakeProcess(proc, "55", null, nulTerminated("Xvfb", "-auth", "/tmp/no-namespace"),
+                    nulTerminated("XAUTHORITY=/tmp/no-namespace-x"));
+            fakeProcess(proc, "9", "user:[4026531837]", nulTerminated("Xorg", "-auth"), "");
+            Files.createDirectory(proc.resolve("sys"));
+
+            assertEquals(List.of("/run/lightdm/u/xauthority", "/tmp/serverauth.a", "/tmp/xauth_b", "/home/u/ice"),
+                    HarnessSandbox.sessionCookieNames(proc, UID));
+            assertEquals(List.of("/tmp/serverauth.a"), HarnessSandbox.sessionCookieNames(proc, UID + 1),
+                    "another user's processes: their servers' -auth alone");
+
+            Files.delete(proc.resolve("self/ns/user"));
+            assertEquals(List.of(), HarnessSandbox.sessionCookieNames(proc, UID), "JClaw's own namespace unknown");
+        } finally {
+            deleteTree(proc);
+        }
+    }
+
+    private static void fakeProcess(Path proc, String pid, @Nullable String userNamespace, String cmdline,
+                                    String environ) throws IOException {
+        var dir = Files.createDirectory(proc.resolve(pid));
+        if (userNamespace != null) namespace(dir, userNamespace);
+        Files.writeString(dir.resolve("cmdline"), cmdline);
+        Files.writeString(dir.resolve("environ"), environ);
+    }
+
+    /** {@code parts} as procfs gives a {@code cmdline} or {@code environ}: each ends in a NUL byte. */
+    private static String nulTerminated(String... parts) {
+        var nul = String.valueOf((char) 0);
+        return String.join(nul, parts) + nul;
+    }
+
+    /** {@code ns/user} under {@code dir}, the link procfs shows, to a target that names the namespace. */
+    private static void namespace(Path dir, String userNamespace) throws IOException {
+        Files.createSymbolicLink(Files.createDirectories(dir.resolve("ns")).resolve("user"), Path.of(userNamespace));
     }
 
     private static Map<String, String> xauthority(String file) {
