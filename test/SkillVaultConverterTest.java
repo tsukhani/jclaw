@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1425,37 +1426,59 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
-     * A backup reads as the file it copies, its .bak or .old cut: password.txt.bak and a settings.yaml.bak holding a
-     * password of plain words go to the vault as their originals would, a key file's backup with them, and a key
-     * store's binary backup is dropped with its check line; a table's backup stays.
+     * A backup reads as the file it copies, its .bak, .old, .orig, .save or .tmp cut, a number after it included:
+     * password.txt.bak, a settings.yaml.bak holding a password of plain words, a credential extension's .orig and a
+     * config.ini.bak2 of two sections and a {@code ;} comment go to the vault as their originals would, a key file's
+     * backup with them, and a key store's binary backup and an option file's unreadable one are dropped with their
+     * check lines; a table's backup stays, and a document's has its key replaced in place.
      */
     @Test
     void aBackupOfACredentialsFileGoesToTheVaultAsItsOriginalWould() throws Exception {
         var prices = "model,price\nsonnet,3\n";
         var dir = skill("SKILL.md", HEAD,
+                "tools/config.ini.bak2",
+                "; INI's comment\n[db]\npassword = Tr0ub4dor3db\n[backup]\npassword = Tr0ub4dor3bk\n",
                 "tools/data/prices.csv.bak", prices,
                 "tools/deploy.key.old", "Tr0ub4dor3dep\n",
+                "tools/github.token.orig", "Tr0ub4dor3gh\n",
+                "tools/notes.md.tmp", "SMTP_PASSWORD=Tr0ub4dor3nt\n",
                 "tools/password.txt.bak", "Tr0ub4dor3xyz\n",
                 "tools/settings.yaml.bak", "database:\n  host: db.example.com\n  password: correct horse battery\n");
         Files.write(dir.resolve("tools/client.p12.bak"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+        Files.write(dir.resolve("tools/replica.cnf.save"), utf16le("[client]\npassword = Tr0ub4dor3rp\n", false));
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("DEPLOY_KEY", SECRET, "tools/deploy.key.old (the whole file)"),
+        var binary = "a binary file, which JClaw cannot read names from";
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "tools/config.ini.bak2 (db.password)"),
+                new Declared("BACKUP_PASSWORD", SECRET, "tools/config.ini.bak2 (backup.password)"),
+                new Declared("DEPLOY_KEY", SECRET, "tools/deploy.key.old (the whole file)"),
+                new Declared("GITHUB_TOKEN", SECRET, "tools/github.token.orig (the whole file)"),
                 new Declared("PASSWORD", SECRET, "tools/password.txt.bak (the whole file)"),
-                new Declared("SETTINGS", SECRET, "tools/settings.yaml.bak (the whole file)")), c.declared());
+                new Declared("SETTINGS", SECRET, "tools/settings.yaml.bak (the whole file)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/notes.md.tmp (line 1)")), c.declared());
         assertEquals(List.of(
-                new ValueFile("tools/client.p12.bak", "removed-undeclared", List.of(), "a binary file, which JClaw cannot read names from"),
+                new ValueFile("tools/client.p12.bak", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/config.ini.bak2", "removed", List.of("DB_PASSWORD", "BACKUP_PASSWORD"), null),
                 new ValueFile("tools/deploy.key.old", "removed", List.of("DEPLOY_KEY"), null),
+                new ValueFile("tools/github.token.orig", "removed", List.of("GITHUB_TOKEN"), null),
                 new ValueFile("tools/password.txt.bak", "removed", List.of("PASSWORD"), null),
-                new ValueFile("tools/settings.yaml.bak", "removed", List.of("SETTINGS"), null)), c.valueFiles());
-        assertEquals(List.of(Check.dropped("tools/client.p12.bak", "JClaw cannot read names from a binary file")), c.checks());
+                new ValueFile("tools/replica.cnf.save", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/settings.yaml.bak", "removed", List.of("SETTINGS"), null),
+                new ValueFile("tools/notes.md.tmp", "keys-replaced", List.of("SMTP_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.dropped("tools/client.p12.bak", "JClaw cannot read names from a binary file"),
+                Check.dropped("tools/replica.cnf.save", "JClaw cannot read names from a binary file")), c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "DB_PASSWORD=   # From tools/config.ini.bak2 (db.password)\n"
+                + "BACKUP_PASSWORD=   # From tools/config.ini.bak2 (backup.password)\n"
                 + "DEPLOY_KEY=   # From tools/deploy.key.old (the whole file)\n"
+                + "GITHUB_TOKEN=   # From tools/github.token.orig (the whole file)\n"
                 + "PASSWORD=   # From tools/password.txt.bak (the whole file)\n"
-                + "SETTINGS=   # From tools/settings.yaml.bak (the whole file)\n```\n",
-                "tools/data/prices.csv.bak", prices), written(converted));
+                + "SETTINGS=   # From tools/settings.yaml.bak (the whole file)\n"
+                + "SMTP_PASSWORD=   # From tools/notes.md.tmp (line 1)\n```\n",
+                "tools/data/prices.csv.bak", prices,
+                "tools/notes.md.tmp", "SMTP_PASSWORD=$SMTP_PASSWORD\n"), written(converted));
         assertFalse(allText(converted).contains("horse"), allText(converted));
     }
 
@@ -1503,6 +1526,43 @@ class SkillVaultConverterTest extends UnitTest {
                 "tools/ldap.xml", ldap.formatted("$BIND_PASSWORD"),
                 "tools/pom.xml", pom.formatted("$DB_PASSWORD"),
                 "tools/server.xml", server), written(converted));
+    }
+
+    /**
+     * An element's tags end its text where its value ends, so all of it is the value: a passphrase of several words, a
+     * CDATA section's text, the space around it aside, and a password holding a bare {@code >}. A CDATA placeholder
+     * holds none, and nor does an element whose name only says something about a password, such as
+     * {@code <passwordMaxAge>}.
+     */
+    @Test
+    void anXmlElementsWholeTextIsItsValueWhateverItsWords() throws Exception {
+        var pom = "<project>\n  <properties>\n    <db.password>%s</db.password>\n"
+                + "    <keystore.password><![CDATA[%s]]></keystore.password>\n"
+                + "    <signing.passphrase>\n      <![CDATA[ %s ]]>\n    </signing.passphrase>\n"
+                + "    <smtp.password>%s</smtp.password>\n"
+                + "    <proxy.password><![CDATA[<your proxy password>]]></proxy.password>\n"
+                + "    <passwordMaxAge>365</passwordMaxAge>\n    <passwordExpiryDays>180</passwordExpiryDays>\n"
+                + "  </properties>\n</project>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/pom.xml",
+                pom.formatted("correct horse battery staple", "Tr0ub<4dor&3", "Tr0ub4dor3gpg", "ab>cd12"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "tools/pom.xml (line 3)"),
+                new Declared("KEYSTORE_PASSWORD", SECRET, "tools/pom.xml (line 4)"),
+                new Declared("SIGNING_PASSPHRASE", SECRET, "tools/pom.xml (line 6)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/pom.xml (line 8)")), c.declared());
+        var names = List.of("DB_PASSWORD", "KEYSTORE_PASSWORD", "SIGNING_PASSPHRASE", "SMTP_PASSWORD");
+        assertEquals(List.of(new ValueFile("tools/pom.xml", "keys-replaced", names, null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "DB_PASSWORD=   # From tools/pom.xml (line 3)\n"
+                + "KEYSTORE_PASSWORD=   # From tools/pom.xml (line 4)\n"
+                + "SIGNING_PASSPHRASE=   # From tools/pom.xml (line 6)\n"
+                + "SMTP_PASSWORD=   # From tools/pom.xml (line 8)\n```\n",
+                "tools/pom.xml", pom.formatted("$DB_PASSWORD", "$KEYSTORE_PASSWORD", "$SIGNING_PASSPHRASE",
+                        "$SMTP_PASSWORD")), written(converted));
     }
 
     /**
@@ -1558,6 +1618,33 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(stores.stream().map(p -> Check.dropped(p, cannot)).toList(), c.checks());
         assertEquals(List.of("SKILL.md", "tools/logo.png"), List.copyOf(converted.files().keySet()));
         assertTrue(c.oldFormat(), "a library copy holding one is marked");
+    }
+
+    /**
+     * A key store over the 2 MB JClaw reads is dropped too, though its start reads as text, as an ASCII-armored .gpg
+     * does: any other text that large is kept with a check, and a key store never is.
+     */
+    @Test
+    void aKeyStoreTooLargeToReadIsDroppedThoughItsStartReadsAsText() throws Exception {
+        var dir = skill("SKILL.md", HEAD);
+        Files.createDirectories(dir.resolve("tools"));
+        var armored = new byte[2 * 1024 * 1024 + 1];
+        Arrays.fill(armored, (byte) 'A');
+        var header = "-----BEGIN PGP MESSAGE-----\n".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(header, 0, armored, 0, header.length);
+        var stores = List.of("tools/archive.gpg", "tools/client.pkcs12", "tools/legacy.kdb", "tools/trust.bks",
+                "tools/vault.kdbx");
+        for (var path : stores) Files.write(dir.resolve(path), armored);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(stores.stream().map(p -> new ValueFile(p, "removed-undeclared", List.of(), "too large to read"))
+                .toList(), c.valueFiles());
+        assertEquals(stores.stream().map(p -> Check.dropped(p, "JClaw does not read a file this large")).toList(),
+                c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
     }
 
     /** A token used as the name of another key names nothing: each value is named by its shape, never the token. */

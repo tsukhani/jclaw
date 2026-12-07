@@ -140,6 +140,14 @@ class SkillLoaderTest extends UnitTest {
         assertFalse(SkillLoader.isTextFile("photo.png"), "binary extension");
     }
 
+    /** The vault converter reads a .cnf as INI text, so the skills page and promotion's sanitizer must see text too. */
+    @Test
+    void aMySqlOptionFileIsTextAsAConfFileIs() {
+        assertTrue(SkillLoader.isTextFile("tools/my.cnf"));
+        assertTrue(SkillLoader.isTextFile("tools/app.conf"));
+        assertFalse(SkillLoader.isTextFile("tools/my.cnfx"), "a longer extension is another format");
+    }
+
     @Test
     void isTextFileKnownExtensionlessNamesAndPathBasename() {
         assertTrue(SkillLoader.isTextFile("Makefile"));

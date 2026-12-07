@@ -805,7 +805,7 @@ public class SkillLoader {
     /** Extensions treated as human-readable text for skill content classification. */
     private static final Set<String> TEXT_EXTENSIONS = Set.of(
             ".md", ".json", ".txt", ".yaml", ".yml", ".xml", ".sh", ".py", ".js",
-            ".ts", ".java", ".html", ".css", ".toml", ".ini", ".cfg", ".conf", ".env",
+            ".ts", ".java", ".html", ".css", ".toml", ".ini", ".cfg", ".conf", ".cnf", ".env",
             ".properties", ".rb", ".go", ".rs", ".lua", ".sql"
     );
 
