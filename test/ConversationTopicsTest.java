@@ -29,6 +29,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -1029,7 +1030,9 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     private static Instant recent() {
-        return AppClock.now().minusSeconds(60);
+        // Whole seconds, which H2 stores exactly: it keeps microseconds and rounds a finer clock's (Linux's nanoseconds)
+        // half up, which puts the stored last row past the instant a test measures its boundary from.
+        return AppClock.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS);
     }
 
     private static Instant longAgo() {
