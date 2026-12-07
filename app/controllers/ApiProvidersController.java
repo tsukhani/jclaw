@@ -59,6 +59,8 @@ public class ApiProvidersController extends Controller {
     private static final String BASE_URL_SUFFIX = ".baseUrl";
     private static final String API_KEY_SUFFIX = ".apiKey";
     private static final String SUPPORTS_VISION = "supportsVision";
+    /** The extra key on a {@code model_in_use} 409 that lists what still names the model. */
+    private static final String KEY_REFERENCES = "references";
 
     public record DiscoverModelsResponse(List<Map<String, Object>> models, int count) {}
 
@@ -402,7 +404,7 @@ public class ApiProvidersController extends Controller {
             if (!references.isEmpty()) {
                 ApiResponses.error(409, ApiResponses.MODEL_IN_USE, ("Model '%s' of provider '%s' is still in use: point "
                         + "each reference at another model, then delete it").formatted(modelId, name),
-                        "references", references);
+                        KEY_REFERENCES, references);
             }
             return models.remove(index);
         });
