@@ -285,8 +285,11 @@ public final class McpElicitations {
         return new Answer(action(CANCEL), note);
     }
 
-    /** {@code 5 minutes}, or seconds below a whole minute: {@code 0.2 seconds}. */
-    private static String spoken(Duration d) {
+    /**
+     * A wait for the operator as a refusal names it: {@code 5 minutes} for a whole number of minutes, otherwise
+     * seconds, {@code 90 seconds} or {@code 0.2 seconds}.
+     */
+    public static String spoken(Duration d) {
         if (d.toSeconds() >= 60 && d.toMillis() % 60_000 == 0) {
             var minutes = d.toMinutes();
             return minutes + (minutes == 1 ? " minute" : " minutes");

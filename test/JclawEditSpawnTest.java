@@ -759,8 +759,8 @@ class JclawEditSpawnTest extends UnitTest {
         try {
             var reply = spawn(chat, EDIT, body -> JclawEditApprovals.callWithWaitForTest(Duration.ofMillis(300),
                     () -> turn(chat, new AtomicBoolean()).around(body)));
-            assertEquals("Error: the operator did not answer the request to edit JClaw's own files within 300 ms, so no"
-                    + " coding run started.", reply.get(10, TimeUnit.SECONDS));
+            assertEquals("Error: the operator did not answer the request to edit JClaw's own files within 0.3 seconds,"
+                    + " so no coding run started.", reply.get(10, TimeUnit.SECONDS));
             assertNothingStarted(chat);
             NotificationBus.awaitDetachedForTest();
             var byType = new HashMap<String, List<JsonObject>>();
@@ -793,6 +793,17 @@ class JclawEditSpawnTest extends UnitTest {
         } finally {
             unsubscribe.run();
         }
+    }
+
+    @Test
+    void aLapsedRequestsRefusalNamesAWholeMinuteInMinutesAndAnyOtherWaitInSeconds() {
+        var refusal = "Error: the operator did not answer the request to edit JClaw's own files within %s, so no coding"
+                + " run started.";
+        assertEquals(refusal.formatted("1 minute"), JclawEditApprovals.lapsed(Duration.ofSeconds(60)));
+        assertEquals(refusal.formatted("61 seconds"), JclawEditApprovals.lapsed(Duration.ofSeconds(61)));
+        assertEquals(refusal.formatted("90 seconds"), JclawEditApprovals.lapsed(Duration.ofSeconds(90)));
+        assertEquals(refusal.formatted("2 minutes"), JclawEditApprovals.lapsed(Duration.ofSeconds(120)));
+        assertEquals(refusal.formatted("1 second"), JclawEditApprovals.lapsed(Duration.ofSeconds(1)));
     }
 
     @Test

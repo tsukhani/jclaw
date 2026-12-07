@@ -404,8 +404,7 @@ public final class JclawEditApprovals {
                 changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.LAPSED);
                 changes.put(JclawEditRecords.FIELD_REASON, JclawEditRecords.DEADLINE);
                 JclawEditRecords.update(conversationId, recordId, changes);
-                yield new NotStarted(("Error: the operator did not answer the request to edit JClaw's own files within"
-                        + " %s, so no coding run started.").formatted(spoken(wait)));
+                yield new NotStarted(lapsed(wait));
             }
             case TAINTED -> {
                 changes.put(JclawEditRecords.FIELD_STATE, JclawEditRecords.NOT_ASKED);
@@ -423,6 +422,12 @@ public final class JclawEditApprovals {
                 yield new NotStarted(stopped);
             }
         };
+    }
+
+    /** What the agent is told when a request goes unanswered for {@code wait}, public so a test can pin its wording. */
+    public static String lapsed(Duration wait) {
+        return ("Error: the operator did not answer the request to edit JClaw's own files within %s, so no coding run"
+                + " started.").formatted(McpElicitations.spoken(wait));
     }
 
     private static Duration configuredWait() {
@@ -593,14 +598,5 @@ public final class JclawEditApprovals {
     private static String quoted(String task) {
         var line = task.strip().replaceAll("\\s+", " ");
         return "\"" + (line.length() > LOGGED_TASK_CHARS ? line.substring(0, LOGGED_TASK_CHARS) + "…" : line) + "\"";
-    }
-
-    /** {@code 5 minutes}, or milliseconds below a whole minute: {@code 200 ms}. */
-    private static String spoken(Duration d) {
-        if (d.toSeconds() >= 60 && d.toMillis() % 60_000 == 0) {
-            var minutes = d.toMinutes();
-            return minutes + (minutes == 1 ? " minute" : " minutes");
-        }
-        return d.toMillis() + " ms";
     }
 }
