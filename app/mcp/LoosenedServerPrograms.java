@@ -1,5 +1,6 @@
 package mcp;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.JsonCredential;
 import models.McpServer;
@@ -23,6 +24,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -34,6 +36,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * What a loosened stdio MCP server's start runs (JF-731). While a server runs without the fence, may read files in
@@ -51,10 +54,13 @@ import java.util.regex.Pattern;
  * locks the installation above it, unless that holds many programs' ({@link #SHARED_PREFIXES}, {@link #SHARED_IN_HOME},
  * the home folder), and in a conda environment its {@code bin} and {@code lib}; each argument naming a file; for npm's
  * and uv's runners their caches, settings and project files, npm's global packages and the Python uv runs a tool with;
- * and every link a lookup of one of these passes through, a folder's included.
+ * and every link a lookup of one of these passes through, a folder's included. On Linux no mount holds a link in place
+ * or keeps a file that is not there yet from being made, so there the server's own start is refused instead
+ * ({@link #startRefusal}, JF-797).
  * Not locked: code such a program loads from elsewhere, such as a module beside a script, a {@code .pth} file in the
- * user's site-packages or a module {@code python -m} names, which the operator accepted as open, and a program a shell
- * command line names or a runner other than npm's and uv's starts, which wait on the operator (JF-799).
+ * user's site-packages or a module {@code python -m} names, and a program a runner other than npm's and uv's starts,
+ * which the operator accepted as open; nor a program a shell command line names, where the operator ruled that such a
+ * server is not to be loosened, which JF-799 builds.
  */
 public final class LoosenedServerPrograms {
 
@@ -66,6 +72,8 @@ public final class LoosenedServerPrograms {
      * Mac volume that does not, a case variant is refused needlessly, never let through.
      */
     private static final boolean MAC = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
+
+    private static final boolean LINUX = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux");
 
     private static final int MAC_SHEBANG_BYTES = 512;
     private static final int LINUX_SHEBANG_BYTES = 256;
@@ -142,6 +150,13 @@ public final class LoosenedServerPrograms {
     private static final List<Map.Entry<String, Shape>> UV_PROJECT_FILES = List.of(Map.entry("uv.toml", Shape.ABSENT),
             Map.entry("pyproject.toml", Shape.ABSENT), Map.entry("uv.lock", Shape.ABSENT),
             Map.entry(".python-version", Shape.ABSENT), Map.entry(".venv", Shape.ABSENT));
+
+    /**
+     * uvx's: unlike {@code uv run}, it reads no {@code .python-version} in the folder it starts from or any above (uv
+     * 0.9.9, measured 2026-12-08), so one there neither changes what it runs nor refuses its start.
+     */
+    private static final List<Map.Entry<String, Shape>> UVX_PROJECT_FILES = UV_PROJECT_FILES.stream()
+            .filter(e -> !".python-version".equals(e.getKey())).toList();
 
     private LoosenedServerPrograms() {}
 
@@ -241,6 +256,167 @@ public final class LoosenedServerPrograms {
         return running;
     }
 
+    /**
+     * Refuses loosened {@code server}'s start, as {@code start} runs it, where {@link #startRefusal} does on Linux. On
+     * macOS Seatbelt refuses a write to a locked link and the making of a locked missing file, so nothing is refused.
+     *
+     * @throws IllegalStateException naming why, which reaches the operator as the server's connection error
+     */
+    public static void requireStartable(McpServer server, Start start) {
+        if (!LINUX) return;
+        var refusal = startRefusal(server.name, start, recorded(server.savedProjectFiles), Host.current(),
+                mainFence()::mayLock);
+        if (refusal != null) throw new IllegalStateException(refusal);
+    }
+
+    /**
+     * Why loosened server {@code name} does not start as {@code start} on Linux, or null where it may: there a mount
+     * neither holds a link in place nor keeps a missing file from being made, so the operator's ruling (JF-797,
+     * 2026-12-08) refuses the start where what it runs goes through a link in a folder a fenced process can write, until
+     * the server's settings name the real path, and where one of npm's or uv's project files, or npm's global program for
+     * the package, was made after the operator's save recorded each there by its {@link #identity} ({@code saved}, null
+     * where there is no record, which is refused too where the start looks for any), until the operator saves the
+     * server again. Only a path {@code mayLock} keeps counts, as the fence locks only those. Public so a test can pin it
+     * on any host.
+     */
+    public static @Nullable String startRefusal(String name, Start start, @Nullable Map<String, String> saved, Host host,
+                                                Predicate<Path> mayLock) {
+        var collector = new Collector(host);
+        collector.add(start);
+        var lock = collector.build(mayLock);
+        // Checked first: the save that clears a link's refusal records the project files, so one made since is
+        // named before any save can take it in unseen.
+        var recordRefusal = recordRefusal(name, collector, lock, saved);
+        if (recordRefusal != null) return recordRefusal;
+        var links = lock.locked().stream()
+                .filter(l -> l.shape() == Shape.LINK && l.path().getParent() != null && Files.isWritable(l.path().getParent()))
+                .map(l -> "%s leads to %s".formatted(l.path(), SandboxHiddenRoots.canonical(l.path())))
+                .toList();
+        if (links.isEmpty()) return null;
+        return ("MCP server '%s' is not started: what it starts goes through a link the Main Agent's commands could"
+                + " replace, and on Linux the fence cannot hold a link in place: %s. Name the real path in the server's"
+                + " command, arguments or environment instead, or put what the link leads to in place of the link.")
+                .formatted(name, String.join("; ", links));
+    }
+
+    private static @Nullable String recordRefusal(String name, Collector collector, ProgramLock lock,
+                                                  @Nullable Map<String, String> saved) {
+        var watched = watched(collector, lock);
+        var found = found(watched);
+        if (saved == null) {
+            // A start that looks for no project file the fence keeps has none that could appear: nothing to record.
+            if (watched.isEmpty()) return null;
+            return ("MCP server '%s' is not started: JClaw has no record of the npm and uv project files where it starts,"
+                    + " which it makes when the operator saves the server, and on Linux it starts a server with a loosened"
+                    + " fence only against that record. %s").formatted(name, found.isEmpty() ? "Save the server again."
+                    : "Check %s, then save the server again.".formatted(listed(List.copyOf(found.keySet()))));
+        }
+        var made = found.entrySet().stream().filter(e -> !e.getValue().equals(saved.get(e.getKey().toString())))
+                .map(Map.Entry::getKey).toList();
+        if (made.isEmpty()) return null;
+        return ("MCP server '%s' is not started: %s %s made where it starts after the operator last saved it, which on"
+                + " Linux the Main Agent's commands could have done. Check %s, then save the server again.")
+                .formatted(name, listed(made), made.size() == 1 ? "was" : "were", made.size() == 1 ? "it" : "them");
+    }
+
+    /**
+     * What the operator's save of {@code row} records for {@link #startRefusal}: the project files where its start looks
+     * that are there now, as a JSON object of each path's {@link #identity}; null for a server whose start nothing
+     * checks against one, so for every server on macOS, where Seatbelt holds these files.
+     */
+    public static @Nullable String recordFor(McpServer row) {
+        if (!LINUX || row.transport != McpServer.Transport.STDIO || !McpServerFence.loosened(row)
+                || JsonCredential.MCP_SERVER.unreadableReason(row.configJson) != null) {
+            return null;
+        }
+        var server = configured(row);
+        if (server == null) return null;
+        var record = new JsonObject();
+        projectFilesFound(server.start(), Host.current(), mainFence()::mayLock).forEach(record::addProperty);
+        return record.toString();
+    }
+
+    /**
+     * The paths a save of {@code record} would take in that the operator has not confirmed: each the {@code previous}
+     * record lacks or holds as another entry, every one where there was none, less those the save names in
+     * {@code accepted}.
+     */
+    public static List<String> unconfirmed(@Nullable String previous, @Nullable String record, Collection<String> accepted) {
+        var now = recorded(record);
+        if (now == null) return List.of();
+        var before = Objects.requireNonNullElse(recorded(previous), Map.<String, String>of());
+        return now.entrySet().stream().filter(e -> !e.getValue().equals(before.get(e.getKey()))
+                && !accepted.contains(e.getKey())).map(Map.Entry::getKey).toList();
+    }
+
+    /** Why a save of server {@code name} that would take in {@code paths} unconfirmed is refused. */
+    public static String unconfirmedRefusal(String name, List<String> paths) {
+        return ("On Linux JClaw starts MCP server '%s' only with the npm and uv project files the operator has confirmed"
+                + " where it starts, and these are new: %s. The Main Agent's commands could have made them. Check them,"
+                + " then confirm to save.").formatted(name, listed(paths.stream().map(Path::of).toList()));
+    }
+
+    /**
+     * The project files {@code start} looks for that are there now, of those the fence keeps ({@code mayLock}), each with
+     * its {@link #identity}, which {@link #recordFor} records; public for a test.
+     */
+    public static Map<String, String> projectFilesFound(Start start, Host host, Predicate<Path> mayLock) {
+        var collector = new Collector(host);
+        collector.add(start);
+        var found = new LinkedHashMap<String, String>();
+        found(watched(collector, collector.build(mayLock))).forEach((path, identity) -> found.put(path.toString(), identity));
+        return found;
+    }
+
+    /** The project files the start looks for that the lock keeps, there or not. */
+    private static List<Path> watched(Collector collector, ProgramLock lock) {
+        // One in a folder the lock binds read-only is no longer in it: no fenced process could make it there.
+        var kept = lock.locked().stream().map(LockedPath::path).collect(Collectors.toSet());
+        return collector.projectFiles.stream().filter(kept::contains).toList();
+    }
+
+    /** Each of {@code watched} that is there, with its {@link #identity}. */
+    private static Map<Path, String> found(List<Path> watched) {
+        var found = new LinkedHashMap<Path, String>();
+        for (var path : watched) {
+            var identity = identity(path);
+            if (identity != null) found.put(path, identity);
+        }
+        return found;
+    }
+
+    /**
+     * What tells the entry at {@code path} from one made in its place, or null where none is there: its inode and its
+     * birth time. Deleting it and making another there changes the birth time even where the new one gets the old inode,
+     * as ext4 and overlayfs gave it, while a write to a file or a new entry in a folder changes neither (measured in the
+     * dev image, 2026-12-08). Where the file system keeps no birth time the JDK gives the modified time instead, so there
+     * such a write counts as a new entry too.
+     */
+    private static @Nullable String identity(Path path) {
+        try {
+            var attributes = Files.readAttributes(path, "unix:ino,creationTime", LinkOption.NOFOLLOW_LINKS);
+            return attributes.get("ino") + " " + attributes.get("creationTime");
+        } catch (IOException _) {
+            return null;
+        }
+    }
+
+    /** The paths {@code json} records with their identities, or null where it holds no record of that shape. */
+    private static @Nullable Map<String, String> recorded(@Nullable String json) {
+        if (json == null) return null;
+        var parsed = JsonParser.parseString(json);
+        if (!parsed.isJsonObject()) return null;
+        var record = new LinkedHashMap<String, String>();
+        parsed.getAsJsonObject().entrySet().forEach(e -> record.put(e.getKey(), e.getValue().getAsString()));
+        return record;
+    }
+
+    private static String listed(List<Path> paths) {
+        var names = paths.stream().map(Path::toString).toList();
+        return names.size() == 1 ? names.getFirst()
+                : String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.getLast();
+    }
+
     /** The runner variables that give a process {@code folder}'s caches, tools and Pythons. */
     private static Map<String, String> ownRunnerFiles(Path folder) {
         return Map.of("npm_config_cache", folder.resolve("npm").toString(), "UV_CACHE_DIR", folder.resolve("uv").toString(),
@@ -291,14 +467,21 @@ public final class LoosenedServerPrograms {
         var servers = new ArrayList<Loosened>();
         for (var row : rows) {
             if (!McpServerFence.loosened(row) || JsonCredential.MCP_SERVER.unreadableReason(row.configJson) != null) continue;
-            var cfg = McpServerService.explodeConfigJson(row.transport, row.configJson);
-            var command = cfg.command();
-            if (command == null || command.isBlank()) continue;
-            var env = SubprocessEnv.filteredHostEnv();
-            env.putAll(cfg.env());
-            servers.add(new Loosened(row.id, new Start(command, cfg.args(), env, row.runUnfenced), Set.copyOf(cfg.env().keySet())));
+            var server = configured(row);
+            if (server != null) servers.add(server);
         }
         return servers;
+    }
+
+    /** {@code row}'s start as its readable settings make it, or null where they name no command. */
+    private static @Nullable Loosened configured(McpServer row) {
+        var cfg = McpServerService.explodeConfigJson(row.transport, row.configJson);
+        var command = cfg.command();
+        if (command == null || command.isBlank()) return null;
+        var env = SubprocessEnv.filteredHostEnv();
+        env.putAll(cfg.env());
+        return new Loosened(row.id == null ? 0 : row.id, new Start(command, cfg.args(), env, row.runUnfenced),
+                Set.copyOf(cfg.env().keySet()));
     }
 
     /** The lock for {@code starts} on {@code host}, before a fence keeps what it may; public so a test can pin it. */
@@ -329,6 +512,13 @@ public final class LoosenedServerPrograms {
         private final Host host;
         private final Map<Path, Shape> locked = new LinkedHashMap<>();
         private final Set<Path> writes = new LinkedHashSet<>();
+        /** Each path locked as {@link Shape#ABSENT} where it is missing, whether it is or not: what JF-797 records. */
+        private final Set<Path> projectFiles = new LinkedHashSet<>();
+        /**
+         * Each link a lookup passes through in a folder no process of JClaw's user can write. Nothing replaces it in
+         * place, but it moves with that folder, so the folders above it a process could rename are pinned (JF-797).
+         */
+        private final Set<Path> heldLinks = new LinkedHashSet<>();
         private boolean ownCaches;
 
         Collector(Host host) {
@@ -349,7 +539,7 @@ public final class LoosenedServerPrograms {
             if (UV_RUNNERS.contains(runner)) folders.addAll(pathsOf(options(start.args(), "--directory"), host.workingFolder()));
             for (var arg : start.args()) fileArgument(arg, folders);
             if (NPM_RUNNERS.contains(runner)) npmFiles(start, runner, paths, command, folders);
-            if (UV_RUNNERS.contains(runner)) uvFiles(start, paths, folders);
+            if (UV_RUNNERS.contains(runner)) uvFiles(start, runner, paths, folders);
         }
 
         /**
@@ -526,7 +716,7 @@ public final class LoosenedServerPrograms {
          * finds it or as the arguments or {@code UV_PYTHON} name it; and its project files in each folder it may start
          * from, or that {@code --project} names, and every one above ({@link #UV_PROJECT_FILES}).
          */
-        private void uvFiles(Start start, List<String> paths, List<Path> folders) {
+        private void uvFiles(Start start, String runner, List<String> paths, List<Path> folders) {
             ownCaches = true;
             var env = start.env();
             var args = start.args();
@@ -563,7 +753,7 @@ public final class LoosenedServerPrograms {
 
             var projects = new ArrayList<>(folders);
             projects.addAll(pathsOf(options(args, "--project"), base));
-            for (var folder : projects) projectFiles(folder, UV_PROJECT_FILES);
+            for (var folder : projects) projectFiles(folder, "uvx".equals(runner) ? UVX_PROJECT_FILES : UV_PROJECT_FILES);
         }
 
         /** {@code names} in {@code folder} and every folder above it, so far as each folder is there. */
@@ -612,6 +802,7 @@ public final class LoosenedServerPrograms {
         private Path linkAndTarget(Path path, Shape missing) {
             linksOn(path, true, 0);
             var entry = entry(path);
+            if (missing == Shape.ABSENT) projectFiles.add(entry);
             var real = SandboxHiddenRoots.canonical(path);
             if (!real.equals(entry)) put(entry, Shape.MISSING_FILE);
             put(real, missing);
@@ -632,7 +823,11 @@ public final class LoosenedServerPrograms {
             for (int i = 0; i < names; i++) {
                 var next = at.resolve(path.getName(i));
                 if (Files.isSymbolicLink(next)) {
-                    if (Files.isWritable(at)) put(next, Shape.MISSING_FILE);
+                    if (Files.isWritable(at)) {
+                        put(next, Shape.MISSING_FILE);
+                    } else if (!host.home().startsWith(next)) {
+                        heldLinks.add(next);
+                    }
                     try {
                         linksOn(at.resolve(Files.readSymbolicLink(next)).normalize(), true, depth + 1);
                     } catch (IOException _) {
@@ -660,8 +855,10 @@ public final class LoosenedServerPrograms {
                 }
             }
             var pinned = new TreeSet<Path>(Comparator.comparingInt(Path::getNameCount).thenComparing(Path::toString));
-            for (var l : kept) {
-                for (var above = l.path().getParent(); above != null && above.getParent() != null; above = above.getParent()) {
+            var held = new ArrayList<>(kept.stream().map(LockedPath::path).toList());
+            heldLinks.stream().filter(mayLock).forEach(held::add);
+            for (var path : held) {
+                for (var above = path.getParent(); above != null && above.getParent() != null; above = above.getParent()) {
                     var folder = above;
                     if (movable(folder) && kept.stream().noneMatch(k -> folder.startsWith(k.path()))) pinned.add(folder);
                 }

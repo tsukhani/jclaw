@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -125,6 +126,11 @@ class LoosenedServerProgramsTest extends UnitTest {
         return List.of(absent(folder.resolve("uv.toml")), absent(folder.resolve("pyproject.toml")),
                 absent(folder.resolve("uv.lock")), absent(folder.resolve(".python-version")),
                 absent(folder.resolve(".venv")));
+    }
+
+    /** uvx's project files in {@code folder} where none is there: uv's less {@code .python-version}, which uvx never reads. */
+    private static List<LockedPath> uvxProjectAbsent(Path folder) {
+        return uvProjectAbsent(folder).stream().filter(l -> !l.path().endsWith(".python-version")).toList();
     }
 
     private static List<LockedPath> concat(List<LockedPath> first, List<LockedPath> second) {
@@ -247,7 +253,7 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         assertEquals(concat(List.of(present(uv), new LockedPath(home.resolve(".cache/uv"), Shape.MISSING_FOLDER),
                         new LockedPath(home.resolve(".local/share/uv"), Shape.MISSING_FOLDER),
-                        new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER)), uvProjectAbsent(root)),
+                        new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER)), uvxProjectAbsent(root)),
                 lockedHere(lock));
         assertEquals(List.of(root, home, home.resolve(".cache"), home.resolve(".config"), home.resolve(".local"),
                 home.resolve(".local/share")), pinnedHere(lock), "each folder above a lock, made or not");
@@ -323,8 +329,8 @@ class LoosenedServerProgramsTest extends UnitTest {
                         new LockedPath(home.resolve(".cache/uv"), Shape.MISSING_FOLDER),
                         new LockedPath(home.resolve(".local/share/uv"), Shape.MISSING_FOLDER),
                         new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER),
-                        present(root.resolve("py")), present(root.resolve("named"))), uvProjectAbsent(root)),
-                        uvProjectAbsent(project)),
+                        present(root.resolve("py")), present(root.resolve("named"))), uvxProjectAbsent(root)),
+                        uvxProjectAbsent(project)),
                 lockedHere(lock));
     }
 
@@ -346,7 +352,7 @@ class LoosenedServerProgramsTest extends UnitTest {
                         new LockedPath(home.resolve(".local/share/uv"), Shape.MISSING_FOLDER),
                         new LockedPath(home.resolve(".config/uv"), Shape.MISSING_FOLDER),
                         missingFile(ahead.resolve("python3")), present(root.resolve("py")),
-                        missingFile(ahead.resolve("python"))), uvProjectAbsent(root)),
+                        missingFile(ahead.resolve("python"))), uvxProjectAbsent(root)),
                 lockedHere(lock));
     }
 
@@ -590,6 +596,49 @@ class LoosenedServerProgramsTest extends UnitTest {
         }
     }
 
+    /**
+     * A link no command can replace in place still moves with its folder: where a command could rename that folder and
+     * make another in its place holding a link of its own, that folder is pinned, as is each above it a command could
+     * rename.
+     */
+    @Test
+    void aLinkNoCommandCanReplaceHasEachFolderAboveItACommandCouldRenamePinned() throws IOException {
+        var release = executable(root.resolve("releases/v1/server"), ELF);
+        var holder = Files.createDirectories(root.resolve("w/ro"));
+        var app = Files.createSymbolicLink(holder.resolve("app"), Path.of("../../releases/v1"));
+        Files.setPosixFilePermissions(holder, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(holder), "a process that writes any folder, as root does, changes every link");
+            var lock = lock(app.resolve("server").toString(), List.of(), Map.of());
+
+            assertEquals(List.of(present(release)), lock.locked());
+            assertEquals(List.of(root, root.resolve("releases"), root.resolve("w"), root.resolve("releases/v1"), holder),
+                    lock.pinned().stream().filter(p -> p.startsWith(root)).toList());
+        } finally {
+            Files.setPosixFilePermissions(holder, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    /**
+     * What the operator's save takes into a server's record must be what the operator confirmed: each path the save
+     * would add or finds made in place of the one recorded, every one when there was no record, unless the save names
+     * it; never one that is gone, nor any where the server keeps no record. A record holding paths alone is none.
+     */
+    @Test
+    void aSaveTakesIntoTheRecordOnlyTheProjectFilesItConfirms() {
+        var ab = "{\"/p/a\":\"1 t\",\"/p/b\":\"2 t\"}";
+        assertEquals(List.of("/p/a", "/p/b"), LoosenedServerPrograms.unconfirmed(null, ab, List.of()));
+        assertEquals(List.of("/p/b"), LoosenedServerPrograms.unconfirmed("{\"/p/a\":\"1 t\"}", ab, List.of()));
+        assertEquals(List.of("/p/a"), LoosenedServerPrograms.unconfirmed("{\"/p/a\":\"1 s\",\"/p/b\":\"2 t\"}", ab,
+                List.of()), "made again since");
+        assertEquals(List.of("/p/b"), LoosenedServerPrograms.unconfirmed("{}", ab, List.of("/p/a")));
+        assertEquals(List.of(), LoosenedServerPrograms.unconfirmed("{\"/p/a\":\"1 s\"}", ab, List.of("/p/a", "/p/b")));
+        assertEquals(List.of(), LoosenedServerPrograms.unconfirmed(ab, "{\"/p/a\":\"1 t\"}", List.of()));
+        assertEquals(List.of(), LoosenedServerPrograms.unconfirmed(null, "{}", List.of()));
+        assertEquals(List.of(), LoosenedServerPrograms.unconfirmed("{\"/p/a\":\"1 t\"}", null, List.of()));
+        assertEquals(List.of("/p/a", "/p/b"), LoosenedServerPrograms.unconfirmed("[\"/p/a\",\"/p/b\"]", ab, List.of()));
+    }
+
     /** A path of {@code length} characters under {@code base}, in folders short enough for any file system. */
     private static Path pathOfLength(Path base, int length) {
         var path = base;
@@ -764,6 +813,273 @@ class LoosenedServerProgramsTest extends UnitTest {
         expected.putAll(Map.of("UV_CACHE_DIR", own.resolve("7/uv").toString(), "UV_TOOL_DIR",
                 own.resolve("7/uv-tools").toString(), "UV_PYTHON_INSTALL_DIR", own.resolve("7/uv-python").toString()));
         assertEquals(new Start("npx", List.of("-y", "a-mcp"), expected, false), running.getFirst());
+    }
+
+    // ===== JF-797: on Linux, a loosened server's own start is refused where no mount holds what it runs =====
+
+    private @Nullable String refusal(Start start, @Nullable Map<String, String> saved) {
+        return LoosenedServerPrograms.startRefusal("jf797", start, saved, host(), _ -> true);
+    }
+
+    private Map<String, String> saved(Start start) {
+        return LoosenedServerPrograms.projectFilesFound(start, host(), _ -> true);
+    }
+
+    private static String linkRefusal(String links) {
+        return "MCP server 'jf797' is not started: what it starts goes through a link the Main Agent's commands could"
+                + " replace, and on Linux the fence cannot hold a link in place: " + links + ". Name the real path in"
+                + " the server's command, arguments or environment instead, or put what the link leads to in place of"
+                + " the link.";
+    }
+
+    private static String madeRefusal(String files, String pronoun) {
+        return "MCP server 'jf797' is not started: " + files + ("it".equals(pronoun) ? " was" : " were") + " made where"
+                + " it starts after the operator last saved it, which on Linux the Main Agent's commands could have done."
+                + " Check " + pronoun + ", then save the server again.";
+    }
+
+    private static final String NO_RECORD = "MCP server 'jf797' is not started: JClaw has no record of the npm and uv"
+            + " project files where it starts, which it makes when the operator saves the server, and on Linux it starts"
+            + " a server with a loosened fence only against that record.";
+
+    /**
+     * The link {@code uv tool install} leaves in {@code ~/.local/bin} sits in a folder a fenced command can write, and
+     * no bind mount lands on a link: the start through it is refused, naming where it leads, and the server named by
+     * that path starts.
+     */
+    @Test
+    void aStartThroughALinkACommandCouldReplaceIsRefusedNamingTheRealPathUntilTheCommandNamesIt() throws IOException {
+        var real = executable(home.resolve(".local/share/uv/tools/workspace-mcp/bin/workspace-mcp"), ELF);
+        var link = Files.createSymbolicLink(Files.createDirectories(home.resolve(".local/bin")).resolve("workspace-mcp"),
+                real);
+        var env = Map.of("PATH", link.getParent().toString());
+        var linked = new Start("workspace-mcp", List.of(), env, true);
+
+        assertEquals(linkRefusal(link + " leads to " + real), refusal(linked, saved(linked)));
+        var direct = new Start(real.toString(), List.of(), env, true);
+        assertNull(refusal(direct, saved(direct)));
+    }
+
+    /**
+     * A project file that appeared is named before a link: the save that clears the link's refusal records the project
+     * files, and would otherwise take in one the operator was never shown.
+     */
+    @Test
+    void aProjectFileThatAppearedIsNamedBeforeALinkSoNoSaveTakesItInUnseen() throws IOException {
+        var real = executable(root.resolve("uv/bin/uvx"), ELF);
+        var links = Files.createDirectories(root.resolve("links"));
+        var link = Files.createSymbolicLink(links.resolve("uvx"), real);
+        var project = Files.createDirectories(root.resolve("project"));
+        var start = new Start("uvx", List.of("--directory", project.toString(), "server"),
+                Map.of("PATH", links.toString()), false);
+        var atSave = saved(start);
+        var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
+
+        assertEquals(madeRefusal(pyproject.toString(), "it"), refusal(start, atSave));
+        assertEquals(linkRefusal(link + " leads to " + real), refusal(start, saved(start)));
+    }
+
+    /**
+     * A link on a runner's own settings, as a dotfile manager leaves {@code ~/.npmrc}, is refused too, with a remedy
+     * that does not depend on the link being on the program's own path.
+     */
+    @Test
+    void aLinkOnARunnersOwnSettingsIsRefusedWithARemedyThatFitsIt() throws IOException {
+        executable(root.resolve("n/bin/npx"), ELF);
+        var dotfile = Files.writeString(Files.createDirectories(home.resolve("dotfiles")).resolve("npmrc"), "");
+        var npmrc = Files.createSymbolicLink(home.resolve(".npmrc"), dotfile);
+        var start = new Start("npx", List.of("-y", "cowsay"), Map.of("PATH", root.resolve("n/bin").toString()), false);
+
+        assertEquals(linkRefusal(npmrc + " leads to " + dotfile), refusal(start, saved(start)));
+    }
+
+    /** A link among the folders above what the start runs, as a {@code current} folder pointing at a release is. */
+    @Test
+    void aFolderLinkAboveWhatAStartRunsRefusesItNamingWhereItLeads() throws IOException {
+        var release = Files.createDirectories(root.resolve("srv/v2"));
+        Files.writeString(release.resolve("server.js"), "");
+        var current = Files.createSymbolicLink(root.resolve("srv/current"), Path.of("v2"));
+        var other = Files.createSymbolicLink(root.resolve("srv/previous"), Path.of("v2"));
+        executable(root.resolve("node/bin/node"), ELF);
+        var env = Map.of("PATH", root.resolve("node/bin").toString());
+        var start = new Start("node", List.of(current.resolve("server.js").toString(),
+                other.resolve("server.js").toString()), env, false);
+
+        assertEquals(linkRefusal(current + " leads to " + release + "; " + other + " leads to " + release),
+                refusal(start, saved(start)));
+    }
+
+    /**
+     * A link no fenced command can replace refuses nothing: one in a folder it cannot write, and one the fence keeps
+     * read-only itself; the same link in a folder it can write does.
+     */
+    @Test
+    void aLinkNoFencedCommandCanReplaceRefusesNothing() throws IOException {
+        var real = executable(root.resolve("real/bin/server"), ELF);
+        var readOnly = Files.createDirectories(root.resolve("ro"));
+        var fixed = Files.createSymbolicLink(readOnly.resolve("server"), real);
+        Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, replaces every link");
+            var start = new Start(fixed.toString(), List.of(), Map.of(), true);
+            assertNull(refusal(start, saved(start)), "in a folder no command writes");
+        } finally {
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        var jclaw = Files.createDirectories(root.resolve("jclaw"));
+        var start = new Start(Files.createSymbolicLink(jclaw.resolve("server"), real).toString(), List.of(), Map.of(), true);
+        assertEquals(linkRefusal(jclaw.resolve("server") + " leads to " + real), refusal(start, saved(start)));
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", start, saved(start), host(), p -> !p.startsWith(jclaw)),
+                "in a folder the fence keeps read-only");
+    }
+
+    /**
+     * No mount keeps a missing npm or uv project file from being made: a file that has appeared where the server starts
+     * since the operator's save refuses the start, naming it, until a save records it; one removed since refuses nothing.
+     */
+    @Test
+    void aProjectFileThatAppearedSinceTheSaveRefusesTheStartUntilASaveRecordsIt() throws IOException {
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var project = Files.createDirectories(root.resolve("project"));
+        var lockFile = Files.writeString(project.resolve("uv.lock"), "");
+        var start = new Start("uvx", List.of("--directory", project.toString(), "server"),
+                Map.of("PATH", root.resolve("uv/bin").toString()), false);
+        var atSave = saved(start);
+        assertEquals(List.of(lockFile.toString()), atSave.keySet().stream().filter(p -> p.startsWith(root.toString())).toList());
+        assertNull(refusal(start, atSave), "unchanged since the save");
+
+        var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
+        assertEquals(madeRefusal(pyproject.toString(), "it"), refusal(start, atSave));
+        var venv = Files.createDirectories(root.resolve(".venv"));
+        assertEquals(madeRefusal(venv + " and " + pyproject, "them"), refusal(start, atSave));
+
+        var again = saved(start);
+        assertNull(refusal(start, again), "saved again");
+        Files.delete(lockFile);
+        assertNull(refusal(start, again), "one removed since was not made by a command");
+    }
+
+    /**
+     * A recorded project file or folder deleted and made again since the save is not the one the save recorded, so the
+     * start is refused naming it until a save records it again, while one written to, or a folder given a new entry,
+     * is still the one recorded.
+     */
+    @Test
+    void aRecordedProjectFileMadeAgainRefusesTheStartWhileOneWrittenToDoesNot() throws IOException {
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var project = Files.createDirectories(root.resolve("project"));
+        var pyproject = Files.writeString(project.resolve("pyproject.toml"), "[project]\n");
+        var venv = Files.createDirectories(project.resolve(".venv"));
+        var start = new Start("uvx", List.of("--directory", project.toString(), "server"),
+                Map.of("PATH", root.resolve("uv/bin").toString()), false);
+        var atSave = saved(start);
+
+        Files.writeString(pyproject, "name = 'p'\n", StandardOpenOption.APPEND);
+        Files.writeString(venv.resolve("pyvenv.cfg"), "");
+        assertNull(refusal(start, atSave), "the same file written to, and the same folder with a new entry");
+
+        Files.delete(pyproject);
+        Files.writeString(pyproject, "[project]\n");
+        assertEquals(madeRefusal(pyproject.toString(), "it"), refusal(start, atSave));
+        Files.delete(venv.resolve("pyvenv.cfg"));
+        Files.delete(venv);
+        Files.createDirectory(venv);
+        assertEquals(madeRefusal(pyproject + " and " + venv, "them"), refusal(start, atSave));
+        assertNull(refusal(start, saved(start)), "saved again");
+    }
+
+    /**
+     * uvx reads no {@code .python-version} where it starts, unlike {@code uv run}, so one there is neither locked for
+     * it nor refuses its start.
+     */
+    @Test
+    void aPythonVersionFileLocksOnlyAUvRunServerNotAUvxOne() throws IOException {
+        executable(root.resolve("uv/bin/uv"), ELF);
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var project = Files.createDirectories(root.resolve("project"));
+        var path = Map.of("PATH", root.resolve("uv/bin").toString());
+        var uvx = new Start("uvx", List.of("--directory", project.toString(), "server"), path, false);
+        var uvRun = new Start("uv", List.of("--directory", project.toString(), "run", "server"), path, false);
+        var uvxAtSave = saved(uvx);
+        var uvRunAtSave = saved(uvRun);
+
+        var pin = Files.writeString(project.resolve(".python-version"), "3.12\n");
+        assertEquals(uvxProjectAbsent(project), lockedIn(LoosenedServerPrograms.lockFor(List.of(uvx), host()), project));
+        assertNull(refusal(uvx, uvxAtSave));
+        assertEquals(madeRefusal(pin.toString(), "it"), refusal(uvRun, uvRunAtSave));
+    }
+
+    /** npm's global program for the package, which npx runs before any download, is one such file too. */
+    @Test
+    void theGlobalProgramNpxWouldRunAppearingRefusesTheStart() throws IOException {
+        executable(root.resolve("n/bin/npx"), ELF);
+        var prefix = Files.createDirectories(root.resolve("global"));
+        var start = new Start("npx", List.of("-y", "cowsay"), Map.of("PATH", root.resolve("n/bin").toString(),
+                "npm_config_prefix", prefix.toString()), false);
+        var atSave = saved(start);
+
+        var planted = executable(prefix.resolve("bin/cowsay"), ELF);
+        assertEquals(madeRefusal(planted.toString(), "it"), refusal(start, atSave));
+    }
+
+    /**
+     * A file the fence keeps read-only could not have been made by a fenced command, so its appearing refuses nothing:
+     * one in a folder the fence keeps, and one in an installation the lock holds read-only whole.
+     */
+    @Test
+    void aProjectFileNoFencedCommandCouldMakeRefusesNothing() throws IOException {
+        var node = root.resolve("node");
+        executable(node.resolve("bin/npx"), ELF);
+        var start = new Start("npx", List.of("-y", "cowsay"), Map.of("PATH", node.resolve("bin").toString(),
+                "npm_config_prefix", node.toString()), false);
+        var atSave = saved(start);
+
+        executable(node.resolve("bin/cowsay"), ELF);
+        assertNull(refusal(start, atSave), "in the node installation, which the lock binds read-only");
+        Files.writeString(root.resolve("package.json"), "{}");
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", start, atSave, host(), p -> !p.startsWith(root)),
+                "in a folder the fence keeps");
+        assertEquals(madeRefusal(root.resolve("package.json").toString(), "it"), refusal(start, atSave));
+    }
+
+    /**
+     * A server the operator has not saved since project files were recorded is refused until saved again, naming the
+     * files there to check first, since that save records them.
+     */
+    @Test
+    void aServerWithNoRecordIsRefusedUntilSavedAgain() throws IOException {
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var project = Files.createDirectories(root.resolve("project"));
+        var start = new Start("uvx", List.of("--directory", project.toString(), "server"),
+                Map.of("PATH", root.resolve("uv/bin").toString()), false);
+        var here = (java.util.function.Predicate<Path>) p -> p.startsWith(root);
+
+        assertEquals(NO_RECORD + " Save the server again.",
+                LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here));
+        var pyproject = Files.writeString(project.resolve("pyproject.toml"), "");
+        assertEquals(NO_RECORD + " Check " + pyproject + ", then save the server again.",
+                LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here));
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", start, saved(start), host(), here), "once saved");
+    }
+
+    /**
+     * A server with no record whose start looks for no npm or uv project file the fence keeps starts, since none could
+     * appear: one that runs a script with {@code node}, and one whose project files lie where the fence keeps them
+     * read-only. A no-record {@code npx} server, which looks for them, is still refused.
+     */
+    @Test
+    void aServerWithNoRecordWhoseStartLooksForNoProjectFileIsNotRefused() throws IOException {
+        executable(root.resolve("node/bin/node"), ELF);
+        executable(root.resolve("node/bin/npx"), ELF);
+        var script = Files.writeString(Files.createDirectories(root.resolve("srv")).resolve("server.js"), "");
+        var path = Map.of("PATH", root.resolve("node/bin").toString());
+        var node = new Start("node", List.of(script.toString()), path, false);
+        var npx = new Start("npx", List.of("-y", "cowsay"), path, false);
+
+        assertEquals(Map.of(), saved(node));
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", node, null, host(), _ -> true));
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", npx, null, host(), _ -> false), "all kept read-only");
+        assertEquals(NO_RECORD + " Save the server again.", refusal(npx, null));
     }
 
     /** No loosened server, no lock. */

@@ -1673,6 +1673,273 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         assertEquals("ERROR " + expected, view.get("status").getAsString() + " " + view.get("lastError").getAsString());
     }
 
+    /**
+     * JF-797: on Linux the operator's save, through the API the Settings page uses, takes into a loosened server's
+     * record only the npm and uv project files it confirms: one it would add is refused, listing it, until a save names
+     * it, and the save then records what is there, dropping a file removed since.
+     */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void onLinuxTheOperatorsSaveTakesInOnlyTheProjectFilesItConfirms() throws Exception {
+        login();
+        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        try {
+            var host = hostFiles(project);
+            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            var id = created("{\"name\":\"uv-server\",\"enabled\":false," + uvServer(project) + ",\"mayOpenApps\":true}")
+                    .get("id").getAsLong();
+            assertRecorded(List.of("no record"), id, project, "a server that does not start takes in nothing unconfirmed");
+
+            var refused = PUT("/api/mcp-servers/" + id, "application/json",
+                    "{\"enabled\":true,\"acceptProjectFiles\":" + GSON.toJson(host) + "}");
+            assertEquals(409, refused.status.intValue());
+            var body = JsonParser.parseString(getContent(refused)).getAsJsonObject();
+            assertEquals("conflict", body.get("code").getAsString());
+            assertEquals(List.of(pyproject.toString()), paths(body));
+            assertEquals("On Linux JClaw starts MCP server 'uv-server' only with the npm and uv project files the operator"
+                    + " has confirmed where it starts, and these are new: " + pyproject + ". The Main Agent's commands"
+                    + " could have made them. Check them, then confirm to save.", body.get("message").getAsString());
+            assertFalse(Tx.run(() -> McpServer.<McpServer>findById(id).enabled), "a refused save changes nothing");
+
+            var confirmed = new java.util.ArrayList<>(host);
+            confirmed.addAll(paths(body));
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json",
+                    "{\"enabled\":true,\"acceptProjectFiles\":" + GSON.toJson(confirmed) + "}"));
+            assertRecorded(List.of(pyproject.toString()), id, project, "the confirmed save");
+
+            var uvLock = java.nio.file.Files.writeString(project.resolve("uv.lock"), "");
+            var stale = PUT("/api/mcp-servers/" + id, "application/json",
+                    "{\"requiresApproval\":true,\"acceptProjectFiles\":[\"" + pyproject + "\"]}");
+            assertEquals(409, stale.status.intValue());
+            assertEquals(List.of(uvLock.toString()), paths(JsonParser.parseString(getContent(stale)).getAsJsonObject()));
+
+            java.nio.file.Files.delete(pyproject);
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json",
+                    "{\"requiresApproval\":true,\"acceptProjectFiles\":[\"" + uvLock + "\"]}"));
+            assertRecorded(List.of(uvLock.toString()), id, project, "a confirmed save drops a file removed since");
+        } finally {
+            services.SkillPromotionService.deleteRecursive(project);
+        }
+    }
+
+    /**
+     * JF-797: switching a server off is never refused for a project file not yet confirmed, and keeps the record; the
+     * Main Agent's save neither refreshes the record nor confirms a file, and a server it adds has none.
+     */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void onLinuxNeitherSwitchingOffNorTheMainAgentsSaveTakesInAProjectFile() throws Exception {
+        login();
+        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        try {
+            var id = created("{\"name\":\"uv-server\",\"enabled\":true," + uvServer(project) + ",\"mayOpenApps\":true,"
+                    + "\"acceptProjectFiles\":" + GSON.toJson(hostFiles(project)) + "}").get("id").getAsLong();
+            assertRecorded(List.of(), id, project, "nothing there to confirm");
+            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":false}"));
+            assertRecorded(List.of(), id, project, "switching off keeps the record");
+
+            clearCookies();
+            var main = new MainCaller(mainAgentId(), AuthFixture.seedBearerToken());
+            assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json",
+                    "{\"requiresApproval\":true,\"acceptProjectFiles\":[\"" + pyproject + "\"]}")));
+            awaitCommitted(() -> Tx.run(() -> McpServer.<McpServer>findById(id).requiresApproval),
+                    "the Main Agent's save never landed");
+            assertRecorded(List.of(), id, project, "the Main Agent's save keeps the record");
+            var mainMade = JsonParser.parseString(getContent(main.call(r -> POST(r, "/api/mcp-servers", "application/json",
+                    "{\"name\":\"main-made\",\"enabled\":false," + uvServer(project) + "}")))).getAsJsonObject()
+                    .get("id").getAsLong();
+            awaitCommitted(() -> Tx.run(() -> McpServer.<McpServer>findById(mainMade)) != null,
+                    "the Main Agent's server never saved");
+            assertNull(Tx.run(() -> McpServer.<McpServer>findById(mainMade).savedProjectFiles),
+                    "a server the Main Agent adds has no record");
+        } finally {
+            services.SkillPromotionService.deleteRecursive(project);
+        }
+    }
+
+    /**
+     * JF-797: on Linux the operator's save of a loosened server whose start looks for no npm or uv project file asks
+     * nothing and records an empty set, the record such a server's start never refuses against.
+     */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void onLinuxASaveOfALoosenedServerWhoseStartLooksForNoProjectFileAsksNothingAndRecordsAnEmptySet() throws Exception {
+        login();
+        var tree = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-plain-"));
+        try {
+            var script = java.nio.file.Files.writeString(tree.resolve("server.sh"), "#!/bin/sh\n");
+            java.nio.file.Files.setPosixFilePermissions(script,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+            var id = created("{\"name\":\"plain\",\"enabled\":true,\"transport\":\"STDIO\",\"command\":\"" + script
+                    + "\",\"runUnfenced\":true}").get("id").getAsLong();
+            assertEquals("{}", Tx.run(() -> McpServer.<McpServer>findById(id).savedProjectFiles));
+        } finally {
+            services.SkillPromotionService.deleteRecursive(tree);
+        }
+    }
+
+    /**
+     * JF-797: on Linux a recorded project file deleted and made again since the operator's save is not the one the save
+     * recorded, so the next save lists it to confirm like a new file, and changes nothing until a save confirms it;
+     * after that a save asks nothing. One only written to is still the one recorded, and asks nothing.
+     */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void onLinuxAProjectFileMadeAgainSinceTheSaveIsConfirmedLikeANewOne() throws Exception {
+        login();
+        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        try {
+            var confirmed = new java.util.ArrayList<>(hostFiles(project));
+            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            confirmed.add(pyproject.toString());
+            var id = created("{\"name\":\"uv-server\",\"enabled\":true," + uvServer(project) + ",\"mayOpenApps\":true,"
+                    + "\"acceptProjectFiles\":" + GSON.toJson(confirmed) + "}").get("id").getAsLong();
+            assertRecorded(List.of(pyproject.toString()), id, project, "the confirmed create");
+            java.nio.file.Files.writeString(pyproject, "[project]\n", java.nio.file.StandardOpenOption.APPEND);
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"requiresApproval\":true}"));
+
+            java.nio.file.Files.delete(pyproject);
+            java.nio.file.Files.writeString(pyproject, "");
+            var refused = PUT("/api/mcp-servers/" + id, "application/json", "{\"requiresApproval\":false}");
+            assertEquals(409, refused.status.intValue());
+            var body = JsonParser.parseString(getContent(refused)).getAsJsonObject();
+            assertEquals(List.of(pyproject.toString()), paths(body));
+            assertEquals("On Linux JClaw starts MCP server 'uv-server' only with the npm and uv project files the operator"
+                    + " has confirmed where it starts, and these are new: " + pyproject + ". The Main Agent's commands"
+                    + " could have made them. Check them, then confirm to save.", body.get("message").getAsString());
+            assertTrue(Tx.run(() -> McpServer.<McpServer>findById(id).requiresApproval), "a refused save changes nothing");
+
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json",
+                    "{\"requiresApproval\":false,\"acceptProjectFiles\":[\"" + pyproject + "\"]}"));
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"requiresApproval\":true}"));
+        } finally {
+            services.SkillPromotionService.deleteRecursive(project);
+        }
+    }
+
+    /** JF-797: a save whose acceptProjectFiles is not a list of paths is refused and changes nothing. */
+    @Test
+    void aSaveWhoseAcceptedProjectFilesAreNotAListOfPathsIsRefused() {
+        login();
+        var id = created("{\"name\":\"uv-server\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\"}")
+                .get("id").getAsLong();
+        for (var accepted : List.of("\"/srv/p/pyproject.toml\"", "[\"/srv/p/pyproject.toml\",3]", "[[]]")) {
+            var refused = PUT("/api/mcp-servers/" + id, "application/json",
+                    "{\"enabled\":true,\"acceptProjectFiles\":" + accepted + "}");
+            assertEquals(400, refused.status.intValue(), accepted);
+            assertEquals("acceptProjectFiles must be a list of paths", messageOf(refused), accepted);
+        }
+        assertFalse(Tx.run(() -> McpServer.<McpServer>findById(id).enabled));
+        assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":true,\"acceptProjectFiles\":[]}"));
+    }
+
+    /** JF-797: on macOS, where Seatbelt holds every project file, no save records one or asks to confirm one. */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    void onMacNoSaveRecordsAProjectFileOrAsksToConfirmOne() throws Exception {
+        login();
+        var project = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-project-"));
+        try {
+            java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            var id = created("{\"name\":\"uv-server\",\"enabled\":false," + uvServer(project) + ",\"mayOpenApps\":true}")
+                    .get("id").getAsLong();
+            assertIsOk(PUT("/api/mcp-servers/" + id, "application/json", "{\"enabled\":true}"));
+            assertNull(Tx.run(() -> McpServer.<McpServer>findById(id).savedProjectFiles));
+        } finally {
+            services.SkillPromotionService.deleteRecursive(project);
+        }
+    }
+
+    private static final com.google.gson.Gson GSON = new com.google.gson.Gson();
+
+    /**
+     * The project files the host itself holds where {@link #uvServer} starts in {@code project}, in the folders above
+     * JClaw's own, read before the test makes any there: each test's first save confirms them with its own.
+     */
+    private static List<String> hostFiles(java.nio.file.Path project) {
+        var row = new McpServer();
+        row.name = "host-files";
+        row.transport = McpServer.Transport.STDIO;
+        row.configJson = "{\"command\":\"uvx\",\"args\":[\"--directory\",\"" + project + "\",\"a-mcp\"]}";
+        row.mayOpenApps = true;
+        var record = mcp.LoosenedServerPrograms.recordFor(row);
+        return record == null ? List.of() : List.copyOf(JsonParser.parseString(record).getAsJsonObject().keySet());
+    }
+
+    private static String uvServer(java.nio.file.Path project) {
+        return "\"transport\":\"STDIO\",\"command\":\"uvx\",\"args\":[\"--directory\",\"" + project + "\",\"a-mcp\"]";
+    }
+
+    private static List<String> paths(JsonObject body) {
+        var paths = new java.util.ArrayList<String>();
+        body.getAsJsonArray("paths").forEach(p -> paths.add(p.getAsString()));
+        return paths;
+    }
+
+    /**
+     * JF-797: on Linux a loosened server's refused start reaches the operator as its connection error, like any start
+     * the fence refuses: one through a link the Main Agent's commands could replace, and one where a project file has
+     * appeared since the operator's save, which the Main Agent switching the server on does not record.
+     */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void onLinuxALoosenedServersRefusedStartIsItsConnectionError() throws Exception {
+        login();
+        var tree = utils.SandboxHiddenRoots.canonical(java.nio.file.Files.createTempDirectory("jf797-api-"));
+        try {
+            var real = java.nio.file.Files.createDirectories(tree.resolve("real")).resolve("server");
+            java.nio.file.Files.writeString(real, "#!/bin/sh\n");
+            java.nio.file.Files.setPosixFilePermissions(real, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+            var link = java.nio.file.Files.createSymbolicLink(
+                    java.nio.file.Files.createDirectories(tree.resolve("bin")).resolve("server"), real);
+            created("{\"name\":\"linked\",\"enabled\":true,\"transport\":\"STDIO\",\"command\":\"" + link
+                    + "\",\"runUnfenced\":true}");
+            var linkRefused = "transport build failed: MCP server 'linked' is not started: what it starts goes through a"
+                    + " link the Main Agent's commands could replace, and on Linux the fence cannot hold a link in place: "
+                    + link + " leads to " + real + ". Name the real path in the server's command, arguments or"
+                    + " environment instead, or put what the link leads to in place of the link.";
+            awaitCommitted(() -> linkRefused.equals(McpConnectionManager.lastError("linked")),
+                    () -> "lastError: " + McpConnectionManager.lastError("linked"));
+
+            var project = java.nio.file.Files.createDirectories(tree.resolve("project"));
+            var id = created("{\"name\":\"uv-server\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"uvx\","
+                    + "\"args\":[\"--directory\",\"" + project + "\",\"a-mcp\"],\"runUnfenced\":true,"
+                    + "\"acceptProjectFiles\":" + GSON.toJson(hostFiles(project)) + "}").get("id").getAsLong();
+            var pyproject = java.nio.file.Files.writeString(project.resolve("pyproject.toml"), "");
+            clearCookies();
+            var main = new MainCaller(mainAgentId(), AuthFixture.seedBearerToken());
+            assertIsOk(main.call(r -> PUT(r, "/api/mcp-servers/" + id, "application/json", "{\"enabled\":true}")));
+            var appeared = "transport build failed: MCP server 'uv-server' is not started: " + pyproject + " was made where"
+                    + " it starts after the operator last saved it, which on Linux the Main Agent's commands could have"
+                    + " done. Check it, then save the server again.";
+            awaitCommitted(() -> appeared.equals(McpConnectionManager.lastError("uv-server")),
+                    () -> "lastError: " + McpConnectionManager.lastError("uv-server"));
+            awaitCommitted(() -> Tx.run(() -> appeared.equals(McpServer.<McpServer>findById(id).lastError)),
+                    "the server's row never held the error the Settings page shows");
+        } finally {
+            services.SkillPromotionService.deleteRecursive(tree);
+        }
+    }
+
+    /** The paths under {@code folder} the server's record holds, once a fresh Tx sees them as {@code expected}. */
+    private static void assertRecorded(List<String> expected, long id, java.nio.file.Path folder, String message) {
+        awaitCommitted(() -> expected.equals(recordedUnder(id, folder)),
+                () -> message + ": " + recordedUnder(id, folder));
+        assertEquals(expected, recordedUnder(id, folder), message);
+    }
+
+    private static List<String> recordedUnder(long id, java.nio.file.Path folder) {
+        var record = Tx.run(() -> McpServer.<McpServer>findById(id).savedProjectFiles);
+        if (record == null) return List.of("no record");
+        var paths = new java.util.ArrayList<String>();
+        JsonParser.parseString(record).getAsJsonObject().keySet().forEach(p -> {
+            if (p.startsWith(folder + "/")) paths.add(p);
+        });
+        return paths;
+    }
+
     // ==================== helpers ====================
 
     private void login() {

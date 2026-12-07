@@ -63,6 +63,24 @@ class McpServerFenceTest extends UnitTest {
         return row;
     }
 
+    /**
+     * {@code row} holding {@code argv} and {@code env} as its settings, with the project files where it starts recorded
+     * as the operator's save records them, without which a loosened server does not start on Linux (JF-797).
+     */
+    private static McpServer saved(McpServer row, List<String> argv, Map<String, String> env) {
+        var cfg = new com.google.gson.JsonObject();
+        cfg.addProperty("command", argv.getFirst());
+        var args = new com.google.gson.JsonArray();
+        argv.subList(1, argv.size()).forEach(args::add);
+        cfg.add("args", args);
+        var vars = new com.google.gson.JsonObject();
+        env.forEach(vars::addProperty);
+        cfg.add("env", vars);
+        row.configJson = cfg.toString();
+        row.savedProjectFiles = mcp.LoosenedServerPrograms.recordFor(row);
+        return row;
+    }
+
     private static McpServer opensApps(String name) {
         var row = server(name, false);
         row.mayOpenApps = true;
@@ -175,7 +193,8 @@ class McpServerFenceTest extends UnitTest {
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.unavailable("no sandbox (test)"));
         var argv = List.of("npx", "-y", "chrome-devtools-mcp");
         var env = Map.of("LD_LIBRARY_PATH", "/opt/chrome/lib", "DEBUG", "1");
-        assertEquals(new HarnessSandbox.FencedStart(argv, env), McpServerFence.start(server("chrome-devtools", true), argv, env));
+        assertEquals(new HarnessSandbox.FencedStart(argv, env),
+                McpServerFence.start(saved(server("chrome-devtools", true), argv, env), argv, env));
     }
 
     @Test
@@ -293,7 +312,8 @@ class McpServerFenceTest extends UnitTest {
 
             assertEquals(library.toString(), started(McpServerFence.start(server("preload", false), command, env)));
             assertFalse(Files.exists(marker), "the library ran outside the fence");
-            assertEquals(library.toString(), started(McpServerFence.start(server("preload", true), command, env)));
+            assertEquals(library.toString(),
+                    started(McpServerFence.start(saved(server("preload", true), command, env), command, env)));
             assertTrue(Files.exists(marker), "unfenced the library marks, or its absence proves nothing");
         } finally {
             try (var walk = Files.walk(dir)) {

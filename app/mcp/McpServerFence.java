@@ -40,9 +40,16 @@ public final class McpServerFence {
      * @throws HarnessSandbox.SandboxUnavailableException when no sandbox can start here, or as
      *         {@link HarnessSandbox.FenceHeldUpException} while a process does not answer the fence's scan; the server
      *         is then not started
+     * @throws IllegalStateException on Linux, where {@link LoosenedServerPrograms#startRefusal} refuses a loosened
+     *         server's start
      */
     public static HarnessSandbox.FencedStart start(McpServer server, List<String> argv, Map<String, String> env) {
-        if (server.runUnfenced) return new HarnessSandbox.FencedStart(argv, env);
+        if (server.runUnfenced) {
+            var whole = SubprocessEnv.filteredHostEnv();
+            whole.putAll(env);
+            requireStartable(server, argv, whole);
+            return new HarnessSandbox.FencedStart(argv, env);
+        }
         var whole = SubprocessEnv.filteredHostEnv();
         HarnessSandbox.ProgramLock programs;
         List<Path> ownFolders = List.of();
@@ -60,6 +67,7 @@ public final class McpServerFence {
             }
         }
         whole.putAll(env);
+        if (loosened(server)) requireStartable(server, argv, whole);
         try {
             return HarnessSandbox.wrapMcpServer(argv, WorkspaceFiles.workspaceRoot().toFile(), readableFor(server),
                     server.mayOpenApps, whole, programs, ownFolders);
@@ -72,6 +80,13 @@ public final class McpServerFence {
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"
                     + " fence on for it.").formatted(e.getMessage()));
         }
+    }
+
+    /** {@code argv} as the loosened {@code server}'s start runs it, in its whole environment {@code env}. */
+    private static void requireStartable(McpServer server, List<String> argv, Map<String, String> env) {
+        if (argv.isEmpty()) return;
+        LoosenedServerPrograms.requireStartable(server, new LoosenedServerPrograms.Start(argv.getFirst(),
+                List.copyOf(argv.subList(1, argv.size())), env, server.runUnfenced));
     }
 
     /**

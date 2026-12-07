@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import mcp.CallToolResult;
+import mcp.LoosenedServerPrograms;
 import mcp.McpAppPage;
 import mcp.McpConnectionManager;
 import mcp.McpElicitations;
@@ -82,7 +83,12 @@ public class ApiMcpServersController extends Controller {
                                    /** JF-396, operator-only: files in JClaw's own folders this STDIO server may read. */
                                    List<String> fenceReadable,
                                    /** JF-718, operator-only: on macOS this STDIO server may open apps, files and links. */
-                                   Boolean mayOpenApps) {}
+                                   Boolean mayOpenApps,
+                                   /**
+                                    * JF-797, operator-only: on Linux, the project files new where a loosened STDIO server
+                                    * starts that this save accepts, as the refused save listed them in its {@code paths}.
+                                    */
+                                   List<String> acceptProjectFiles) {}
 
     public record ViewCallRequest(Long conversationId, String server, String tool, Map<String, Object> arguments) {}
 
@@ -102,6 +108,7 @@ public class ApiMcpServersController extends Controller {
 
     // JSON body keys reused across create/update parsers.
     private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_ACCEPT_PROJECT_FILES = "acceptProjectFiles";
     private static final String KEY_TRANSPORT = "transport";
     private static final String KEY_REQUIRES_APPROVAL = "requiresApproval";
     private static final String KEY_VIEW_TOOLS_EVERYWHERE = "offerViewToolsEverywhere";
@@ -176,6 +183,7 @@ public class ApiMcpServersController extends Controller {
         } catch (IllegalArgumentException e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ApiResponses.messageOf(e));
         }
+        recordProjectFiles(row, body);
         row.save();
 
         McpServerService.syncRuntime(row);
@@ -246,6 +254,7 @@ public class ApiMcpServersController extends Controller {
         } catch (IllegalArgumentException e) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, ApiResponses.messageOf(e));
         }
+        recordProjectFiles(row, body);
         row.save();
 
         if (!priorName.equals(row.name)) {
@@ -513,6 +522,42 @@ public class ApiMcpServersController extends Controller {
         if (unfenced != null) row.runUnfenced = unfenced;
         if (readable != null) row.fenceReadable = readable.isEmpty() ? null : String.join("\n", readable);
         if (opensApps != null) row.mayOpenApps = opensApps;
+    }
+
+    /**
+     * The operator's save records the project files where a loosened server starts (JF-797), and on Linux the server's
+     * start is refused while one has been made since. A save takes in only files the operator confirmed: one that would
+     * add a file, or one made in place of a recorded one, is refused, listing them, unless it names each, so a save made
+     * for another reason never takes in a file the Main Agent's command made. Switching a server off is never refused,
+     * and keeps the record; so does the Main Agent's save, or its command could make a file and its save then let the
+     * server start through it.
+     */
+    private static void recordProjectFiles(McpServer row, JsonObject body) {
+        var accepted = acceptedProjectFiles(body);
+        if (RequestPrincipal.isAgentOriginated()) return;
+        var record = LoosenedServerPrograms.recordFor(row);
+        var unconfirmed = LoosenedServerPrograms.unconfirmed(row.savedProjectFiles, record, accepted);
+        if (unconfirmed.isEmpty()) {
+            row.savedProjectFiles = record;
+        } else if (row.enabled) {
+            ApiResponses.error(409, ApiResponses.CONFLICT, LoosenedServerPrograms.unconfirmedRefusal(row.name, unconfirmed),
+                    "paths", unconfirmed);
+        }
+    }
+
+    private static List<String> acceptedProjectFiles(JsonObject body) {
+        var value = body.get(KEY_ACCEPT_PROJECT_FILES);
+        if (value == null || value.isJsonNull()) return List.of();
+        var paths = new ArrayList<String>();
+        if (value.isJsonArray()) {
+            for (var path : value.getAsJsonArray()) {
+                if (!path.isJsonPrimitive() || !path.getAsJsonPrimitive().isString()) break;
+                paths.add(path.getAsString());
+            }
+            if (paths.size() == value.getAsJsonArray().size()) return paths;
+        }
+        ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "acceptProjectFiles must be a list of paths");
+        throw ApiResponses.unreachable();
     }
 
     private static void requireOperatorWhileFenceLoosened(McpServer row) {

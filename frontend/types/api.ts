@@ -1704,4 +1704,6 @@ export interface ApiErrorDetails {
   status?: number | null
   /** The form field a 400 is about, when the server names one, so a form can mark that field. */
   field?: string | null
+  /** The paths a refusal names for the operator to confirm, when the server lists them (JF-797). */
+  paths?: readonly string[]
 }

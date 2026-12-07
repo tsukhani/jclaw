@@ -600,6 +600,82 @@ describe('MCP Servers page', () => {
     expect(c.text()).toContain('The server offers MCP v2.')
   })
 
+  describe('project files a save would accept on Linux (JF-797)', () => {
+    const PATHS = ['/srv/p/pyproject.toml', '/srv/p/uv.lock']
+    const MESSAGE = 'On Linux JClaw starts MCP server \'github\' only with the npm and uv project files the operator has confirmed where it starts, and these are new: /srv/p/pyproject.toml and /srv/p/uv.lock. The Main Agent\'s commands could have made them. Check them, then confirm to save.'
+    let puts: Record<string, unknown>[] = []
+    let off: () => void = () => {}
+
+    /** The server's PUT, which refuses a save that names none of the new files, as the controller does. */
+    function refuseUnconfirmed() {
+      puts = []
+      off = registerEndpoint('/api/mcp-servers/1', {
+        method: 'PUT',
+        handler: async (event) => {
+          const { readBody, setResponseStatus } = await import('h3')
+          const body = await readBody(event) as Record<string, unknown>
+          puts.push(body)
+          if (body.acceptProjectFiles) return { ...server(), ...body }
+          setResponseStatus(event, 409)
+          return { type: 'error', code: 'conflict', message: MESSAGE, paths: PATHS }
+        },
+      })
+    }
+
+    function dialogButton(text: string) {
+      return Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+        .find(b => (b.textContent ?? '').trim() === text)
+    }
+
+    afterEach(() => off())
+
+    it('asks the operator to accept the files the save was refused for, then sends the same save naming them', async () => {
+      setupApi([server()])
+      refuseUnconfirmed()
+      const c = await mountSuspended(Harness)
+      await flushPromises()
+      await clickText(c, 'Edit')
+      await c.find('form').trigger('submit')
+      await vi.waitFor(() => expect(dialogButton('Accept and save')).toBeTruthy())
+
+      expect(puts).toHaveLength(1)
+      expect(document.body.querySelector('[role="dialog"]')!.textContent).toContain(MESSAGE)
+      dialogButton('Accept and save')!.click()
+      await vi.waitFor(() => expect(puts).toHaveLength(2))
+      expect(puts[1]).toEqual({ ...puts[0], acceptProjectFiles: PATHS })
+      await vi.waitFor(() => expect(c.find('form').exists()).toBe(false))
+    })
+
+    it('sends nothing more when the operator does not accept them, and says why the save did not go through', async () => {
+      setupApi([server()])
+      refuseUnconfirmed()
+      const c = await mountSuspended(Harness)
+      await flushPromises()
+      await clickText(c, 'Edit')
+      await c.find('form').trigger('submit')
+      await vi.waitFor(() => expect(dialogButton('Cancel')).toBeTruthy())
+
+      dialogButton('Cancel')!.click()
+      await flushPromises()
+      expect(puts).toHaveLength(1)
+      expect(c.find('form').exists()).toBe(true)
+      expect(c.text()).toContain(MESSAGE)
+    })
+
+    it('asks the same before the row switch turns a server on', async () => {
+      setupApi([server({ enabled: false })])
+      refuseUnconfirmed()
+      const c = await mountSuspended(Harness)
+      await flushPromises()
+      await clickLabel(c, 'github server')
+      await vi.waitFor(() => expect(dialogButton('Accept and save')).toBeTruthy())
+
+      dialogButton('Accept and save')!.click()
+      await vi.waitFor(() => expect(puts).toHaveLength(2))
+      expect(puts).toEqual([{ enabled: true }, { enabled: true, acceptProjectFiles: PATHS }])
+    })
+  })
+
   it('deletes only after the operator confirms', async () => {
     setupApi([server()])
     const c = await mountSuspended(Harness)

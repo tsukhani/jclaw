@@ -16,15 +16,17 @@ import type { ApiErrorBody, ApiErrorDetails } from '~/types/api'
  * (method, URL, and the status or `<no response>`), which is all such a failure has to say.
  */
 export function apiErrorDetails(e: unknown): ApiErrorDetails {
-  const err = e as { data?: Partial<ApiErrorBody> & { field?: unknown }, status?: number, statusCode?: number } | undefined
+  const err = e as { data?: Partial<ApiErrorBody> & { field?: unknown, paths?: unknown }, status?: number, statusCode?: number } | undefined
   const data = err?.data
-  return {
+  const details: ApiErrorDetails = {
     code: data?.code ?? null,
     message: data?.message ?? (e instanceof Error ? e.message : 'Request failed'),
     template: data?.template ?? null,
     status: err?.status ?? err?.statusCode ?? null,
     field: typeof data?.field === 'string' ? data.field : null,
   }
+  if (Array.isArray(data?.paths)) details.paths = data.paths.filter((p): p is string => typeof p === 'string')
+  return details
 }
 
 export function useApiMutation() {

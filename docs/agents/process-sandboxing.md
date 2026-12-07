@@ -793,14 +793,17 @@ nearest folder holding either of the last two, or one further up whose `package.
 `node_modules/.bin` program there first (measured). For `uvx` and `uv`: their cache, data (tools and Pythons) and
 configuration; the Python uv runs a tool with, `python3` and `python` as the server's `PATH` finds them and one
 `--python`, `-p` or `UV_PYTHON` names by path; and `uv.toml`, `pyproject.toml`, `uv.lock`, `.python-version` and
-`.venv` in JClaw's working folder, the folders `--directory` and `--project` name, and every folder above. npm's and
+`.venv` in JClaw's working folder, the folders `--directory` and `--project` name, and every folder above, less
+`.python-version` for `uvx`, which reads none there, unlike `uv run` (uv 0.9.9, measured 2026-12-08). npm's and
 uv's own options in the arguments add to what the environment and the defaults name rather than replace it, since an
 option after the command a runner runs is that command's and the lock cannot tell them apart; past a `--` none is
 read. `MainFence.withPrograms` keeps a lock off the fence's own paths: one that is or holds the program files, the
 workspaces or a hidden folder, one in a hidden folder, and one already read-only, such as a project file in JClaw's
 own folder. `lockFor` applies that filter (`mayLock`) before it leaves a path in a locked folder to that folder's
 lock, so a program whose installation folder holds JClaw's own keeps its own file locked. Each folder above a locked
-path that the process could rename or make is pinned. On macOS a locked path is
+path that the process could rename or make is pinned, and each above a link a lookup passes through in a folder the
+process cannot write: nothing replaces that link in place, but it moves with its folder, and a fenced command renamed
+such a folder and made another holding a link of its own on macOS and Linux alike until JF-797 pinned it. On macOS a locked path is
 `(deny file-write* file-link (subpath …))` after the workspaces' write grant and a pinned folder
 `(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant (of a missing path too),
 renaming the folder, a hard link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were
@@ -817,12 +820,47 @@ and any other folder fails with `EXDEV`, as across file systems (rename(2); not 
 and delete, while a tool that only renames fails. On macOS a missing `PATH` folder ahead is pinned, so the process
 cannot make it: `mkdir` and a rename into place both check `file-write-create` on the folder (measured), so no rule
 allows one and refuses the other. These costs went to the operator in JF-799, not yet ruled; the lock stays in place,
-failing closed, until they are. Two kinds get no mount on Linux, and the operator's decision on them is pending in JF-797,
-not accepted: a link, which a mount never pins, such as the one `uv tool install` leaves in `~/.local/bin`; and a
-missing `package.json`, `node_modules`, `uv.toml`, `pyproject.toml`, `uv.lock`, `.python-version` or `.venv`, whose
-empty stand-in would itself change what npm or uv does (an empty `package.json` is no JSON, and uv reads an empty
-`uv.toml` instead of the `pyproject.toml` beside it and looks no further up), so it is `ABSENT`: refused on macOS, made
-nowhere on Linux. In the dev image append, replace, remove, renaming the folder and the pinned one above
+failing closed, until they are. Two kinds get no mount on Linux: a link, which a mount never pins, such as the one
+`uv tool install` leaves in `~/.local/bin`; and a missing `package.json`, `node_modules`, `uv.toml`, `pyproject.toml`,
+`uv.lock`, `.python-version` or `.venv`, or npm's global program for the package, whose empty stand-in would itself
+change what npm or uv does (an empty `package.json` is no JSON, and uv reads an empty `uv.toml` instead of the
+`pyproject.toml` beside it and looks no further up), so it is `ABSENT`: refused on macOS, made nowhere on Linux. For
+both the operator ruled (JF-797, 2026-12-08) that on Linux the loosened server's own start is refused instead
+(`LoosenedServerPrograms.startRefusal`, from `McpServerFence.start`, so the connection and the Test probe alike), the
+message reaching the operator as the server's connection error. A start through a link the lock keeps (`mayLock`) in a
+folder JClaw's user can write is refused, naming the link and where it leads, until the server's command, arguments or
+environment name the real path or the link is replaced by what it leads to: the operator accepted that a
+`uv tool install` or Linuxbrew setup stops there until then, and a runner's settings linked by a dotfile manager, such
+as `~/.npmrc`, stop the same way. A link the check lets through cannot move before the start runs it: it sits in a
+folder no process of JClaw's user writes, or one the fence keeps read-only or hidden, or inside a folder the lock binds
+read-only, and each folder above it a process could rename is pinned; so the start runs the path as configured rather
+than the real one, which a program reading its own name, such as a venv's `python`, depends on. On Linux the
+operator's save (`ApiMcpServersController`) records in `saved_project_files`, for a loosened STDIO server, which
+`ABSENT`-kind paths the lock keeps are there, each with its inode and birth time, and a start finding one the record
+lacks, or one whose inode or birth time differs from the record's, is refused, naming it as made after the save; the
+operator accepted the record per server and the window between the check and the runner's read. A save takes in only
+the files the operator confirmed: one that would add a file to the record, or a file made in place of a recorded one,
+or any file where there was none, is refused (409, the files in `paths`) unless its `acceptProjectFiles` names each,
+and the Settings page asks the operator
+to accept them and sends the save again naming them, so a save made for another reason, such as the list's switch or
+a rename, never takes in a file unseen. Switching a server off is never refused and keeps the record. The Main
+Agent's save keeps the record too and confirms nothing, or a file its own command made would pass with its next save. A
+server with no record, one saved before JF-797, is refused until the operator saves it, failing closed, where its start
+looks for a project file the lock keeps, as `npx`, `uvx` and `uv run` do; one whose start looks for none, as `node`
+running a script, starts, since no file could appear, and its save records an empty set without asking. The
+record is checked before the links, since the save that clears a link's refusal takes in whatever the record lacks. A
+fenced command cannot delete a recorded file, bound read-only with its movable folders pinned, but one deleted outside
+the fence, as `rm -rf node_modules`, `npm ci` or uv making `.venv` again would, gets no mount while it is gone, and a
+fenced command can make it again: hence the birth time, which deleting an entry and making another there always
+changes, even where ext4 and overlayfs gave the new entry the old inode, while a write to a file or a new entry in a
+folder does not (measured in the dev image on overlayfs, ext4 and tmpfs). Per the ruling, a file made after the save is
+new whatever its name, so a project file or folder deleted and made again, by the operator or a runner, or replaced by
+a rename, refuses the start once, until the server is saved again. Where the file system keeps no birth time, the JDK
+reports the modified time instead (`UnixFileAttributes.creationTime`), so there a write to a recorded file, or a new
+entry in a recorded folder such as an install into `node_modules`, refuses the start until the next save too. A record
+not of this shape counts as none. Where JClaw runs as root, which can write the system folders, a link there refuses as well, such as the
+`/usr/bin/npx` and `/usr/bin/python3` Debian and Ubuntu packages install (read from the code and the dev image's
+layout, not run as root). macOS records nothing and asks nothing, as Seatbelt holds these paths there. In the dev image append, replace, remove, renaming the folder and the pinned one above
 it, a hard link, a program planted ahead and a write into a missing cache were refused, a file beside written. While
 npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace, and uv's
 tools and Pythons there too (`ShellExecTool.fencedRunnerFiles`). Every agent tool that writes a path the model picks

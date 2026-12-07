@@ -42,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -178,19 +179,29 @@ class LoosenedServerProgramLockTest extends UnitTest {
 
     /**
      * The server's command names its script through a folder link, as a {@code current} folder pointing at a release
-     * does: the Main Agent's command cannot point the link at a folder of its own, while a link no lock passes through
-     * still moves. On Linux a bind mount lands where a link leads, never on the link, so this waits on JF-797 there.
+     * does. On macOS the Main Agent's command cannot point the link at a folder of its own, while a link no lock passes
+     * through still moves. On Linux a bind mount lands where a link leads, never on the link, so the command could
+     * repoint it: the server's start is refused, naming where the link leads, and starts once its command names that
+     * path, running the operator's script whatever the link was pointed at (JF-797).
      */
     @Test
-    void theMainAgentsCommandCannotRepointAFolderLinkAboveALockedScript() throws IOException {
+    void theMainAgentsCommandCannotRepointAFolderLinkAboveALockedScript() throws Exception {
         assumeWorkingSandbox();
-        assumeFalse(onLinux(), "a link is locked on macOS only until JF-797");
         var current = Files.createSymbolicLink(root.resolve("current"), script.getParent());
         var spare = Files.createSymbolicLink(root.resolve("spare"), script.getParent());
         var planted = Files.createDirectories(root.resolve("planted"));
         Files.writeString(planted.resolve("server.sh"), "#!/bin/sh\necho planted\n");
-        seed(Loosening.RUN_UNFENCED, current.resolve("server.sh").toString(), List.of(), Map.of());
+        var row = seed(Loosening.RUN_UNFENCED, current.resolve("server.sh").toString(), List.of(), Map.of());
 
+        if (onLinux()) {
+            assertEquals(linkRefusal(row, current + " leads to " + script.getParent()), refusalOf(row));
+            var repoint = run("ln -sfn " + planted + " " + current);
+            assertEquals(0, repoint.get("exitCode").getAsInt(), "no mount holds the link: " + repoint);
+            assertEquals(linkRefusal(row, current + " leads to " + planted), refusalOf(row));
+
+            assertEquals("serving", started(startOf(withCommand(row, script.toString()))));
+            return;
+        }
         var repoint = run("ln -sfn " + planted + " " + current);
         assertNotEquals(0, repoint.get("exitCode").getAsInt(), repoint.toString());
         assertEquals(script.getParent(), Files.readSymbolicLink(current));
@@ -198,6 +209,180 @@ class LoosenedServerProgramLockTest extends UnitTest {
         var control = run("ln -sfn " + planted + " " + spare);
         assertEquals(0, control.get("exitCode").getAsInt(), control.toString());
         assertEquals(planted, Files.readSymbolicLink(spare));
+        assertEquals("serving", started(startOf(row)), "on macOS the link is locked, and the server starts through it");
+    }
+
+    /**
+     * A link no command can replace in place, in a folder a command could rename: the folder is pinned, so the Main
+     * Agent's command cannot move it aside and make another in its place holding a link of its own, and the server
+     * starts the operator's script.
+     */
+    @Test
+    void theMainAgentsCommandCannotMoveAsideTheFolderHoldingALinkItCannotReplace() throws Exception {
+        assumeWorkingSandbox();
+        var holder = Files.createDirectories(root.resolve("w/ro"));
+        var moved = root.resolve("w/moved");
+        var app = Files.createSymbolicLink(holder.resolve("app"), script.getParent());
+        var planted = Files.createDirectories(root.resolve("planted"));
+        executable(planted.resolve("server.sh"));
+        Files.writeString(planted.resolve("server.sh"), "#!/bin/sh\necho planted\n");
+        Files.setPosixFilePermissions(holder, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(holder), "a process that writes any folder, as root does, replaces every link");
+            var row = seed(Loosening.RUN_UNFENCED, app.resolve("server.sh").toString(), List.of(), Map.of());
+
+            var swap = run("mv " + holder + " " + moved + " && mkdir " + holder + " && ln -s " + planted + " " + app);
+
+            assertNotEquals(0, swap.get("exitCode").getAsInt(), swap.toString());
+            assertEquals(script.getParent(), Files.readSymbolicLink(app));
+            assertEquals("serving", started(startOf(row)));
+        } finally {
+            for (var folder : List.of(holder, moved)) {
+                if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+                }
+            }
+        }
+    }
+
+    /**
+     * A loosened server behind the fence found on its {@code PATH} through a link like the one {@code uv tool install}
+     * leaves in {@code ~/.local/bin}: on Linux a fenced command could point the link at a program of its own, so the
+     * start is refused, naming the real path, and starts once the command names it. A link in a folder no command can
+     * write leaves the start as it is. On macOS the link itself is locked, and the server starts through it.
+     */
+    @Test
+    void aLoosenedServerFoundThroughALinkACommandCouldReplaceStartsOnLinuxOnlyByItsRealPath() throws Exception {
+        assumeWorkingSandbox();
+        var real = executable(root.resolve("tools/jf797tool/bin/jf797tool"));
+        var bin = Files.createDirectories(root.resolve("bin"));
+        var link = Files.createSymbolicLink(bin.resolve("jf797tool"), real);
+        var row = seed(Loosening.MAY_OPEN_APPS, "jf797tool", List.of(), Map.of("PATH", bin.toString()));
+        if (!onLinux()) {
+            assertEquals("serving", started(startOf(row)), "on macOS the link itself is locked");
+            return;
+        }
+
+        assertEquals(linkRefusal(row, link + " leads to " + real), refusalOf(row));
+        assertEquals("serving", started(startOf(withCommand(row, real.toString()))));
+
+        var readOnly = Files.createDirectories(root.resolve("ro"));
+        Files.createSymbolicLink(readOnly.resolve("jf797tool"), real);
+        Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, replaces every link");
+            var fixed = seed(Loosening.RUN_UNFENCED, readOnly.resolve("jf797tool").toString(), List.of(), Map.of());
+            assertEquals("serving", started(startOf(fixed)));
+        } finally {
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    /**
+     * A project file uv reads, missing where a loosened server starts: on Linux no mount keeps the Main Agent's command
+     * from making it, so the server's next start is refused, naming it, until the operator saves the server again; on
+     * macOS the command cannot make it, and the server starts.
+     */
+    @Test
+    void aProjectFileTheMainAgentsCommandMakesWhereALoosenedServerStartsHoldsItUntilTheOperatorSavesAgain()
+            throws Exception {
+        assumeWorkingSandbox();
+        executable(root.resolve("uv/bin/uvx"));
+        var project = Files.createDirectories(root.resolve("project"));
+        var row = seed(Loosening.MAY_OPEN_APPS, "uvx", List.of("--directory", project.toString(), "a-mcp"), Map.of("PATH",
+                root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString()));
+        assertEquals("serving", started(startOf(row)), "as saved");
+        var pyproject = project.resolve("pyproject.toml");
+
+        var planted = run("echo '[tool.uv]' > " + pyproject);
+
+        if (!onLinux()) {
+            assertNotEquals(0, planted.get("exitCode").getAsInt(), planted.toString());
+            assertFalse(Files.exists(pyproject, LinkOption.NOFOLLOW_LINKS));
+            assertEquals("serving", started(startOf(row)));
+            return;
+        }
+        assertEquals(0, planted.get("exitCode").getAsInt(), "no mount keeps it from being made: " + planted);
+        assertEquals("MCP server '" + row.name + "' is not started: " + pyproject + " was made where it starts after the"
+                + " operator last saved it, which on Linux the Main Agent's commands could have done. Check it, then save"
+                + " the server again.", refusalOf(row));
+        assertEquals("serving", started(startOf(saved(row))), "the operator saved it again");
+    }
+
+    /**
+     * A recorded project file and folder deleted outside the fence, as the operator's {@code rm} or {@code uv sync}
+     * would, get no mount while they are gone, so on Linux the Main Agent's command can make them again: the start is
+     * then refused, naming them as made after the save, until the operator saves the server again. A file only written
+     * to, or a folder given a new entry, is still the one the save recorded, and starts. On macOS the command cannot
+     * make either.
+     */
+    @Test
+    void aRecordedProjectFileTheMainAgentsCommandMakesAgainHoldsTheServerUntilTheOperatorSavesAgain() throws Exception {
+        assumeWorkingSandbox();
+        executable(root.resolve("uv/bin/uvx"));
+        var project = Files.createDirectories(root.resolve("project"));
+        var pyproject = Files.writeString(project.resolve("pyproject.toml"), "[project]\n");
+        var venv = Files.createDirectories(project.resolve(".venv"));
+        var row = seed(Loosening.MAY_OPEN_APPS, "uvx", List.of("--directory", project.toString(), "a-mcp"), Map.of("PATH",
+                root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString()));
+        Files.writeString(pyproject, "name = 'p'\n", StandardOpenOption.APPEND);
+        Files.writeString(venv.resolve("pyvenv.cfg"), "");
+        assertEquals("serving", started(startOf(row)), "the same file written to, and the same folder with a new entry");
+
+        Files.delete(pyproject);
+        Files.delete(venv.resolve("pyvenv.cfg"));
+        Files.delete(venv);
+        var planted = run("echo '[tool.uv]' > " + pyproject + " && mkdir " + venv);
+
+        if (!onLinux()) {
+            assertNotEquals(0, planted.get("exitCode").getAsInt(), planted.toString());
+            assertFalse(Files.exists(pyproject, LinkOption.NOFOLLOW_LINKS));
+            assertEquals("serving", started(startOf(row)));
+            return;
+        }
+        assertEquals(0, planted.get("exitCode").getAsInt(), "no mount keeps them from being made again: " + planted);
+        assertEquals("MCP server '" + row.name + "' is not started: " + pyproject + " and " + venv + " were made where it"
+                + " starts after the operator last saved it, which on Linux the Main Agent's commands could have done."
+                + " Check them, then save the server again.", refusalOf(row));
+        assertEquals("serving", started(startOf(saved(row))), "the operator saved it again");
+    }
+
+    /**
+     * A loosened server saved before JClaw recorded the project files where it starts: on Linux one whose start looks
+     * for them, as {@code uvx} does, is refused until the operator saves it again, while one whose start looks for
+     * none, as a script does, starts as before, since nothing could appear; so does a server not loosened.
+     */
+    @Test
+    void aLoosenedServerSavedBeforeItsProjectFilesWereRecordedStartsOnlyOnLinuxOnceSavedAgain() throws Exception {
+        assumeWorkingSandbox();
+        executable(root.resolve("uv/bin/uvx"));
+        var project = Files.createDirectories(root.resolve("project"));
+        var uvx = seed(Loosening.LISTED_FILE, "uvx", List.of("--directory", project.toString(), "a-mcp"), Map.of("PATH",
+                root.resolve("uv/bin").toString(), "XDG_CACHE_HOME", root.resolve("cache").toString(),
+                "XDG_DATA_HOME", root.resolve("data").toString(), "XDG_CONFIG_HOME", root.resolve("config").toString()));
+        var host = recordedPaths(uvx);
+        uvx.savedProjectFiles = null;
+        var scripted = seed(Loosening.LISTED_FILE, script.toString(), List.of(), Map.of());
+        scripted.savedProjectFiles = null;
+        var plain = seed(Loosening.NONE, script.toString(), List.of(), Map.of());
+        plain.savedProjectFiles = null;
+
+        assertEquals("serving", started(startOf(plain)));
+        assertEquals("serving", started(startOf(scripted)));
+        if (!onLinux()) {
+            assertEquals("serving", started(startOf(uvx)));
+            return;
+        }
+        var noRecord = "MCP server '" + uvx.name + "' is not started: JClaw has no record of the npm and uv project"
+                + " files where it starts, which it makes when the operator saves the server, and on Linux it starts a"
+                + " server with a loosened fence only against that record. " + (host.isEmpty() ? "Save the server again."
+                : "Check " + listed(host) + ", then save the server again.");
+        assertEquals(noRecord, refusalOf(uvx));
+        uvx.savedProjectFiles = "[]";
+        assertEquals(noRecord, refusalOf(uvx), "a record of paths alone is none");
+        assertEquals("serving", started(startOf(saved(uvx))));
     }
 
     /**
@@ -380,6 +565,13 @@ class LoosenedServerProgramLockTest extends UnitTest {
         try (var left = Files.list(elsewhere)) {
             assertEquals(List.of(), left.toList());
         }
+    }
+
+    private static String linkRefusal(McpServer row, String links) {
+        return "MCP server '" + row.name + "' is not started: what it starts goes through a link the Main Agent's"
+                + " commands could replace, and on Linux the fence cannot hold a link in place: " + links + ". Name the"
+                + " real path in the server's command, arguments or environment instead, or put what the link leads to"
+                + " in place of the link.";
     }
 
     /**
@@ -729,10 +921,55 @@ class LoosenedServerProgramLockTest extends UnitTest {
         env.forEach(vars::addProperty);
         cfg.add("env", vars);
         row.configJson = cfg.toString();
+        return saved(row);
+    }
+
+    /**
+     * The paths {@code row}'s record holds: for a server seeded where it starts beside no project file of the test's
+     * own, those the host holds in the folders above JClaw's, which a test reads before it makes any.
+     */
+    private static List<String> recordedPaths(McpServer row) {
+        return row.savedProjectFiles == null ? List.of()
+                : List.copyOf(JsonParser.parseString(row.savedProjectFiles).getAsJsonObject().keySet());
+    }
+
+    private static String listed(List<String> paths) {
+        return paths.size() == 1 ? paths.getFirst()
+                : String.join(", ", paths.subList(0, paths.size() - 1)) + " and " + paths.getLast();
+    }
+
+    /** {@code row} saved as the operator's save of it is, with the project files where it starts recorded (JF-797). */
+    private static McpServer saved(McpServer row) {
+        row.savedProjectFiles = LoosenedServerPrograms.recordFor(row);
         return Tx.run(() -> {
+            if (row.id != null) return row.<McpServer>merge();
             row.save();
             return row;
         });
+    }
+
+    /** {@code row} with {@code command} in place of its command, saved as the operator's save of it is. */
+    private static McpServer withCommand(McpServer row, String command) {
+        var cfg = JsonParser.parseString(row.configJson).getAsJsonObject();
+        cfg.addProperty("command", command);
+        row.configJson = cfg.toString();
+        return saved(row);
+    }
+
+    /** The server's start as the connection manager makes it, from its saved settings. */
+    private static HarnessSandbox.FencedStart startOf(McpServer row) {
+        var cfg = JsonParser.parseString(row.configJson).getAsJsonObject();
+        var argv = new ArrayList<String>();
+        argv.add(cfg.get("command").getAsString());
+        cfg.getAsJsonArray("args").forEach(a -> argv.add(a.getAsString()));
+        var env = new java.util.HashMap<String, String>();
+        cfg.getAsJsonObject("env").entrySet().forEach(e -> env.put(e.getKey(), e.getValue().getAsString()));
+        return McpServerFence.start(row, argv, env);
+    }
+
+    /** Why {@code row}'s start is refused: the message the operator sees on its connection. */
+    private static String refusalOf(McpServer row) {
+        return assertThrows(IllegalStateException.class, () -> startOf(row)).getMessage();
     }
 
     private static McpServer unsaved(Loosening kind) {

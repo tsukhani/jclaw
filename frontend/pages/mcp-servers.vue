@@ -4,7 +4,7 @@ import { isSensitiveKey } from '~/utils/secrets'
 import { ArrowPathIcon, BeakerIcon, BoltIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 
 const { data: servers, refresh } = await useFetch<McpServerSummary[]>('/api/mcp-servers')
-const { mutate, error: mutationError } = useApiMutation()
+const { mutate, error: mutationError, errorDetails: formErrorDetails } = useApiMutation()
 // The row switch and delete: kept apart from the form's mutation so its error is not shown twice.
 const { mutate: mutateServer, errorDetails: serverError } = useApiMutation()
 const { confirm } = useConfirm()
@@ -231,9 +231,13 @@ async function saveForm() {
     return
   }
   const payload = buildPayload(form)
-  const result = form.id == null
-    ? await mutate<McpServer>('/api/mcp-servers', { method: 'POST', body: payload })
-    : await mutate<McpServer>(`/api/mcp-servers/${form.id}`, { method: 'PUT', body: payload })
+  const url = form.id == null ? '/api/mcp-servers' : `/api/mcp-servers/${form.id}`
+  const method = form.id == null ? 'POST' : 'PUT'
+  let result = await mutate<McpServer>(url, { method, body: payload })
+  if (result == null) {
+    const accepted = await acceptedProjectFiles(formErrorDetails.value)
+    if (accepted) result = await mutate<McpServer>(url, { method, body: { ...payload, acceptProjectFiles: accepted } })
+  }
   if (result == null) {
     saveError.value = mutationError.value || 'Save failed'
     return
@@ -247,12 +251,26 @@ async function saveForm() {
 }
 
 async function toggleEnabled(s: McpServerSummary) {
-  await mutateServer<McpServer>(`/api/mcp-servers/${s.id}`, {
-    method: 'PUT',
-    body: { enabled: !s.enabled },
-  })
+  const url = `/api/mcp-servers/${s.id}`
+  const body = { enabled: !s.enabled }
+  const result = await mutateServer<McpServer>(url, { method: 'PUT', body })
+  if (result == null) {
+    const accepted = await acceptedProjectFiles(serverError.value)
+    if (accepted) await mutateServer<McpServer>(url, { method: 'PUT', body: { ...body, acceptProjectFiles: accepted } })
+  }
   await refresh()
   kick()
+}
+
+/**
+ * JF-797: on Linux the server refuses a save that would accept project files no save has confirmed where a loosened
+ * server starts, listing them; once the operator accepts them here, the same save goes again naming them.
+ */
+async function acceptedProjectFiles(details: Readonly<ApiErrorDetails> | null): Promise<string[] | null> {
+  const paths = details?.status === 409 ? details.paths : undefined
+  if (!details || !paths?.length) return null
+  const ok = await confirm({ title: 'Accept new project files?', message: details.message, confirmText: 'Accept and save' })
+  return ok ? [...paths] : null
 }
 
 // Live connection status for as long as the page is open. Owns its own timer

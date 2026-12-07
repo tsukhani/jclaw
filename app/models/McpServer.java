@@ -131,6 +131,16 @@ public class McpServer extends TimestampedModel {
     @Column(name = "fence_readable", columnDefinition = "TEXT")
     public String fenceReadable;
 
+    /**
+     * JF-797: the npm and uv project files, and npm's global program for the package, that the operator confirmed
+     * where this loosened stdio server starts, as a JSON object of each path's identity, which an entry made in its
+     * place does not share; null on macOS, for a server not loosened, and until the operator saves it. On Linux no mount
+     * can keep such a file from being made, so the server does not start while one has been made since, nor, where its
+     * start looks for such a file, while this is null ({@code mcp.LoosenedServerPrograms#startRefusal}).
+     */
+    @Column(name = "saved_project_files", columnDefinition = "TEXT")
+    public String savedProjectFiles;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 10)
     public Transport transport;

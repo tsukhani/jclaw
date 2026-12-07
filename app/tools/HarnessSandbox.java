@@ -884,7 +884,8 @@ public final class HarnessSandbox {
      * could make it; a mount lands where a link leads, never on the link, so a {@link Shape#LINK} is locked on macOS
      * alone (its target is a path of the lock's own); and an {@link Shape#ABSENT} path, one whose empty stand-in would
      * itself change what a runner does, as an empty {@code package.json} would, is refused on macOS and made nowhere on
-     * Linux.
+     * Linux. On Linux the loosened server's own start is refused instead, where one of these could have moved
+     * ({@code mcp.LoosenedServerPrograms#startRefusal}, JF-797).
      */
     public record LockedPath(Path path, Shape shape) {
         public enum Shape { PRESENT, LINK, MISSING_FILE, MISSING_FOLDER, ABSENT }
