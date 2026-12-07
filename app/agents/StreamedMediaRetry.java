@@ -14,7 +14,8 @@ import java.util.List;
  * call refused for its audio format is sent again with the transcripts, and one refused for its image format with the
  * captions, once each per turn, in whichever round the refusal comes. Only media the model was sent natively is
  * downgraded, as the prologue already sent a model without audio or vision support the text, and a call that streamed
- * anything is never sent again. One instance serves a whole turn, on the turn's thread.
+ * anything is never sent again. The images the turn's tools returned ({@link ToolImages}) go to captions with the
+ * uploaded ones. One instance serves a whole turn, on the turn's thread.
  */
 public final class StreamedMediaRetry {
 
@@ -34,6 +35,7 @@ public final class StreamedMediaRetry {
     private final List<VisionAudioAssembler.ImageBearer> imageBearers;
     private final boolean audioNative;
     private final boolean imagesNative;
+    private final ToolImages toolImages = new ToolImages();
     private boolean audioDowngraded;
     private boolean imagesDowngraded;
     private boolean transcriptMissing;
@@ -46,9 +48,14 @@ public final class StreamedMediaRetry {
         this.imagesNative = imagesNative;
     }
 
-    /** A turn with no media to downgrade. */
+    /** A turn with no uploaded media to downgrade. */
     static StreamedMediaRetry none() {
         return new StreamedMediaRetry(List.of(), List.of(), false, false);
+    }
+
+    /** The images this turn's tools returned for the model. */
+    ToolImages toolImages() {
+        return toolImages;
     }
 
     /**
@@ -116,11 +123,15 @@ public final class StreamedMediaRetry {
                     ? VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false)
                     : rewritten;
         }
-        if (!imagesDowngraded && imagesNative && !imageBearers.isEmpty()
-                && ImageRetryStrategy.isImageFormatRejection(refusal)) {
-            imagesDowngraded = true;
+        var uploads = !imagesDowngraded && imagesNative && !imageBearers.isEmpty();
+        var tools = !toolImages.downgraded() && toolImages.pixelsSent();
+        if ((uploads || tools) && ImageRetryStrategy.isImageFormatRejection(refusal)) {
+            // Either kind may be the one refused, and the turn resends its images once.
+            toolImages.downgrade();
             EventLogger.warn("llm", agent.name, conversation.channelType,
                     "Provider %s rejected the image format; retrying with captions".formatted(provider.config().name()));
+            if (!uploads) return sent;
+            imagesDowngraded = true;
             return VisionAudioAssembler.applyCaptionsForCapability(sent, imageBearers, false,
                     audioNative && !audioDowngraded);
         }

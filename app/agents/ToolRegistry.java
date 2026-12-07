@@ -56,10 +56,12 @@ public class ToolRegistry {
      *                       persisted to {@code message.tool_result_structured}
      *                       so re-opening a conversation keeps the richer
      *                       render. {@code null} means "no structured view".
+     * @param modelImages    images the tool returned for the model to see in the turn's next request
+     *                       ({@link ToolImages}, JF-828); never stored, unlike {@code attachments}
      */
     public record ToolResult(String text, @Nullable String structuredJson,
                              List<GeneratedAttachment> attachments,
-                             @Nullable VideoJobRef videoJob, Outcome outcome) {
+                             @Nullable VideoJobRef videoJob, Outcome outcome, List<ToolImage> modelImages) {
 
         /**
          * Whether the registry actually handed this call to a tool (JCLAW-883).
@@ -94,6 +96,19 @@ public class ToolRegistry {
         public ToolResult {
             attachments = attachments == null ? List.of() : List.copyOf(attachments);
             outcome = outcome == null ? Outcome.DISPATCHED : outcome;
+            modelImages = modelImages == null ? List.of() : List.copyOf(modelImages);
+        }
+
+        /** A result with no images for the model, as every tool but the image-returning ones gives. */
+        public ToolResult(String text, @Nullable String structuredJson, List<GeneratedAttachment> attachments,
+                          @Nullable VideoJobRef videoJob, Outcome outcome) {
+            this(text, structuredJson, attachments, videoJob, outcome, List.of());
+        }
+
+        /** This result with {@code images} for the model, in place of any it carried. */
+        public ToolResult withModelImages(List<ToolImage> images) {
+            if (images.isEmpty() && modelImages.isEmpty()) return this;
+            return new ToolResult(text, structuredJson, attachments, videoJob, outcome, images);
         }
 
         /** 4-arg form: a dispatched result. Refusals use {@link #refused}. */
@@ -665,7 +680,8 @@ public class ToolRegistry {
         if (Objects.equals(text, result.text()) && Objects.equals(json, result.structuredJson())) {
             return result;
         }
-        return new ToolResult(text == null ? "" : text, json, result.attachments(), result.videoJob(), result.outcome());
+        return new ToolResult(text == null ? "" : text, json, result.attachments(), result.videoJob(), result.outcome(),
+                result.modelImages());
     }
 
     /**

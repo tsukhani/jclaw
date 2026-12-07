@@ -205,8 +205,8 @@ public final class PrintFormatNegotiator {
         return false;
     }
 
-    /** Encode one page as JPEG at {@link #JPEG_QUALITY}. */
-    static byte[] toJpeg(BufferedImage page) throws IOException {
+    /** Encode one page, or any RGB image, as JPEG at {@link #JPEG_QUALITY}. */
+    public static byte[] toJpeg(BufferedImage page) throws IOException {
         var writers = ImageIO.getImageWritersByFormatName("jpeg");
         if (!writers.hasNext()) {
             throw new IOException("No JPEG encoder available in this JVM");

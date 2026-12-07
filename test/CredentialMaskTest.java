@@ -1,3 +1,4 @@
+import agents.ToolImage;
 import agents.ToolRegistry;
 import models.Agent;
 import org.junit.jupiter.api.AfterEach;
@@ -278,5 +279,27 @@ class CredentialMaskTest extends UnitTest {
             if (previous == null) ConfigService.delete("shell.allowlist");
             else ConfigService.set("shell.allowlist", previous);
         }
+    }
+
+    /** A result whose text the mask changed keeps the images it carries for the model (JF-828). */
+    @Test
+    void aMaskedResultKeepsTheImagesItCarriesForTheModel() throws Exception {
+        var shot = new ToolImage("screenshot-1.png", new byte[] {(byte) 0xFF, (byte) 0xD8, 1}, 2, 2, 2, 2);
+        var shooter = new ToolRegistry.Tool() {
+            public String name() { return "jf828_shot"; }
+            public String description() { return "Stands in for a tool that returns a screenshot"; }
+            public Map<String, Object> parameters() { return Map.of(); }
+            public String execute(String args, Agent a) { return executeRich(args, a).text(); }
+            @Override
+            public ToolRegistry.ToolResult executeRich(String args, Agent a) {
+                return ToolRegistry.ToolResult.text("page shows " + SECRET).withModelImages(List.of(shot));
+            }
+        };
+        ToolRegistryFixture.withTools(List.of(shooter), () -> {
+            var rich = ToolRegistry.executeRich("jf828_shot", "{}", agent, null);
+
+            assertEquals(ToolRegistry.ToolResult.text("page shows [masked: DEMO_API_KEY]").withModelImages(List.of(shot)),
+                    rich);
+        });
     }
 }

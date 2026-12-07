@@ -39,10 +39,13 @@ public final class TurnRouting {
     /**
      * The previous turn as the router reads it; the class, effort and model are null unless it was routed, and the
      * effort also on a record saved before routes carried it.
+     *
+     * @param toolImages true when a tool of that turn returned an image ({@link ToolImages#FILE_LINE_PREFIX}): the
+     *                   conversation is about pictures, so this turn asks for a model with vision (JF-828)
      */
     public record PriorTurn(@Nullable TaskClass taskClass, @Nullable ReasoningEffort effort, @Nullable Target target,
-                            int toolCalls, int promptTokens) {
-        static final PriorTurn NONE = new PriorTurn(null, null, null, 0, 0);
+                            int toolCalls, int promptTokens, boolean toolImages) {
+        static final PriorTurn NONE = new PriorTurn(null, null, null, 0, 0, false);
     }
 
     /** True when the conversation's configured model is the router. */
@@ -101,11 +104,7 @@ public final class TurnRouting {
     private static @Nullable RouteDecision route(Agent agent, PriorTurn prior, String userMessage,
                                                  @Nullable List<AttachmentService.Input> attachments,
                                                  @Nullable String channel) {
-        var request = new ModelRouter.RouteRequest(userMessage, prior.taskClass(), prior.target(),
-                prior.toolCalls(), prior.promptTokens() + userMessage.length() / 4,
-                hasKind(attachments, MessageAttachment.KIND_IMAGE), hasKind(attachments, MessageAttachment.KIND_AUDIO),
-                true);
-        var decision = ModelRouter.route(request);
+        var decision = ModelRouter.route(routeRequest(prior, userMessage, attachments));
         if (decision == null) {
             EventLogger.warn("router", agent.name, channel, ROUTER_UNAVAILABLE_ERROR);
             return null;
@@ -114,9 +113,20 @@ public final class TurnRouting {
         return decision;
     }
 
+    /** What the router is asked for this turn: what {@code prior} left, this turn's message and its attachments. */
+    public static ModelRouter.RouteRequest routeRequest(PriorTurn prior, String userMessage,
+                                                        @Nullable List<AttachmentService.Input> attachments) {
+        // A turn cannot switch models part way, so pictures a tool took last turn ask for vision for this one.
+        var needsVision = hasKind(attachments, MessageAttachment.KIND_IMAGE) || prior.toolImages();
+        return new ModelRouter.RouteRequest(userMessage, prior.taskClass(), prior.target(),
+                prior.toolCalls(), prior.promptTokens() + userMessage.length() / 4,
+                needsVision, hasKind(attachments, MessageAttachment.KIND_AUDIO), true);
+    }
+
     /**
      * The latest assistant turn with a usage record since {@code since} (the {@code /reset} watermark):
-     * its route, the model that served it, how full its final prompt was, and how many tool calls it made.
+     * its route, the model that served it, how full its final prompt was, how many tool calls it made, and
+     * whether one of them returned an image.
      */
     public static PriorTurn readPriorTurn(Long conversationId, @Nullable Instant since) {
         var floor = since != null ? since : Instant.EPOCH;
@@ -146,7 +156,12 @@ public final class TurnRouting {
         var toolCalls = user == null ? 0L : Message.count(
                 "conversation.id = ?1 AND role = ?2 AND createdAt > ?3 AND createdAt < ?4",
                 conversationId, MessageRole.TOOL.value, user.createdAt, assistant.createdAt);
-        return new PriorTurn(taskClass, effort, target, (int) Math.min(toolCalls, Integer.MAX_VALUE), promptTokens);
+        var toolImages = user != null && toolCalls > 0 && Message.count(
+                "conversation.id = ?1 AND role = ?2 AND createdAt > ?3 AND createdAt < ?4 AND content LIKE ?5",
+                conversationId, MessageRole.TOOL.value, user.createdAt, assistant.createdAt,
+                "%" + ToolImages.FILE_LINE_PREFIX + "%") > 0;
+        return new PriorTurn(taskClass, effort, target, (int) Math.min(toolCalls, Integer.MAX_VALUE), promptTokens,
+                toolImages);
     }
 
     private static boolean hasKind(@Nullable List<AttachmentService.Input> attachments, String kind) {

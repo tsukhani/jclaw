@@ -233,6 +233,33 @@ class PlaywrightToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFullPageScreenshotAlsoReachesTheModelAsItsTopPartWithItsFileNamed() throws IOException {
+        // JF-828: the result carries the screenshot for the model, a page 8000 px tall as its top 1280x2560.
+        Assumptions.assumeTrue(isPlaywrightTestEnabled(), "JCLAW_PLAYWRIGHT_TEST is not set");
+        var server = loopbackServer(new AtomicInteger(), Map.of("/tall", "<!doctype html><title>tall</title>"
+                + "<body style=\"margin:0\"><div style=\"height:8000px\"></div></body>"));
+        var origin = origin(server);
+        var tool = new PlaywrightBrowserTool();
+        try {
+            executeAt(tool, origin, navigateTo(origin + "/tall"));
+
+            var result = SsrfGuard.permitOriginForTest(origin, () -> tool.executeRich("{\"action\":\"screenshot\"}", agent));
+
+            assertEquals(1, result.modelImages().size(), result.text());
+            var image = result.modelImages().getFirst();
+            assertTrue(image.file().matches("screenshot-\\d+\\.png"), image.file());
+            assertEquals(List.of(784, 1568, 1280, 8000, 2560), List.of(image.width(), image.height(),
+                    image.originalWidth(), image.originalHeight(), image.shownHeight()));
+            assertEquals(PlaywrightBrowserTool.formatScreenshotResult("/api/agents/" + agent.id + "/files/" + image.file())
+                    + "\n[Tool image saved in your workspace: " + image.file() + "]", result.text());
+            assertTrue(Files.isRegularFile(AgentService.workspacePath(agent.name).resolve(image.file())));
+        } finally {
+            PlaywrightBrowserTool.closeSession(agent.name);
+            server.stop(0);
+        }
+    }
+
+    @Test
     void screenshotResultIsMinimalAndSuppressesPathEcho() {
         // Post-JCLAW-104 three-fix patch plus Option B: the tool result is a
         // bare acknowledgment plus one targeted directive telling the LLM

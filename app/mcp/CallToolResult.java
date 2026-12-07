@@ -6,22 +6,30 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Result of a single MCP {@code tools/call} (JCLAW-31).
  *
  * <p>The MCP spec returns a {@code content} array of typed parts (text, image,
- * resource link). For now we flatten to a plain string — JClaw's tool loop
- * receives strings from native tools too. {@code isError} is the spec's
+ * resource link). Text flattens to a plain string — JClaw's tool loop
+ * receives strings from native tools too — and image parts are left to
+ * {@link #imageParts()}, which the adapter saves and sends the model as images
+ * (JF-828). {@code isError} is the spec's
  * separate "tool ran but failed" signal, distinct from the JSON-RPC error
  * channel which means "tool didn't run at all".
  *
  * @param content flattened result body — concatenation of the spec's typed
- *                content parts (text inlined, image / resource rendered as
- *                bracketed placeholders), or the {@code structuredContent} JSON
- *                when those parts flatten to nothing but whitespace
+ *                content parts (text inlined, a resource rendered as a
+ *                bracketed placeholder, an image left out), or the
+ *                {@code structuredContent} JSON when there is no image part and
+ *                the rest flattens to nothing but whitespace
  * @param isError true when the tool ran but reported an error condition
  *                (distinct from a JSON-RPC error that means the tool never
  *                ran); only a JSON {@code true} counts, as the schema types it
@@ -86,18 +94,63 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
     public static CallToolResult fromResultObject(JsonObject obj) {
         boolean isError = obj.get(FIELD_IS_ERROR) instanceof JsonPrimitive p && p.isBoolean() && p.getAsBoolean();
         var sb = new StringBuilder();
+        var images = false;
         if (obj.has(FIELD_CONTENT) && obj.get(FIELD_CONTENT).isJsonArray()) {
             JsonArray parts = obj.getAsJsonArray(FIELD_CONTENT);
             for (var part : parts) {
                 if (!part.isJsonObject()) continue;
-                appendPart(sb, part.getAsJsonObject());
+                if (isImage(part.getAsJsonObject())) images = true;
+                else appendPart(sb, part.getAsJsonObject());
             }
         }
         // A view-first tool may leave content empty; the declaration that invites one reaches every channel.
         var structured = obj.get(FIELD_STRUCTURED);
-        var text = sb.toString().isBlank() && structured != null && !structured.isJsonNull()
+        var text = sb.toString().isBlank() && !images && structured != null && !structured.isJsonNull()
                 ? structured.toString() : sb.toString();
         return new CallToolResult(text, isError, obj);
+    }
+
+    /**
+     * One {@code image} part of a result.
+     *
+     * @param mimeType the type the server declared, {@code unknown} when it declared none
+     * @param data     the part's base64 data as sent
+     */
+    public record ImagePart(String mimeType, String data) {
+
+        private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
+        /** The image's bytes, or null when its data is not valid base64. */
+        public byte @Nullable [] decoded() {
+            try {
+                var bytes = Base64.getDecoder().decode(WHITESPACE.matcher(data).replaceAll(""));
+                return bytes.length == 0 ? null : bytes;
+            } catch (IllegalArgumentException _) {
+                return null;
+            }
+        }
+
+        /** Never the data: a logged part must not carry an image. */
+        @Override
+        public String toString() {
+            return "ImagePart[" + mimeType + ", " + McpResources.decodedSize(data) + " bytes]";
+        }
+    }
+
+    /** The result's image parts, in order. */
+    public List<ImagePart> imageParts() {
+        if (!(raw.get(FIELD_CONTENT) instanceof JsonArray parts)) return List.of();
+        var images = new ArrayList<ImagePart>();
+        for (var part : parts) {
+            if (part instanceof JsonObject p && isImage(p)) {
+                images.add(new ImagePart(stringOr(p, "mimeType", "unknown"), stringOr(p, "data", "")));
+            }
+        }
+        return images;
+    }
+
+    private static boolean isImage(JsonObject part) {
+        return "image".equals(stringOr(part, "type", ""));
     }
 
     /**
@@ -144,7 +197,6 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
     private static void appendPart(StringBuilder sb, JsonObject p) {
         switch (stringOr(p, "type", "")) {
             case "text" -> sb.append(stringOr(p, "text", ""));
-            case "image" -> sb.append("[image: ").append(stringOr(p, "mimeType", "unknown")).append("]");
             case FIELD_RESOURCE -> appendResource(sb, p);
             default -> sb.append(p.toString());
         }

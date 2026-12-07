@@ -1,6 +1,8 @@
 package tools;
 
 import agents.ToolAction;
+import agents.ToolImage;
+import agents.ToolImages;
 import agents.ToolRegistry;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -15,6 +17,7 @@ import utils.AppClock;
 import utils.NoFollowWrite;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -258,6 +261,18 @@ public class ChromeControlTool implements ToolRegistry.Tool {
 
     @Override
     public String execute(String argsJson, Agent agent) {
+        return executeRich(argsJson, agent).text();
+    }
+
+    /** A screenshot also reaches the model as an image (JF-828). */
+    @Override
+    public ToolRegistry.ToolResult executeRich(String argsJson, Agent agent) {
+        var images = new ArrayList<ToolImage>();
+        var text = perform(argsJson, agent, images);
+        return ToolRegistry.ToolResult.text(text).withModelImages(images);
+    }
+
+    private String perform(String argsJson, Agent agent, List<ToolImage> images) {
         var args = parse(argsJson);
         if (args == null) return ERROR + "the arguments were not valid JSON.";
         try {
@@ -269,7 +284,7 @@ public class ChromeControlTool implements ToolRegistry.Tool {
                 case ACTION_CLICK -> string(args, ARG_REF) == null ? clickAt(agent, args) : act(agent, args, action);
                 case ACTION_TYPE -> act(agent, args, action);
                 case ACTION_FIND -> find(agent, args);
-                case ACTION_SCREENSHOT -> screenshot(agent, args);
+                case ACTION_SCREENSHOT -> screenshot(agent, args, images);
                 case ACTION_FORM_INPUT -> formInput(agent, args);
                 case ACTION_KEY -> key(agent, args);
                 case ACTION_SCROLL -> scroll(agent, args);
@@ -417,7 +432,7 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         return true;
     }
 
-    private static String screenshot(Agent agent, JsonObject args) {
+    private static String screenshot(Agent agent, JsonObject args, List<ToolImage> images) {
         var p = prepare(agent, args, ARG_FULL_PAGE);
         var error = p.error();
         if (error != null) return error;
@@ -439,7 +454,10 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         } catch (IOException _) {
             return ERROR + "the screenshot could not be saved.";
         }
-        return PlaywrightBrowserTool.formatScreenshotResult("/api/agents/%d/files/%s".formatted(agent.id, filename));
+        var received = ToolImages.saved(filename, png);
+        images.addAll(received.images());
+        return received.appendTo(
+                PlaywrightBrowserTool.formatScreenshotResult("/api/agents/%d/files/%s".formatted(agent.id, filename)));
     }
 
     private static String clickAt(Agent agent, JsonObject args) {

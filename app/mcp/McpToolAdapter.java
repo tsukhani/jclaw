@@ -1,6 +1,7 @@
 package mcp;
 
 import agents.ToolAction;
+import agents.ToolImages;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -122,12 +123,23 @@ public final class McpToolAdapter implements ToolRegistry.Tool {
                     serverName, def.name(), ApiResponses.messageOf(e))));
         }
         var resourceUri = def.resourceUri();
-        var body = result.noted(resourceUri != null ? result.contentWithViewData() : result.content());
+        var images = savedImages(result, agent);
+        var body = result.noted(images.appendTo(resourceUri != null ? result.contentWithViewData() : result.content()));
         var text = result.isError()
                 ? ToolErrorTemplates.render(ToolErrorTemplates.mcpToolReportedError(serverName, def.name(), body))
                 : body;
         return new ToolRegistry.ToolResult(text, resourceUri != null && webChatTurn.getAsBoolean()
-                ? viewPayload(resourceUri, args, result) : null);
+                ? viewPayload(resourceUri, args, result) : null).withModelImages(images.images());
+    }
+
+    /** Each image part saved in the agent's workspace, its file named in the text and the image kept for the model. */
+    private ToolImages.Received savedImages(CallToolResult result, Agent agent) {
+        var received = ToolImages.Received.NONE;
+        for (var part : result.imageParts()) {
+            received = received.plus(ToolImages.save(agent, serverName + "-" + def.name(), part.decoded(),
+                    part.mimeType()));
+        }
+        return received;
     }
 
     /**

@@ -201,6 +201,26 @@ public final class ParallelToolExecutor {
                                       @Nullable AtomicBoolean isCancelled,
                                       AgentExecutionSink sink,
                                       @Nullable Set<String> offeredTools) {
+        return executeToolsParallel(toolCalls, agent, conversationId, currentMessages, onStatus, onToolCall,
+                imageCollector, isCancelled, sink, offeredTools, null);
+    }
+
+    /**
+     * {@link #executeToolsParallel(List, Agent, Long, List, Consumer, Consumer, List, AtomicBoolean,
+     * AgentExecutionSink, Set)} that also hands the committed round to {@code toolImages}, the turn's store of the
+     * images its tools returned for the model (JF-828).
+     */
+    @SuppressWarnings("java:S107") // every parameter is required to schedule and surface tool results
+    static List<Long> executeToolsParallel(List<ToolCall> toolCalls,
+                                           Agent agent, @Nullable Long conversationId,
+                                           List<ChatMessage> currentMessages,
+                                           @Nullable Consumer<String> onStatus,
+                                           @Nullable Consumer<AgentRunner.ToolCallEvent> onToolCall,
+                                           @Nullable List<String> imageCollector,
+                                           @Nullable AtomicBoolean isCancelled,
+                                           AgentExecutionSink sink,
+                                           @Nullable Set<String> offeredTools,
+                                           @Nullable ToolImages toolImages) {
         int n = toolCalls.size();
         if (n == 0) return List.of();
 
@@ -240,8 +260,9 @@ public final class ParallelToolExecutor {
             ConversationService.persistReadOutsideContent(conversationId);
         }
 
-        commitToolResults(toolCalls, results, currentMessages, onToolCall, imageCollector, sink,
+        var committed = commitToolResults(toolCalls, results, currentMessages, onToolCall, imageCollector, sink,
                 roundText(currentMessages, toolCalls));
+        if (committed && toolImages != null) toolImages.addRound(toolCalls, results);
         var yieldedOn = new ArrayList<Long>();
         for (int i = 0; i < n; i++) {
             var result = results[i];
@@ -489,8 +510,10 @@ public final class ParallelToolExecutor {
      * background virtual thread with no ambient one, so a {@code Tx.run} per
      * call cost a connection checkout, begin and commit per tool call. It goes through
      * {@link AgentExecutionSink#commit} so a stopped turn's round is dropped, not written.
+     *
+     * @return false when the sink dropped the round
      */
-    private static void commitToolResults(List<ToolCall> toolCalls, ToolRegistry.ToolResult[] results,
+    private static boolean commitToolResults(List<ToolCall> toolCalls, ToolRegistry.ToolResult[] results,
                                           List<ChatMessage> currentMessages,
                                           @Nullable Consumer<AgentRunner.ToolCallEvent> onToolCall,
                                           @Nullable List<String> imageCollector, AgentExecutionSink sink,
@@ -511,6 +534,7 @@ public final class ParallelToolExecutor {
         // payload (search-result chips, favicons). Fired post-commit so
         // a reload mid-turn would still see the same rows; a dropped round gets none.
         if (onToolCall != null && committed) frames.forEach(onToolCall);
+        return committed;
     }
 
     /**

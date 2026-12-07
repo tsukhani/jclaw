@@ -1,6 +1,8 @@
 package tools;
 
 import agents.ToolAction;
+import agents.ToolImage;
+import agents.ToolImages;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -30,6 +32,7 @@ import utils.SsrfGuard;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -252,6 +255,18 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
 
     @Override
     public String execute(String argsJson, Agent agent) {
+        return executeRich(argsJson, agent).text();
+    }
+
+    /** A screenshot also reaches the model as an image (JF-828). */
+    @Override
+    public ToolRegistry.ToolResult executeRich(String argsJson, Agent agent) {
+        var images = new ArrayList<ToolImage>();
+        var text = perform(argsJson, agent, images);
+        return ToolRegistry.ToolResult.text(text).withModelImages(images);
+    }
+
+    private String perform(String argsJson, Agent agent, List<ToolImage> images) {
         var args = JsonParser.parseString(argsJson).getAsJsonObject();
         var action = args.get(ARG_ACTION).getAsString();
 
@@ -306,7 +321,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
                                     args.get("value").getAsString());
                 case ACTION_GET_TEXT -> getText(page,
                         args.has(ARG_SELECTOR) ? args.get(ARG_SELECTOR).getAsString() : "body");
-                case ACTION_SCREENSHOT -> screenshot(page, agent.name, agent.id);
+                case ACTION_SCREENSHOT -> screenshot(page, agent.name, agent.id, images);
                 case ACTION_EVALUATE -> evaluate(page, args.get("expression").getAsString());
                 default -> refusal(action, valid);
             }, openWith);
@@ -428,7 +443,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         return text != null ? text : "(no text content)";
     }
 
-    private String screenshot(Page page, String agentName, Long agentId) {
+    private String screenshot(Page page, String agentName, Long agentId, List<ToolImage> images) {
         var timestamp = AppClock.now().toEpochMilli();
         var filename = "screenshot-%d.png".formatted(timestamp);
         var png = page.screenshot(new Page.ScreenshotOptions().setFullPage(true));
@@ -439,7 +454,9 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         }
 
         var url = "/api/agents/%d/files/%s".formatted(agentId, filename);
-        return formatScreenshotResult(url);
+        var received = ToolImages.saved(filename, png);
+        images.addAll(received.images());
+        return received.appendTo(formatScreenshotResult(url));
     }
 
     /**

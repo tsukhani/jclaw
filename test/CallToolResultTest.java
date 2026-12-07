@@ -3,6 +3,9 @@ import mcp.CallToolResult;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
 /** What the model reads from an MCP {@code tools/call} result, and what an MCP Apps view receives. */
 class CallToolResultTest extends UnitTest {
 
@@ -32,9 +35,35 @@ class CallToolResultTest extends UnitTest {
     }
 
     @Test
-    void aNonTextPartIsNotBlankSoItsPlaceholderStays() {
-        assertEquals("[image: image/png]", parse("{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AA==\"}],"
+    void anImagePartLeavesTheTextAndKeepsStructuredContentOut() {
+        // The adapter names the saved file in the text, so the image is not text with nothing in it.
+        assertEquals("", parse("{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AA==\"}],"
                 + "\"structuredContent\":{\"n\":1}}").content());
+        assertEquals("seen", parse("{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AA==\"},"
+                + "{\"type\":\"text\",\"text\":\"seen\"}]}").content());
+    }
+
+    @Test
+    void imagePartsAreTheResultsImagesInOrderWithTheirTypeAndBytes() {
+        var parts = parse("{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"QUJD\"},"
+                + "{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"image\",\"data\":\"RE\\nVG\"}]}").imageParts();
+        assertEquals(List.of(new CallToolResult.ImagePart("image/png", "QUJD"),
+                new CallToolResult.ImagePart("unknown", "RE\nVG")), parts);
+        assertArrayEquals("ABC".getBytes(StandardCharsets.US_ASCII), parts.get(0).decoded());
+        assertArrayEquals("DEF".getBytes(StandardCharsets.US_ASCII), parts.get(1).decoded(), "line breaks in the data are dropped");
+        assertEquals(List.of(), parse("{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}").imageParts());
+        assertEquals(List.of(), parse("{\"structuredContent\":{}}").imageParts());
+    }
+
+    @Test
+    void anImagePartWithNoOrInvalidDataDecodesToNull() {
+        assertNull(new CallToolResult.ImagePart("image/png", "").decoded());
+        assertNull(new CallToolResult.ImagePart("image/png", "not base64!!").decoded());
+    }
+
+    @Test
+    void anImagePartNamesItsTypeAndSizeButNeverItsData() {
+        assertEquals("ImagePart[image/png, 3 bytes]", new CallToolResult.ImagePart("image/png", "QUJD").toString());
     }
 
     @Test
@@ -96,7 +125,7 @@ class CallToolResultTest extends UnitTest {
 
     @Test
     void aPartWithANullOrNonStringFieldStillFlattensInsteadOfFailingTheCall() {
-        assertEquals("[image: unknown][resource: ?]ok", parse("{\"content\":[{\"type\":\"text\",\"text\":null},"
+        assertEquals("[resource: ?]ok", parse("{\"content\":[{\"type\":\"text\",\"text\":null},"
                 + "{\"type\":\"image\",\"mimeType\":null},{\"type\":\"resource\",\"resource\":{\"uri\":{}}},"
                 + "{\"type\":\"text\",\"text\":\"ok\"}]}").content());
         assertEquals("{\"type\":null,\"n\":1}", parse("{\"content\":[{\"type\":null,\"n\":1}]}").content(),

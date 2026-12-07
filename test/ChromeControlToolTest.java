@@ -71,6 +71,10 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         return SsrfGuard.callWithHostsForTest(HOSTS, () -> tool.execute(args, agent));
     }
 
+    private ToolRegistry.ToolResult runRich(Agent agent, String args) {
+        return SsrfGuard.callWithHostsForTest(HOSTS, () -> tool.executeRich(args, agent));
+    }
+
     private static final String SHOP = "{\"title\":\"Shop\",\"url\":\"https://example.com/\",\"text\":\"Pay now\","
             + "\"elements\":[{\"ref\":\"e1\",\"tag\":\"button\",\"text\":\"Pay\",\"link\":false},"
             + "{\"ref\":\"e2\",\"tag\":\"a\",\"text\":\"Home\",\"href\":\"https://example.com/home\",\"link\":true},"
@@ -352,22 +356,68 @@ class ChromeControlToolTest extends TransactionalUnitTest {
         var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
         try {
             allow(agent, "example.com");
-            var png = new byte[] {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
+            var png = png(40, 30);
             var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
                     + java.util.Base64.getEncoder().encodeToString(png) + "\"}");
             ChromeBridgeFixture.with(fake, () -> {
                 var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1_700_000_000_000L), java.time.ZoneOffset.UTC);
-                var result = utils.AppClock.callWith(clock, () -> run(agent, "{\"action\":\"screenshot\",\"tabId\":7,\"fullPage\":true}"));
+                var result = utils.AppClock.callWith(clock, () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7,\"fullPage\":true}"));
 
                 assertEquals(tools.PlaywrightBrowserTool.formatScreenshotResult(
-                        "/api/agents/" + agent.id + "/files/screenshot-1700000000000.png"), result);
+                        "/api/agents/" + agent.id + "/files/screenshot-1700000000000.png")
+                        + "\n[Tool image saved in your workspace: screenshot-1700000000000.png]", result.text());
                 var saved = AgentService.workspacePath(agent.name).resolve("screenshot-1700000000000.png");
                 assertArrayEquals(png, java.nio.file.Files.readAllBytes(saved));
                 assertTrue(fake.sent.getLast().get("fullPage").getAsBoolean());
+                var image = result.modelImages().getFirst();
+                assertEquals(List.of("screenshot-1700000000000.png", 40, 30), List.of(image.file(), image.width(), image.height()));
+                assertEquals(1, result.modelImages().size());
             });
         } finally {
             AgentService.delete(agent);
         }
+    }
+
+    @Test
+    void aScreenshotTheModelCannotBeShownIsStillSavedAndItsFileNamed() throws Exception {
+        var agent = AgentService.create("chrome-shot-" + UUID.randomUUID().toString().substring(0, 8), "openrouter", "gpt-4.1");
+        try {
+            allow(agent, "example.com");
+            var notAPng = new byte[] {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
+            var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
+                    + java.util.Base64.getEncoder().encodeToString(notAPng) + "\"}");
+            ChromeBridgeFixture.with(fake, () -> {
+                var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1_700_000_000_000L), java.time.ZoneOffset.UTC);
+                var result = utils.AppClock.callWith(clock, () -> runRich(agent, "{\"action\":\"screenshot\",\"tabId\":7}"));
+
+                assertEquals(tools.PlaywrightBrowserTool.formatScreenshotResult(
+                        "/api/agents/" + agent.id + "/files/screenshot-1700000000000.png")
+                        + "\n[Tool image could not be read: it is not in a format JClaw reads (JPEG, PNG, GIF, BMP, TIFF "
+                        + "or WebP); the file is in your workspace at \"screenshot-1700000000000.png\"]", result.text());
+                assertEquals(List.of(), result.modelImages());
+                assertArrayEquals(notAPng, java.nio.file.Files.readAllBytes(
+                        AgentService.workspacePath(agent.name).resolve("screenshot-1700000000000.png")));
+            });
+        } finally {
+            AgentService.delete(agent);
+        }
+    }
+
+    @Test
+    void anActionOtherThanAScreenshotReturnsNoImage() throws Exception {
+        allow(helper(), "example.com");
+        var fake = scripted(Map.of("navigate", ok("{\"tabId\":7,\"url\":\"https://example.com/\"}")));
+        ChromeBridgeFixture.with(fake, () -> {
+            var result = runRich(helper(), "{\"action\":\"navigate\",\"url\":\"https://example.com/\"}");
+            assertEquals(ToolRegistry.ToolResult.text("Opened tab 7: https://example.com/"), result);
+        });
+    }
+
+    private static byte[] png(int width, int height) throws java.io.IOException {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(width, height,
+                java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+        return out.toByteArray();
     }
 
     @Test
