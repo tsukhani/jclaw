@@ -57,8 +57,8 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
 
     private static final String AGENT = "sock-agent";
     private static final String CURL = OS.MAC.isCurrentOs() ? "/usr/bin/curl" : "curl";
-    /** sun_path holds 104 bytes on macOS and 108 on Linux, the terminating NUL included. */
-    private static final int LONGEST_SOCKET_PATH = 103;
+    /** JDK 25 on macOS binds a 102-character socket path and refuses 103 (measured 2026-12-07); Linux allows more. */
+    private static final int LONGEST_SOCKET_PATH = 102;
     private static final String LSREGISTER =
             "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     private static final String SCREEN = "/usr/bin/screen";
