@@ -124,7 +124,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         return Path.of(System.getProperty("user.home"), "jclaw-jf165-" + UUID.randomUUID() + ".txt");
     }
 
-    /** On Linux, a host whose bwrap cannot create namespaces (this build host's) runs none of the real-run tests. */
+    /** On Linux, a host whose bwrap cannot create namespaces runs none of the real-run tests. */
     private static void assumeWorkingSandbox() {
         var availability = HarnessSandbox.availability();
         assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());

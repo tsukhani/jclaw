@@ -149,7 +149,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         return Files.readString(file);
     }
 
-    /** On Linux, a host whose bwrap cannot create namespaces (the build host's) runs none of these. */
+    /** On Linux, a host whose bwrap cannot create namespaces runs none of these. */
     private static void assumeWorkingSandbox() {
         var availability = HarnessSandbox.availability();
         assumeTrue(availability.available(), "no working sandbox here: " + availability.reason());

@@ -176,7 +176,7 @@ new user namespaces standing in for such a host: the readiness probe passed, the
 `ShellExecSandboxTest.onLinuxTheFenceStartsNothingWhereBwrapCannotStartItsUserNamespace` takes that refusal through
 `HarnessSandbox.callWithMainFenceProbeForTest`). The trust folder stays a read-only bind, since `/tmp` is not replaced.
 Measured in the dev image (bubblewrap 0.11.1), as uid 1000 with bwrap as installed and setuid and as root, with those
-tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the run tests skip on the build host.
+tests, `OwnAttachListenerTest` and `McpServerFenceTest`; the build host runs the run tests too.
 
 Removing the socket from outside detaches that bind, and a fenced command still running then wrote
 `/tmp/.attach_pid<pid>`, sent SIGQUIT, on which HotSpot binds a new socket, and attached (measured in the dev image). So
@@ -294,7 +294,7 @@ command's own tmux and runtime folder, and that the network, the home folder and
 `ShellExecSandboxTest.theMainAgentsFenceEmptiesTheFoldersOfTheServicesRunningAsJclawsUser` pins the mounts. Green in
 that container with `ShellExecSandboxTest`, `McpServerFenceTest`, `SandboxJvmAttachTest`, `SandboxSignalTest` and
 `SandboxLocalServiceTest`, as uid 1000 and as root, and as uid 1000 with `HarnessSandboxTest` and
-`OwnAttachListenerTest`; the run tests skip on the build host. The modes need `--perms`, which bubblewrap 0.5.0 added;
+`OwnAttachListenerTest`; the build host runs the run tests too. The modes need `--perms`, which bubblewrap 0.5.0 added;
 it also ran on 0.6.1 (Ubuntu 22.04) and 0.6.3 (Rocky Linux 9). Rocky Linux, RHEL and AlmaLinux 8 ship 0.4.0, which
 refuses it ("bwrap: Unknown option --perms", measured on Rocky 8), so `HarnessSandbox.mainFenceTakesPerms` launches
 the fence's probe with `--perms` first (`mainFencePermsProbe`), and where only the one without it starts, the same
@@ -327,7 +327,7 @@ server that must sets `runUnfenced`. `SandboxSameUserServiceTest.onLinuxAnXServe
 path and on its abstract socket, with a cookie the fence takes for JClaw's through `callWithDisplayEnvironmentForTest`)
 drive the route, each with an unfenced control that has the xterm write the hidden file out, and each failed with its
 own mount taken out; `ShellExecSandboxTest` pins the mounts and their order. They skip where Xvfb, xterm or xdotool is
-missing, as on the build host. `onLinuxTheFenceHidesTheCookiesJclawsEnvironmentAndTheUsersHomeName` pins that the
+missing; the build host has all three. `onLinuxTheFenceHidesTheCookiesJclawsEnvironmentAndTheUsersHomeName` pins that the
 fence takes the cookie's names from JClaw's own `XAUTHORITY` and `HOME` and from the user's home in the password
 database, which it covers even where JClaw's environment sets neither, as for JClaw started by a service.
 
@@ -838,8 +838,8 @@ takes the same rules, and only `main`'s fenced `exec` signals as before
   without the namespace). With a procfs of its own (measured in the same images started with
   `systempaths=unconfined`, standing in for a host that is not a container) all of that is
   consistent and `ps` lists only the run. Both shapes were also built and started by JClaw's own
-  compiled `HarnessSandbox` in the dev image, as root and as uid 1000; the Linux run tests skip on
-  the build host, so `HarnessSandboxTest` pins the argv.
+  compiled `HarnessSandbox` in the dev image, as root and as uid 1000, and the build host runs
+  the Linux run tests too; `HarnessSandboxTest` pins the argv on every host.
 - **Stopping across runs** — `exec` takes `"stop": <pid>` in place of a command
   (`ShellExecTool.stopBackground`) and calls `BackgroundProcesses.stop`, which already tracked what
   each agent's commands left running: the processes holding, on descriptor 4, an output file `exec`
