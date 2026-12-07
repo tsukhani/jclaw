@@ -1636,7 +1636,7 @@ public class ConversationQueue {
     /** What a Queue panel action on one waiting request found (JF-228). */
     public enum ItemChange {
         DONE,
-        /** It no longer waits: it ran, or another tab canceled it. Nothing changed. */
+        /** It no longer waits: it already ran or was canceled. Nothing changed. */
         GONE,
         /**
          * A move named another line than the one waiting now: a turn took its first request, or another write changed it.

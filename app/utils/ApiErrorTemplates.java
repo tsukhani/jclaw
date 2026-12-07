@@ -259,7 +259,7 @@ public final class ApiErrorTemplates {
                             .formatted(ConversationQueue.MAX_QUEUE_SIZE),
                     "Cancel or run a waiting message, then send again."),
             e(ApiResponses.QUEUE_ITEM_GONE, "That message is no longer waiting.",
-                    "It ran, or another tab canceled it.",
+                    "It already ran or was canceled.",
                     null),
             e(ApiResponses.QUEUE_LINE_CHANGED, "The waiting messages are no longer in the order the move named.",
                     "The list now shows the current order.",

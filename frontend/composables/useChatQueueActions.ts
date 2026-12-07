@@ -125,7 +125,7 @@ function placeIn(fresh: readonly number[], asked: readonly number[], id: number)
   return ahead == null ? rest.length : rest.indexOf(ahead)
 }
 
-const GONE = 'it’s no longer waiting: it ran, or another tab canceled it'
+const GONE = 'it’s no longer waiting: it already ran or was canceled'
 
 /**
  * F23's reason for a failed write, whether Retry can help, and whether the request has left the line. `them` for a

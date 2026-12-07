@@ -61,7 +61,7 @@ function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown, eve
 function refuse(event: H3Event, code: 'queue_item_gone' | 'queue_line_changed') {
   setResponseStatus(event, 409)
   return { type: 'error', code, message: code === 'queue_item_gone'
-    ? 'It\'s no longer waiting: it ran, or another tab canceled it.'
+    ? 'It\'s no longer waiting: it already ran or was canceled.'
     : 'The waiting messages are no longer in the order the move named.' }
 }
 
@@ -566,10 +566,10 @@ describe('ChatQueueSection: moving', () => {
     expect(w.findAll('[data-item-id]').map(li => li.attributes('data-item-id'))).toEqual(['43'])
     const note = w.find('[data-testid="queue-bulk-note"]')
     expect(note.find('p').text())
-      .toBe('Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it ran, or another tab canceled it. Nothing changed.')
+      .toBe('Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
     expect(note.find('button').exists()).toBe(false)
     expect(announced)
-      .toEqual(['Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it ran, or another tab canceled it'])
+      .toEqual(['Couldn’t move “Then open a JF ticket for…”: it’s no longer waiting: it already ran or was canceled'])
   })
 
   it('a resend the line overtook again says the line kept changing, with no Retry, and claims no other tab', async () => {
@@ -934,7 +934,7 @@ describe('ChatQueueSection: a write that fails', () => {
   it('a request that ran meanwhile says so under it, with no Retry, and is announced with the reason', async () => {
     override[`POST ${BASE}/43/resume`] = (event) => {
       setResponseStatus(event, 409)
-      return { type: 'error', code: 'queue_item_gone', message: 'It\'s no longer waiting: it ran, or another tab canceled it.' }
+      return { type: 'error', code: 'queue_item_gone', message: 'It\'s no longer waiting: it already ran or was canceled.' }
     }
     const w = await mountQueue()
 
@@ -942,10 +942,10 @@ describe('ChatQueueSection: a write that fails', () => {
     await settle()
 
     expect(w.find('[data-item-id="43"] [data-testid="queue-item-note"]').text())
-      .toBe('Couldn’t resume it: it’s no longer waiting: it ran, or another tab canceled it. Nothing changed.')
+      .toBe('Couldn’t resume it: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
     expect(w.find('[data-item-id="43"] [data-testid="queue-item-retry"]').exists()).toBe(false)
     expect(w.find('[data-testid="queue-bulk-note"]').exists()).toBe(false)
-    expect(live()).toBe('Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it ran, or another tab canceled it')
+    expect(live()).toBe('Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it already ran or was canceled')
   })
 
   it('once the request it concerns leaves the line, its note stays in view under the header until the next write', async () => {
@@ -953,7 +953,7 @@ describe('ChatQueueSection: a write that fails', () => {
       line = line.filter(q => q.id !== 43)
       renumber()
       setResponseStatus(event, 409)
-      return { type: 'error', code: 'queue_item_gone', message: 'It\'s no longer waiting: it ran, or another tab canceled it.' }
+      return { type: 'error', code: 'queue_item_gone', message: 'It\'s no longer waiting: it already ran or was canceled.' }
     }
     const w = await mountQueue()
 
@@ -963,7 +963,7 @@ describe('ChatQueueSection: a write that fails', () => {
     expect(w.find('[data-item-id="43"]').exists()).toBe(false)
     const note = w.find('[data-testid="queue-bulk-note"]')
     expect(note.find('p').text())
-      .toBe('Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it ran, or another tab canceled it. Nothing changed.')
+      .toBe('Couldn’t resume “Draft a short apology for the…”: it’s no longer waiting: it already ran or was canceled. Nothing changed.')
     expect(note.find('button').exists()).toBe(false)
 
     await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
@@ -1671,9 +1671,9 @@ describe('queueWriteFailure', () => {
     expect(queueWriteFailure(details(500), 'pause')).toEqual({ reason: 'JClaw couldn’t save it', retry: true, gone: false })
     expect(queueWriteFailure(details(503), 'run')).toEqual({ reason: 'JClaw couldn’t save it', retry: true, gone: false })
     expect(queueWriteFailure(details(409, 'queue_item_gone'), 'cancel'))
-      .toEqual({ reason: 'it’s no longer waiting: it ran, or another tab canceled it', retry: false, gone: true })
+      .toEqual({ reason: 'it’s no longer waiting: it already ran or was canceled', retry: false, gone: true })
     expect(queueWriteFailure(details(404), 'resume'))
-      .toEqual({ reason: 'it’s no longer waiting: it ran, or another tab canceled it', retry: false, gone: true })
+      .toEqual({ reason: 'it’s no longer waiting: it already ran or was canceled', retry: false, gone: true })
     expect(queueWriteFailure(details(409, 'queue_line_changed'), 'move'))
       .toEqual({ reason: 'the line kept changing', retry: false, gone: false })
     expect(queueWriteFailure(details(400, 'invalid_request', 'A telegram conversation’s waiting messages are its senders’.'), 'pause'))

@@ -205,7 +205,7 @@ public class ApiConversationQueueController extends Controller {
 
     private static void gone() {
         ApiResponses.error(409, ApiResponses.QUEUE_ITEM_GONE,
-                "It's no longer waiting: it ran, or another tab canceled it.");
+                "It's no longer waiting: it already ran or was canceled.");
     }
 
     private static void done() {

@@ -115,7 +115,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
         assertEquals(message, body.get("message").getAsString());
     }
 
-    private static final String GONE = "It's no longer waiting: it ran, or another tab canceled it.";
+    private static final String GONE = "It's no longer waiting: it already ran or was canceled.";
 
     // ── The read ──
 

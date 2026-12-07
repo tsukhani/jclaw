@@ -107,7 +107,7 @@ public final class ApiResponses {
     // Chat's queue (JF-228).
     /** 409 — a Chat send found the queue at its limit: nothing was queued and nothing dropped. */
     public static final String QUEUE_FULL = "queue_full";
-    /** 409 — the request a Queue panel action names no longer waits: it ran, or another tab canceled it. */
+    /** 409 — the request a Queue panel action names no longer waits: it already ran or was canceled. */
     public static final String QUEUE_ITEM_GONE = "queue_item_gone";
     /** 409 — a move named another line than the one waiting now: a turn took a request, or another write changed it. */
     public static final String QUEUE_LINE_CHANGED = "queue_line_changed";
