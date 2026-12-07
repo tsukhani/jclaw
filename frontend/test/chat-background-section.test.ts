@@ -215,6 +215,25 @@ describe('ChatBackgroundSection — the list', () => {
     expect(section.props('countShort')).toBe('2 paused · 1 ended')
   })
 
+  // F26: in the 288 px rail the full count ran past the title's room ("3 running · 1 waiting · …"), and each row
+  // still says Waiting or Paused, as the Queue's narrow count drops "· 1 paused".
+  it('counts only the first way open work stands in the narrow rail', async () => {
+    const queued = bgItem({ kind: 'SCRAPE', id: 9, name: 'https://queued.test/', status: 'WAITING', recordedStatus: 'PENDING', elapsedMs: 0 })
+    const paused = bgItem({ kind: 'SCRAPE', id: 8, name: 'https://paused.test/', status: 'PAUSED', recordedStatus: 'PAUSED', elapsedMs: 61_000 })
+    const done = bgEnded(research, 'COMPLETED', 'COMPLETED', null)
+    const counts = async (open: BackgroundItem[], ended: BackgroundItem[]) => {
+      serve(open, ended)
+      const section = (await mountSection()).findComponent(ChatRailSection)
+      return [section.props('count'), section.props('countShort')]
+    }
+
+    expect(await counts([crawl, digest, hook, queued, paused], [])).toEqual(['3 running · 1 waiting · 1 paused', '3 running'])
+    expect(await counts([crawl, queued, paused], [done])).toEqual(['1 running · 1 waiting · 1 paused · 1 just ended', '1 running · 1 ended'])
+    expect(await counts([queued, paused], [])).toEqual(['1 waiting · 1 paused', '1 waiting'])
+    expect(await counts([paused], [])).toEqual(['1 paused', undefined])
+    expect(await counts([crawl, digest], [])).toEqual(['2 running', undefined])
+  })
+
   // jsdom lays nothing out, so this pins the classes the review's browser run measured: in the 288 px rail under
   // WCAG 1.4.12's text spacing, an unwrapped 'Subagent · Running 0:50 Stop' ran 11 px past the edge and cut Stop.
   it('lets a row\'s status line wrap, so its Stop moves to the next line rather than past the rail\'s edge', async () => {

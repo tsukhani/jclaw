@@ -56,8 +56,14 @@ const count = computed(() => {
   if (ended.value.length) parts.push(`${ended.value.length} just ended`)
   return parts.join(' · ')
 })
-// The 288 px rail keeps the title whole and says "ended" (F26).
-const countShort = computed(() => (ended.value.length ? count.value.replace(' just ended', ' ended') : undefined))
+// The 288 px rail keeps the title whole (F26): it names only the first way open work stands, as each row says its own
+// Waiting or Paused, and says "ended".
+const countShort = computed(() => {
+  const parts = openCounts(running.value).slice(0, 1)
+  if (ended.value.length) parts.push(`${ended.value.length} ended`)
+  const short = parts.join(' · ')
+  return short === count.value ? undefined : short
+})
 
 const statusWord = (row: BackgroundRow) => {
   if (props.work.isStopping(row)) return 'Stopping…'
