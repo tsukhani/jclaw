@@ -21,6 +21,7 @@ import services.Tx;
 import services.transcription.AsrModel;
 import services.transcription.DiarizationFusion;
 import services.transcription.DiarizeSidecarClient;
+import services.transcription.FfmpegProcess;
 import services.transcription.LlmAudio;
 import services.transcription.WhisperTranscriber;
 import utils.GsonHolder;
@@ -497,7 +498,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
                         Objects.requireNonNull(tmp.toRealPath().getParent()).toFile(),
                         List.of(AgentService.workspaceRoot().toAbsolutePath().toString()),
                         HarnessSandbox.SHELL_SANDBOX_KEY, HarnessSandbox.nativeToolTrustedOrigin());
-                var proc = new ProcessBuilder(argv).redirectErrorStream(true).start();
+                var proc = FfmpegProcess.builder(argv).redirectErrorStream(true).start();
                 String output = new String(proc.getInputStream().readAllBytes());
                 if (proc.waitFor() != 0) {
                     return "Error: could not extract a voice sample (%s).".formatted(

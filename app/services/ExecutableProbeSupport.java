@@ -2,6 +2,7 @@ package services;
 
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import utils.SubprocessEnv;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -74,6 +75,7 @@ public final class ExecutableProbeSupport {
         var binary = argv.getFirst();
         var commandLine = String.join(" ", argv);
         var pb = new ProcessBuilder(argv);
+        SubprocessEnv.apply(pb);
         pb.redirectErrorStream(true);
         try {
             var p = pb.start();
@@ -123,6 +125,7 @@ public final class ExecutableProbeSupport {
     public static Result probeOnPath(String binary, String versionArg, String logLabel, String notFoundHint) {
         try {
             var pb = new ProcessBuilder(binary, versionArg);
+            SubprocessEnv.apply(pb);
             pb.redirectErrorStream(true);
             var p = pb.start();
             boolean exited = p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);

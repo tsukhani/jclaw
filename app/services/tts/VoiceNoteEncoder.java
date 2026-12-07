@@ -3,6 +3,7 @@ package services.tts;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.transcription.FfmpegProbe;
+import services.transcription.FfmpegProcess;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -99,7 +100,7 @@ public final class VoiceNoteEncoder {
             var cmd = new ArrayList<>(List.of("ffmpeg", "-y", "-i", in.toString()));
             cmd.addAll(codecArgs);
             cmd.addAll(List.of("-ac", "1", out.toString()));
-            var proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            var proc = FfmpegProcess.builder(cmd).redirectErrorStream(true).start();
             var output = new String(proc.getInputStream().readAllBytes());
             if (proc.waitFor() != 0) {
                 Logger.warn("VoiceNoteEncoder: ffmpeg failed, sending WAV instead: %s",

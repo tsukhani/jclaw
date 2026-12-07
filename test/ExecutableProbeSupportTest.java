@@ -29,6 +29,25 @@ class ExecutableProbeSupportTest extends UnitTest {
         assertTrue(r.reason().contains("install it"), "the not-found hint is appended");
     }
 
+    /** JF-738: {@code FfmpegProbe} starts {@code ffmpeg -version} through here, so a probe gets no secrets either. */
+    @Test
+    void aProbeStartsWithoutJclawsSecretsInItsEnvironment() {
+        assertNotNull(System.getenv("PLAY_SECRET"), "Gradle's test task gives every test JVM a PLAY_SECRET");
+
+        assertEquals(new ExecutableProbeSupport.Result(false, "/usr/bin/printenv PLAY_SECRET exited 1"),
+                ExecutableProbeSupport.probeOnPath("/usr/bin/printenv", "PLAY_SECRET", "test", ""));
+        assertEquals(new ExecutableProbeSupport.CapturedResult(false, "/usr/bin/printenv PLAY_SECRET exited 1", ""),
+                ExecutableProbeSupport.probeCapturing("/usr/bin/printenv", "PLAY_SECRET", ""));
+    }
+
+    @Test
+    void aProbeKeepsJclawsOrdinaryVariables() {
+        assertEquals(new ExecutableProbeSupport.Result(true, "available"),
+                ExecutableProbeSupport.probeOnPath("/usr/bin/printenv", "PATH", "test", ""));
+        assertEquals(new ExecutableProbeSupport.CapturedResult(true, "available", System.getenv("PATH") + "\n"),
+                ExecutableProbeSupport.probeCapturing("/usr/bin/printenv", "PATH", ""));
+    }
+
     @Test
     void boundsAHangingBinaryInsteadOfBlockingForever() {
         // `sleep 300` accepts the invocation but never exits within the probe

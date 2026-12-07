@@ -5,6 +5,7 @@ import play.Logger;
 import services.AgentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
+import services.transcription.FfmpegProcess;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -154,7 +155,7 @@ public final class FrameSampler {
         try {
             var stderrFile = Files.createTempFile("ffmpeg-frame-stderr", ".log");
             try {
-                var pb = new ProcessBuilder(
+                var pb = FfmpegProcess.builder(List.of(
                         "ffmpeg",
                         "-hide_banner",
                         "-loglevel", "error",
@@ -163,7 +164,7 @@ public final class FrameSampler {
                         "-frames:v", "1",
                         "-q:v", JPEG_QSCALE,
                         "-f", "mjpeg",
-                        "-");
+                        "-"));
                 pb.redirectError(stderrFile.toFile());
                 var proc = pb.start();
 
@@ -214,12 +215,12 @@ public final class FrameSampler {
         try {
             var stderrFile = Files.createTempFile("ffprobe-stderr", ".log");
             try {
-                var pb = new ProcessBuilder(
+                var pb = FfmpegProcess.builder(List.of(
                         "ffprobe",
                         "-v", "error",
                         "-show_entries", "format=duration",
                         "-of", "default=noprint_wrappers=1:nokey=1",
-                        videoFile.toString());
+                        videoFile.toString()));
                 pb.redirectError(stderrFile.toFile());
                 var proc = pb.start();
 

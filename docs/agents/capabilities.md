@@ -9,7 +9,7 @@ up an authority it was never granted fails the test suite with a `because` claus
 naming the capability.
 
 **Test-only seams** are the mirror image of a capability, and `CapabilityRulesTest`
-holds them too: thirty-five methods `app/` may never call, enforced by
+holds them too: thirty-six methods `app/` may never call, enforced by
 `noAppClassCallsATestOnlySeam`, with `everyScopedValueSeamInAppIsOnTheList` failing the build on a
 `public static *ForTest` method that binds a `ScopedValue` and is not on it. Each binds a `ScopedValue` for the dynamic extent of
 one call — `SsrfGuard.permitOriginForTest` (any http(s) IP-literal origin, so a
@@ -58,7 +58,9 @@ namespaces turned off gets (JF-345), and, given one stand-in for the probe with 
 it, the fence a bwrap older than 0.5.0 gets (JF-684), and given a third for the probe loading its signal filter, the
 refusal where bwrap cannot load one (JF-686). `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
-no program or no file (JF-686).
+no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and
+adds variables to the environment a run starts from, as if JClaw's parent had exported them, so a test sees what each
+media run is given (JF-738).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding
@@ -70,7 +72,7 @@ test hooks in `app/`, so banning them needs a frozen store rather than this list
 
 | Capability | Holders |
 | --- | --- |
-| Spawn an OS process | 21 files — the sidecar supervisors, media transcoders, harness runners, `tools.ShellExecTool`, `tools.ScriptProcess` (a script's interpreter, always inside `HarnessSandbox.wrapScript`), `mcp.transport.McpStdioTransport` (a stdio MCP server, whose argv `mcp.McpServerFence` puts behind the Main Agent's fence), `services.BackgroundProcesses` (`lsof`) and `tools.HarnessSandbox` (`getconf`, for the user's folders a run's own are made in on macOS); enumerated in `archunit_store/shell-process-spawners` |
+| Spawn an OS process | 22 files — the sidecar supervisors, media transcoders (each ffmpeg and ffprobe run built by `services.transcription.FfmpegProcess`, which leaves JClaw's secrets out of its environment), harness runners, `tools.ShellExecTool`, `tools.ScriptProcess` (a script's interpreter, always inside `HarnessSandbox.wrapScript`), `mcp.transport.McpStdioTransport` (a stdio MCP server, whose argv `mcp.McpServerFence` puts behind the Main Agent's fence), `services.BackgroundProcesses` (`lsof`) and `tools.HarnessSandbox` (`getconf`, for the user's folders a run's own are made in on macOS); enumerated in `archunit_store/shell-process-spawners` |
 | Resolve a model-controlled path | `tools.FsPaths` → `utils.WorkspacePathGuard`, or for the Main Agent's absolute paths under `allowGlobalPaths` `tools.FsGlobalPaths` against `HarnessSandbox.MainFence` (JF-394); the sites under `tools..` predating that seam are listed in `archunit_store/filesystem-tool-paths` |
 | Open an outbound connection | `utils.HttpFactories`, plus `utils.SsrfGuard` and `channels.TelegramBotApiHttpClients` for their own tuned clients; raw sockets, `java.net` or NIO channels, only in `services.printing..`, `services.LocalSidecarDaemon`, `tools.BrowserScreenProxy`, `services.secrets.SecretProxy`'s loopback listener, `utils.SsrfGuard`'s provider-screen socket factory and `services.OwnAttachListener`'s probe of a JVM's local attach socket, which sends nothing |
 | Reach the database | Everything except the subsystems `jobs.ShutdownJob` stops — teardown that needs a connection has no useful recovery when it cannot get one (JCLAW-1143) |

@@ -701,6 +701,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("services.voice.SpeechEngines", Set.of("callWithStubsForTest")),
             Map.entry("services.voice.WaitingBeat", Set.of("callWithIntervalForTest")),
             Map.entry("services.voice.VoiceTurnSpeaker", Set.of("callWithBackstopForTest")),
+            Map.entry("services.transcription.FfmpegProcess", Set.of("callWithStandInsForTest")),
             Map.entry("services.secrets.SecretProxy", Set.of("portForTest", "caForTest")),
             Map.entry("tools.HarnessSandbox", Set.of("callWithMainFenceProbeForTest")),
             Map.entry("tools.MainFenceSignalFilter", Set.of("callWithSourceForTest")));

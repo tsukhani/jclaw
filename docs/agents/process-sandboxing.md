@@ -39,7 +39,8 @@ variables, and `/usr/bin/env`, the command's first step inside, sets the command
 `wrapKeyConfinedShell`). The command still gets every variable it was given, under a setuid bwrap too, whose loader
 drops them from bwrap and so from the command. No other process JClaw starts in a sandbox takes a variable from the
 model: a coding harness gets JClaw's environment and the names `HarnessModelBinding.env` fixes, a script `HOME` and
-`TMPDIR`, and the two ffmpeg runs JClaw's environment. On macOS nothing changes: `sandbox-exec` is a platform binary,
+`TMPDIR`, and the two ffmpeg runs JClaw's environment without the names `SubprocessEnv.isSensitive` matches
+(`services.transcription.FfmpegProcess`, JF-738). On macOS nothing changes: `sandbox-exec` is a platform binary,
 into which dyld loads no `DYLD_` library and to which it passes none on, and the `/bin/sh` every `exec` starts drops
 them unconfined too (measured on macOS 27.2.1 with SIP on). `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideACustomAgentsSandbox`
 and `onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox` drive the route, each with an unconfined control.
