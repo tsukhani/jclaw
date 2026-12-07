@@ -937,13 +937,17 @@ public final class WorkspaceFiles {
         }
     }
 
-    /** Whether it wrote: an existing file stays as it is unless {@code overwrite}. */
+    /**
+     * Whether it wrote: an existing file stays as it is unless {@code overwrite}, which replaces what is at the name, a
+     * link a command left there included, rather than writing through it.
+     */
     private static boolean writeFile(Path path, String content, boolean overwrite) throws IOException {
-        if (overwrite || !Files.exists(path)) {
-            Files.writeString(path, content);
-            return true;
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            if (!overwrite) return false;
+            Files.delete(path);
         }
-        return false;
+        NoFollowWrite.writeString(path, content);
+        return true;
     }
 
     // A template JClaw writes is approved as written. A file already there, from a workspace an agent of the same

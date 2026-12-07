@@ -1,7 +1,9 @@
 import mcp.LoosenedServerPrograms;
 import mcp.LoosenedServerPrograms.Host;
 import mcp.LoosenedServerPrograms.Loosened;
+import mcp.LoosenedServerPrograms.Shebang;
 import mcp.LoosenedServerPrograms.Start;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -499,8 +501,64 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(List.of(), interpreter("echo no shebang\n", false));
     }
 
+    /**
+     * env runs its program from the {@code PATH} the line sets, from {@code -P}'s on macOS, from execvp's default once the
+     * line clears or unsets {@code PATH}, and from the folder {@code -C} names, as the kernel splits the line (measured
+     * on macOS 27.2.1 and Linux 7.0.14). On Linux an assignment alone is one argument, which names no program.
+     */
+    @Test
+    void anEnvLineNamesWhereEnvLooksForItsProgram() {
+        var env = "#!/usr/bin/env ";
+        for (var mac : List.of(true, false)) {
+            var on = "mac=" + mac;
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "-S PATH=/t node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t:${PATH}", null),
+                    shebang(env + "-S PATH=/t:${PATH} node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null), shebang(env + "-S -i node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "-S -i PATH=/t node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null),
+                    shebang(env + "-S -u PATH node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null),
+                    shebang(env + "-S --unset=PATH node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", null, null), shebang(env + "-S -u HOME node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c"), shebang(env + "-S -C /c sub/tool\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c"),
+                    shebang(env + "-S --chdir=/c sub/tool\n", mac), on);
+        }
+        assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "PATH=/t node\n", true));
+        assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "-P /t node\n", true));
+        assertEquals(new Shebang("/usr/bin/env", null, null, null), shebang(env + "PATH=/t node\n", false));
+    }
+
+    /**
+     * A program an env line has env find on a {@code PATH} of its own, or in a folder of its own, is locked there, and
+     * nothing is looked up for it on the server's {@code PATH}, where env does not look.
+     */
+    @Test
+    void theProgramAnEnvLineRunsIsLockedWhereEnvFindsIt() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var node = executable(root.resolve("tools/node"), ELF);
+        var tool = executable(root.resolve("c/sub/tool"), ELF);
+        var onItsPath = executable(root.resolve("srv/server"), "#!" + env + " -S PATH=" + node.getParent() + " node\n");
+        var inItsFolder = executable(root.resolve("srv/other"), "#!" + env + " -S -C " + root.resolve("c") + " sub/tool\n");
+        var serverPath = Map.of("PATH", Files.createDirectories(root.resolve("elsewhere")).toString());
+
+        assertEquals(List.of(present(onItsPath), present(root.resolve("sys")), present(node)),
+                lockedHere(lock(onItsPath.toString(), List.of(), serverPath)));
+        assertEquals(List.of(present(inItsFolder), present(root.resolve("sys")), present(tool)),
+                lockedHere(lock(inItsFolder.toString(), List.of(), serverPath)));
+    }
+
+    /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */
     private static List<String> interpreter(String head, boolean mac) {
-        return LoosenedServerPrograms.interpreter(head.getBytes(StandardCharsets.UTF_8), mac);
+        var shebang = shebang(head, mac);
+        if (shebang == null) return List.of();
+        return shebang.program() == null ? List.of(shebang.interpreter())
+                : List.of(shebang.interpreter(), shebang.program());
+    }
+
+    private static @Nullable Shebang shebang(String head, boolean mac) {
+        return LoosenedServerPrograms.shebang(head.getBytes(StandardCharsets.UTF_8), mac);
     }
 
     /**

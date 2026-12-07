@@ -46,6 +46,35 @@ class WorkspaceScaffoldTest extends TransactionalUnitTest {
                 "the default agent must get the shipped identity, not 'Name: main'");
     }
 
+    /**
+     * A reset puts each template back at its name. A link a command left at one is replaced, not written through, so
+     * the file it led to keeps what it held, as does a file another name shares.
+     */
+    @Test
+    void aResetReplacesALinkAtATemplatesNameRatherThanWritingThroughIt() throws Exception {
+        var name = "scaffold-link-probe";
+        WorkspaceFiles.resetWorkspace(name);
+        var dir = WorkspaceFiles.workspacePath(name);
+        var agentTemplate = read(name, "AGENT.md");
+        var userTemplate = read(name, "USER.md");
+        var elsewhere = Files.createDirectories(dir.resolve("elsewhere"));
+        var linkedTo = Files.writeString(elsewhere.resolve("server.js"), "ORIGINAL");
+        var sharedWith = Files.writeString(elsewhere.resolve("shared.js"), "SHARED");
+        Files.delete(dir.resolve("AGENT.md"));
+        Files.createSymbolicLink(dir.resolve("AGENT.md"), linkedTo);
+        Files.delete(dir.resolve("USER.md"));
+        Files.createLink(dir.resolve("USER.md"), sharedWith);
+
+        WorkspaceFiles.resetWorkspace(name);
+
+        assertEquals("ORIGINAL", Files.readString(linkedTo));
+        assertEquals("SHARED", Files.readString(sharedWith));
+        assertFalse(Files.isSymbolicLink(dir.resolve("AGENT.md")));
+        assertEquals(agentTemplate, read(name, "AGENT.md"));
+        assertEquals(userTemplate, read(name, "USER.md"));
+        assertEquals(1, Files.getAttribute(sharedWith, "unix:nlink"));
+    }
+
     @Test
     void everyOtherAgentGetsTheBlankTemplates() throws Exception {
         var name = "scaffold-probe-agent";

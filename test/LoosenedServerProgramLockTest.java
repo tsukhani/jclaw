@@ -4,7 +4,11 @@ import com.google.gson.JsonParser;
 import mcp.LoosenedServerPrograms;
 import mcp.McpServerFence;
 import models.Agent;
+import models.Conversation;
 import models.McpServer;
+import models.Message;
+import models.MessageAttachment;
+import models.VideoGenerationJob;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -17,6 +21,7 @@ import play.Play;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.Tx;
 import services.WorkspaceFiles;
@@ -513,8 +518,9 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
-     * The documents tool writes raw text to any path in the workspace not ending in a binary format, so it would append
-     * code to a loosened server's script there as readily as the file tool: it refuses each of its writes.
+     * The documents tool appends raw text to any path in the workspace not ending in a binary format, so it would append
+     * code to a loosened server's script there as readily as the file tool: it refuses each append. A write or a render
+     * writes the name its format settles on, never the one it was given, so a draft at a locked name still renders.
      */
     @Test
     void theDocumentsToolCannotChangeWhatALoosenedServerStarts() throws IOException {
@@ -526,14 +532,19 @@ class LoosenedServerProgramLockTest extends UnitTest {
         seed(Loosening.LISTED_FILE, "/bin/sh", List.of(serverJs.toString()), Map.of());
         var main = main();
 
-        for (var action : List.of("appendDocument", "appendFile", "writeDocument")) {
+        for (var action : List.of("appendDocument", "appendFile")) {
             assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, documentsError(main, document(action, relative,
                     "planted()")), action);
         }
+        documents.executeRich(document("writeDocument", relative, "planted()").toString(), main);
         var render = document("renderDocument", relative, null);
         render.addProperty("sourcePath", workspace.relativize(draft).toString());
         render.addProperty("format", "html");
-        assertEquals(ToolErrorTemplates.FS_SERVER_PROGRAM, documentsError(main, render), "renderDocument");
+        documents.executeRich(render.toString(), main);
+        try (var files = Files.list(folder)) {
+            assertEquals(List.of("draft.md", "server-1.html", "server.html", "server.js"),
+                    files.map(f -> f.getFileName().toString()).sorted().toList());
+        }
         assertEquals(ORIGINAL, Files.readString(serverJs));
 
         var notes = workspace.relativize(folder.resolve("notes.md")).toString();
@@ -541,6 +552,53 @@ class LoosenedServerProgramLockTest extends UnitTest {
                 + " produce the final document.", documents.execute(document("appendDocument", notes, "notes").toString(),
                 main));
         assertEquals("notes", Files.readString(folder.resolve("notes.md")));
+    }
+
+    /**
+     * A generated video is written to its placeholder's name minutes after the name is made, time enough for a command
+     * to put a link there: one leading to a loosened server's script does not carry the video onto it.
+     */
+    @Test
+    void aGeneratedVideoIsNotWrittenThroughALinkAtItsPlaceholderOntoWhatALoosenedServerStarts() throws IOException {
+        var agentName = "jf731-video-" + UUID.randomUUID();
+        var workspace = remember(AgentService.workspacePath(agentName));
+        var serverJs = executable(workspace.resolve("server.js"));
+        seed(Loosening.MAY_OPEN_APPS, "/bin/sh", List.of(serverJs.toString()), Map.of());
+        var placeholder = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = agentName;
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.enabled = true;
+            agent.save();
+            var conversation = new Conversation();
+            conversation.agent = agent;
+            conversation.channelType = "web";
+            conversation.peerId = "jf731";
+            conversation.save();
+            var message = new Message();
+            message.conversation = conversation;
+            message.role = "assistant";
+            message.content = "a video";
+            message.save();
+            var job = new VideoGenerationJob();
+            job.provider = "replicate";
+            job.state = VideoGenerationJob.State.RUNNING;
+            job.providerJobId = "jf731";
+            job.save();
+            return AttachmentService.createGeneratedVideoPlaceholder(conversation.agent, message, job.id, null);
+        });
+        var relative = placeholder.storagePath.substring(agentName.length() + 1);
+        var name = workspace.resolve(relative);
+        Files.createDirectories(name.getParent());
+        Files.createSymbolicLink(name, serverJs);
+        var bytes = "planted".getBytes(StandardCharsets.UTF_8);
+
+        var refused = assertThrows(IllegalArgumentException.class,
+                () -> Tx.run(() -> AttachmentService.fillGeneratedVideo(
+                        MessageAttachment.findByGenerationJobId(placeholder.generationJobId), bytes, "video/mp4")));
+        assertEquals(ToolErrorTemplates.fsServerProgram(relative).whatBroke(), refused.getMessage());
+        assertEquals(ORIGINAL, Files.readString(serverJs));
     }
 
     /** A generated image, sound or video saved over a loosened server's script would replace it: refused, and kept. */

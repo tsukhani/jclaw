@@ -112,6 +112,12 @@ public final class LoosenedServerPrograms {
     /** env's options that take the next word as their value, which is then no program name. */
     private static final Set<String> ENV_OPTIONS_WITH_VALUE = Set.of("-u", "--unset", "-C", "--chdir", "-P");
 
+    /** env's options that start its program with no environment, so no {@code PATH}. */
+    private static final Set<String> ENV_CLEARS_ENVIRONMENT = Set.of("-i", "-", "--ignore-environment");
+
+    /** Where execvp looks with no {@code PATH}: macOS's {@code _PATH_DEFPATH}, and glibc's two folders the other way round. */
+    private static final String EXECVP_DEFAULT_PATH = "/usr/bin:/bin";
+
     /** npm's options that take the next word as their value, which is then no package. */
     private static final Set<String> NPM_OPTIONS_WITH_VALUE = Set.of("--cache", "--prefix", "--userconfig",
             "--globalconfig", "-p", "--package", "-c", "--call", "--registry", "-w", "--workspace", "--loglevel");
@@ -351,15 +357,20 @@ public final class LoosenedServerPrograms {
          * what it leads to, or null where it is found nowhere.
          */
         private @Nullable Path program(String name, List<String> paths, int depth) {
+            return program(name, paths, host.workingFolder(), depth);
+        }
+
+        /** {@link #program(String, List, int)} for a process whose working folder is {@code base}. */
+        private @Nullable Path program(String name, List<String> paths, Path base, int depth) {
             if (name.isBlank() || depth > INTERPRETER_DEPTH) return null;
             if (name.contains("/")) {
-                var given = pathOf(name, host.workingFolder());
+                var given = pathOf(name, base);
                 return given == null ? null : executable(given, paths, depth);
             }
             Path found = null;
             for (var pathEnv : paths) {
                 for (var dir : pathEnv.split(":", -1)) {
-                    var folder = dir.isEmpty() ? host.workingFolder() : pathOf(dir, host.workingFolder());
+                    var folder = dir.isEmpty() ? base : pathOf(dir, base);
                     if (folder == null) continue;
                     var candidate = folder.resolve(name);
                     if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
@@ -376,13 +387,32 @@ public final class LoosenedServerPrograms {
             return found;
         }
 
+        /**
+         * The program an env {@code #!} line runs, found as env finds it: on the {@code PATH} the line sets, its
+         * {@code $PATH} standing for each one the server's start may have, and from the folder it names.
+         */
+        private void envProgram(Shebang shebang, String name, List<String> paths, int depth) {
+            var base = shebang.folder() == null ? host.workingFolder() : pathOf(shebang.folder(), host.workingFolder());
+            if (base == null) return;
+            var own = shebang.path();
+            List<String> searched;
+            if (own == null) {
+                searched = paths;
+            } else if (own.contains("$PATH") || own.contains("${PATH}")) {
+                searched = paths.stream().map(p -> own.replace("${PATH}", p).replace("$PATH", p)).distinct().toList();
+            } else {
+                searched = List.of(own);
+            }
+            program(name, searched, base, depth);
+        }
+
         private Path executable(Path file, List<String> paths, int depth) {
             var real = linkAndTarget(file, Shape.MISSING_FILE);
             for (var part : installation(real)) put(part, Shape.MISSING_FOLDER);
-            var interpreter = interpreter(real);
-            if (!interpreter.isEmpty()) {
-                program(interpreter.getFirst(), paths, depth + 1);
-                if (interpreter.size() > 1) program(interpreter.get(1), paths, depth + 1);
+            var shebang = shebang(real);
+            if (shebang != null) {
+                program(shebang.interpreter(), paths, depth + 1);
+                if (shebang.program() != null) envProgram(shebang, shebang.program(), paths, depth + 1);
             }
             return real;
         }
@@ -766,61 +796,85 @@ public final class LoosenedServerPrograms {
     }
 
     /**
-     * The program a {@code #!} line at the start of {@code file} names, then for {@code env} the name it runs: empty
-     * where {@code file} is no script.
+     * What a {@code #!} line starts: its {@code interpreter}, and where that is {@code env}, the {@code program} env runs,
+     * looked up on {@code path} where the line sets the {@code PATH} env searches, and from {@code folder} where it names
+     * the folder env runs it in; each null where the line gives none.
      */
-    private static List<String> interpreter(Path file) {
+    public record Shebang(String interpreter, @Nullable String program, @Nullable String path, @Nullable String folder) {}
+
+    /** The {@code #!} line at the start of {@code file}: null where {@code file} is no script. */
+    private static @Nullable Shebang shebang(Path file) {
         byte[] head;
         try (var in = Files.newInputStream(file)) {
             head = in.readNBytes(SHEBANG_BYTES);
         } catch (IOException _) {
-            return List.of();
+            return null;
         }
-        return interpreter(head, MAC);
+        return shebang(head, MAC);
     }
 
     /**
-     * {@link #interpreter(Path)} for a file starting with {@code start}, as macOS's kernel reads it, or Linux's where not
+     * {@link #shebang(Path)} for a file starting with {@code start}, as macOS's kernel reads it, or Linux's where not
      * {@code mac}; public so a test can pin both on any host. Both end the line at a newline and part words at spaces
      * and tabs alone, keeping a carriage return. macOS hands the interpreter each word after its name, and starts no line
      * lacking a newline in its 512 bytes (measured on macOS 27.2.1). Linux hands it the rest of the line as one argument,
      * which {@code env} looks up whole unless it opens with an option, and of a line lacking a newline in its 256 bytes
      * keeps 255, starting it only where the interpreter's name ends inside them (fs/binfmt_script.c; measured on Linux
-     * 7.0.14: env ran a program named by the cut argument, and one named {@code echo x} for {@code env echo x}).
+     * 7.0.14: env ran a program named by the cut argument, and one named {@code echo x} for {@code env echo x}). env
+     * looks its program up on a {@code PATH=} the line assigns, on {@code -P}'s folders, with execvp's default once
+     * {@code -i} or {@code -u PATH} leaves none, and from the folder {@code -C} names (measured with macOS 27.2.1's env
+     * and uutils 0.10.0's on Linux).
      */
-    public static List<String> interpreter(byte[] start, boolean mac) {
+    public static @Nullable Shebang shebang(byte[] start, boolean mac) {
         var limit = mac ? MAC_SHEBANG_BYTES : LINUX_SHEBANG_BYTES;
         var length = Math.min(start.length, limit);
-        if (length < 2 || start[0] != '#' || start[1] != '!') return List.of();
+        if (length < 2 || start[0] != '#' || start[1] != '!') return null;
         var end = indexOf(start, (byte) '\n', length);
         if (end < 0 && length == limit) {
-            if (mac) return List.of();
+            if (mac) return null;
             end = limit - 1;
-            if (!interpreterEndsBefore(start, end)) return List.of();
+            if (!interpreterEndsBefore(start, end)) return null;
         } else if (end < 0) {
             end = length;
         }
         var nul = indexOf(start, (byte) 0, end);
         var line = trimSpacesAndTabs(new String(start, 2, (nul < 0 ? end : nul) - 2, StandardCharsets.UTF_8));
-        if (line.isEmpty()) return List.of();
+        if (line.isEmpty()) return null;
         var words = SPACES_OR_TABS.split(line);
         var name = words[0];
-        if (!"env".equals(baseName(name))) return List.of(name);
+        if (!"env".equals(baseName(name))) return new Shebang(name, null, null, null);
         var envArgs = Arrays.asList(words).subList(1, words.length);
         if (!mac && words.length > 1) {
             var argument = trimSpacesAndTabs(line.substring(name.length()));
-            if (!argument.startsWith("-")) return argument.contains("=") ? List.of(name) : List.of(name, argument);
+            if (!argument.startsWith("-")) {
+                return new Shebang(name, argument.contains("=") ? null : argument, null, null);
+            }
             envArgs = Arrays.asList(SPACES_OR_TABS.split(argument));
         }
+        String path = null;
+        String folder = null;
         for (int i = 0; i < envArgs.size(); i++) {
             var word = envArgs.get(i);
             if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
+                var value = i + 1 < envArgs.size() ? envArgs.get(i + 1) : "";
+                switch (word) {
+                    case "-P" -> path = value;
+                    case "-C", "--chdir" -> folder = value;
+                    case "-u", "--unset" -> path = "PATH".equals(value) ? EXECVP_DEFAULT_PATH : path;
+                    default -> { }
+                }
                 i++;
+            } else if (ENV_CLEARS_ENVIRONMENT.contains(word) || "--unset=PATH".equals(word)) {
+                path = EXECVP_DEFAULT_PATH;
+            } else if (word.startsWith("--chdir=")) {
+                folder = word.substring("--chdir=".length());
+            } else if (word.startsWith("PATH=")) {
+                path = word.substring("PATH=".length());
             } else if (!word.startsWith("-") && !word.contains("=")) {
-                return List.of(name, word);
+                return new Shebang(name, word, path, folder);
             }
         }
-        return List.of(name);
+        return new Shebang(name, null, null, null);
     }
 
     /** Whether the interpreter's name, after any spaces and tabs past the {@code #!}, ends before {@code end}. */

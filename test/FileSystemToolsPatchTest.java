@@ -8,6 +8,7 @@ import tools.FileSystemTools;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * applyPatch coverage for {@link FileSystemTools}: parser error reporting
@@ -426,6 +427,44 @@ class FileSystemToolsPatchTest extends TransactionalUnitTest {
         }
         sb.append('"');
         return sb.toString();
+    }
+
+    /**
+     * A patch that fails part-way puts back what it changed by name. A link put at one of those names meanwhile, as a
+     * fenced command can while the patch runs, is not written through, nor a file another name shares; a plain file is
+     * put back as it was, and a deleted one made again.
+     */
+    @Test
+    void aRollbackPutsBackEachFileWithoutWritingThroughALinkAtItsName() throws Exception {
+        var elsewhere = Files.createDirectories(workspace.resolve("elsewhere"));
+        var linkedTo = Files.writeString(elsewhere.resolve("server.js"), "ORIGINAL");
+        var sharedWith = Files.writeString(elsewhere.resolve("shared.js"), "SHARED");
+        var linked = Files.createSymbolicLink(workspace.resolve("linked.txt"), linkedTo);
+        var shared = Files.createLink(workspace.resolve("shared.txt"), sharedWith);
+        var edited = Files.writeString(workspace.resolve("edited.txt"), "after");
+        var deleted = workspace.resolve("deleted.txt");
+
+        rollback(List.of(committed("Updated", linked, "planted()"), committed("Deleted", shared, "planted()"),
+                committed("Updated", edited, "before"), committed("Deleted", deleted, "gone")));
+
+        assertEquals("ORIGINAL", Files.readString(linkedTo));
+        assertEquals("SHARED", Files.readString(sharedWith));
+        assertTrue(Files.isSymbolicLink(linked));
+        assertEquals("before", Files.readString(edited));
+        assertEquals("gone", Files.readString(deleted));
+    }
+
+    /** One of {@code FsPatchApplier}'s committed operations, which only a failing patch's own run makes. */
+    private static Object committed(String kind, Path path, String snapshot) throws ReflectiveOperationException {
+        var make = Class.forName("tools.FsPatchApplier$CommittedOp$" + kind).getDeclaredConstructor(Path.class, String.class);
+        make.setAccessible(true);
+        return make.newInstance(path, snapshot);
+    }
+
+    private static void rollback(List<Object> committed) throws ReflectiveOperationException {
+        var rollback = Class.forName("tools.FsPatchApplier").getDeclaredMethod("rollback", List.class);
+        rollback.setAccessible(true);
+        rollback.invoke(null, committed);
     }
 
     private static void deleteDir(Path dir) {

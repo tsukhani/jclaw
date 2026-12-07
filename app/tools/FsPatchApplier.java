@@ -10,6 +10,7 @@ import tools.UnifiedPatchParser.PatchChunk;
 import tools.UnifiedPatchParser.PatchLine;
 import tools.UnifiedPatchParser.PatchParseException;
 import utils.ErrorTemplate;
+import utils.NoFollowWrite;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
@@ -295,8 +296,8 @@ final class FsPatchApplier {
             try {
                 switch (c) {
                     case CommittedOp.Added(var path) -> Files.deleteIfExists(path);
-                    case CommittedOp.Updated(var path, var preSnapshot) -> Files.writeString(path, preSnapshot);
-                    case CommittedOp.Deleted(var path, var preSnapshot) -> Files.writeString(path, preSnapshot);
+                    case CommittedOp.Updated(var path, var preSnapshot) -> NoFollowWrite.writeString(path, preSnapshot);
+                    case CommittedOp.Deleted(var path, var preSnapshot) -> NoFollowWrite.writeString(path, preSnapshot);
                 }
             } catch (IOException _) {
                 // swallow — best effort.

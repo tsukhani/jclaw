@@ -1,5 +1,6 @@
 package services;
 
+import mcp.LoosenedServerPrograms;
 import models.Agent;
 import models.Message;
 import models.MessageAttachment;
@@ -7,7 +8,9 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.transcription.LlmAudio;
 import utils.AppClock;
+import utils.NoFollowWrite;
 import utils.TikaHolder;
+import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
 import java.io.File;
@@ -233,9 +236,15 @@ public final class AttachmentService {
             throw new IllegalArgumentException("generated video bytes are required");
         }
         var path = resolveOnDisk(att);
+        // The name was made minutes ago, time enough for a command to put a link there, which the guard resolves.
+        if (LoosenedServerPrograms.refusesWrite(path)) {
+            var agentName = att.message.conversation.agent.name;
+            throw new IllegalArgumentException(ToolErrorTemplates.fsServerProgram(
+                    att.storagePath.substring(agentName.length() + 1)).whatBroke());
+        }
         try {
             Files.createDirectories(path.getParent());
-            Files.write(path, bytes);
+            NoFollowWrite.write(path, bytes);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to write generated video: " + e.getMessage(), e);
         }

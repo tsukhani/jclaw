@@ -721,6 +721,9 @@ measured on macOS 27.2 and Linux 7.0.14): macOS splits the line at spaces and ta
 bytes hold no newline; Linux passes the rest of the line to the interpreter as one argument, so `env` runs a program
 only when that argument is one word (`env python3 -u` names `python3 -u`, which env then looks up whole), and a line
 with no newline in its first 256 bytes keeps 255 of them and starts only if the interpreter's name ends inside them.
+env looks its program up on a `PATH=` the line assigns (its `$PATH` standing for the server's), on `-P`'s folders on
+macOS, on execvp's default once `-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS
+27.2.1's env and uutils 0.10.0's), so the program is locked there, not on the server's `PATH`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
 leads through one it can locks the second; the folder holding each is pinned;
@@ -771,18 +774,21 @@ it, a hard link, a program planted ahead and a write into a missing cache were r
 npm's or uv's files are locked, the process gets package caches of its own in the Main Agent's workspace, and uv's
 tools and Pythons there too (`ShellExecTool.fencedRunnerFiles`). Every agent tool that writes a path the model picks
 refuses a locked path for every agent (`LoosenedServerPrograms.refusesWrite`, `fs_server_program`), letter case ignored
-on macOS, where the volume ignores it: the file tool, the documents tool (checked again on the name it settles on),
+on macOS, where the volume ignores it: the file tool, the documents tool (an append on its path, a write or render on
+the name its format settles on),
 `WorkspaceFiles.writeAgentFile`, through which web_fetch's and web_scrape's saved pages, a scrape job's pages, an
 approved persona edit and the operator's own workspace save go, a scrape job's combined file, generated images, audio
-and video, and app staging, which also refuses a destination holding one (`refusesReplacing`). Each of them, and the
-tools writing a file of their own naming (browser and Chrome screenshots, Chrome recordings, terminal QR images),
+and video, a generated video's bytes at its placeholder, whose name a command has minutes to put a link at and which
+the guard resolves through it, and app staging, which also refuses a destination holding one (`refusesReplacing`).
+Each of them, a patch's rollback, and the tools writing a file of their own naming (browser and Chrome screenshots,
+Chrome recordings, terminal QR images),
 opens the file without following a link in its last name (`utils.NoFollowWrite`), so a link a command left there is
 not written through, and refuses a file another name shares (`nlink > 1`), as `WorkspacePathGuard.acquireContained`
 does, so a hard link a command made to a server's program is not written through either: by path just before the open,
 since Java cannot read the link count of an open file, the same window the guard accepts. A link swapped in among the
 folders above between the check and the write is not covered. Uploads,
 voice and WhatsApp media and image attachments take random names, and their copies and moves replace a link rather
-than follow it. The costs the operator accepted: the Main
+than follow it, as a workspace reset replaces a link at a template's name. The costs the operator accepted: the Main
 Agent cannot edit a loosened server's script or upgrade the node, uv tool or Python it runs, or install npm packages
 into that node's global folder, and its first `npx` or `uvx` of each package downloads again. Left open by that
 ruling: code such a program loads from elsewhere, such as a module beside a script, a `.pth` file in the user's

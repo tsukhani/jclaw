@@ -168,7 +168,8 @@ public class DocumentsTool implements ToolRegistry.Tool {
         if (WorkspacePathGuard.isInSkillCredentials(workspace, target)) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsCredentials(relativePath));
         }
-        if (!ACTION_READ.equals(action) && LoosenedServerPrograms.refusesWrite(target)) {
+        // A write or a render writes the name its format settles on, which writeDocument checks.
+        if ((ACTION_APPEND.equals(action) || "appendFile".equals(action)) && LoosenedServerPrograms.refusesWrite(target)) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.fsServerProgram(relativePath));
         }
 
