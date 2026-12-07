@@ -291,9 +291,10 @@ command's own tmux and screen refuse their folder, and JClaw logs that once
 server there, though everything else in the fence runs on it. The folders are found by JClaw's uid, so where `UnixSystem` cannot read it
 the fence starts nothing (`existingServiceFolders`).
 
-**Nor can a fenced command use the operator's X display (JF-701).** An X server that runs as the user, Xorg without
-root or Xwayland, lets any client it admits type into the operator's terminal, which runs what is typed outside the
-fence. Measured in the dev image (Ubuntu 26.04, bubblewrap 0.11.1, Linux 7.0.14) with Xvfb and an xterm started
+**Nor can a fenced command use an X display whose server checks the cookie (JF-701); one that admits the user by
+uid, as the stock X sessions of Debian, Ubuntu and Fedora do, stays open (below).** An X server that runs as the user,
+Xorg without root or Xwayland, lets any client it admits type into the operator's terminal, which runs what is typed
+outside the fence. Measured in the dev image (Ubuntu 26.04, bubblewrap 0.11.1, Linux 7.0.14) with Xvfb and an xterm started
 outside, as uid 1000 and as root: a fenced `xdotool … type 'cat <file in data/> > <out>'` had the xterm write the file
 out. Such a server listens at `/tmp/.X11-unix/X<n>`, in the `/tmp` the fence keeps, and on the abstract socket
 `@/tmp/.X11-unix/X<n>`, which only a network namespace bounds, and the fence shares the host's. Hidden alone, the folder
@@ -305,16 +306,15 @@ cookie file, last beside the attach socket (`HarnessSandbox.displayCookies`): th
 `.Xauthority` in JClaw's `HOME` and in the user's home, each at its real path, where it is a regular file and not
 beneath a folder the fence already empties. The folder is never made where it is missing, since an X server wants it
 root's. A Wayland compositor's socket is under `/run/user`, so hidden with it (inferred). The cost the operator
-accepted: the Main Agent's commands, and every stdio MCP server, open no window on the operator's display; a server
-that must sets `runUnfenced`. `SandboxSameUserServiceTest.onLinuxAnXServerThatChecksNoCookieRunsNothingForAFencedCommand`
+accepted: the Main Agent's commands, and every stdio MCP server, open no window on a display that checks the cookie; a
+server that must sets `runUnfenced`. `SandboxSameUserServiceTest.onLinuxAnXServerThatChecksNoCookieRunsNothingForAFencedCommand`
 (a server at its path alone, with `-ac`) and `onLinuxTheXDisplayRunsNothingForAFencedCommandWithoutItsCookie` (at its
 path and on its abstract socket, with a cookie the fence takes for JClaw's through `callWithDisplayEnvironmentForTest`)
 drive the route, each with an unfenced control that has the xterm write the hidden file out, and each failed with its
 own mount taken out; `ShellExecSandboxTest` pins the mounts and their order. They skip where Xvfb, xterm or xdotool is
-missing, as on the build host. `onLinuxTheFenceHidesTheCookieJclawsEnvironmentNames` pins that the fence takes the
-cookie's names from JClaw's own `XAUTHORITY` and `HOME`, and the `displayCookies` tests pin the user's home from the
-password database too, which the fence covers even where JClaw's environment sets neither, as for JClaw started by a
-service.
+missing, as on the build host. `onLinuxTheFenceHidesTheCookiesJclawsEnvironmentAndTheUsersHomeName` pins that the
+fence takes the cookie's names from JClaw's own `XAUTHORITY` and `HOME` and from the user's home in the password
+database, which it covers even where JClaw's environment sets neither, as for JClaw started by a service.
 
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
 the same service, which read the hidden file in every case, as uid 1000 and as root:
@@ -327,10 +327,26 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   that write to the home folder was not tried.
 - Any other service on an abstract socket: a stand-in, `socat ABSTRACT-LISTEN:… EXEC:/bin/sh`, ran the fenced
   client's `cat`.
-- An X server that does not check the cookie: after `xhost +SI:localuser:<user>` it admits by uid, and with both
-  mounts in place the fenced client reached it on its abstract socket (measured by hand as uid 1000, with `-noreset`:
-  an X server that loses its last client resets and forgets the entry). All runs used Xvfb; whether a desktop's
-  display manager, GDM's for one, adds that entry was not checked.
+- An X server that admits the user by uid, which is how the stock X11 sessions of Debian, Ubuntu and Fedora start:
+  their login scripts run `xhost +si:localuser:$(id -un)`. On Debian and Ubuntu that is x11-common's
+  `/etc/X11/Xsession.d/35x11-common_xhost-local`: `/etc/X11/Xsession` sources that folder, lightdm's and sddm's X
+  sessions run that file, and GDM's `/etc/gdm3/Xsession` sources the folder too, Ubuntu's after running the `xhost`
+  line itself. On Fedora it is xorg-x11-xinit's `/etc/X11/xinit/xinitrc.d/localuser.sh`, which `xinitrc-common` runs
+  (Red Hat bug 2212300). All were read from the packages (Debian 13's x11-common 1:7.7+24+deb13u1 and gdm3 48.0;
+  Ubuntu 26.04's x11-common 1:7.7+26ubuntu1, gdm3 50.3, lightdm and sddm; Fedora 44's xorg-x11-xinit 1.4.3), not run
+  on a desktop. Measured in the dev image as uid 1000, against an Xvfb with a cookie and an xterm: a
+  fenced `xdotool` was refused; x11-common's script, run outside as a session runs it, added `SI:localuser:<user>`;
+  the same fenced `xdotool` then had the xterm write the hidden file out, on the abstract socket with both mounts in
+  place. Such a session's terminals are X clients, so there the fence does not keep a command off the display: only a
+  server that checks the cookie is closed, such as an Xvfb started with one (measured) or, inferred, a display
+  forwarded by `ssh -X` or a VNC server's display with a cookie. A Wayland session is not started through those scripts
+  (inferred: Ubuntu 26.04's `gdm-wayland-session` names none, unlike its `gdm-x-session`), and current mutter, KWin
+  and plasma-workspace add no such entry and keep Xwayland's cookie in `/run/user/<uid>`, which the fence hides (read
+  from their main branches on 2026-12-07, not run). The KDE bug a review cited for KWin, 442362,
+  concerns Xwayland's abstract socket address, not an access entry. An X server resets when its last client leaves,
+  which drops the entry, so a by-hand run without an xterm needs `-noreset`. Landlock's abstract-socket scope would
+  close this route, since the fence already hides the path socket: under that scope with `/tmp/.X11-unix` hidden, X
+  refused the fenced client (comment 17508, a python3 stand-in). JF-783 measures that scope for the fence.
 - The cookie while a fenced command runs: `xauth` writes a new file and renames it over the old one, which detaches
   the fence's bind, as removing JClaw's attach socket detaches its (above). Measured by hand as uid 1000: after an
   `xauth add` outside, a fenced command that could not read the cookie before then read the new one and reached the
