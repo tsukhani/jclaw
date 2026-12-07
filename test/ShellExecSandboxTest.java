@@ -1077,11 +1077,11 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
                         List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "/bin/sh", "-c", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", "true"), sampleFence(),
-                        Path.of("/tmp/.java_pid4242"), false, List.of()));
+                        Path.of("/tmp/.java_pid4242"), false, List.of(), List.of()));
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL"), SAMPLE_FENCE_MOUNTS,
                         List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), true,
-                        List.of()),
+                        List.of(), List.of()),
                 "as root, one user namespace with no capabilities in it");
     }
 
@@ -1090,10 +1090,28 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     void theMainAgentsLinuxArgvEmptiesTheSameUserServicesFoldersFirst() {
         var services = List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000");
         var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"),
-                false, services);
+                false, services, List.of());
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"), services,
                 SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size())), argv.subList(0, argv.size() - 4));
         assertEquals(List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true"), argv.subList(argv.size() - 4, argv.size()));
+    }
+
+    /**
+     * JF-701: {@code /dev/null} goes over each X cookie file after every other mount, beside JClaw's attach socket, so
+     * no bind of a folder above one, {@code ~/.gradle}'s here, brings it back.
+     */
+    @Test
+    void theMainAgentsLinuxArgvPutsDevNullOverTheXCookiesLast() {
+        var cookies = List.of(Path.of("/home/op/.Xauthority"), Path.of("/home/op/.gradle/xauth"));
+        assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
+                        List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "--ro-bind", "/dev/null",
+                                "/home/op/.gradle/xauth", "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), false,
+                        List.of(), cookies));
+        assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
+                        List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "true")),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of(),
+                        cookies.subList(0, 1)), "with no attach socket, the one cookie still goes last");
     }
 
     /**
@@ -1118,6 +1136,31 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         assertEquals(List.of("--tmpfs", "/run", "--ro-bind-try", "/run/systemd/resolve/stub-resolv.conf",
                         "/run/systemd/resolve/stub-resolv.conf", "--perms", "0700", "--tmpfs", "/tmp/tmux-0"),
                 HarnessSandbox.mainFenceServiceMounts(0, Set.of("/run/user", "/run/screen", "/tmp/tmux-0"), rootRuntime, true));
+    }
+
+    /**
+     * JF-701: the X server's socket folder becomes an empty one, writable by all as on the host so the command's own
+     * Xvfb still listens there, after tmux's and as root too, since {@code /tmp} is no runtime folder; where it is
+     * missing it gets nothing, and without {@code --perms} it gets bwrap's mode.
+     */
+    @Test
+    void theMainAgentsFenceEmptiesTheXServersSocketFolder() {
+        assertEquals(List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000",
+                        "--perms", "1777", "--tmpfs", "/run/screen", "--perms", "0700", "--tmpfs", "/tmp/tmux-1000",
+                        "--perms", "1777", "--tmpfs", "/tmp/.X11-unix"),
+                HarnessSandbox.mainFenceServiceMounts(1000,
+                        Set.of("/run/user", "/run/screen", "/tmp/tmux-1000", "/tmp/.X11-unix"), null, true));
+        assertEquals(List.of("--perms", "1777", "--tmpfs", "/tmp/.X11-unix"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/tmp/.X11-unix"), null, true));
+        assertEquals(List.of("--perms", "0700", "--tmpfs", "/tmp/tmux-1000"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/tmp/tmux-1000"), null, true));
+        var rootRuntime = HarnessSandbox.linuxOwnRuntime(List.of("/run"), null, null);
+        assertEquals(List.of("--tmpfs", "/run", "--perms", "0700", "--tmpfs", "/tmp/tmux-0", "--perms", "1777",
+                        "--tmpfs", "/tmp/.X11-unix"),
+                HarnessSandbox.mainFenceServiceMounts(0, Set.of("/run/user", "/tmp/tmux-0", "/tmp/.X11-unix"), rootRuntime,
+                        true));
+        assertEquals(List.of("--tmpfs", "/tmp/.X11-unix"),
+                HarnessSandbox.mainFenceServiceMounts(1000, Set.of("/tmp/.X11-unix"), null, false));
     }
 
     /**
@@ -1442,7 +1485,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @Test
     void theMainAgentsLinuxArgvCoversNoSocketWhereJclawHasNone() {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS, List.of("true")),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of()));
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of(), List.of()));
     }
 
     /**

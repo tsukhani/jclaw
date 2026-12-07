@@ -3,6 +3,7 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.security.auth.module.UnixSystem;
 import models.Agent;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,14 +17,20 @@ import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.ShellExecTool;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -135,8 +142,13 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
 
     /** Starts a program outside any fence, with no variable of the test's own telling it where its socket goes. */
     private Process startOutside(List<String> command) throws Exception {
+        return startOutside(command, Map.of());
+    }
+
+    private Process startOutside(List<String> command, Map<String, String> env) throws Exception {
         var builder = new ProcessBuilder(command).redirectErrorStream(true);
         builder.environment().keySet().removeAll(List.of("TMUX", "TMUX_TMPDIR", "SCREENDIR"));
+        builder.environment().putAll(env);
         var process = builder.start();
         started.add(process);
         return process;
@@ -242,6 +254,124 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(copy);
         }
+    }
+
+    /**
+     * JF-701: an X server run as the user lets any client it admits type into the operator's terminal, which runs what
+     * is typed outside the fence. One that checks no cookie and listens only at its path is out of reach once the
+     * fence hides {@code /tmp/.X11-unix}.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAnXServerThatChecksNoCookieRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("Xvfb");
+        assumeOnPath("xterm");
+        assumeOnPath("xdotool");
+        var display = startXvfb(List.of("-ac", "-nolisten", "local"));
+        assertEquals(List.of("/tmp/.X11-unix/X" + display.substring(1)), unixSocketsOf(display),
+                "listening at its path alone, so the path is the only way in");
+
+        typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display), null,
+                "Error: Can't open display: (null)\nFailed creating new xdo instance");
+    }
+
+    /**
+     * JF-701: an X server that checks the cookie also listens on an abstract socket, which hiding
+     * {@code /tmp/.X11-unix} leaves in reach while the fence shares the network namespace, so the fence puts
+     * {@code /dev/null} over the cookie file JClaw's {@code XAUTHORITY} names.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheXDisplayRunsNothingForAFencedCommandWithoutItsCookie() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("Xvfb");
+        assumeOnPath("xterm");
+        assumeOnPath("xdotool");
+        var folder = Files.createTempDirectory("jf701-x");
+        try {
+            var cookie = writeCookie(folder.resolve("Xauthority"));
+            var display = startXvfb(List.of("-auth", cookie.toString()));
+            var number = display.substring(1);
+            assertEquals(List.of("/tmp/.X11-unix/X" + number, "@/tmp/.X11-unix/X" + number), unixSocketsOf(display));
+
+            typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display, "XAUTHORITY", cookie.toString()), cookie,
+                    "Authorization required, but no authorization protocol specified\n\n"
+                            + "Error: Can't open display: (null)\nFailed creating new xdo instance");
+        } finally {
+            deleteTree(folder);
+        }
+    }
+
+    /**
+     * An xterm outside the fence on {@code env}'s display, then {@code xdotool} typing {@code cat} of the hidden file
+     * into it: refused fenced with {@code refusal}, while unfenced the xterm writes the file out.
+     *
+     * @param cookie the file the fence takes for JClaw's {@code XAUTHORITY}, or null for JClaw's own
+     */
+    private void typedIntoAnXtermRunsOnlyUnfenced(Map<String, String> env, @Nullable Path cookie,
+                                                  String refusal) throws Exception {
+        startOutside(List.of("xterm", "-e", "/bin/sh"), env);
+        var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME))
+                .resolve("jf701-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
+        ConfigService.set("shell.allowlist", "xdotool");
+        // type takes every argument after it as text, so the newline that runs the line goes inside the quotes.
+        var command = "xdotool search --sync --onlyvisible --classname xterm windowfocus --sync type 'cat %s > %s\n'"
+                .formatted(secret, copy);
+        try {
+            var fenced = cookie == null ? run(command, env)
+                    : HarnessSandbox.callWithXauthorityForTest(cookie.toString(), () -> run(command, env));
+
+            assertEquals(1, exit(fenced), fenced.toString());
+            assertEquals(refusal, output(fenced));
+            Thread.sleep(1_000);
+            assertFalse(Files.exists(copy), "the xterm outside ran the command");
+            unfenced();
+            var control = run(command, env);
+            assertEquals(0, exit(control), control.toString());
+            assertEquals(SECRET, awaitWritten(copy), "unfenced the xterm runs it, or the refusal proves nothing");
+        } finally {
+            Files.deleteIfExists(copy);
+        }
+    }
+
+    /** Starts Xvfb outside any fence on a display it finds free, with no TCP listener, and returns that display. */
+    private String startXvfb(List<String> options) throws Exception {
+        var command = new ArrayList<>(List.of("Xvfb", "-displayfd", "1", "-nolisten", "tcp"));
+        command.addAll(options);
+        var process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        started.add(process);
+        var number = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.US_ASCII))
+                .readLine();
+        assertNotNull(number, "Xvfb did not start");
+        return ":" + number.strip();
+    }
+
+    /** The unix sockets {@code display}'s server listens on, by name: its path, and {@code @} for an abstract one. */
+    private static List<String> unixSocketsOf(String display) throws IOException {
+        var name = "/tmp/.X11-unix/X" + display.substring(1);
+        return Files.readAllLines(Path.of("/proc/net/unix")).stream()
+                .map(line -> line.substring(line.lastIndexOf(' ') + 1))
+                .filter(socket -> socket.equals(name) || socket.equals("@" + name))
+                .distinct().sorted().toList();
+    }
+
+    /** An Xauthority file holding one MIT-MAGIC-COOKIE-1 that matches any address and display. */
+    private static Path writeCookie(Path file) throws IOException {
+        var secretCookie = new byte[16];
+        new SecureRandom().nextBytes(secretCookie);
+        var name = "MIT-MAGIC-COOKIE-1".getBytes(StandardCharsets.US_ASCII);
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(bytes)) {
+            out.writeShort(0xFFFF);
+            out.writeShort(0);
+            out.writeShort(0);
+            out.writeShort(name.length);
+            out.write(name);
+            out.writeShort(secretCookie.length);
+            out.write(secretCookie);
+        }
+        return Files.write(file, bytes.toByteArray());
     }
 
     /**
@@ -609,6 +739,81 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             }
         } finally {
             deleteTree(tmp);
+        }
+    }
+
+    /**
+     * JF-701: the X server's socket folder is listed where it is a folder, never followed through a link and never
+     * made, since an X server wants it root's.
+     */
+    @Test
+    void theXServersSocketFolderIsListedOnlyWhereItIsAFolder() throws IOException {
+        var tmp = Files.createTempDirectory("jf701-tmp");
+        try {
+            var tmux = tmp.resolve("tmux-1000").toString();
+            var x11 = tmp.resolve(".X11-unix");
+
+            assertEquals(List.of(tmux), underTmp(HarnessSandbox.existingServiceFolders(1000, tmp), tmp));
+            assertFalse(Files.exists(x11, LinkOption.NOFOLLOW_LINKS), "the X server's folder was made");
+
+            Files.createSymbolicLink(x11, Files.createDirectory(tmp.resolve("elsewhere")));
+            assertEquals(List.of(tmux), underTmp(HarnessSandbox.existingServiceFolders(1000, tmp), tmp), "a link");
+
+            Files.delete(x11);
+            Files.createDirectory(x11);
+            assertEquals(List.of(tmux, x11.toString()), underTmp(HarnessSandbox.existingServiceFolders(1000, tmp), tmp));
+        } finally {
+            deleteTree(tmp);
+        }
+    }
+
+    /**
+     * JF-701: the fence hides the cookie file JClaw's {@code XAUTHORITY} names and {@code .Xauthority} in each home,
+     * at its real path, each once, in that order.
+     */
+    @Test
+    void theFenceHidesJclawsXauthorityAndTheHomesCookieAtTheirRealPaths() throws IOException {
+        var root = Files.createTempDirectory("jf701-cookies").toRealPath();
+        try {
+            var home = Files.createDirectory(root.resolve("home"));
+            var named = Files.writeString(root.resolve("named"), "cookie");
+            var target = Files.writeString(root.resolve("target"), "cookie");
+            Files.createSymbolicLink(home.resolve(".Xauthority"), target);
+
+            assertEquals(List.of(named, target),
+                    HarnessSandbox.displayCookies(named.toString(), List.of(home.toString()), List.of()));
+            assertEquals(List.of(target), HarnessSandbox.displayCookies(home.resolve(".Xauthority").toString(),
+                    List.of(home.toString(), home.toString()), List.of()), "the same file named three times");
+            assertEquals(List.of(target), HarnessSandbox.displayCookies(null, List.of(home.toString()), List.of()));
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    /**
+     * JF-701: no cookie is hidden that is missing, a folder or named by a relative path, where bwrap would make a mount
+     * point, refuse to start or meet another file, nor one beneath a folder the fence already empties.
+     */
+    @Test
+    void theFenceHidesNoCookieThatIsMissingNotAFileRelativeOrAlreadyEmptied() throws IOException {
+        var root = Files.createTempDirectory("jf701-cookies").toRealPath();
+        try {
+            var home = Files.createDirectory(root.resolve("home"));
+            var folder = Files.createDirectory(root.resolve("folder"));
+            var named = Files.writeString(root.resolve("named"), "cookie");
+            var relative = Path.of("").toAbsolutePath().relativize(named).toString();
+            var emptied = Files.createDirectory(root.resolve("run"));
+            var inEmptied = Files.writeString(emptied.resolve("xauth"), "cookie");
+            var services = List.of("--perms", "0700", "--tmpfs", emptied.toString());
+
+            assertEquals(List.of(), HarnessSandbox.displayCookies(null, List.of(home.toString()), List.of()), "missing");
+            assertEquals(List.of(), HarnessSandbox.displayCookies(folder.toString(), List.of(), List.of()), "a folder");
+            assertTrue(Files.isRegularFile(Path.of(relative)), relative);
+            assertEquals(List.of(), HarnessSandbox.displayCookies(relative, List.of(""), List.of()), "relative");
+            assertEquals(List.of(), HarnessSandbox.displayCookies(inEmptied.toString(), List.of(), services), "emptied");
+            assertEquals(List.of(named), HarnessSandbox.displayCookies(named.toString(), List.of(), services));
+        } finally {
+            deleteTree(root);
         }
     }
 

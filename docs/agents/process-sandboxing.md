@@ -291,18 +291,62 @@ command's own tmux and screen refuse their folder, and JClaw logs that once
 server there, though everything else in the fence runs on it. The folders are found by JClaw's uid, so where `UnixSystem` cannot read it
 the fence starts nothing (`existingServiceFolders`).
 
-Left open (JF-701), inferred, not measured: a server listening where these mounts do not reach, at a path of its own
-choosing (`tmux -S`, a `TMUX_TMPDIR` outside `/run/user`, a `SCREENDIR` or screen's `~/.screen`, a session bus
-`dbus-launch` put in `/tmp/dbus-*`), on an abstract socket (a session bus started with `unix:abstract=`: the fence
-shares the network namespace, and only that namespace bounds one), or on a TCP port, such as an `sshd` that takes the
-operator's key, which the fence leaves readable in `~/.ssh`; the X display of the operator's desktop session, where
-Xorg run without root, or Xwayland, runs as the user and listens at `/tmp/.X11-unix/X<n>`, in the `/tmp` the fence
-keeps, and on an abstract socket, so with `~/.Xauthority` readable a command could type into the operator's terminal
-(`xdotool`) and so run a command outside the fence (hiding `/tmp/.X11-unix` alone would leave the abstract socket,
-while the Wayland socket is under `/run/user` and so hidden); a service of another user that admits JClaw's, such as
-Docker's socket for a member of its group; and a command still running when tmux's folder is removed outside, which
-then finds a server made in the new one. The home folder stays writable, so a command can also leave something a
-program of the operator's runs later, outside the fence, such as a shell's startup file.
+**Nor can a fenced command use the operator's X display (JF-701).** An X server that runs as the user, Xorg without
+root or Xwayland, lets any client it admits type into the operator's terminal, which runs what is typed outside the
+fence. Measured in the dev image (Ubuntu 26.04, bubblewrap 0.11.1, Linux 7.0.14) with Xvfb and an xterm started
+outside, as uid 1000 and as root: a fenced `xdotool … type 'cat <file in data/> > <out>'` had the xterm write the file
+out. Such a server listens at `/tmp/.X11-unix/X<n>`, in the `/tmp` the fence keeps, and on the abstract socket
+`@/tmp/.X11-unix/X<n>`, which only a network namespace bounds, and the fence shares the host's. Hidden alone, the folder
+left the abstract socket, through which the fenced client still reached the server; hidden alone, the cookie left the
+path socket, where the server refused the client as it did on the abstract one (both measured by hand). So, by
+the operator's ruling (comment 17541), `mainFenceServiceMounts` empties `/tmp/.X11-unix` too, writable by all as on
+the host, so a command's own Xvfb still listens there (measured), and `mainFenceLinuxArgv` puts `/dev/null` over the
+cookie file, last beside the attach socket (`HarnessSandbox.displayCookies`): the file JClaw's `XAUTHORITY` names and
+`.Xauthority` in JClaw's `HOME` and in the user's home, each at its real path, where it is a regular file and not
+beneath a folder the fence already empties. The folder is never made where it is missing, since an X server wants it
+root's. A Wayland compositor's socket is under `/run/user`, so hidden with it (inferred). The cost the operator
+accepted: the Main Agent's commands, and every stdio MCP server, open no window on the operator's display; a server
+that must sets `runUnfenced`. `SandboxSameUserServiceTest.onLinuxAnXServerThatChecksNoCookieRunsNothingForAFencedCommand`
+(a server at its path alone, with `-ac`) and `onLinuxTheXDisplayRunsNothingForAFencedCommandWithoutItsCookie` (at its
+path and on its abstract socket, with a cookie the fence takes for JClaw's through `callWithXauthorityForTest`) drive
+the route, each with an unfenced control that has the xterm write the hidden file out, and each failed with its own
+mount taken out; `ShellExecSandboxTest` pins the mounts and their order. They skip where Xvfb, xterm or xdotool is
+missing, as on the build host.
+
+Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
+the same service, which read the hidden file in every case, as uid 1000 and as root:
+- A server at a path of its own choosing: a fenced `tmux -S /tmp/<x>.sock … run-shell 'cat <file>'`, and the same
+  with `TMUX_TMPDIR` in the home folder, printed the file; with `SCREENDIR` in the home folder, a stand-in for screen's
+  `~/.screen`, `screen -X screen` had the session write it out.
+- A D-Bus session bus, at `unix:path=/tmp/dbus-*` as `dbus-launch` puts it or on an abstract socket: the fenced
+  command wrote a `.service` file into `~/.local/share/dbus-1/services`, had the bus reload its configuration, and
+  `StartServiceByName` started it outside the fence, where it wrote the file out. Whether a bus is in reach without
+  that write to the home folder was not tried.
+- Any other service on an abstract socket: a stand-in, `socat ABSTRACT-LISTEN:… EXEC:/bin/sh`, ran the fenced
+  client's `cat`.
+- An X server that does not check the cookie: after `xhost +SI:localuser:<user>` it admits by uid, and with both
+  mounts in place the fenced client reached it on its abstract socket (measured by hand as uid 1000, with `-noreset`:
+  an X server that loses its last client resets and forgets the entry). All runs used Xvfb; whether a desktop's
+  display manager, GDM's for one, adds that entry was not checked.
+- The cookie while a fenced command runs: `xauth` writes a new file and renames it over the old one, which detaches
+  the fence's bind, as removing JClaw's attach socket detaches its (above). Measured by hand as uid 1000: after an
+  `xauth add` outside, a fenced command that could not read the cookie before then read the new one and reached the
+  display. Likewise a cookie file, or `/tmp/.X11-unix`, made after the command started is not covered: an Xvfb started
+  later with a new cookie file was reached on its abstract socket (measured by hand). A cookie file named neither by
+  JClaw's `XAUTHORITY` nor as a home's `.Xauthority`, such as one a display manager keeps elsewhere when JClaw's
+  environment names none, stays readable (inferred).
+- A TCP service that runs commands: an `sshd` on `127.0.0.1:2222` that takes `~/.ssh/id_ed25519` ran a fenced
+  `ssh -F /dev/null … cat <file>`. `~/.ssh` stays readable so that `ssh` and `git` over SSH keep working; hidden, the
+  `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie
+  (inferred).
+
+Comment 17508 also measured what would close more, at a cost the ruling declined: Landlock's abstract-socket scope
+(Linux 6.12 and a helper of JClaw's own to apply it), a network namespace of the fence's own (the network, and with it
+the secrets proxy on loopback), and hiding `~/.ssh` (`ssh` and `git` over SSH). Not measured: a service of another
+user that admits JClaw's, such as Docker's socket for a member of its group, and a command still running when tmux's
+folder is removed outside, which then finds a server made in the new one. The home folder stays writable, so a
+command can also leave something a program of the operator's runs later, outside the fence, such as a shell's startup
+file (JF-709).
 
 On macOS the same kind of route was open (JF-697), measured on 27.2 with a profile of the fence's shape
 (`(allow default)` and the deny of a stand-in hidden folder) and the same call outside as the control: a screen session
