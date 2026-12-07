@@ -676,7 +676,7 @@ class SideQuestionTest extends UnitTest {
     }
 
     @Test
-    void aSideQuestionOnAnImageIsAnsweredByATextOnlyModelFromTheMessagesTextAlone() throws IOException {
+    void aSideQuestionOnAnImageIsAnsweredByATextOnlyModelFromTheMessagesTextAlone() {
         var convo = seed("telegram");
         var photo = new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10};
         Tx.run(() -> {

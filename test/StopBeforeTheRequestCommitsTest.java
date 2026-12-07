@@ -320,7 +320,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     @Test
-    void aStopMarkerThatCannotBeWrittenStillHandsTheConversationToTheQueuedMessage() throws Exception {
+    void aStopMarkerThatCannotBeWrittenStillHandsTheConversationToTheQueuedMessage() {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
         var markerFailed = new CountDownLatch(1);
         var failure = "Stop marker not written for conversation " + convo.id + ":";
@@ -437,8 +437,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
      * prompt before it commits. {@code body} runs while that transaction holds the written request uncommitted; the
      * prologue then goes on.
      */
-    private void whileTheDrainedPrologueHoldsItsRequest(Conversation convo, String text, Body body)
-            throws InterruptedException {
+    private void whileTheDrainedPrologueHoldsItsRequest(Conversation convo, String text, Body body) {
         long generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "running"), null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
         assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, text)));

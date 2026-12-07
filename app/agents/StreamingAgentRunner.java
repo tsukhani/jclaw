@@ -117,7 +117,8 @@ final class StreamingAgentRunner {
                 waiter);
         // The request thread's span (JCLAW-34) does not follow a new virtual thread by
         // itself; the wrap is what makes the turn a child of the HTTP server span.
-        Thread.ofVirtual().name("agent-stream").start(Context.current().wrap(() -> { runToEnd(turn, false); }));
+        Runnable toEnd = () -> runToEnd(turn, false);
+        Thread.ofVirtual().name("agent-stream").start(Context.current().wrap(toEnd));
     }
 
     /**
@@ -463,13 +464,7 @@ final class StreamingAgentRunner {
         Consumer<String> completed = content -> {
             terminal.completed(content);
             broadcast.complete(content);
-            if (!channelTurn) release.run();
-            try { cb.onComplete().accept(content); }
-            finally {
-                if (channelTurn) release.run();
-                trace.mark(LatencyTrace.TERMINAL_SENT);
-                trace.end();
-            }
+            runTerminal(() -> cb.onComplete().accept(content), channelTurn, release, trace);
         };
         return new AgentRunner.StreamingCallbacks(
                 conversation -> {
@@ -529,16 +524,20 @@ final class StreamingAgentRunner {
                     recordStopIfRefused(sinkRef, isCancelled, terminal);
                     terminal.record(TurnOutcome.failed(terminal.conversationId(), error, ""));
                     broadcast.error(error);
-                    if (!channelTurn) release.run();
-                    try { cb.onError().accept(error); }
-                    finally {
-                        if (channelTurn) release.run();
-                        trace.mark(LatencyTrace.TERMINAL_SENT);
-                        trace.end();
-                    }
+                    runTerminal(() -> cb.onError().accept(error), channelTurn, release, trace);
                 },
                 stopped
         );
+    }
+
+    private static void runTerminal(Runnable handler, boolean channelTurn, Runnable release, LatencyTrace trace) {
+        if (!channelTurn) release.run();
+        try { handler.run(); }
+        finally {
+            if (channelTurn) release.run();
+            trace.mark(LatencyTrace.TERMINAL_SENT);
+            trace.end();
+        }
     }
 
     /**

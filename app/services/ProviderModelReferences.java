@@ -110,9 +110,9 @@ public final class ProviderModelReferences {
         return new Reference("setting", key, null, null);
     }
 
-    private static boolean names(@Nullable String provider, @Nullable String modelId, String wantedProvider,
-                                 String wantedModelId) {
-        return wantedProvider.equals(provider == null ? null : provider.strip())
-                && wantedModelId.equals(modelId == null ? null : modelId.strip());
+    private static boolean names(@Nullable String slotProvider, @Nullable String slotModelId, String provider,
+                                 String modelId) {
+        return provider.equals(slotProvider == null ? null : slotProvider.strip())
+                && modelId.equals(slotModelId == null ? null : slotModelId.strip());
     }
 }

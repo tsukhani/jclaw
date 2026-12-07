@@ -718,10 +718,10 @@ class ScrapeJobServiceTest extends UnitTest {
         assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
     }
 
-    /** A finished job's completion row, which the resumed turn answers; returns the conversation. */
-    /** A scrape job's completion notice, posted in {@code conversationId} as {@link ScrapeJobService} posts one. */
+    /** A scrape job's completion notice, posted as {@link ScrapeJobService} posts one, and its conversation. */
     private record Finished(Conversation conversation, Long notice) {}
 
+    /** A finished job's completion row in {@code conversationId}, which the resumed turn answers. */
     private static Finished jobFinishedIn(Long conversationId) {
         return Tx.run(() -> {
             Conversation conversation = Conversation.findById(conversationId);

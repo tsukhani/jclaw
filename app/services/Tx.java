@@ -124,7 +124,7 @@ public class Tx {
      */
     public static void afterCommit(Session session, Runnable action) {
         afterCompletion(session, committed -> {
-            if (committed) action.run();
+            if (Boolean.TRUE.equals(committed)) action.run();
         });
     }
 

@@ -103,10 +103,11 @@ test.describe('UAT-26 Markdown lists outside Chat', () => {
 
   test('the guide steps its bullets, hides a task item\'s and fits "10."', async ({ page }) => {
     let staging = false
+    const guidePage = `# Getting started\n\n${MARKDOWN}\n`
     // The dev server serves each `?raw` import as a module of its own; a production bundle has the guide compiled in.
     await page.route(url => url.pathname.endsWith('/user-guide/getting-started.md') && url.search.includes('raw'), (route) => {
       staging = true
-      return route.fulfill({ contentType: 'text/javascript', body: `export default ${JSON.stringify(`# Getting started\n\n${MARKDOWN}\n`)}` })
+      return route.fulfill({ contentType: 'text/javascript', body: `export default ${JSON.stringify(guidePage)}` })
     })
     const blocked = await blockApiWrites(page)
     await gotoPage(page, '/guide')

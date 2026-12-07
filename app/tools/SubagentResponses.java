@@ -206,10 +206,7 @@ final class SubagentResponses {
      */
     static void wakeParent(Long parentConvId, Long runId, Long notice) {
         var conv = Tx.run(() -> (Conversation) Conversation.findById(parentConvId));
-        var parentAgent = conv == null ? null : Tx.run(() -> {
-            var c = (Conversation) Conversation.findById(parentConvId);
-            return c != null ? c.agent : null;
-        });
+        var parentAgent = conv == null ? null : agentOf(parentConvId);
         if (conv == null || parentAgent == null) {
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, "Wake skipped: "
                     + (conv == null ? "parent conversation " + parentConvId + " not found"
@@ -219,6 +216,13 @@ final class SubagentResponses {
             return;
         }
         BackgroundCompletion.wake(parentAgent, conv, notice, DangerousActionGate.ownerInitiated());
+    }
+
+    private static @Nullable Agent agentOf(Long conversationId) {
+        return Tx.run(() -> {
+            var c = (Conversation) Conversation.findById(conversationId);
+            return c != null ? c.agent : null;
+        });
     }
 
     /**

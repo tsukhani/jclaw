@@ -1018,6 +1018,7 @@ function exportConversation() {
     >
       {{ progressAnnouncement }}
     </p>
+    <!-- The outline's polite live region, as for the progress lines; an output element would present it as a computed result. -->
     <p
       data-testid="chat-outline-announcer"
       class="sr-only"

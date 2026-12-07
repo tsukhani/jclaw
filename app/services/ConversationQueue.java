@@ -626,12 +626,10 @@ public class ConversationQueue {
         if (state == null) return OperatorStop.IDLE;
         AtomicBoolean stopped;
         long stoppedGeneration;
-        List<QueuedMessage> handed = List.of();
-        long handedGeneration = 0;
         @Nullable Consumer<String> notice = null;
         @Nullable RuntimeException markerFailure = null;
         boolean markerOwed;
-        List<QueuedMessage> dropped = List.of();
+        StopRelease release;
         synchronized (state) {
             // A stop's notice owns it with no turn behind it (decision 6): nothing runs to stop.
             if (!state.processing || state.ownerCancel == null) return OperatorStop.IDLE;
@@ -669,28 +667,7 @@ public class ConversationQueue {
             // The marker above may have closed an older request, or none: the row being written gets its own once it
             // commits, before the next message runs, so it lands under the request and ahead of that message (JF-225).
             markerOwed = state.ownerRequestWriting;
-            if (notice != null || markerOwed) {
-                // Decision 6: owned by the notice and the owed marker, and by no turn, so a message that arrives
-                // meanwhile queues behind them and a second Stop finds nothing to stop. The last done hands it on.
-                handedGeneration = state.generation;
-                state.holds = (notice != null ? 1 : 0) + (markerOwed ? 1 : 0);
-                if (markerOwed) state.markerOwedTo = stoppedGeneration;
-                state.ownerCancel = null;
-                state.ownerTurn = 0;
-                state.ownerNotice = null;
-                state.ownerSender = null;
-                state.ownerRequestPending = false;
-                state.ownerRequestWriting = false;
-                state.ownerReplySaved = false;
-                if (stopDropsQueue(channelType)) dropped = dropAll(state);
-            } else if (!stopDropsQueue(channelType) && !state.pending.isEmpty()) {
-                // JCLAW-117: the next message takes the conversation under this lock, so no arrival overtakes it.
-                handed = handOver(state);
-                handedGeneration = state.generation;
-            } else {
-                dropped = dropAll(state);
-                state.finishProcessing();
-            }
+            release = releaseAfterStop(state, channelType, notice != null, markerOwed, stoppedGeneration);
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
         ConversationTurnStream.stop(conversationId, stoppedGeneration);
@@ -699,21 +676,56 @@ public class ConversationQueue {
                     .formatted(conversationId, markerFailure.getMessage()));
         }
         TurnCancellation.cancel(stopped);
-        dropWaiters(conversationId, dropped);
+        dropWaiters(conversationId, release.dropped());
         if (notice != null) {
             // Ahead of the thread, whose drain can find nothing queued and announce the conversation idle.
             announceBusy(conversationId, true);
-            sendThenHandOn(conversationId, handedGeneration, notice);
+            sendThenHandOn(conversationId, release.handedGeneration(), notice);
         } else if (markerOwed) {
             // Announces nothing: still busy, until the request's transaction ends, which may already have handed it on.
-        } else if (handed.isEmpty()) {
+        } else if (release.handed().isEmpty()) {
             announceBusy(conversationId, false);
         } else {
-            QueueDrainOrchestrator.runOwned(conversationId, handedGeneration, handed);
+            QueueDrainOrchestrator.runOwned(conversationId, release.handedGeneration(), release.handed());
             // The message left the queue: every tab open on the conversation reads it again.
             announceBusy(conversationId, true);
         }
         return OperatorStop.STOPPED;
+    }
+
+    /** What a stop's release did with the conversation: the messages it handed on, at which generation, and dropped. */
+    private record StopRelease(List<QueuedMessage> handed, long handedGeneration, List<QueuedMessage> dropped) {}
+
+    /**
+     * Under the state lock, once a stop has set its turn's flag: hold the conversation for the stop's notice and owed
+     * marker, else hand it to the next queued message, else free it.
+     */
+    private static StopRelease releaseAfterStop(QueueState state, @Nullable String channelType, boolean noticeOwed,
+                                                boolean markerOwed, long stoppedGeneration) {
+        if (noticeOwed || markerOwed) {
+            // Decision 6: owned by the notice and the owed marker, and by no turn, so a message that arrives
+            // meanwhile queues behind them and a second Stop finds nothing to stop. The last done hands it on.
+            long handedGeneration = state.generation;
+            state.holds = (noticeOwed ? 1 : 0) + (markerOwed ? 1 : 0);
+            if (markerOwed) state.markerOwedTo = stoppedGeneration;
+            state.ownerCancel = null;
+            state.ownerTurn = 0;
+            state.ownerNotice = null;
+            state.ownerSender = null;
+            state.ownerRequestPending = false;
+            state.ownerRequestWriting = false;
+            state.ownerReplySaved = false;
+            var dropped = stopDropsQueue(channelType) ? dropAll(state) : List.<QueuedMessage>of();
+            return new StopRelease(List.of(), handedGeneration, dropped);
+        }
+        if (!stopDropsQueue(channelType) && !state.pending.isEmpty()) {
+            // JCLAW-117: the next message takes the conversation under this lock, so no arrival overtakes it.
+            var handed = handOver(state);
+            return new StopRelease(handed, state.generation, List.of());
+        }
+        var dropped = dropAll(state);
+        state.finishProcessing();
+        return new StopRelease(List.of(), 0, dropped);
     }
 
     /**

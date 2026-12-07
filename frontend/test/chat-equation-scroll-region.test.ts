@@ -66,7 +66,7 @@ describe('a display equation wider than the Chat reply (JF-703)', () => {
   it('makes the equation a named region the keyboard can reach, and leaves one that fits and the reply box alone', async () => {
     const c = await mountSuspended(ChatMessage, { props: chatProps(msg()) })
     const box = c.find('.prose-chat').element
-    expect(box.querySelectorAll('.katex').length).toBe(4)
+    expect(box.querySelectorAll('.katex')).toHaveLength(4)
     expect(equationMarks(box)).toEqual([[WIDE, MARKED], [NARROW, UNMARKED]])
     expect(regionMarks(box)).toEqual(UNMARKED)
   })

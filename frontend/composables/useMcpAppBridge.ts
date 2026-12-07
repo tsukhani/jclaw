@@ -397,7 +397,7 @@ export function useMcpAppBridge(
   function handle(event: MessageEvent) {
     if (state.value === 'unavailable') return
     const el = frame.value
-    if (el && event.source === el.contentWindow && isPointerRelay(event.data)) {
+    if (event.source === el?.contentWindow && isPointerRelay(event.data)) {
       // A view can post one itself; all it can do is stop the chat following, as the reader's wheel over it does.
       el.dispatchEvent(new Event(POINTER_IN_FRAME_EVENT, { bubbles: true }))
       return

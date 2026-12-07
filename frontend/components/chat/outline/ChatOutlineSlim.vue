@@ -81,13 +81,14 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
         class="relative flex flex-col items-center gap-2 py-1"
         @keydown="onKey"
       >
-        <li role="none">
+        <li role="presentation">
           <TooltipRoot
             v-model:open="tipOpen"
             :delay-duration="100"
           >
             <TooltipTrigger as-child>
-              <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/role-has-required-aria-props -- the tree's keydown handles the mark's keys; a navigation tree marks aria-current, not aria-selected (APG) -->
+              <!-- The slim column lists no prompts, so its mark is selected while the prompt in view sits under it. -->
+              <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events -- the tree's keydown handles the mark's keys -->
               <span
                 :id="MARK_ID"
                 data-testid="chat-outline-slim-mark"
@@ -95,6 +96,7 @@ const edgeButton = 'inline-flex items-center justify-center w-6 h-6 rounded-md t
                 aria-level="1"
                 aria-posinset="1"
                 aria-setsize="1"
+                :aria-selected="current"
                 :aria-current="current ? 'location' : undefined"
                 :aria-label="label"
                 tabindex="0"

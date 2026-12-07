@@ -70,7 +70,10 @@ function previewText(prompt: OutlinePrompt): string {
 }
 // A part that ends a sentence already takes no period of its own, which would read "the renewal.. Fri".
 function sentences(parts: string[]): string {
-  return parts.filter(Boolean).reduce((out, part) => (out ? `${out}${/[.!?…:]$/.test(out) ? ' ' : '. '}${part}` : part), '')
+  return parts.filter(Boolean).reduce((out, part) => {
+    if (!out) return part
+    return `${out}${/[.!?…:]$/.test(out) ? ' ' : '. '}${part}`
+  }, '')
 }
 function description(prompt: OutlinePrompt): string {
   const words = prompt.text && prompt.text !== prompt.line ? prompt.text : ''
@@ -326,7 +329,8 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
                cannot fold); with nothing to fold it has no chevron, and the spacer keeps its node where a topic's sits
                beside its chevron. It sticks to the top of the column, which follows the newest prompt, so M1-49's
                running mark and the tint stay in sight; its shadow fills the column's 4 px top padding above it. -->
-          <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus, vuejs-accessibility/role-has-required-aria-props -- the tree's keydown handles every item's keys; :tabindex roves; a navigation tree marks aria-current, not aria-selected (APG) -->
+          <!-- Selected is the prompt in view, which Latest holds but never is. -->
+          <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus -- the tree's keydown handles every item's keys; :tabindex roves -->
           <li
             v-if="!r.prompt"
             :id="idFor(r.key)"
@@ -336,6 +340,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             :aria-posinset="r.pos"
             :aria-setsize="r.size"
             :aria-expanded="prompts.length ? 'true' : undefined"
+            aria-selected="false"
             :aria-current="hasCurrent ? 'location' : undefined"
             :tabindex="tabKey === r.key ? 0 : -1"
             :class="[itemClass, 'sticky top-0 z-[1] bg-(--ol-bg) shadow-[0_-4px_0_var(--ol-bg)]']"
@@ -393,7 +398,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
           </li>
 
           <!-- M1-45 -->
-          <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus, vuejs-accessibility/role-has-required-aria-props -- the tree's keydown handles every item's keys; :tabindex roves; a navigation tree marks aria-current, not aria-selected (APG) -->
+          <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/interactive-supports-focus -- the tree's keydown handles every item's keys; :tabindex roves -->
           <li
             v-else
             :id="idFor(r.key)"
@@ -403,6 +408,7 @@ const edgeLink = 'shrink-0 mx-2 flex items-center h-7 pl-6 pr-2 rounded-md text-
             aria-level="2"
             :aria-posinset="r.pos"
             :aria-setsize="r.size"
+            :aria-selected="isCurrent(r.prompt)"
             :aria-current="isCurrent(r.prompt) ? 'location' : undefined"
             :aria-describedby="describedBy(r.prompt)"
             :tabindex="tabKey === r.key ? 0 : -1"

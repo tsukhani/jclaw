@@ -286,7 +286,7 @@ public final class HarnessSandbox {
      * No longer, since a socket path holds at most 103 bytes on macOS and tmux's {@code tmux-<uid>/default} below
      * {@code jclaw-fence-<pid>-<suffix>} in the user's temp folder takes 100 with a pid of 5 digits, macOS's most.
      */
-    private static final Pattern FENCE_TMUX_NAME = Pattern.compile(FENCE_TMUX_PREFIX + "([0-9]{1,18})(-[0-9a-f]{8})?");
+    private static final Pattern FENCE_TMUX_NAME = Pattern.compile(FENCE_TMUX_PREFIX + "(\\d{1,18})(-[0-9a-f]{8})?");
 
     /**
      * Where Linux services keep their control sockets: a container runtime's, the session and system D-Bus,

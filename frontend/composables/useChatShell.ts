@@ -153,9 +153,16 @@ function writeClosed(slot: ChatShellSlot, closed: boolean) {
   }
 }
 
-function focusFirst(targets: ReadonlyArray<string | (() => HTMLElement | null | undefined) | null>) {
+type FocusTarget = string | (() => HTMLElement | null | undefined) | null
+
+function targetElement(target: FocusTarget): HTMLElement | null | undefined {
+  if (typeof target === 'function') return target()
+  return target ? document.getElementById(target) : null
+}
+
+function focusFirst(targets: readonly FocusTarget[]) {
   for (const target of targets) {
-    const el = typeof target === 'function' ? target() : target ? document.getElementById(target) : null
+    const el = targetElement(target)
     if (el) {
       el.focus()
       return
@@ -216,24 +223,30 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
 
   const placement = computed(() => placeSlots(width.value, arrival.value.filter(s => !held.has(s)), wants))
 
+  /** Whether a slot ahead of `slot` in SLOTS that has not reported yet would move it from `now`'s place by arriving. */
+  function placeMayChange(slot: ChatShellSlot, next: readonly ChatShellSlot[], now: ChatShellPlacement): boolean {
+    const pending = SLOTS.slice(0, SLOTS.indexOf(slot)).filter(s => !reported.has(s) && !userClosed[s] && !next.includes(s))
+    return pending.length > 0 && placeSlots(width.value, [...pending, ...next], s => pending.includes(s) || wants(s))[slot] !== now[slot]
+  }
+  function settlingOrder(before: readonly ChatShellSlot[]): ChatShellSlot[] {
+    const kept = before.filter(s => wants(s) && placement.value[s] !== 'none')
+    const next = [...kept, ...SLOTS.filter(s => wants(s) && !kept.includes(s))]
+    held.clear()
+    const now = placeSlots(width.value, next, wants)
+    for (const slot of next) {
+      if (!kept.includes(slot) && now[slot] !== 'none' && placeMayChange(slot, next, now)) held.add(slot)
+    }
+    return next
+  }
+  function settledOrder(before: readonly ChatShellSlot[]): ChatShellSlot[] {
+    const next = before.filter(wants)
+    for (const slot of SLOTS) if (wants(slot) && !next.includes(slot)) next.push(slot)
+    return next
+  }
+
   function arrange() {
     const before = arrival.value
-    let next: ChatShellSlot[]
-    if (settling.value) {
-      const kept = before.filter(s => wants(s) && placement.value[s] !== 'none')
-      next = [...kept, ...SLOTS.filter(s => wants(s) && !kept.includes(s))]
-      held.clear()
-      const now = placeSlots(width.value, next, wants)
-      for (const slot of next) {
-        if (kept.includes(slot) || now[slot] === 'none') continue
-        const pending = SLOTS.slice(0, SLOTS.indexOf(slot)).filter(s => !reported.has(s) && !userClosed[s] && !next.includes(s))
-        if (pending.length && placeSlots(width.value, [...pending, ...next], s => pending.includes(s) || wants(s))[slot] !== now[slot]) held.add(slot)
-      }
-    }
-    else {
-      next = before.filter(wants)
-      for (const slot of SLOTS) if (wants(slot) && !next.includes(slot)) next.push(slot)
-    }
+    const next = settling.value ? settlingOrder(before) : settledOrder(before)
     for (const slot of next) if (!before.includes(slot)) fresh[slot] = !settling.value
     arrival.value = next
     if (settling.value && reported.size && settleTimer === undefined) settleTimer = setTimeout(endSettle, settleMs)
@@ -267,7 +280,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
   function view(slot: ChatShellSlot): ChatShellSlotView {
     if (empty.value || !reachable(slot)) return { reachable: false, mode: 'hidden', shown: false, badge: 0, badgeLabel: '', dot: false, noRoom: false }
     const p = placement.value[slot]
-    const mode: ChatShellSlotMode = p === 'docked' ? 'docked' : p === 'slim' ? 'slim' : 'overlay'
+    const mode: ChatShellSlotMode = p === 'none' ? 'overlay' : p
     const shown = p !== 'none' || overlayOpen.value === slot
     const badge = slot === 'rail' && !shown ? railBadge.value.count : 0
     return {
@@ -310,7 +323,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     const back = opener
     shutOverlay(docked)
     if (!focusInside) return
-    nextTick(() => focusFirst(docked ? [dockedTitleId(open)] : backFrom(open, back)))
+    void nextTick(() => focusFirst(docked ? [dockedTitleId(open)] : backFrom(open, back)))
   }
 
   // A docked or slim slot that leaves by itself (its content went, the window narrowed or widened) would drop the focus
@@ -319,7 +332,7 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     watch(() => (slot === 'outline' ? outline : rail).value.mode, (mode, was) => {
       if (was !== 'docked' && was !== 'slim') return
       if (!document.getElementById(dockedPanelId(slot))?.contains(document.activeElement)) return
-      nextTick(() => focusFirst([mode === 'docked' ? dockedTitleId(slot) : null, toggleId(slot), composer]))
+      void nextTick(() => focusFirst([mode === 'docked' ? dockedTitleId(slot) : null, toggleId(slot), composer]))
     })
   }
 
@@ -341,18 +354,18 @@ export function createChatShell({ settleMs = ARRIVAL_SETTLE_MS }: { settleMs?: n
     if (overlayOpen.value && overlayOpen.value !== slot) shutOverlay()
     overlayOpen.value = slot
     opener = from
-    nextTick(() => focusFirst([overlayTitleId(slot)]))
+    void nextTick(() => focusFirst([overlayTitleId(slot)]))
   }
 
   function close(slot: ChatShellSlot) {
     if (overlayOpen.value === slot) {
       const back = opener
       shutOverlay()
-      nextTick(() => focusFirst(backFrom(slot, back)))
+      void nextTick(() => focusFirst(backFrom(slot, back)))
       return
     }
     setClosed(slot, true)
-    nextTick(() => focusFirst([toggleId(slot)]))
+    void nextTick(() => focusFirst([toggleId(slot)]))
   }
 
   function toggle(slot: ChatShellSlot, from?: string) {

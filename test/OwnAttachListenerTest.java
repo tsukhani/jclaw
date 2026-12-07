@@ -284,7 +284,7 @@ class OwnAttachListenerTest extends UnitTest {
         var socket = OwnAttachListener.startListening(jvm.pid(), WAIT);
         var inode = Files.getAttribute(socket, "unix:ino");
 
-        try (var silent = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
+        try (var _ = SocketChannel.open(UnixDomainSocketAddress.of(socket))) {
             for (int i = 0; i < 10; i++) {
                 assertEquals(socket, OwnAttachListener.startListening(jvm.pid(), WAIT), "start " + i);
             }

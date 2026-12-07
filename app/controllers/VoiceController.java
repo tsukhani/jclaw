@@ -231,13 +231,18 @@ public class VoiceController extends WebSocketController {
                 }
             }
         } finally {
-            var overlay = overlayRef.getAndSet(null);
-            closeOverlay(overlay);
-            cancelCurrent(current);
-            var s = sessionRef.getAndSet(null);
-            if (s != null) s.close();  // release the native VAD
-            discardSessionConversation(overlay == null ? null : overlay.binding);
+            endSession(overlayRef, current, sessionRef);
         }
+    }
+
+    private static void endSession(AtomicReference<Overlay> overlayRef, AtomicReference<AtomicBoolean> current,
+                                   AtomicReference<VoiceSession> sessionRef) {
+        var overlay = overlayRef.getAndSet(null);
+        closeOverlay(overlay);
+        cancelCurrent(current);
+        var s = sessionRef.getAndSet(null);
+        if (s != null) s.close();  // release the native VAD
+        discardSessionConversation(overlay == null ? null : overlay.binding);
     }
 
     /**
@@ -678,33 +683,6 @@ public class VoiceController extends WebSocketController {
         };
     }
 
-    /**
-     * {@link #sinkFor}, for a reply no utterance asked for: its first frame goes out behind {@code thinking}, under
-     * the socket's lock and only while {@code turnCancel} is unset. A stop of the reply's turn sends its frames here
-     * too, so the overlay gets them only once it has the reply frame it takes the turn's id from; before that, it would
-     * drop the stop's {@code turn_complete} and stay thinking until its watchdog cancels.
-     */
-    private static VoiceTurnSpeaker.Sink openingSink(Http.Outbound out, Object lock, AtomicBoolean turnCancel) {
-        return new VoiceTurnSpeaker.Sink() {
-            private boolean opened; // guarded by lock
-
-            @Override public boolean isOpen() {
-                return out.isOpen();
-            }
-
-            @Override public void send(Map<String, Object> frame) {
-                synchronized (lock) {
-                    if (!opened) {
-                        if (turnCancel.get()) return;
-                        opened = true;
-                        VoiceController.send(out, lock, THINKING);
-                    }
-                    VoiceController.send(out, lock, frame);
-                }
-            }
-        };
-    }
-
     /** Move complete sentences from the streaming token buffer into the queue,
      *  leaving the incomplete tail. Hard-flushes an over-long run-on (e.g. a
      *  markdown table with no sentence marks) so audio still starts promptly. */
@@ -855,7 +833,7 @@ public class VoiceController extends WebSocketController {
             floor.alone(() -> {
                 if (turnCancel.get() || !out.isOpen()) return;
                 int turnId = turnSeq.incrementAndGet();
-                var sink = openingSink(out, lock, turnCancel);
+                var sink = openingSink(turnCancel);
                 unasked.set(turnCancel);
                 boolean spoken = false;
                 try (var _ = VoiceTurnSpeaker.endOnStop(unasked, turnCancel, turnId, sink)) {
@@ -881,6 +859,34 @@ public class VoiceController extends WebSocketController {
                     if (!spoken) unasked.compareAndSet(turnCancel, null);
                 }
             });
+        }
+
+        /**
+         * {@link VoiceController#sinkFor}, for a reply no utterance asked for: its first frame goes out behind
+         * {@code thinking}, under the socket's lock and only while {@code turnCancel} is unset. A stop of the reply's
+         * turn sends its frames here too, so the overlay gets them only once it has the reply frame it takes the
+         * turn's id from; before that, it would drop the stop's {@code turn_complete} and stay thinking until its
+         * watchdog cancels.
+         */
+        private VoiceTurnSpeaker.Sink openingSink(AtomicBoolean turnCancel) {
+            return new VoiceTurnSpeaker.Sink() {
+                private boolean opened; // guarded by lock
+
+                @Override public boolean isOpen() {
+                    return out.isOpen();
+                }
+
+                @Override public void send(Map<String, Object> frame) {
+                    synchronized (lock) {
+                        if (!opened) {
+                            if (turnCancel.get()) return;
+                            opened = true;
+                            VoiceController.send(out, lock, THINKING);
+                        }
+                        VoiceController.send(out, lock, frame);
+                    }
+                }
+            };
         }
     }
 

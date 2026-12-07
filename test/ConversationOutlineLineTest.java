@@ -98,6 +98,19 @@ class ConversationOutlineLineTest extends UnitTest {
     }
 
     @Test
+    void aLongRuleIsPassedOverForTheLineAfterIt() {
+        assertEquals("Deploy at noon", ConversationOutline.line("- ".repeat(100_000) + "\nDeploy at noon"));
+    }
+
+    @Test
+    void aLongRunOfQuoteMarksIsTakenOffTheLineAndThePreview() {
+        var quoted = ">".repeat(200_000) + " Ship it";
+
+        assertEquals("Ship it", ConversationOutline.line(quoted));
+        assertEquals("Ship it", ConversationOutline.preview(quoted + "\n" + "* ".repeat(100_000)));
+    }
+
+    @Test
     void aRepliesWordsLeaveItsQuoteOut() {
         var block = QuotedReply.webBlock("assistant", "The webhook answers 404.\nSince 1:58 am.");
 

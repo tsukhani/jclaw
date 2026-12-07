@@ -153,6 +153,24 @@ describe('ChatOutline: what it lists (M1-45, M1-47, D34, D39, D44)', () => {
     expect(items.map(li => li.getAttribute('aria-current'))).toEqual([null, null, 'location', null])
   })
 
+  it('selects the prompt in view and only it: never Latest, which holds it, nor the focused row, and none once none is in view', async () => {
+    const { props } = await mountOutline({ currentId: 9 })
+    const selected = () => [latest(), ...PROMPTS.map(p => promptItem(p.id))].map(el => el.getAttribute('aria-selected'))
+    expect(selected()).toEqual(['false', 'false', 'false', 'true', 'false'])
+
+    props.value = { ...props.value, currentId: 1 }
+    await nextTick()
+    expect(selected()).toEqual(['false', 'true', 'false', 'false', 'false'])
+
+    promptItem(11).focus()
+    await nextTick()
+    expect(selected()).toEqual(['false', 'true', 'false', 'false', 'false'])
+
+    props.value = { ...props.value, currentId: null }
+    await nextTick()
+    expect(selected()).toEqual(['false', 'false', 'false', 'false', 'false'])
+  })
+
   it('describes each prompt by its whole words, its files and its full time, and a queued one by when it ran', async () => {
     await mountOutline()
     const description = (id: number) => text(document.getElementById(promptItem(id).getAttribute('aria-describedby')!))
@@ -574,6 +592,7 @@ describe('ChatOutlineSlim (M1-74)', () => {
     await mountSlim({ currentId: 9, running: true })
     expect(mark().getAttribute('aria-label')).toBe('Latest (not yet summarized), rows 1 to 161, reply in progress')
     expect(mark().getAttribute('aria-current')).toBe('location')
+    expect(mark().getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('[data-testid="chat-outline-slim-beginning"]')!.getAttribute('aria-label')).toBe('Beginning, row 1')
     expect(document.querySelector('[data-testid="chat-outline-slim-end"]')!.getAttribute('aria-label')).toBe('End, row 161')
   })
@@ -581,6 +600,7 @@ describe('ChatOutlineSlim (M1-74)', () => {
   it('previews Latest on focus, jumps to its first row on Enter, Space and a click, and opens the full outline on Right', async () => {
     const { events, expand } = await mountSlim()
     expect(mark().getAttribute('aria-current')).toBeNull()
+    expect(mark().getAttribute('aria-selected')).toBe('false')
     mark().focus()
     await flushPromises()
     expect(tip(document.querySelector('[data-testid="chat-outline-slim-preview"]'))).toBe('Latest (not yet summarized) Rows 1–161 · 4 prompts')

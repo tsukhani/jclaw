@@ -408,8 +408,12 @@ public final class ConversationTurnStream {
          * relay: what it shows is what the turn's stop saves.
          */
         public void publishDelta(TurnFrames.Chunk kind, String content, byte[] json, boolean own) {
-            var kept = !own ? null : kind == TurnFrames.Chunk.TOKEN ? reply : reasoning;
-            append(json, false, kind, content, kept == null ? null : () -> kept.append(content));
+            if (!own) {
+                append(json, false, kind, content, null);
+                return;
+            }
+            var kept = kind == TurnFrames.Chunk.TOKEN ? reply : reasoning;
+            append(json, false, kind, content, () -> kept.append(content));
         }
 
         /** Publish the first token of the turn's own reply, {@code json} its frame carrying {@code content}. */
@@ -719,7 +723,8 @@ public final class ConversationTurnStream {
 
     /**
      * Reserve {@code bytes} under {@link #MAX_TOTAL_REPLAY_BYTES}, evicting the oldest frame any conversation keeps until
-     * they fit; false, with nothing reserved, when they cannot. Called holding no channel's lock.
+     * they fit; false, with nothing reserved, when they cannot. Called holding no channel's lock. Kept out of
+     * {@link Turn}, its only caller, with the eviction and the releases of the budget it shares across conversations.
      */
     private static boolean reserve(long bytes) {
         if (bytes > MAX_TOTAL_REPLAY_BYTES) return false;

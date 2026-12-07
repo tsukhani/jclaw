@@ -35,11 +35,16 @@ public final class ConversationOutline {
     static final int READ_CHARS = 2 * PREVIEW_CHARS;
 
     private static final Pattern FENCE = Pattern.compile("^(```|~~~)");
-    private static final Pattern RULE = Pattern.compile("^([-*_]\\s*){3,}$");
-    private static final Pattern LEAD = Pattern.compile(
-            "^(?:>\\s?)*(?:#{1,6}\\s+)?(?:(?:[-*+]|\\d{1,9}[.)])\\s+)?(?:\\[[ xX]]\\s+)?");
+    // Repeated groups are possessive: a backtracking one recurses per repetition, and about 4,500 of them (a line of
+    // "- - -" or ">>>" within the read cap) overflowed the stack (measured).
+    private static final Pattern RULE = Pattern.compile("^(?:[-*_]\\s*+){3,}+$");
+    private static final String QUOTES = "(?:>\\s?)*+";
+    private static final String HEADING = "(?:#{1,6}\\s+)?";
+    private static final String LIST_MARKER = "(?:(?:[-*+]|\\d{1,9}[.)])\\s+)?";
+    private static final String TASK_BOX = "(?:\\[[ xX]]\\s+)?";
+    private static final Pattern LEAD = Pattern.compile("^" + QUOTES + HEADING + LIST_MARKER + TASK_BOX);
     // The preview shows a prompt's lines as lines, so a list keeps its markers.
-    private static final Pattern PREVIEW_LEAD = Pattern.compile("^(?:>\\s?)*(?:#{1,6}\\s+)?");
+    private static final Pattern PREVIEW_LEAD = Pattern.compile("^" + QUOTES + HEADING);
     private static final Pattern IMAGE = Pattern.compile("!\\[([^\\]]*)]\\([^)]*\\)");
     private static final Pattern LINK = Pattern.compile("\\[([^\\]]+)]\\([^)]*\\)");
     private static final Pattern AUTOLINK = Pattern.compile("<(https?://[^>\\s]+)>");

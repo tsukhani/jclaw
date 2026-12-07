@@ -295,7 +295,7 @@ export function mergeNewRows(shown: Message[], fresh: Message[], pairable: (m: M
   for (const s of shown.filter(m => m._sending && !m._local).reverse()) {
     const copies = fresh.filter(r => typeof r.id === 'number' && r.role === 'user' && !taken.has(r.id) && !held.has(r.id)
       && (s._quote ? splitQuotedReply(r.content)?.reply : r.content) === s.content)
-    const claimed = waiting.filter(w => w.content === s.content && !w._quote === !s._quote).length
+    const claimed = waiting.filter(w => w.content === s.content && Boolean(w._quote) === Boolean(s._quote)).length
     if (copies.length > claimed) held.add(copies.at(-1)!.id!)
   }
   // A held copy is no other row's to pair with.

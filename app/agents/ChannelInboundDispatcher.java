@@ -188,9 +188,7 @@ final class ChannelInboundDispatcher {
             boolean ownerInitiated = DangerousActionGate.ownerInitiated();
             // A refusal is all a non-owner's owner-only command gets, so it starts no conversation and no typing cue.
             boolean refused = Commands.refuses(cmd, args, channelType, peerId, ownerInitiated);
-            Conversation current = cmd == Commands.Command.NEW ? null : Tx.run(() -> refused
-                    ? ConversationService.find(agent, channelType, peerId)
-                    : ConversationService.findOrCreate(agent, channelType, peerId, chatType));
+            var current = slashConversation(cmd, refused, agent, channelType, peerId, chatType);
             // A /compact runs for as long as its summary calls take, so its sink shows the typing cue and the
             // compaction notice while it does, and delivers the ack afterwards.
             var compactSink = cmd == Commands.Command.COMPACT && !refused && current != null
@@ -274,6 +272,16 @@ final class ChannelInboundDispatcher {
         // A stop ends the sink with its notice itself (JF-197b): every sink's stop is safe from another thread.
         StreamingAgentRunner.runStreaming(agent, conversation.id, channelType, peerId, turnText,
                 isCancelled, cb, null, attachments, null, sink::stop);
+    }
+
+    /** The conversation {@code cmd} acts on: none for {@code /new}, and for a refused command only one that exists. */
+    private static @Nullable Conversation slashConversation(Commands.Command cmd, boolean refused, Agent agent,
+                                                            String channelType, String peerId,
+                                                            @Nullable String chatType) {
+        if (cmd == Commands.Command.NEW) return null;
+        return Tx.run(() -> refused
+                ? ConversationService.find(agent, channelType, peerId)
+                : ConversationService.findOrCreate(agent, channelType, peerId, chatType));
     }
 
     /**

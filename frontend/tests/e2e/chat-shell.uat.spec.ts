@@ -102,6 +102,21 @@ const ANSWERS: Record<string, unknown> = {
   '/api/conversations': Object.values(conversations),
 }
 
+/** One of the conversations' own reads: the row, its first page of messages or its idle queue; undefined for any other path. */
+function conversationAnswer(url: URL): unknown {
+  const own = /^\/api\/conversations\/(\d+)(\/[a-z-]+)?$/.exec(url.pathname)
+  const convo = own ? conversations[Number(own[1])] : undefined
+  if (!own || !convo) return undefined
+  const part = own[2]
+  if (!part) return convo
+  if (part === '/messages') {
+    const later = ['before', 'after', 'offset'].some(cursor => Number(url.searchParams.get(cursor) ?? 0) > 0)
+    return later ? [] : transcripts[convo.id]
+  }
+  if (part === '/queue') return { busy: false, queueSize: 0, stoppable: false, pending: [] }
+  return undefined
+}
+
 /** Answers every /api request in the page: the exact answers above, else an empty list or object. */
 async function serveChat(page: Page) {
   await page.route(url => url.pathname.startsWith('/api/'), (route) => {
@@ -111,14 +126,8 @@ async function serveChat(page: Page) {
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' })
     }
     if (request.method() !== 'GET') return route.fulfill({ status: 204 })
-    const own = /^\/api\/conversations\/(\d+)(\/[a-z-]+)?$/.exec(url.pathname)
-    const convo = own ? conversations[Number(own[1])] : undefined
-    if (convo && !own![2]) return route.fulfill({ json: convo })
-    if (convo && own![2] === '/messages') {
-      const later = ['before', 'after', 'offset'].some(cursor => Number(url.searchParams.get(cursor) ?? 0) > 0)
-      return route.fulfill({ json: later ? [] : transcripts[convo.id] })
-    }
-    if (convo && own![2] === '/queue') return route.fulfill({ json: { busy: false, queueSize: 0, stoppable: false, pending: [] } })
+    const own = conversationAnswer(url)
+    if (own !== undefined) return route.fulfill({ json: own })
     if (url.pathname === '/api/mcp-servers/elicitations') {
       return route.fulfill({ json: Number(url.searchParams.get('conversationId')) === CONVERSATION_ID ? [QUESTION] : [] })
     }
@@ -150,6 +159,19 @@ async function prepare(page: Page) {
   await page.addInitScript(() => {
     localStorage.setItem('jclaw-star-nudge-seen', '1')
     localStorage.removeItem('jclaw-theme')
+    // The helpers live in here: Playwright sends this function to the page as source, without the module around it.
+    const provided = (provides: object | null): ShellApi | undefined => {
+      for (let p = provides; p; p = Object.getPrototypeOf(p)) {
+        const key = Object.getOwnPropertySymbols(p).find(k => k.description === 'chat-shell')
+        if (key) return (p as Record<symbol, ShellApi>)[key]
+      }
+      return undefined
+    }
+    const below = (vnode: VNodeLike): unknown[] => [
+      vnode.component?.subTree,
+      vnode.suspense?.activeBranch,
+      ...(Array.isArray(vnode.children) ? vnode.children : []),
+    ]
     const shell = () => {
       const app = (document.querySelector('#__nuxt') as unknown as { __vue_app__?: { _container: { _vnode: VNodeLike } } })?.__vue_app__
       const stack: unknown[] = [app?._container._vnode]
@@ -159,17 +181,9 @@ async function prepare(page: Page) {
         if (!vnode || typeof vnode !== 'object' || seen.has(vnode)) continue
         seen.add(vnode)
         const instance = vnode.component
-        if (instance) {
-          if (instance.type.__name === 'ChatShell') {
-            for (let provides: object | null = instance.provides; provides; provides = Object.getPrototypeOf(provides)) {
-              const key = Object.getOwnPropertySymbols(provides).find(k => k.description === 'chat-shell')
-              if (key) return (provides as Record<symbol, ShellApi>)[key]
-            }
-          }
-          stack.push(instance.subTree)
-        }
-        if (vnode.suspense) stack.push(vnode.suspense.activeBranch)
-        if (Array.isArray(vnode.children)) stack.push(...vnode.children)
+        const api = instance?.type.__name === 'ChatShell' ? provided(instance.provides) : undefined
+        if (api) return api
+        stack.push(...below(vnode))
       }
       throw new Error('no ChatShell on the page')
     }
@@ -326,19 +340,18 @@ type ReaderPlace = { first: number, offset: number, fromBottom: number, height: 
  * transcript's height. Read until two frames agree, so a wheel's smooth scroll or a resize has settled.
  */
 async function readerPlace(page: Page): Promise<ReaderPlace> {
-  const read = () => scroller(page).evaluate(el => new Promise<ReaderPlace>((resolve) => {
-    requestAnimationFrame(() => {
-      const top = el.getBoundingClientRect().top
-      const rows = [...(el.firstElementChild?.children ?? [])]
-      const first = rows.findIndex(row => row.getBoundingClientRect().bottom > top)
-      resolve({
-        first,
-        offset: Math.round(rows[first]!.getBoundingClientRect().top - top),
-        fromBottom: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
-        height: el.scrollHeight,
-      })
-    })
-  }))
+  const read = () => scroller(page).evaluate(async (el): Promise<ReaderPlace> => {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const top = el.getBoundingClientRect().top
+    const rows = [...(el.firstElementChild?.children ?? [])]
+    const first = rows.findIndex(row => row.getBoundingClientRect().bottom > top)
+    return {
+      first,
+      offset: Math.round(rows[first]!.getBoundingClientRect().top - top),
+      fromBottom: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
+      height: el.scrollHeight,
+    }
+  })
   let last = await read()
   for (let i = 0; i < 60; i++) {
     const next = await read()

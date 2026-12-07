@@ -189,7 +189,7 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void aCallerThreadTurnLogsIntoTheCallersEventCaptureWhereAForkedTurnDoesNot() throws Exception {
+    void aCallerThreadTurnLogsIntoTheCallersEventCaptureWhereAForkedTurnDoesNot() {
         script.add(json(reply("Hello there.")));
         var onCaller = seedConversation("web");
         var forked = seedConversation("web");

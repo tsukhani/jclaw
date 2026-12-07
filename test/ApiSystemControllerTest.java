@@ -143,7 +143,7 @@ class ApiSystemControllerTest extends FunctionalTest {
     // --- Restart ---
 
     @Test
-    void restartAcksWith202AndHandsOffExactlyOnce() throws IOException {
+    void restartAcksWith202AndHandsOffExactlyOnce() {
         login();
         var response = POST("/api/system/restart", "application/json", "{}");
 

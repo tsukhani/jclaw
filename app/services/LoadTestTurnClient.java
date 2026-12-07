@@ -184,6 +184,7 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
                 return new Outcome(false, queued, ttftMs, msSince(t0, System.nanoTime()));
             }
             boolean own = stillAhead == 0;
+            // An enum switch: javac takes a `when` guard only on a pattern label, so each arm's condition stays an if.
             switch (event.kind()) {
                 case INIT -> {
                     if (own) turnId = event.turnId();
@@ -314,28 +315,6 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         }
     }
 
-    /** What a {@code data:} line is to a reader of turns, or null for a frame it skips. */
-    private static @Nullable Event eventOf(String line, long atNanos) {
-        if (!line.startsWith(DATA)) return null;
-        if (line.startsWith(TOKEN_DELTA)) return Event.of(Kind.TOKEN, atNanos);
-        if (line.startsWith(REASONING_DELTA)) return null;
-        JsonObject frame;
-        try {
-            frame = JsonParser.parseString(line.substring(DATA.length())).getAsJsonObject();
-        } catch (RuntimeException _) {
-            return null;
-        }
-        var type = frame.has("type") ? frame.get("type").getAsString() : "";
-        return switch (type) {
-            case "init" -> new Event(Kind.INIT, atNanos, null,
-                    frame.has("turn") ? frame.get("turn").getAsLong() : null);
-            case "token" -> Event.of(Kind.TOKEN, atNanos);
-            case "complete" -> Event.of(Kind.COMPLETE, atNanos);
-            case "error", "stopped" -> Event.of(Kind.ENDED, atNanos);
-            default -> null;
-        };
-    }
-
     /** One open conversation stream, read on a virtual thread of its own into {@link #events}. */
     private static final class Subscription {
         final LinkedBlockingQueue<Event> events = new LinkedBlockingQueue<>();
@@ -384,6 +363,28 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
                     events.add(Event.of(Kind.CLOSED, System.nanoTime()));
                 }
             }
+        }
+
+        /** What a {@code data:} line is to a reader of turns, or null for a frame it skips. */
+        private static @Nullable Event eventOf(String line, long atNanos) {
+            if (!line.startsWith(DATA)) return null;
+            if (line.startsWith(TOKEN_DELTA)) return Event.of(Kind.TOKEN, atNanos);
+            if (line.startsWith(REASONING_DELTA)) return null;
+            JsonObject frame;
+            try {
+                frame = JsonParser.parseString(line.substring(DATA.length())).getAsJsonObject();
+            } catch (RuntimeException _) {
+                return null;
+            }
+            var type = frame.has("type") ? frame.get("type").getAsString() : "";
+            return switch (type) {
+                case "init" -> new Event(Kind.INIT, atNanos, null,
+                        frame.has("turn") ? frame.get("turn").getAsLong() : null);
+                case "token" -> Event.of(Kind.TOKEN, atNanos);
+                case "complete" -> Event.of(Kind.COMPLETE, atNanos);
+                case "error", "stopped" -> Event.of(Kind.ENDED, atNanos);
+                default -> null;
+            };
         }
 
         /**

@@ -64,7 +64,9 @@ const narrow = computed(() => shell.width.value < OVERLAY_ONLY_BELOW)
 const outlineOverlay = computed(() => shell.overlayOpen.value === 'outline' && outline.value.mode !== 'docked')
 const railOverlay = computed(() => shell.overlayOpen.value === 'rail' && rail.value.mode === 'overlay')
 watchEffect(() => {
-  shell.overlayEl.value = outlineOverlay.value ? outlineOverlayEl.value : railOverlay.value ? railOverlayEl.value : null
+  if (outlineOverlay.value) shell.overlayEl.value = outlineOverlayEl.value
+  else if (railOverlay.value) shell.overlayEl.value = railOverlayEl.value
+  else shell.overlayEl.value = null
 })
 // Under the host's minimum an open overlay runs on over the docked cards to the composer's top, never past it.
 const sheetStyle = computed(() => (shell.sheet.value ? { bottom: `-${shell.cardsHeight.value}px` } : undefined))

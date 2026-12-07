@@ -40,8 +40,11 @@ public final class SideQuestion {
     private SideQuestion() {}
 
     /** Ahead of each question in the call, so the model answers it aside from the task. */
-    public static final String QUESTION_PREFIX = "[A side question. Answer it from what you can see above. No tool can run "
-            + "for this answer, and it does not change your task.]\n\n";
+    public static final String QUESTION_PREFIX = """
+            [A side question. Answer it from what you can see above. No tool can run \
+            for this answer, and it does not change your task.]
+
+            """;
 
     /** Ends an answer in which the model wrote a tool call, since no call it writes here runs. */
     public static final String NOTHING_RAN_NOTE = "*[No tool ran: a side answer cannot use tools.]*";

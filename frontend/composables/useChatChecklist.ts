@@ -75,20 +75,11 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
   const changes = ref(0)
   const changedWhileHidden = ref(false)
 
-  watch([o.conversationId, source], ([id, list], [idBefore, listBefore]) => {
-    const shownBefore = hasOpenItem(listBefore) ? listBefore : held.value?.items ?? null
-    // Annotated, so the guard's false branch does not narrow `list` away.
-    const wasOpen: boolean = hasOpenItem(listBefore)
-    const isOpen: boolean = hasOpenItem(list)
+  function noteDone(id: number | null, list: readonly ChecklistItem[] | null, isOpen: boolean) {
     if (list?.length && !isOpen) lastDone.value = { id, items: list }
     else if (isOpen && o.live.value) lastDone.value = null
-    if (id !== idBefore || replaying.value) {
-      // A conversation loading or opening with a list, or the replay of its running turn's past, is no list starting
-      // or changing: nothing to announce, hold or count (C4). A list done by the end of the replay was done at load.
-      held.value = null
-      if (id !== idBefore) changedWhileHidden.value = false
-      return
-    }
+  }
+  function announceAndHold(list: readonly ChecklistItem[] | null, wasOpen: boolean, isOpen: boolean) {
     if (!list?.length) held.value = null
     else if (isOpen) {
       if (!wasOpen && o.live.value) o.announce(`Checklist started: ${list.length} steps`)
@@ -98,10 +89,28 @@ export function useChatChecklist(o: ChatChecklistOptions): ChatChecklist {
       held.value = { items: list, at: clockTime(now()) }
       o.announce(`Checklist done: all ${list.length} steps`)
     }
-    if (changed(shownBefore, items.value)) {
-      changes.value++
-      if (!o.shell.rail.value.shown) changedWhileHidden.value = true
+  }
+  function countChange(shownBefore: readonly ChecklistItem[] | null) {
+    if (!changed(shownBefore, items.value)) return
+    changes.value++
+    if (!o.shell.rail.value.shown) changedWhileHidden.value = true
+  }
+
+  watch([o.conversationId, source], ([id, list], [idBefore, listBefore]) => {
+    const shownBefore = hasOpenItem(listBefore) ? listBefore : held.value?.items ?? null
+    const wasOpen = hasOpenItem(listBefore)
+    const isOpen = hasOpenItem(list)
+    noteDone(id, list, isOpen)
+    if (id !== idBefore || replaying.value) {
+      // A conversation loading or opening with a list, or the replay of its running turn's past, is no list starting
+      // or changing: nothing to announce, hold or count (C4). A list done by the end of the replay was done at load.
+      held.value = null
+      if (id !== idBefore) changedWhileHidden.value = false
+      return
     }
+    announceAndHold(list, wasOpen, isOpen)
+    // After the hold moved, so the count compares what showed before with what shows now.
+    countChange(shownBefore)
   })
   // After the render that mounted the section with the flag, which it reads once.
   watch(() => o.shell.rail.value.shown, (shown) => {

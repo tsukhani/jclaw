@@ -8,7 +8,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -31,13 +30,11 @@ public final class WaitingBeat implements AutoCloseable {
         return t;
     });
 
-    private final Object lock;
-    private final AtomicBoolean over;
+    private final Tick tick;
     private final ScheduledFuture<?> ticks;
 
-    private WaitingBeat(Object lock, AtomicBoolean over, ScheduledFuture<?> ticks) {
-        this.lock = lock;
-        this.over = over;
+    private WaitingBeat(Tick tick, ScheduledFuture<?> ticks) {
+        this.tick = tick;
         this.ticks = ticks;
     }
 
@@ -48,21 +45,40 @@ public final class WaitingBeat implements AutoCloseable {
     @MustBeClosed
     public static WaitingBeat every(Object lock, BooleanSupplier due, Runnable beat) {
         long ms = INTERVAL_FOR_TEST.orElse(INTERVAL).toMillis();
-        var over = new AtomicBoolean();
-        var ticks = BEATS.scheduleWithFixedDelay(() -> {
-            synchronized (lock) {
-                if (!over.get() && due.getAsBoolean()) beat.run();
-            }
-        }, ms, ms, TimeUnit.MILLISECONDS);
-        return new WaitingBeat(lock, over, ticks);
+        var tick = new Tick(lock, due, beat);
+        return new WaitingBeat(tick, BEATS.scheduleWithFixedDelay(tick, ms, ms, TimeUnit.MILLISECONDS));
     }
 
     @Override
     public void close() {
-        synchronized (lock) {
-            over.set(true);
-        }
+        tick.end();
         ticks.cancel(false);
+    }
+
+    private static final class Tick implements Runnable {
+        private final Object lock;
+        private final BooleanSupplier due;
+        private final Runnable beat;
+        private boolean over; // guarded by lock
+
+        Tick(Object lock, BooleanSupplier due, Runnable beat) {
+            this.lock = lock;
+            this.due = due;
+            this.beat = beat;
+        }
+
+        @Override
+        public void run() {
+            synchronized (lock) {
+                if (!over && due.getAsBoolean()) beat.run();
+            }
+        }
+
+        void end() {
+            synchronized (lock) {
+                over = true;
+            }
+        }
     }
 
     /**
