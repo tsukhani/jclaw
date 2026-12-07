@@ -839,14 +839,13 @@ class LoosenedServerProgramsTest extends UnitTest {
     @Test
     void theLinuxArgvPinsFoldersBeforeTheBindsAboveThemAndLocksPathsLast() {
         assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
-                        "--dir", "/home/op/.local", "--bind", "/home/op/.local", "/home/op/.local",
-                        "--dir", "/home/op/.local/bin", "--bind", "/home/op/.local/bin", "/home/op/.local/bin",
+                        "--bind", "/home/op/.local", "/home/op/.local",
+                        "--bind", "/home/op/.local/bin", "/home/op/.local/bin",
                         "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
                         "--ro-bind-try", "/opt/play1", "/opt/play1",
                         "--ro-bind-try", "/home/op/.gradle", "/home/op/.gradle",
                         "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
-                        "--dir", "/srv/jclaw/workspace/main", "--bind", "/srv/jclaw/workspace/main",
-                        "/srv/jclaw/workspace/main",
+                        "--bind", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
                         "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/certs", "--tmpfs", "/srv/jclaw/logs",
                         "--ro-bind", "/srv/jclaw/data/backups", "/srv/jclaw/data/backups",
                         "--ro-bind", "/home/op/.nvm/versions/node/v24", "/home/op/.nvm/versions/node/v24",
@@ -870,16 +869,15 @@ class LoosenedServerProgramsTest extends UnitTest {
         var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE), null, false,
                 List.of(), List.of(), List.of(Path.of("/home/op/.local/share"), Path.of("/srv/jclaw/workspace/main/.x")));
         assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
-                        "--dir", "/home/op/.local", "--bind", "/home/op/.local", "/home/op/.local",
+                        "--bind", "/home/op/.local", "/home/op/.local",
                         "--dev-bind-try", "/home/op/.local/share", "/home/op/.local/share",
-                        "--dir", "/home/op/.local/bin", "--bind", "/home/op/.local/bin", "/home/op/.local/bin",
+                        "--bind", "/home/op/.local/bin", "/home/op/.local/bin",
                         "--dev-bind-try", "/srv/jclaw/workspace/main/.x", "/srv/jclaw/workspace/main/.x",
                         "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
                         "--ro-bind-try", "/opt/play1", "/opt/play1",
                         "--ro-bind-try", "/home/op/.gradle", "/home/op/.gradle",
                         "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
-                        "--dir", "/srv/jclaw/workspace/main", "--bind", "/srv/jclaw/workspace/main",
-                        "/srv/jclaw/workspace/main",
+                        "--bind", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
                         "--dev-bind-try", "/srv/jclaw/workspace/main/.x", "/srv/jclaw/workspace/main/.x"),
                 argv.subList(0, argv.indexOf("--tmpfs")));
     }

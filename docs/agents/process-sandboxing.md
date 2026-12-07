@@ -756,7 +756,10 @@ path that the process could rename or make is pinned. On macOS a locked path is
 `(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant (of a missing path too),
 renaming the folder, a hard link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were
 refused, a file beside written. On Linux a pinned folder is bound onto itself, since the kernel renames and removes no
-mount point, in one run with the folders bound above the cookies, each ahead of those inside it, and a locked path is bound read-only, a missing file as `/dev/null` and a missing folder as an empty
+mount point, in one run with the folders bound above the cookies, each ahead of those inside it, one not there yet
+made by JClaw first, empty (`makeMissingPinnedFolders`): bwrap refused a missing bind source even after a `--dir`, and
+under `--bind-try` a fenced command renamed the folder bwrap made for the locked path inside and wrote that path afresh
+at its name (both measured in the dev image). A locked path is bound read-only, a missing file as `/dev/null` and a missing folder as an empty
 read-only tmpfs, since bwrap resolves every bind's source before it makes anything; bwrap leaves each missing one on the
 host, empty, where the process could have made it: an empty `.npmrc` in JClaw's working folder's parents, which sets
 nothing, and a missing `PATH` folder ahead of a server's program, with an empty file of the program's name in it, plus

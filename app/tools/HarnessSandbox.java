@@ -28,6 +28,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -831,7 +832,8 @@ public final class HarnessSandbox {
      *
      * @param locked    paths a process neither changes nor makes, each a file, or a folder with all it holds
      * @param pinned    the folders above a locked path a process could rename or make, which would carry the path away
-     *                  or put a link of its own at its name: none is made, renamed or removed. Shallowest first.
+     *                  or put a link of its own at its name: the process makes, renames or removes none, and on
+     *                  Linux JClaw makes a missing one first ({@link #makeMissingPinnedFolders}). Shallowest first.
      * @param ownCaches whether the process gets package caches of its own, as a confined run does, since the
      *                  operator's npm or uv caches are locked
      */
@@ -972,6 +974,7 @@ public final class HarnessSandbox {
             var filter = mainFenceSignalFilter();
             var perms = mainFenceTakesPerms();
             requireMainFenceFilterLoads(bwrap, filter);
+            makeMissingPinnedFolders(fence.programs());
             var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
             var present = new MainFence(fence.readOnly(), fence.writable(),
@@ -1715,7 +1718,8 @@ public final class HarnessSandbox {
      *
      * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
      * point: right after the root bind, or for one in the workspaces right after theirs, in one run with the folders
-     * above the cookies, each ahead of those inside it, as a later bind of a folder above one would hide it. Its locked paths are
+     * above the cookies, each ahead of those inside it, as a later bind of a folder above one would hide it; each must
+     * be there already ({@link #makeMissingPinnedFolders}). Its locked paths are
      * bound read-only after the readable paths, before the cookies and the attach socket: a missing file as
      * {@code /dev/null}, and a missing folder as an empty read-only tmpfs, since bwrap resolves every bind's source
      * before it makes anything (measured on bubblewrap 0.11.1).
@@ -1768,9 +1772,9 @@ public final class HarnessSandbox {
 
     /**
      * Each folder above a cookie bound over itself ({@link #pinned}) in the order given, and each folder a
-     * {@link ProgramLock} pins made where missing and bound onto itself, so the process can neither rename nor remove
-     * it, ahead of the first cookie folder deeper than it: a bind from the host over a folder would undo the bind of one
-     * below it. Both lists come outermost first.
+     * {@link ProgramLock} pins bound onto itself, so the process can neither rename nor remove it, ahead of the first
+     * cookie folder deeper than it: a bind from the host over a folder would undo the bind of one below it. Both lists
+     * come outermost first.
      */
     private static void pinOutermostFirst(List<String> out, List<Path> cookieFolders, List<Path> programFolders) {
         var next = 0;
@@ -1784,7 +1788,35 @@ public final class HarnessSandbox {
     }
 
     private static List<String> programPin(Path folder) {
-        return List.of("--dir", folder.toString(), "--bind", folder.toString(), folder.toString());
+        return List.of("--bind", folder.toString(), folder.toString());
+    }
+
+    /**
+     * Makes each folder {@code lock} pins that is not there yet, empty, for {@link #mainFenceLinuxArgv} to bind onto
+     * itself. bwrap resolves every bind's source before it makes anything, so it refuses a missing one even after a
+     * {@code --dir}; a {@code --bind-try} would skip it, and a fenced command then renamed the folder bwrap made for the
+     * locked path inside and wrote that path afresh where it was (both measured on bubblewrap 0.11.1). Shallowest
+     * first, as the pins come, so each folder's parent is there by its turn.
+     *
+     * @throws SandboxUnavailableException naming the folder where one cannot be made
+     */
+    private static void makeMissingPinnedFolders(ProgramLock lock) {
+        for (var folder : lock.pinned()) {
+            if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue;
+            try {
+                Files.createDirectory(folder);
+            } catch (FileAlreadyExistsException e) {
+                // Another fenced start made it meanwhile; a link or file there is no folder a bind keeps in place.
+                if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) throw pinnedFolderRefusal(folder, e);
+            } catch (IOException e) {
+                throw pinnedFolderRefusal(folder, e);
+            }
+        }
+    }
+
+    private static SandboxUnavailableException pinnedFolderRefusal(Path folder, IOException e) {
+        return new SandboxUnavailableException(("the fence cannot make %s, a folder it keeps in place above a loosened"
+                + " MCP server's program: %s").formatted(folder, e));
     }
 
     /**

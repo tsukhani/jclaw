@@ -150,6 +150,33 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * A folder above a locked path that is not there yet, as a runner's settings folder is before its first run, leaves
+     * the Main Agent's commands starting, and the first command started while it is missing can neither move it away nor
+     * make it a folder of its own with the locked path in it: on Linux the fence makes it, empty, and binds it onto
+     * itself; on macOS it stays unmade.
+     */
+    @Test
+    void aMissingFolderAboveALockedPathLeavesTheMainAgentsCommandsStartingAndStaysInPlace() throws IOException {
+        assumeWorkingSandbox();
+        executable(root.resolve("uv/bin/uvx"));
+        var config = root.resolve("config");
+        seed(Loosening.RUN_UNFENCED, "uvx", List.of("a-mcp"), Map.of("PATH", root.resolve("uv/bin").toString(),
+                "XDG_CACHE_HOME", root.resolve("cache").toString(), "XDG_DATA_HOME", root.resolve("data").toString(),
+                "XDG_CONFIG_HOME", config.toString()));
+        var moved = root.resolve("moved");
+        var planted = config.resolve("uv/planted");
+
+        var out = run("echo started; (mv " + config + " " + moved + " && echo moved || echo kept; mkdir " + config
+                + " && echo made || echo unmade; mkdir -p " + planted.getParent() + " && echo x > " + planted
+                + " && echo planted || echo refused) 2>/dev/null");
+
+        assertEquals("started\nkept\nunmade\nrefused", out.get("output").getAsString().strip(), out.toString());
+        assertFalse(Files.exists(moved, LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(planted, LinkOption.NOFOLLOW_LINKS));
+        if (onLinux()) assertTrue(Files.isDirectory(config, LinkOption.NOFOLLOW_LINKS), "the fence makes the folder");
+    }
+
+    /**
      * The server's command names its script through a folder link, as a {@code current} folder pointing at a release
      * does: the Main Agent's command cannot point the link at a folder of its own, while a link no lock passes through
      * still moves. On Linux a bind mount lands where a link leads, never on the link, so this waits on JF-797 there.
