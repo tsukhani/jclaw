@@ -599,6 +599,33 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
+    void evictIdleKeepsAStateWhoseSharedFlagIsSetUntilADrainRenewsIt() throws Exception {
+        long convId = 8004L;
+        try {
+            ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "telegram", "peer", agent));
+            var shared = ConversationQueue.cancellationFlag(convId);
+            shared.set(true);
+            // A release, unlike a drain, leaves the set flag in place.
+            ConversationQueue.releaseOwnership(convId);
+            Thread.sleep(100);
+
+            ConversationQueue.evictIdle(50);
+            assertSame(shared, ConversationQueue.cancellationFlag(convId), "a state whose flag is set survives the sweep");
+
+            ConversationQueue.drain(convId);
+            var renewed = ConversationQueue.cancellationFlag(convId);
+            assertNotSame(shared, renewed, "the drain renews the set flag");
+            assertFalse(renewed.get());
+            Thread.sleep(100);
+
+            ConversationQueue.evictIdle(50);
+            assertNotSame(renewed, ConversationQueue.cancellationFlag(convId), "with its flag renewed, the state goes");
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
     void concurrentTryAcquireAndEvictIdleDoNotCorruptState() throws Exception {
         // Race-test: while a writer is concurrently calling tryAcquire on
         // many conversations, an evictor repeatedly sweeps. The
@@ -951,15 +978,23 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void cancelTurnRunsActionsRegisteredOnTheConversationFlag() throws Exception {
-        long convId = 14002L;
-        var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
-        var ran = new CountDownLatch(1);
-        try (var _ = agents.TurnCancellation.register(ConversationQueue.cancellationFlag(convId), ran::countDown)) {
-            ConversationQueue.cancelTurn(convId);
-            assertTrue(ran.await(5, TimeUnit.SECONDS), "/stop ran the turn's cancel action");
+    void stoppingAChannelTurnRunsActionsRegisteredOnTheConversationFlag() throws Exception {
+        long convId = -14002L;
+        try {
+            ConversationQueue.releaseOwnership(convId, ConversationQueue.tryAcquireOwnership(convId,
+                    new QueuedMessage("warm", "telegram", "peer", agent), null));
+            // A channel turn's own flag is the conversation's, as ChannelInboundDispatcher passes it.
+            var shared = ConversationQueue.cancellationFlag(convId);
+            ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), shared);
+            var ran = new CountDownLatch(1);
+            try (var _ = agents.TurnCancellation.register(shared, ran::countDown)) {
+                assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                        ConversationQueue.stopOperatorTurn(convId, "telegram", false));
+                assertTrue(ran.await(5, TimeUnit.SECONDS), "/stop ran the turn's cancel action");
+            }
+        } finally {
+            ConversationQueue.forgetForTest(convId);
         }
-        ConversationQueue.releaseOwnership(convId, gen);
     }
 
     @Test
@@ -981,7 +1016,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aHandOffLeavesAStoppedChannelTurnsFlagSetSoItsLateWritesDrop() {
+    void aHandOffLeavesACanceledChannelTurnsFlagSetSoItsLateWritesDrop() {
         long convId = committedConversation("telegram");
         ConversationQueue.drain(convId, ConversationQueue.tryAcquireOwnership(convId,
                 new QueuedMessage("earlier", "telegram", "peer", agent), null));
@@ -989,16 +1024,17 @@ class ConversationQueueTest extends TransactionalUnitTest {
         var shared = ConversationQueue.cancellationFlag(convId);
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), shared);
         ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "telegram", "peer", agent));
-        ConversationQueue.cancelTurn(convId);
+        // Set through the flag itself: a stop renews the conversation's flag at once, leaving the drain none to renew.
+        shared.set(true);
 
         assertEquals(1, ConversationQueue.drain(convId, gen).size(), "B takes over through the drain");
 
-        assertTrue(shared.get(), "the stopped turn's flag stays set");
+        assertTrue(shared.get(), "the canceled turn's flag stays set");
         assertNotSame(shared, ConversationQueue.cancellationFlag(convId));
         assertFalse(ConversationQueue.cancellationFlag(convId).get(), "the next turn starts with a fresh flag");
         var wrote = new AtomicBoolean(false);
         assertFalse(ConversationQueue.commitIfOwner(convId, gen, shared, () -> wrote.set(true)));
-        assertFalse(wrote.get(), "the stopped turn's late write does not land beside B");
+        assertFalse(wrote.get(), "the canceled turn's late write does not land beside B");
         ConversationQueue.drain(convId, gen);
     }
 
@@ -1007,11 +1043,13 @@ class ConversationQueueTest extends TransactionalUnitTest {
         long convId = 12011L;
         var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "telegram", "peer", agent), null);
         ConversationQueue.drain(convId, gen);
+        var next = ConversationQueue.cancellationFlag(convId);
 
-        ConversationQueue.cancelTurn(convId);
+        assertEquals(ConversationQueue.OperatorStop.IDLE,
+                ConversationQueue.stopOperatorTurn(convId, "telegram", false));
 
-        assertFalse(ConversationQueue.cancellationFlag(convId).get(),
-                "a /stop that lands after the release does not cancel the next message's turn");
+        assertSame(next, ConversationQueue.cancellationFlag(convId), "the stop leaves the next turn's flag in place");
+        assertFalse(next.get(), "a /stop that lands after the release does not cancel the next message's turn");
     }
 
     @Test

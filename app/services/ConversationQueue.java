@@ -217,7 +217,10 @@ public class ConversationQueue {
     static class QueueState {
         final ArrayDeque<QueuedMessage> pending = new ArrayDeque<>();
         boolean processing = false; // all reads/writes guarded by synchronized(this)
-        /** Signals in-flight processing to cancel. Set by {@link #cancelTurn}, renewed on drain, replaced by {@link #stop}. */
+        /**
+         * The flag a Telegram, Slack or WhatsApp turn streams on ({@link #cancellationFlag}): a {@link #stop} of that
+         * turn sets and replaces it, and a drain renews it when set.
+         */
         volatile AtomicBoolean cancelled = new AtomicBoolean(false);
         /** Renewed on every acquire and every {@link #stop}; a release carrying another value is a no-op. */
         long generation = 0;
@@ -967,24 +970,6 @@ public class ConversationQueue {
     }
 
     /**
-     * Signal the in-flight turn through the conversation's shared cancel flag, the one a Telegram, Slack or WhatsApp turn
-     * streams on, and run its cancel actions; unlike {@link #stop}, the turn writes its own stop marker. A sync turn,
-     * an app's included, polls only its own flag, so this never reaches one (JF-224).
-     */
-    public static void cancelTurn(Long conversationId) {
-        var state = queues.get(conversationId);
-        if (state == null) return;
-        AtomicBoolean flag;
-        synchronized (state) {
-            // The turn may have released since the caller saw it busy; a set flag would cancel the next one.
-            if (!state.processing) return;
-            flag = state.cancelled;
-            flag.set(true);
-        }
-        TurnCancellation.cancel(flag);
-    }
-
-    /**
      * Run {@code commit} unless {@code turnCancel} is already set, under {@link #stop}'s lock, so a
      * stop either lands first and nothing runs, or after {@code commit} has finished.
      *
@@ -1005,9 +990,8 @@ public class ConversationQueue {
     }
 
     /**
-     * Returns an {@link AtomicBoolean} that becomes {@code true} when {@link #cancelTurn}
-     * or {@link #stop} signals that the in-flight processor should cancel. Callers (e.g.
-     * {@link agents.AgentRunner}) should poll this in their processing loops.
+     * The conversation's shared cancel flag, which a Telegram, Slack or WhatsApp turn reads before it acquires the
+     * conversation and streams on ({@code ChannelInboundDispatcher}), so a {@link #stop} of that turn sets it.
      *
      * @param conversationId the conversation whose cancel flag is needed
      * @return the conversation's cancellation flag, or a never-canceled

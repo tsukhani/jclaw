@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * JCLAW-318: residual coverage for {@link AgentRunner#runStreaming} —
@@ -552,10 +553,19 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     /** Stop as the {@code @NoTransaction} endpoint does: with no ambient transaction for the marker to join. */
     private static boolean stopLikeTheEndpoint(Long conversationId) {
-        var stopped = new java.util.concurrent.CompletableFuture<Boolean>();
+        return withNoTransaction(() -> services.ConversationQueue.stop(conversationId));
+    }
+
+    /** A one-to-one Telegram chat's {@code /stop}, which the channel's dispatcher runs with no ambient transaction. */
+    private static services.ConversationQueue.OperatorStop slashStopOnTelegram(Long conversationId) {
+        return withNoTransaction(() -> services.ConversationQueue.stopOperatorTurn(conversationId, "telegram", false));
+    }
+
+    private static <T> T withNoTransaction(Supplier<T> stop) {
+        var stopped = new java.util.concurrent.CompletableFuture<T>();
         Thread.ofPlatform().start(() -> {
             try {
-                stopped.complete(services.ConversationQueue.stop(conversationId));
+                stopped.complete(stop.get());
             } catch (Throwable t) {
                 stopped.completeExceptionally(t);
             }
@@ -671,7 +681,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     services.ConversationQueue.cancellationFlag(convo.id));
             assertTrue(arrived[0].await(30, TimeUnit.SECONDS));
 
-            services.ConversationQueue.cancelTurn(convo.id);
+            assertEquals(services.ConversationQueue.OperatorStop.STOPPED, slashStopOnTelegram(convo.id));
             release[0].countDown();
             assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
             awaitIdle(convo.id);
