@@ -696,11 +696,20 @@ folder of its own (`fenceTmuxName`), which the Main Agent's commands cannot reac
 reads those files, or opens an app, for any client. Only the operator sets any of the three, and while one holds only
 the operator changes the server's transport, command, arguments or environment (`McpServerFence.changeRefusal`,
 `startChangeRefusal`).
-The lock covers how the server starts, not the program files its command names: where those sit in the home folder,
-which the fence leaves writable, the Main Agent's commands can change them (inferred, JF-731). It fails closed:
-where no sandbox starts, the server does not start, and its error says why. `McpServerFenceTest` pins the profile and
-the argv with a listed file and with `mayOpenApps`, and probes a real run on the host;
-`SandboxLocalServiceTest.onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp` has a real server
+The lock covers how the server starts, not the program files its command names. Left open (JF-731), measured on macOS
+27.2.1 and in the dev image (bubblewrap 0.11.1, uid 1000) with a throwaway listed file: a command behind the Main
+Agent's fence rewrote in place the package `npx` keeps in `~/.npm/_npx`, the environment `uvx` keeps in `~/.cache/uv`
+and a script in the home folder, and the server's next start ran each change. uv reused the changed environment unpinned
+too, and under `@latest` and `--refresh`, since it does not read an installed version's files again (measured on the
+Mac). With the file listed, or the server run unfenced, the changed code read the file and left a copy in the home
+folder for the fenced command to read; behind the plain fence, or with only `mayOpenApps`, its read was refused. The
+fenced command can also end the server with a SIGTERM to a process started outside it (measured on both, on Linux
+without the fence's seccomp filter, which refuses only a SIGQUIT to JClaw), and the connection manager starts a server
+again once its transport dies, so the change need not wait for a restart. On the Mac measured, the fence also left
+`node` and npm (under `~/.nvm`) and `uvx` (under `/opt/homebrew`, which the operator's account owns) writable.
+The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
+`McpServerFenceTest` pins the profile and the argv with a listed file and with `mayOpenApps`, and probes a real run
+on the host; `SandboxLocalServiceTest.onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp` has a real server
 open a throwaway app by name, file and URL, with an unfenced control, and a server without the switch open none.
 
 **A script runs in a sandbox of its own (JF-380).** `tools.ScriptProcess.start` is the one place a script's
