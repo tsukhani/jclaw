@@ -15,6 +15,7 @@ import services.Tx;
 import services.secrets.CookieJar;
 import services.secrets.SecretGrant;
 import services.secrets.SecretGrants;
+import utils.AppClock;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -69,7 +70,7 @@ class CookieJarProxyTest extends FunctionalTest {
 
     @BeforeEach
     void seed() throws Exception {
-        started = utils.AppClock.now().truncatedTo(ChronoUnit.MILLIS);
+        started = AppClock.now().truncatedTo(ChronoUnit.MILLIS);
         AuthFixture.seedAdminPassword("changeme");
         agentName = "jf376-" + UUID.randomUUID().toString().substring(0, 8);
         agentId = Tx.run(() -> AgentService.create(agentName, "openrouter", "gpt-4.1").id);
@@ -184,7 +185,7 @@ class CookieJarProxyTest extends FunctionalTest {
         if (update.isJsonNull()) return "null";
         var o = update.getAsJsonObject().deepCopy();
         var at = Instant.parse(o.remove("at").getAsString());
-        assertFalse(at.isBefore(started) || at.isAfter(utils.AppClock.now()), "stored while the test ran: " + at);
+        assertFalse(at.isBefore(started) || at.isAfter(AppClock.now()), "stored while the test ran: " + at);
         return o.toString();
     }
 
@@ -232,7 +233,7 @@ class CookieJarProxyTest extends FunctionalTest {
                     "expired");
         }
         assertEquals("sess=" + RENEWED, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
-                utils.AppClock.now()));
+                AppClock.now()));
         assertEquals("[" + cookie("sess", "/", "\"changed\"") + "]", listed().get("cookies").toString());
         assertEquals("{\"hosts\":[\"" + bound() + "\"],\"changed\":1,\"added\":0,\"removed\":[{\"name\":\"pref\","
                 + "\"domain\":\"secret-stub.test\",\"hostOnly\":true,\"path\":\"/library/\"}]}", lastUpdate(),
@@ -361,6 +362,28 @@ class CookieJarProxyTest extends FunctionalTest {
         }
     }
 
+    /** The whole listing the Secrets panel reads for a jar, before it is stored and after, nulls included. */
+    @Test
+    void thePanelsListingShowsADeclaredJarAsMissingUntilItIsStoredAndThenEveryFieldOfTheJarButItsValues() {
+        var secretsOf = "/api/agents/" + agentId + "/skills/books/secrets";
+        var before = JsonParser.parseString(getContent(GET(secretsOf))).getAsJsonObject();
+        assertEquals("[] [\"BOOKS_COOKIES\"]", before.get("secrets") + " " + before.get("missing"));
+        var declared = "{\"name\":\"BOOKS_COOKIES\",\"description\":\"The site's sign-in cookies\","
+                + "\"exampleHosts\":[\"secret-stub.test\"],\"optional\":false,\"set\":%s,\"setIn\":%s,\"setInState\":null,"
+                + "\"filledBySignIn\":false,\"renewed\":false,\"suggested\":null,\"unreadableSuggestion\":null,\"jar\":true}";
+        assertEquals("[" + declared.formatted("false", "null") + "]", before.get("expected").toString());
+
+        storeJar();
+        var after = JsonParser.parseString(getContent(GET(secretsOf))).getAsJsonObject();
+        assertEquals("[" + declared.formatted("true", "\"books\"") + "] []", after.get("expected") + " " + after.get("missing"));
+        var jar = listed().deepCopy();
+        var setAt = Instant.parse(jar.remove("setAt").getAsString());
+        assertFalse(setAt.isBefore(started) || setAt.isAfter(AppClock.now()), "set while the test ran: " + setAt);
+        assertEquals("{\"name\":\"BOOKS_COOKIES\",\"hosts\":[\"" + bound() + "\"],\"hasValue\":true,\"capture\":null,"
+                + "\"renewedAt\":null,\"jar\":true,\"cookies\":[" + cookie("pref", "/library/", "null") + ","
+                + cookie("sess", "/", "null") + "],\"lastUpdate\":null,\"expired\":[]}", jar.toString());
+    }
+
     @Test
     void anExportedListIsStoredAndListedByNameNeverByValue() {
         var saved = JsonParser.parseString(getContent(put("books", JAR,
@@ -478,7 +501,7 @@ class CookieJarProxyTest extends FunctionalTest {
                         .map(e -> e.level() + " " + e.message()).toList());
         assertEquals(List.of("pref", "sess"), stored().listed().stream().map(CookieJar.Listed::name).toList());
         assertEquals("sess=" + SESSION, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
-                utils.AppClock.now()));
+                AppClock.now()));
     }
 
     @Test
@@ -523,7 +546,7 @@ class CookieJarProxyTest extends FunctionalTest {
         assertEquals("The export holds no cookie that has not expired.", refusal(put("books", JAR,
                 "{\"value\":\"[]\",\"hosts\":[\"" + bound() + "\"]}")));
         assertEquals("sess=" + SESSION, stored().header(okhttp3.HttpUrl.get("https://" + bound() + "/"),
-                utils.AppClock.now()), "a refused paste keeps the stored jar");
+                AppClock.now()), "a refused paste keeps the stored jar");
     }
 
     private static String refusal(play.mvc.Http.Response response) {

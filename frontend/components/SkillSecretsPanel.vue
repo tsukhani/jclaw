@@ -18,10 +18,19 @@
  * the rule the line suggests, flagged until the operator edits it, as the agent can change SKILL.md; it binds nothing
  * until saved. Replace ticks Renewed only for a stored secret with a rule. A name another skill's renewed secret holds
  * with no value yet is that skill's sign-in's to fill, so it gets no Add, which the server would refuse.
+ *
+ * JF-376: a cookie jar takes a browser's cookie export, pasted, chosen as a file or dropped, which the panel reads to
+ * preview and never draws; the server reads it again on Save. Its form leaves out Value, Value from and Renewed, and
+ * follows the stored kind in Replace, the declaration's in Add.
  */
 import type { ApiErrorDetails, HolderState, KeptSkillFile, SkillSecretCapture } from '~/types/api'
 import type { ExpectedSetting, Setting } from '~/components/SkillSettingsSection.vue'
 import { formatSize } from '~/utils/format'
+import {
+  applies, coverHosts, deleteJarText, fileTooBig, keptSentLine, listText, mapNote, MAX_EXPORT_BYTES, readExport,
+  readSummary, replacePlaceholder, sentLine,
+  type ExpiredCookie, type ExportRead, type JarCookie, type JarUpdate,
+} from '~/utils/cookie-jar'
 
 const props = defineProps<{ agentId: number, skillName: string }>()
 /** After a secret is added, replaced or deleted, so the page can redraw the skill's not-runnable flag. */
@@ -34,6 +43,11 @@ interface Secret {
   hasValue?: boolean
   capture?: SkillSecretCapture | null
   renewedAt?: string | null
+  jar?: boolean
+  /** A jar's cookies, never their values; null for any other secret. */
+  cookies?: JarCookie[] | null
+  lastUpdate?: JarUpdate | null
+  expired?: ExpiredCookie[] | null
 }
 interface Expected {
   name: string
@@ -50,6 +64,7 @@ interface Expected {
   suggested?: SkillSecretCapture | null
   /** The text after `from` on the skill's line when it is no rule the server can save. */
   unreadableSuggestion?: string | null
+  jar?: boolean
 }
 
 type CredentialPlace = 'json' | 'form' | 'header' | 'basic'
@@ -89,8 +104,29 @@ const formRuleSuggested = ref(false)
 const formHadRule = ref(false)
 /** The stored secret has a value, so a Replace that leaves Value empty keeps one. */
 const formHadValue = ref(false)
+/** The stored secret Replace opened on; null in Add. */
+const formSecret = ref<Secret | null>(null)
+/** A stored secret keeps its kind whatever SKILL.md now says, since the server refuses a change of kind. */
+const formJar = computed(() => (formMode.value === 'replace' ? !!formSecret.value?.jar : !!formDeclared.value?.jar))
+
+/** The export's text, kept out of reactive state and the DOM, and dropped on Save, Cancel or a new read. */
+let jarText = ''
+const jarRead = ref<ExportRead | null>(null)
+const jarReadError = ref<string | null>(null)
+/** A file dropped on the panel away from a jar's row or form, refused unread. */
+const dropRefused = ref<string | null>(null)
+/**
+ * Hosts as the jar's preview reads it: the field once typing has paused, or at once after Add <host>, so the live
+ * count line announces one sentence, not one per keystroke.
+ */
+const settledHosts = ref('')
+const SETTLE_MS = 500
+let settleTimer: ReturnType<typeof setTimeout> | undefined
+/** A refused Save answered the hosts it was sent with; once they change, or a new export is read, it no longer holds. */
+const writeErrorStale = ref(false)
 
 const { mutate, loading: saving, errorDetails: writeError } = useApiMutation()
+const shownWriteError = computed(() => (writeErrorStale.value ? null : writeError.value))
 const { mutate: mutateKept, errorDetails: keptWriteError } = useApiMutation()
 const { confirm } = useConfirm()
 const nameId = useId()
@@ -106,6 +142,17 @@ const credentialId = useId()
 const credentialChoicesId = useId()
 const credentialInId = useId()
 const credentialFieldId = useId()
+const cookiesId = useId()
+const cookiesHelpId = useId()
+const cookiesErrorId = useId()
+const hostsHelpId = useId()
+const summaryId = useId()
+const panelEl = ref<HTMLElement | null>(null)
+const jarFormEl = ref<HTMLFormElement | null>(null)
+const summaryEl = ref<HTMLElement | null>(null)
+const pasteAgainEl = ref<HTMLButtonElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const saveButton = ref<HTMLButtonElement | null>(null)
 
 const base = computed(() =>
   `/api/agents/${props.agentId}/skills/${encodeURIComponent(props.skillName)}/secrets`)
@@ -184,30 +231,40 @@ function ruleEdited() {
     || (field.length > 0 && formCredentialField.value === field.join(' '))
 }
 
+function forgetExport() {
+  jarText = ''
+  jarRead.value = null
+  jarReadError.value = null
+}
+
 function openAdd(declared: Expected | null = null) {
   formMode.value = 'add'
   formDeclared.value = declared
+  formSecret.value = null
   formName.value = declared?.name ?? ''
   formValue.value = ''
   formFromKept.value = ''
-  formHosts.value = ''
+  setHosts('')
   formRenew.value = !!declared?.renewed
   formHadRule.value = false
   formHadValue.value = false
   fillRule(declared?.renewed ? declared.suggested : null, true)
+  forgetExport()
 }
 
 function openReplace(secret: Secret) {
   formMode.value = 'replace'
   formDeclared.value = expected.value.find(e => e.name === secret.name) ?? null
+  formSecret.value = secret
   formName.value = secret.name
   formValue.value = ''
   formFromKept.value = ''
-  formHosts.value = secret.hosts.join(', ')
+  setHosts(secret.hosts.join(', '))
   formHadRule.value = !!secret.capture
   formHadValue.value = secret.hasValue !== false
   formRenew.value = !!secret.capture
   fillRule(secret.capture, false)
+  forgetExport()
 }
 
 /** Ticking Renewed with the rule still blank fills it from the skill's suggestion, if it has one. */
@@ -218,38 +275,77 @@ function renewToggled() {
 
 function closeForm() {
   formMode.value = null
+  formSecret.value = null
   formValue.value = ''
+  forgetExport()
+  dropRefused.value = null
 }
 
 function hostList(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean)
 }
 
+function setHosts(text: string) {
+  clearTimeout(settleTimer)
+  formHosts.value = text
+  settledHosts.value = text
+}
+
+watch(formHosts, (text) => {
+  clearTimeout(settleTimer)
+  if (text === settledHosts.value) return
+  settleTimer = setTimeout(() => {
+    settledHosts.value = text
+    writeErrorStale.value = true
+  }, SETTLE_MS)
+})
+onBeforeUnmount(() => clearTimeout(settleTimer))
+
 async function save() {
-  const body: { value?: string, fromKept?: string, hosts: string[], capture?: SkillSecretCapture | null } = {
-    hosts: hostList(formHosts.value),
+  const body: {
+    value?: string
+    fromKept?: string
+    hosts: string[]
+    capture?: SkillSecretCapture | null
+    jar?: boolean
+  } = { hosts: hostList(formHosts.value) }
+  if (formJar.value) {
+    if (jarRead.value) body.value = jarText
+    // Replace sends no kind, so the server keeps the stored one; a new jar says it is one, in case SKILL.md changed.
+    if (formMode.value === 'add') body.jar = true
   }
-  if (formFromKept.value) body.fromKept = formFromKept.value
-  else if (formValue.value !== '') body.value = formValue.value
-  if (formRenew.value) {
-    body.capture = {
-      method: formMethod.value.trim(),
-      path: formPath.value.trim(),
-      from: formFrom.value,
-      field: formField.value.trim(),
-      credential: formCredential.value.trim(),
-      credentialIn: formCredentialPlace.value === 'basic'
-        ? 'basic'
-        : `${formCredentialPlace.value} ${formCredentialField.value.trim()}`.trim(),
+  else {
+    if (formFromKept.value) body.fromKept = formFromKept.value
+    else if (formValue.value !== '') body.value = formValue.value
+    if (formRenew.value) {
+      body.capture = {
+        method: formMethod.value.trim(),
+        path: formPath.value.trim(),
+        from: formFrom.value,
+        field: formField.value.trim(),
+        credential: formCredential.value.trim(),
+        credentialIn: formCredentialPlace.value === 'basic'
+          ? 'basic'
+          : `${formCredentialPlace.value} ${formCredentialField.value.trim()}`.trim(),
+      }
+    }
+    else if (formHadRule.value) {
+      body.capture = null
     }
   }
-  else if (formHadRule.value) {
-    body.capture = null
-  }
+  writeErrorStale.value = false
+  const fromSave = document.activeElement === saveButton.value
   const saved = await mutate(`${base.value}/${encodeURIComponent(formName.value.trim())}`, { method: 'PUT', body })
   formValue.value = ''
-  if (saved === null) return
-  formMode.value = null
+  if (saved === null) {
+    // Save is disabled while the PUT is out, which drops its focus to the page; the refusal is read from there.
+    if (fromSave) {
+      await nextTick()
+      saveButton.value?.focus()
+    }
+    return
+  }
+  closeForm()
   await load()
   emit('changed')
 }
@@ -257,7 +353,9 @@ async function save() {
 async function remove(secret: Secret) {
   const ok = await confirm({
     title: 'Delete secret',
-    message: `Delete ${secret.name}? The skill can no longer use it, and its value cannot be recovered.`,
+    message: secret.jar
+      ? deleteJarText(secret.name, secret.cookies?.length ?? 0, secret.hosts)
+      : `Delete ${secret.name}? The skill can no longer use it, and its value cannot be recovered.`,
     confirmText: 'Delete',
     variant: 'danger',
   })
@@ -266,6 +364,84 @@ async function remove(secret: Secret) {
     await load()
     emit('changed')
   }
+}
+
+type Via = 'paste' | 'typed' | 'file' | 'drop' | 'row'
+
+/**
+ * Reads an export and moves focus only where the element that held it is gone or the form just opened: a paste, a
+ * chosen file or a drop on the row leaves the summary focused; a typed export leaves focus where the user tabbed, or on
+ * Paste a different export when that place went with the field; a drop on the form leaves focus alone unless it was in
+ * the field.
+ */
+async function takeExport(text: string, via: Via, file: string | null = null, next: Element | null = null) {
+  const r = readExport(text, Date.now())
+  writeErrorStale.value = true
+  dropRefused.value = null
+  if (!r.ok) {
+    forgetExport()
+    jarReadError.value = r.message
+    await nextTick()
+    if (focusLost()) document.getElementById(cookiesId)?.focus()
+    return
+  }
+  jarText = text
+  jarReadError.value = null
+  jarRead.value = { form: r.form, cookies: r.cookies, expired: r.expired, file }
+  await nextTick()
+  if (via === 'paste' || via === 'file' || via === 'row') summaryEl.value?.focus()
+  else if (via === 'typed') {
+    if (!next || !next.isConnected) pasteAgainEl.value?.focus()
+  }
+  else if (focusLost()) summaryEl.value?.focus()
+}
+
+function focusLost() {
+  return !document.activeElement || document.activeElement === document.body
+}
+
+async function takeExportFile(file: File, via: Via) {
+  if (file.size > MAX_EXPORT_BYTES) {
+    forgetExport()
+    jarReadError.value = fileTooBig(file.name, formatSize(file.size))
+    return
+  }
+  await takeExport(await file.text(), via, file.name)
+}
+
+// A paste never lands in the field, so the export's values are never drawn.
+function onExportPaste(e: ClipboardEvent) {
+  e.preventDefault()
+  takeExport(e.clipboardData?.getData('text') ?? '', 'paste')
+}
+
+// The field cannot stop typed text from drawing, so it is read and cleared as soon as focus leaves.
+function onExportBlur(e: FocusEvent) {
+  const el = e.target as HTMLTextAreaElement
+  const text = el.value
+  el.value = ''
+  if (text.trim()) takeExport(text, 'typed', null, e.relatedTarget as Element | null)
+}
+
+async function onExportFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) await takeExportFile(file, 'file')
+}
+
+function pasteAgain() {
+  forgetExport()
+  nextTick(() => document.getElementById(cookiesId)?.focus())
+}
+
+async function addHost(host: string) {
+  setHosts([...hostList(formHosts.value), host].join(', '))
+  writeErrorStale.value = true
+  await nextTick()
+  const el = document.getElementById(hostsId) as HTMLInputElement | null
+  el?.focus()
+  el?.setSelectionRange(el.value.length, el.value.length)
 }
 
 async function removeKept(file: KeptSkillFile) {
@@ -307,6 +483,117 @@ const hostsPlaceholder = computed(() =>
   formDeclared.value?.exampleHosts.length
     ? `for example ${formDeclared.value.exampleHosts.join(', ')}`
     : 'api.example.com, nas.example.com:5001')
+
+const jarHosts = computed(() => hostList(settledHosts.value))
+/** What the preview counts: what was read, or in Replace with nothing read, the jar's own cookies. */
+const jarPreview = computed<JarCookie[] | null>(() => {
+  if (!formJar.value) return null
+  const cookies = jarRead.value?.cookies ?? (formMode.value === 'replace' ? formSecret.value?.cookies ?? [] : [])
+  return cookies.length ? cookies : null
+})
+const jarNotSent = computed(() => (jarPreview.value ?? []).filter(c => !jarHosts.value.some(h => applies(c, h))))
+const jarCover = computed(() => coverHosts(jarNotSent.value))
+/** A typed host that gets none of the cookies while another gets some. */
+const jarIdleHosts = computed(() => {
+  const cookies = jarPreview.value ?? []
+  const getting = jarHosts.value.filter(h => cookies.some(c => applies(c, h)))
+  return getting.length ? jarHosts.value.filter(h => !getting.includes(h)) : []
+})
+const jarLine = computed(() => {
+  const cookies = jarPreview.value
+  if (!cookies) return ''
+  return jarRead.value ? sentLine(cookies, jarHosts.value) : keptSentLine(cookies, jarHosts.value)
+})
+const jarSummary = computed(() => (jarRead.value ? readSummary(jarRead.value) : ''))
+const jarMapNote = computed(() => (jarRead.value?.form === 'map' ? mapNote(jarHosts.value, jarRead.value.cookies.length) : ''))
+/** The stored jar holds copies of a pasted map, which a Hosts-only Replace does not make for a new host. */
+const holdsMapCopies = computed(() => !!formSecret.value?.cookies?.some(c => c.guessed))
+
+/** The jars a file may be dropped on: each row offering Add or Replace for one. */
+const droppableJars = computed(() => [
+  ...declaredElsewhere.value.filter(e => e.jar && !e.set && !e.setIn).map(e => e.name),
+  ...secrets.value.filter(s => s.jar).map(s => s.name),
+])
+const listsJar = computed(() => secrets.value.some(s => s.jar) || declaredElsewhere.value.some(e => e.jar))
+
+function dropRefusal(): string {
+  const names = droppableJars.value
+  if (names.length === 1) return `Drop the export on ${names[0]}'s row or its form, not elsewhere on the panel.`
+  if (names.length > 1) return `Drop the export on the row or form of the jar it is for: ${listText(names, 'or')}.`
+  return 'This skill has no cookie jar of its own here to drop an export on.'
+}
+
+function hasFiles(e: DragEvent) {
+  return !!e.dataTransfer?.types.includes('Files')
+}
+
+function inJarForm(target: EventTarget | null) {
+  return formMode.value !== null && formJar.value && !!jarFormEl.value?.contains(target as Node)
+}
+
+/**
+ * While the panel lists a jar, a file dragged anywhere on it is taken: a browser left to itself opens a dropped export
+ * in a new tab, every value in view. A drop on the open jar form also takes dropped text, read as a paste.
+ */
+function onPanelDragOver(e: DragEvent) {
+  if (inJarForm(e.target) || (listsJar.value && hasFiles(e))) {
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+  }
+}
+
+async function onPanelDrop(e: DragEvent) {
+  const dt = e.dataTransfer
+  if (!dt) return
+  // The browser empties a drop's data once its handler returns, so it is taken before any await.
+  const dropped = { files: [...dt.files], text: dt.getData('text/plain') }
+  if (inJarForm(e.target)) {
+    e.preventDefault()
+    return readDrop(dropped, 'drop')
+  }
+  if (!listsJar.value || !hasFiles(e)) return
+  e.preventDefault()
+  const row = (e.target as Element | null)?.closest<HTMLElement>('[data-jar-drop]')
+  const name = row?.dataset.jarName
+  const stored = row?.dataset.jarDrop === 'replace' ? secrets.value.find(s => s.name === name && s.jar) : undefined
+  const declared = row?.dataset.jarDrop === 'add' ? declaredElsewhere.value.find(d => d.name === name && d.jar) : undefined
+  if (!stored && !declared) {
+    dropRefused.value = dropRefusal()
+    return
+  }
+  dropRefused.value = null
+  if (formMode.value === null || formName.value !== name) {
+    if (stored) openReplace(stored)
+    else openAdd(declared!)
+  }
+  await nextTick()
+  return readDrop(dropped, 'row')
+}
+
+function readDrop(dropped: { files: File[], text: string }, via: Via) {
+  if (dropped.files.length > 1) {
+    forgetExport()
+    jarReadError.value = `Drop one export file at a time, not ${dropped.files.length}.`
+    return
+  }
+  if (dropped.files[0]) return takeExportFile(dropped.files[0], via)
+  if (dropped.text) return takeExport(dropped.text, via)
+}
+
+/** While a jar's form is open, a file dropped off the panel is discarded rather than opened in a new tab. */
+function discardStrayFile(e: DragEvent) {
+  if (hasFiles(e) && !panelEl.value?.contains(e.target as Node)) e.preventDefault()
+}
+watch(() => formMode.value !== null && formJar.value, (open) => {
+  for (const type of ['dragover', 'drop'] as const) {
+    if (open) window.addEventListener(type, discardStrayFile)
+    else window.removeEventListener(type, discardStrayFile)
+  }
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('dragover', discardStrayFile)
+  window.removeEventListener('drop', discardStrayFile)
+})
 
 function setAt(iso: string) {
   return new Date(iso).toLocaleString()
@@ -357,9 +644,14 @@ watch(() => [props.agentId, props.skillName], () => {
 </script>
 
 <template>
+  <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- catches a dropped export file, which Choose file… and a paste also take from the keyboard -->
   <div
+    ref="panelEl"
     class="bg-surface-elevated border border-border"
     data-testid="skill-secrets"
+    @dragenter="onPanelDragOver"
+    @dragover="onPanelDragOver"
+    @drop="onPanelDrop"
   >
     <div class="px-4 py-2.5 border-b border-border flex items-center justify-between">
       <div class="flex items-center gap-2">
@@ -378,8 +670,17 @@ watch(() => [props.agentId, props.skillName], () => {
     </div>
 
     <p class="px-4 py-2 text-xs text-fg-muted">
-      Keys and passwords this skill uses on this agent. JClaw stores them encrypted, and no one can read a value
-      back, you included: you can only replace or delete it. Each secret names the hosts it may be sent to.
+      Keys, passwords and cookie jars this skill uses on this agent. JClaw stores them encrypted, and no one can read a
+      value back, you included: you can only replace or delete it. Each secret names the hosts it may be sent to.
+    </p>
+
+    <p
+      v-if="dropRefused"
+      role="alert"
+      class="px-4 pb-2 text-xs text-danger"
+      data-testid="jar-drop-refused"
+    >
+      {{ dropRefused }}
     </p>
 
     <p
@@ -419,10 +720,16 @@ watch(() => [props.agentId, props.skillName], () => {
         :key="item.name"
         class="px-4 py-2.5 flex items-center justify-between gap-3"
         :data-testid="`declared-${item.name}`"
+        :data-jar-drop="item.jar && !item.set && !item.setIn ? 'add' : undefined"
+        :data-jar-name="item.jar ? item.name : undefined"
       >
         <div class="min-w-0">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-xs text-fg-strong">{{ item.name }}</span>
+            <span
+              v-if="item.jar"
+              class="text-xs text-fg-muted border border-border px-1"
+            >Cookie jar</span>
             <span
               v-if="item.filledBySignIn && item.setIn === skillName"
               class="text-xs text-fg-muted border border-border px-1"
@@ -473,7 +780,7 @@ watch(() => [props.agentId, props.skillName], () => {
           </div>
         </div>
         <button
-          v-if="!item.set && !item.setIn"
+          v-if="!item.set && !item.setIn && !(formMode === 'add' && formDeclared?.name === item.name)"
           type="button"
           class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted shrink-0"
           :aria-label="`Add ${item.name}`"
@@ -488,72 +795,84 @@ watch(() => [props.agentId, props.skillName], () => {
       v-if="secrets.length"
       class="divide-y divide-border border-t border-border"
     >
-      <div
+      <template
         v-for="secret in secrets"
         :key="secret.name"
-        class="px-4 py-2.5 flex items-center justify-between gap-3"
-        :data-testid="`secret-${secret.name}`"
       >
-        <div class="min-w-0">
-          <div class="font-mono text-xs text-fg-strong">
-            {{ secret.name }}
+        <SkillJarRow
+          v-if="secret.jar"
+          :secret="secret"
+          :description="describe(secret.name)"
+          @replace="openReplace(secret)"
+          @delete="remove(secret)"
+        />
+        <div
+          v-else
+          class="px-4 py-2.5 flex items-center justify-between gap-3"
+          :data-testid="`secret-${secret.name}`"
+        >
+          <div class="min-w-0">
+            <div class="font-mono text-xs text-fg-strong">
+              {{ secret.name }}
+            </div>
+            <div
+              v-if="describe(secret.name)"
+              class="text-xs text-fg-muted"
+            >
+              {{ describe(secret.name) }}
+            </div>
+            <div class="text-xs text-fg-muted break-all">
+              Sent only to {{ secret.hosts.join(', ') }} · set {{ setAt(secret.setAt) }}
+            </div>
+            <div
+              v-if="secret.capture"
+              class="text-xs text-fg-muted break-all"
+              :data-testid="`secret-${secret.name}-renewal`"
+            >
+              Taken from the answer to {{ ruleText(secret.capture) }} ·
+              <template v-if="secret.renewedAt">
+                renewed {{ setAt(secret.renewedAt) }}
+              </template>
+              <template v-else-if="secret.hasValue === false">
+                no value yet: JClaw stores one at the skill's next sign-in
+              </template>
+              <template v-else>
+                not renewed yet
+              </template>
+            </div>
+            <div
+              v-else-if="renewedWithoutRule(secret)"
+              class="text-xs text-fg-muted"
+              :data-testid="`secret-${secret.name}-no-rule`"
+            >
+              {{ noRuleNote }}
+            </div>
           </div>
-          <div
-            v-if="describe(secret.name)"
-            class="text-xs text-fg-muted"
-          >
-            {{ describe(secret.name) }}
-          </div>
-          <div class="text-xs text-fg-muted break-all">
-            Sent only to {{ secret.hosts.join(', ') }} · set {{ setAt(secret.setAt) }}
-          </div>
-          <div
-            v-if="secret.capture"
-            class="text-xs text-fg-muted break-all"
-            :data-testid="`secret-${secret.name}-renewal`"
-          >
-            Taken from the answer to {{ ruleText(secret.capture) }} ·
-            <template v-if="secret.renewedAt">
-              renewed {{ setAt(secret.renewedAt) }}
-            </template>
-            <template v-else-if="secret.hasValue === false">
-              no value yet: JClaw stores one at the skill's next sign-in
-            </template>
-            <template v-else>
-              not renewed yet
-            </template>
-          </div>
-          <div
-            v-else-if="renewedWithoutRule(secret)"
-            class="text-xs text-fg-muted"
-            :data-testid="`secret-${secret.name}-no-rule`"
-          >
-            {{ noRuleNote }}
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted"
+              :aria-label="`Replace ${secret.name}`"
+              @click="openReplace(secret)"
+            >
+              Replace
+            </button>
+            <button
+              type="button"
+              class="text-xs px-2 py-1 border border-border text-red-700 dark:text-red-400 hover:bg-muted"
+              :aria-label="`Delete ${secret.name}`"
+              @click="remove(secret)"
+            >
+              Delete
+            </button>
           </div>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted"
-            :aria-label="`Replace ${secret.name}`"
-            @click="openReplace(secret)"
-          >
-            Replace
-          </button>
-          <button
-            type="button"
-            class="text-xs px-2 py-1 border border-border text-red-700 dark:text-red-400 hover:bg-muted"
-            :aria-label="`Delete ${secret.name}`"
-            @click="remove(secret)"
-          >
-            Delete
-          </button>
-        </div>
-      </div>
+      </template>
     </div>
 
     <form
       v-if="formMode !== null"
+      ref="jarFormEl"
       class="px-4 py-3 border-t border-border space-y-2"
       autocomplete="off"
       data-testid="secret-form"
@@ -582,8 +901,114 @@ watch(() => [props.agentId, props.skillName], () => {
           class="mt-1 w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong"
         >
       </label>
+      <template v-if="formJar">
+        <div
+          v-if="jarRead"
+          data-testid="jar-read"
+        >
+          <span class="block text-xs text-fg-muted">{{ formMode === 'replace' ? 'New cookies' : 'Cookies' }}</span>
+          <div class="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <p
+              :id="summaryId"
+              ref="summaryEl"
+              tabindex="-1"
+              class="text-xs text-fg-strong break-words min-w-0"
+              data-testid="jar-read-summary"
+            >
+              {{ jarSummary }}
+            </p>
+            <button
+              ref="pasteAgainEl"
+              type="button"
+              class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted shrink-0"
+              :aria-describedby="summaryId"
+              @click="pasteAgain"
+            >
+              Paste a different export
+            </button>
+          </div>
+          <p
+            v-if="jarMapNote"
+            class="mt-1 text-xs text-fg-muted"
+            data-testid="jar-map-note"
+          >
+            {{ jarMapNote }}
+          </p>
+        </div>
+        <div v-else>
+          <label
+            :for="cookiesId"
+            class="block"
+          >
+            <span class="block text-xs text-fg-muted">{{ formMode === 'replace' ? 'New cookies' : 'Cookies' }}</span>
+            <!-- Not bound to a model: a paste never lands here, and typed text is read and cleared on blur. -->
+            <textarea
+              :id="cookiesId"
+              name="secret-jar"
+              rows="3"
+              spellcheck="false"
+              autocomplete="off"
+              :aria-describedby="jarReadError ? `${cookiesErrorId} ${cookiesHelpId}` : cookiesHelpId"
+              :aria-invalid="jarReadError ? 'true' : undefined"
+              :placeholder="formMode === 'replace' ? replacePlaceholder(formSecret?.cookies?.length ?? 0) : 'Paste the export here'"
+              class="mt-1 block w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong resize-y"
+              @paste="onExportPaste"
+              @blur="onExportBlur"
+            />
+          </label>
+          <p
+            v-if="jarReadError"
+            :id="cookiesErrorId"
+            class="mt-1 text-xs text-danger"
+            role="alert"
+            data-testid="jar-read-error"
+          >
+            {{ jarReadError }}
+          </p>
+          <div class="mt-1 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted"
+              data-testid="jar-choose-file"
+              @click="fileInput?.click()"
+            >
+              Choose file…
+            </button>
+            <input
+              ref="fileInput"
+              type="file"
+              accept=".json,application/json"
+              class="hidden"
+              tabindex="-1"
+              aria-hidden="true"
+              data-testid="jar-file"
+              @change="onExportFile"
+            >
+            <span class="text-xs text-fg-muted">or paste the file's text above</span>
+          </div>
+          <p
+            :id="cookiesHelpId"
+            class="mt-1 text-xs text-fg-muted"
+          >
+            The JSON a browser's cookie export saves: a list of cookies, each with a name and a value and usually a
+            domain, path and expiry, or a map of each name to its value. JClaw shows what it read without the values.
+            The skill's commands never see these cookies: the secrets proxy adds them to the skill's requests to the
+            hosts below, and keeps the cookies those hosts set in answer.
+          </p>
+          <p
+            v-if="formMode === 'replace'"
+            class="mt-1 text-xs text-fg-muted"
+            data-testid="jar-replace-note"
+          >
+            A new export replaces every cookie in the jar, those the proxy updated included.<template v-if="holdsMapCopies">
+              Cookies pasted as a map were set for the hosts in Hosts at that paste only: a host added here gets none of
+              them until you paste the map again.
+            </template>
+          </p>
+        </div>
+      </template>
       <label
-        v-if="kept.length"
+        v-if="kept.length && !formJar"
         :for="sourceId"
         class="block"
       >
@@ -607,7 +1032,7 @@ watch(() => [props.agentId, props.skillName], () => {
         </select>
       </label>
       <p
-        v-if="formFromKept"
+        v-if="formFromKept && !formJar"
         class="text-xs text-fg-muted"
         data-testid="secret-form-kept-note"
       >
@@ -616,7 +1041,7 @@ watch(() => [props.agentId, props.skillName], () => {
         at either end. JClaw deletes the kept file once each name in it that this skill asks for has a value.
       </p>
       <label
-        v-else
+        v-else-if="!formJar"
         :for="valueId"
         class="block"
       >
@@ -632,22 +1057,70 @@ watch(() => [props.agentId, props.skillName], () => {
           class="mt-1 w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong"
         >
       </label>
-      <label
-        :for="hostsId"
-        class="block"
-      >
-        <span class="block text-xs text-fg-muted">Hosts it may be sent to</span>
-        <input
-          :id="hostsId"
-          v-model="formHosts"
-          type="text"
-          name="secret-hosts"
-          spellcheck="false"
-          :placeholder="hostsPlaceholder"
-          class="mt-1 w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong"
+      <div>
+        <label
+          :for="hostsId"
+          class="block"
         >
-      </label>
+          <span class="block text-xs text-fg-muted">Hosts it may be sent to</span>
+          <input
+            :id="hostsId"
+            v-model="formHosts"
+            type="text"
+            name="secret-hosts"
+            spellcheck="false"
+            :aria-describedby="formJar ? hostsHelpId : undefined"
+            :placeholder="hostsPlaceholder"
+            class="mt-1 w-full font-mono text-xs bg-surface border border-border px-2 py-1 text-fg-strong"
+          >
+        </label>
+        <p
+          v-if="formJar"
+          :id="hostsHelpId"
+          class="mt-1 text-xs text-fg-muted"
+        >
+          Exact host names. Cookies these hosts set for a command given the jar go into the jar; no command sees a
+          cookie they set.
+        </p>
+      </div>
+      <div
+        v-if="jarPreview"
+        class="space-y-1.5"
+        data-testid="jar-preview"
+      >
+        <p
+          aria-live="polite"
+          class="text-xs"
+          :class="jarNotSent.length || jarIdleHosts.length ? 'text-warning' : 'text-fg-muted'"
+          data-testid="jar-sent-line"
+        >
+          {{ jarLine }}
+        </p>
+        <div
+          v-if="jarCover.length"
+          class="flex flex-wrap gap-2"
+        >
+          <button
+            v-for="h in jarCover"
+            :key="h"
+            type="button"
+            class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted"
+            data-testid="jar-add-host"
+            @click="addHost(h)"
+          >
+            Add {{ h }}
+          </button>
+        </div>
+        <SkillCookieList
+          v-if="jarRead"
+          :cookies="jarRead.cookies"
+          :hosts="jarHosts"
+          :left-out="jarRead.expired"
+          label="Cookies read from the export"
+        />
+      </div>
       <label
+        v-if="!formJar"
         :for="renewId"
         class="flex items-center gap-2 text-xs text-fg-strong"
       >
@@ -661,7 +1134,7 @@ watch(() => [props.agentId, props.skillName], () => {
         Renewed: JClaw takes its value from a sign-in answer
       </label>
       <fieldset
-        v-if="formRenew"
+        v-if="formRenew && !formJar"
         class="min-w-0 space-y-2 border-l-2 border-border pl-3"
         data-testid="secret-form-rule"
       >
@@ -854,12 +1327,14 @@ watch(() => [props.agentId, props.skillName], () => {
         The description and the example host come from the skill's own files, which the agent can change. Enter the
         host of the real service: the secret is sent to every host you type here.
       </p>
-      <ApiErrorAlert :error="writeError" />
+      <ApiErrorAlert :error="shownWriteError" />
       <div class="flex items-center gap-2">
         <button
+          ref="saveButton"
           type="submit"
           class="text-xs px-2 py-1 border border-border text-fg-strong hover:bg-muted disabled:opacity-50"
           :disabled="saving"
+          data-testid="secret-save"
         >
           {{ saving ? 'Saving…' : 'Save' }}
         </button>
