@@ -3728,6 +3728,7 @@ are listed above it.
 - com.typesafe:config
 - com.zaxxer:HikariCP
 - com.zaxxer:SparseBitSet
+- frontend-design
 - io.netty:netty-buffer
 - io.netty:netty-codec-base
 - io.netty:netty-codec-classes-quic
