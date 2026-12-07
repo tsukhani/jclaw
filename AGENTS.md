@@ -59,7 +59,7 @@ AI agent platform on a Play 1.x fork (Java 25, virtual threads) with a Nuxt 4 SP
 - Stub only what crosses a process or network boundary (`HttpFactories.runWith`, `registerEndpoint`, a `*ForTest` seam), never the code under test: a test that stubs what it checks passes whatever the code does.
 - A path the live instance also uses resolves through a `%test` setting (`grapheval.root` puts it under `tmp/test-graph-eval`), never by moving the real file aside and back: the suite runs beside a live instance, and a write landing in the gap is overwritten by the restore.
 - Name a test after the behaviour it pins (`cancellingTheConfirmationDeletesNothing`), so a failure says what broke.
-- Assemble a fixture shaped like a real provider credential (a Stripe key, a Slack token or webhook address, a GitLab or GitHub token) at runtime, as in `"sk_" + "live_" + "…"`, never as one literal: GitHub's push protection refuses a made-up one as readily as a real one, after `origin` has taken the release, as v1.1.1's push did on four (JF-819). `/secret-scan` lists the formats and fails a release carrying one.
+- Split a fixture shaped like a real provider credential (a Stripe key, a Slack token or webhook address, a GitLab or GitHub token) across string literals at its prefix, as in `"sk_" + "live_…"`, never as one literal. The compiled value is the same, and GitHub's push protection, which reads the pushed text, refuses a made-up one as readily as a real one, after `origin` has taken the release, as v1.1.1's push did on four (JF-819). `/secret-scan` lists the formats and fails a release carrying one.
 
 ## Conventions that differ from defaults
 
