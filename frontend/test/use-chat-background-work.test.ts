@@ -71,11 +71,11 @@ function serveEndpoint(convo: number) {
   })
 }
 
-async function mountWork(convo: Ref<number | null>) {
+async function mountWork(convo: Ref<number | null>, railShown?: Ref<boolean>) {
   let api!: ChatBackgroundWork
   const Host = defineComponent({
     setup() {
-      api = useChatBackgroundWork(convo)
+      api = useChatBackgroundWork(convo, railShown)
       return () => h('div', [h(ConfirmDialog)])
     },
   })
@@ -336,6 +336,70 @@ describe('useChatBackgroundWork — arrivals and announcements', () => {
     expect(api.arrivals.value).toBe(0)
     expect(api.announcement.value).toBe('')
     expect(api.ended.value.map(r => `${r.key} ${r.status} ${r.outcome}`)).toEqual(['TASK#12 COMPLETED Digest sent to 3 channels'])
+  })
+})
+
+describe('useChatBackgroundWork — what arrives while the rail is out of view', () => {
+  it('marks work that starts while the rail is hidden, until the rail shows again', async () => {
+    serve(601, [research])
+    const railShown = ref(false)
+    const { api } = await mountWork(ref(601), railShown)
+    expect(api.arrivedWhileHidden.value).toBe(false)
+
+    serve(601, [research, crawl])
+    await api.refresh()
+    await flushPromises()
+    expect(api.arrivedWhileHidden.value).toBe(true)
+
+    railShown.value = true
+    await flushPromises()
+    expect(api.arrivedWhileHidden.value).toBe(false)
+  })
+
+  it('marks work that ends while the rail is hidden', async () => {
+    serve(601, [research, crawl])
+    const { api } = await mountWork(ref(601), ref(false))
+
+    serve(601, [research], [bgEnded(crawl, 'FAILED', 'FAILED', 'Blocked by a captcha after 3 pages')])
+    await api.refresh()
+    await flushPromises()
+
+    expect(api.arrivals.value).toBe(1)
+    expect(api.arrivedWhileHidden.value).toBe(true)
+  })
+
+  it('marks nothing for a change made while the rail shows, nor for a read that changes nothing while it is hidden', async () => {
+    serve(601, [research])
+    const railShown = ref(true)
+    const { api } = await mountWork(ref(601), railShown)
+
+    serve(601, [research, crawl])
+    await api.refresh()
+    await flushPromises()
+    expect(api.arrivals.value).toBe(1)
+    expect(api.arrivedWhileHidden.value).toBe(false)
+
+    railShown.value = false
+    await api.refresh()
+    await flushPromises()
+    expect(api.arrivals.value).toBe(1)
+    expect(api.arrivedWhileHidden.value).toBe(false)
+  })
+
+  it('marks nothing for a conversation\'s first read, and forgets the mark when another conversation opens', async () => {
+    serve(601, [research])
+    serve(602, [crawl], [bgEnded(digest, 'FAILED', 'FAILED', 'boom')])
+    const convo = ref<number | null>(601)
+    const { api } = await mountWork(convo, ref(false))
+    serve(601, [research, crawl])
+    await api.refresh()
+    await flushPromises()
+    expect(api.arrivedWhileHidden.value).toBe(true)
+
+    convo.value = 602
+    await vi.waitFor(() => expect(api.loadedFor.value).toBe(602))
+
+    expect(api.arrivedWhileHidden.value).toBe(false)
   })
 })
 

@@ -20,6 +20,7 @@ import ChatBackgroundDetail from '~/components/chat/background/ChatBackgroundDet
 import {
   formatElapsed,
   KIND_WORD,
+  openCounts,
   type BackgroundKind,
   type BackgroundRow,
   type BackgroundStatus,
@@ -51,7 +52,7 @@ const running = computed(() => props.work.running.value)
 const ended = computed(() => props.work.ended.value)
 
 const count = computed(() => {
-  const parts = running.value.length || !ended.value.length ? [`${running.value.length} running`] : []
+  const parts = openCounts(running.value)
   if (ended.value.length) parts.push(`${ended.value.length} just ended`)
   return parts.join(' · ')
 })
@@ -199,6 +200,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
     :count="count"
     :count-short="countShort"
     :arrivals="work.arrivals.value"
+    :arrived-while-hidden="work.arrivedWhileHidden.value"
     @pointerenter="pointerIn = true"
     @pointerleave="pointerIn = false"
     @focusin="focusIn = true"

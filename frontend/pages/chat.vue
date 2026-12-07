@@ -43,7 +43,7 @@ import { useChatBackgroundTurn } from '~/composables/useChatBackgroundTurn'
 import { SCRAPE_JOB_REPLY_GRACE_MS, scrapeJobEndedKey } from '~/composables/useScrapeJobChat'
 import { mcpAppHostKey } from '~/composables/useMcpAppBridge'
 import { useChatSubagents } from '~/composables/useChatSubagents'
-import { useChatBackgroundWork } from '~/composables/useChatBackgroundWork'
+import { openCounts, useChatBackgroundWork } from '~/composables/useChatBackgroundWork'
 import { useMediaGenPolling } from '~/composables/useMediaGenPolling'
 import { useChatStream } from '~/composables/useChatStream'
 import { useConversationSummaries } from '~/composables/useConversationSummaries'
@@ -419,13 +419,16 @@ const btw = useChatBtw({ selectedConvoId, selectedAgentId, shell: chatShell })
 // The rail's Background section (JF-207). Its reports to the frame are made here, since the rail slot renders only
 // while the rail shows, and once a read has answered for the open conversation, so the frame never docks on a report
 // that only meant "not read yet". An ended row keeps the rail until the operator has seen it.
-const backgroundWork = useChatBackgroundWork(selectedConvoId)
+const backgroundWork = useChatBackgroundWork(selectedConvoId, computed(() => chatShell.rail.value.shown))
 const backgroundShown = computed(() => backgroundWork.running.value.length + backgroundWork.ended.value.length > 0)
-watch([backgroundWork.loadedFor, backgroundShown, () => backgroundWork.running.value.length], () => {
+const backgroundOpenCounts = computed(() => openCounts(backgroundWork.running.value))
+watch([backgroundWork.loadedFor, backgroundShown, () => backgroundOpenCounts.value.join()], () => {
   if (backgroundWork.loadedFor.value == null || backgroundWork.loadedFor.value !== selectedConvoId.value) return
   const n = backgroundWork.running.value.length
+  const parts = backgroundOpenCounts.value
   chatShell.setAvailable('rail', backgroundShown.value, 'background')
-  chatShell.setBadge('background', n, `${n} running`)
+  // The toggle shows one number, so when the work stands more than one way their sum leads the name (WCAG 2.5.3).
+  chatShell.setBadge('background', n, parts.length > 1 ? `${n} in the background (${parts.join(', ')})` : parts[0] ?? '')
 })
 
 // An MCP server's form waiting on the operator in this conversation, one at a time.

@@ -188,12 +188,25 @@ describe('ChatBackgroundSection — the list', () => {
     ])
     const w = await mountSection()
 
+    expect(count(w)).toBe('1 running · 1 waiting · 1 paused')
     expect(metaLine(w, 'SCRAPE#9')).toBe('Scrape · Waiting Stop')
     expect(row(w, 'SCRAPE#9').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
     expect(metaLine(w, 'SCRAPE#8')).toBe('Scrape · Paused 1:01 Stop')
     expect(row(w, 'SCRAPE#8').find('[data-testid="chat-background-paused-reason"]').text()).toBe('Paused by the operator')
     expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Stopping… 0:02')
     expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').exists()).toBe(false)
+  })
+
+  it('counts only the work that is running as running, leaving out a status no row has', async () => {
+    serve([
+      bgItem({ kind: 'SCRAPE', id: 8, name: 'https://paused.test/', status: 'PAUSED', recordedStatus: 'PAUSED', elapsedMs: 61_000 }),
+      bgItem({ kind: 'SCRAPE', id: 9, name: 'https://interrupted.test/', status: 'PAUSED', recordedStatus: 'INTERRUPTED', elapsedMs: 5_000 }),
+    ], [bgEnded(research, 'COMPLETED', 'COMPLETED', null)])
+    const w = await mountSection()
+    const section = w.findComponent(ChatRailSection)
+
+    expect(section.props('count')).toBe('2 paused · 1 just ended')
+    expect(section.props('countShort')).toBe('2 paused · 1 ended')
   })
 
   // jsdom lays nothing out, so this pins the classes the review's browser run measured: in the 288 px rail under

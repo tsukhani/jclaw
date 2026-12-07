@@ -49,6 +49,19 @@ export const KIND_WORD: Record<BackgroundKind, string> = {
   TASK: 'Task',
 }
 
+const OPEN_WORD = { RUNNING: 'running', WAITING: 'waiting', PAUSED: 'paused' } as const
+
+/**
+ * The work not yet ended, counted by how it stands: "4 running", "1 waiting", "1 paused", leaving out a status no row
+ * has. A scrape that has not started or is paused is listed among the running work, but is not running (F5).
+ */
+export function openCounts(rows: readonly BackgroundRow[]): string[] {
+  return (Object.keys(OPEN_WORD) as Array<keyof typeof OPEN_WORD>).flatMap((status) => {
+    const n = rows.filter(r => r.status === status).length
+    return n ? [`${n} ${OPEN_WORD[status]}`] : []
+  })
+}
+
 const ENDED_WORD: Partial<Record<BackgroundStatus, string>> = {
   COMPLETED: 'completed',
   FAILED: 'failed',
@@ -67,6 +80,11 @@ export interface ChatBackgroundWork {
   loadedFor: Readonly<Ref<number | null>>
   /** Bumped whenever work starts or ends while the conversation is open: the section's unseen dot. */
   arrivals: Readonly<Ref<number>>
+  /**
+   * Work started or ended while the rail was out of view, so the section was not mounted to count it; cleared once the
+   * rail shows, after the render that mounted the section with it.
+   */
+  arrivedWhileHidden: Readonly<Ref<boolean>>
   /** One line for the page's live region, per ending or failed Stop. */
   announcement: Readonly<Ref<string>>
   /** The client's clock, ticking each second while any row is listed. */
@@ -150,10 +168,15 @@ function endedLine(row: BackgroundRow): string {
 
 /**
  * The open conversation's background work (JF-207): its subagent and coding runs, the scrape jobs it asked for and the
- * task runs that report to it. Every change arrives as a `conversation.background_work` event, which re-reads the
- * list, so every tab shows the same work; the elapsed time ticks here from the server's figure.
+ * task runs that report or deliver to it. Every change arrives as a `conversation.background_work` event, which re-reads
+ * the list, so every tab shows the same work; the elapsed time ticks here from the server's figure.
+ *
+ * @param railShown whether the Activity rail is in view: the section is mounted only while it is
  */
-export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatBackgroundWork {
+export function useChatBackgroundWork(
+  conversationId: Ref<number | null>,
+  railShown: Readonly<Ref<boolean>> = ref(true),
+): ChatBackgroundWork {
   const runningRows = ref<BackgroundRow[]>([])
   const endedRows = ref<BackgroundRow[]>([])
   const loadedFor = ref<number | null>(null)
@@ -163,6 +186,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
   const receivedAt = ref(Date.now())
   const now = ref(Date.now())
   const arrivals = ref(0)
+  const arrivedWhileHidden = ref(false)
   const announcement = ref('')
   // Bumped when an ended row leaves, since `dropped()` is not reactive.
   const droppedRevision = ref(0)
@@ -190,6 +214,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     endedRows.value = []
     loadedFor.value = null
     baselineFor = null
+    arrivedWhileHidden.value = false
     asked.clear()
     errors.clear()
   }
@@ -238,7 +263,10 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
       const known = new Set([...before, ...endedRows.value.map(r => r.key)])
       const started = nextRunning.some(r => !before.has(r.key))
       const justEnded = nextEnded.filter(r => !known.has(r.key) || before.has(r.key))
-      if (started || justEnded.length) arrivals.value++
+      if (started || justEnded.length) {
+        arrivals.value++
+        if (!railShown.value) arrivedWhileHidden.value = true
+      }
       const shown = justEnded.filter(r => !dropped().has(scoped(convo, r.key)))
       if (shown.length) announce(shown.map(endedLine).join('. '))
     }
@@ -269,6 +297,10 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     clear()
     void refresh()
   }, { immediate: true })
+
+  watch(railShown, (shown) => {
+    if (shown) arrivedWhileHidden.value = false
+  }, { flush: 'post' })
 
   const { onEvent, onOpen } = useEventBus()
   onEvent('conversation.background_work', (data) => {
@@ -354,6 +386,7 @@ export function useChatBackgroundWork(conversationId: Ref<number | null>): ChatB
     ended,
     loadedFor,
     arrivals,
+    arrivedWhileHidden,
     announcement,
     now,
     elapsedMs,
