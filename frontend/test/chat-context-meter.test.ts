@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
+import axe from 'axe-core'
 import ChatContextMeter from '~/components/ChatContextMeter.vue'
 
 /**
@@ -364,5 +365,67 @@ describe('ChatContextMeter — the compact readout a phone-width header shows', 
       props: { promptTokens: 100, completionTokens: 50, contextWindow: null },
     })
     expect(component.find('[data-testid="context-readout-compact"]').text()).toBe('150')
+  })
+})
+
+/**
+ * The trigger's accessible name, as axe computes it, at a header width. jsdom applies no Tailwind, so the readout the
+ * container query hides at that width is hidden here by the very class that hides it in the browser.
+ */
+async function nameAt(width: 'compact' | 'wide', props: MeterProps): Promise<string> {
+  const component = await mountSuspended(ChatContextMeter, { props, attachTo: document.body })
+  try {
+    const button = component.find('button').element as HTMLButtonElement
+    const hiddenBy = width === 'wide' ? '@[44rem]/conv:hidden' : '@max-[44rem]/conv:hidden'
+    const hidden = [...button.querySelectorAll<HTMLElement>('*')].filter(el => el.classList.contains(hiddenBy))
+    expect(hidden).toHaveLength(1)
+    for (const el of hidden) el.style.display = 'none'
+    axe.setup(document)
+    try {
+      return axe.commons.text.accessibleText(button)
+    }
+    finally {
+      axe.teardown()
+    }
+  }
+  finally {
+    component.unmount()
+  }
+}
+
+describe('ChatContextMeter — the button\'s name starts with the readout the header shows (WCAG 2.5.3)', () => {
+  const half = { promptTokens: 30_000, completionTokens: 20_000, contextWindow: 100_000 }
+  const noLimit = { promptTokens: 1_000, completionTokens: 234, contextWindow: null }
+
+  it('names the counts first, then the share, at full width', async () => {
+    expect(await nameAt('wide', half)).toBe('50,000 / 100.0k tokens, conversation memory 50% full')
+  })
+
+  it('names the share first, then the counts, at phone width', async () => {
+    expect(await nameAt('compact', half)).toBe('50% full, conversation memory, 50,000 / 100.0k tokens')
+  })
+
+  it('counts toward the summary point when one is known', async () => {
+    const props = { promptTokens: 28_025, completionTokens: 179, contextWindow: 1_048_576, compactAt: 150_000 }
+    expect(await nameAt('wide', props)).toBe('28,204 / 150.0k tokens, conversation memory 19% full')
+    expect(await nameAt('compact', props)).toBe('19% full, conversation memory, 28,204 / 150.0k tokens')
+  })
+
+  it('names the count in tokens at phone width when no limit is known', async () => {
+    expect(await nameAt('compact', noLimit)).toBe('1,234 tokens, conversation memory')
+  })
+
+  it('names the count in tokens at full width when no limit is known, leaving out the dash that stands for one', async () => {
+    expect(await nameAt('wide', noLimit)).toBe('1,234 tokens, conversation memory')
+    const component = await mountSuspended(ChatContextMeter, { props: noLimit })
+    expect(component.find('[data-testid="context-readout"]').text()).toBe('1,234 / —')
+  })
+
+  it('names a conversation with no reply yet by its zero, with a limit and without', async () => {
+    const empty = { promptTokens: 0, completionTokens: 0 }
+    expect(await nameAt('compact', { ...empty, contextWindow: null })).toBe('0 tokens, conversation memory')
+    expect(await nameAt('wide', { ...empty, contextWindow: null })).toBe('0 tokens, conversation memory')
+    expect(await nameAt('compact', { ...empty, contextWindow: 100_000 })).toBe('0% full, conversation memory, 0 / 100.0k tokens')
+    expect(await nameAt('wide', { ...empty, contextWindow: 100_000 })).toBe('0 / 100.0k tokens, conversation memory 0% full')
   })
 })

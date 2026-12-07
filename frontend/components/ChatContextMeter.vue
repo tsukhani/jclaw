@@ -79,6 +79,15 @@ function kFormat(n: number): string {
 
 const triggerRight = computed(() => target.value ? kFormat(target.value) : '—')
 
+// What the button's name adds after the readout showing at the header's width, so the name starts with what is on
+// screen (WCAG 2.5.3): one aria-label could start with only one of the two readouts.
+const compactNameRest = computed(() => target.value
+  ? ` full, conversation memory, ${total.value.toLocaleString()} / ${triggerRight.value} tokens`
+  : ' tokens, conversation memory')
+const wideNameRest = computed(() => target.value
+  ? ` tokens, conversation memory ${percentLabel.value} full`
+  : ' tokens, conversation memory')
+
 const summary = computed(() => {
   const n = total.value.toLocaleString()
   if (!total.value) return 'Nothing to measure until the agent replies.'
@@ -134,28 +143,24 @@ function keepFocusWhereItIs(event: Event) {
         type="button"
         class="inline-flex items-center gap-2.5 px-2.5 py-1 rounded-md hover:bg-muted
                focus:outline-hidden focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring transition-colors"
-        :aria-label="target ? `${total.toLocaleString()} / ${triggerRight}, conversation memory ${percentLabel} full` : 'Conversation memory'"
         @mouseenter="open = true"
         @mouseleave="handleMouseLeave"
         @focus="open = true"
         @blur="open = false"
       >
         <!--
-          A header narrower than 44rem has no room for both counts beside the agent select; the label and the card
+          A header narrower than 44rem has no room for both counts beside the agent select; the name and the card
           keep them. It follows the conversation column (chat.vue's @container/conv), not the viewport: the long
           reading wrapped inside the 624 px column two docked side panels leave a 1440 px window.
         -->
-        <span
-          data-testid="context-readout-compact"
-          class="@[44rem]/conv:hidden text-sm font-mono text-fg-muted tabular-nums"
-        >
-          {{ target ? percentLabel : total.toLocaleString() }}
+        <span class="@[44rem]/conv:hidden text-sm font-mono text-fg-muted tabular-nums">
+          <span data-testid="context-readout-compact">{{ target ? percentLabel : total.toLocaleString() }}</span>
+          <span class="sr-only">{{ compactNameRest }}</span>
         </span>
-        <span
-          data-testid="context-readout"
-          class="@max-[44rem]/conv:hidden text-sm font-mono text-fg-muted tabular-nums"
-        >
-          {{ total.toLocaleString() }} / {{ triggerRight }}
+        <span class="@max-[44rem]/conv:hidden text-sm font-mono text-fg-muted tabular-nums">
+          <!-- The dash stands for no known limit; the name says "tokens" in its place. -->
+          <span data-testid="context-readout">{{ total.toLocaleString() }}<span :aria-hidden="target ? undefined : 'true'"> / {{ triggerRight }}</span></span>
+          <span class="sr-only">{{ wideNameRest }}</span>
         </span>
         <span class="w-10 h-1 bg-muted rounded-full overflow-hidden">
           <span
