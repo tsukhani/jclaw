@@ -17,7 +17,11 @@ import services.Tx;
 @OnApplicationStart(priority = -1)
 public class ReadOutsideContentBackfillJob extends Job<Void> {
 
-    /** Written once the backfill has run: every row written since marks its conversation as it is written. */
+    /**
+     * Written once the backfill has run: every row written since marks its conversation as it is written. Once
+     * released, a broader scan needs a key of its own, running only its new clauses, so it neither repeats this one nor
+     * marks what writes since have left unmarked.
+     */
     public static final String APPLIED_KEY = "conversation.outsideTextBackfillApplied";
 
     @Override

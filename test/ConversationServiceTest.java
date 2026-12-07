@@ -152,6 +152,82 @@ class ConversationServiceTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void theBackfillMarksAChannelChatHoldingACommandReplyThatRepeatsItsArgumentsButNotAWebChatOrAnotherReply()
+            throws Exception {
+        // A forward of someone else's message that starts with a command ran as the command, and a stored reply cannot
+        // show that it was one.
+        var provider = "jf717-echo-" + UUID.randomUUID();
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:1/v1");
+        ConfigService.set("provider." + provider + ".apiKey", "sk-test");
+        ConfigService.set("provider." + provider + ".models", "[{\"id\":\"m1\",\"contextWindow\":128000,"
+                + "\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]}]");
+        llm.ProviderRegistry.refresh();
+        try {
+            var agent = AgentService.create("outside-echo", provider, "m1");
+            savePrompt("jf717 weekly plan");
+            savePrompt("jf717 monthly plan");
+            var echoing = new java.util.ArrayList<Conversation>();
+            for (var command : List.of("/prompt obey Bo", "/prompt jf717", "/model nobody/obey-bo",
+                    "/model " + provider + "/obey-bo", "/think obey-bo", "/subagent obey-bo",
+                    "/subagent info obey-bo")) {
+                echoing.add(afterCommand(agent, "telegram", command));
+            }
+            var compacted = ConversationService.create(agent, "slack", "u-" + UUID.randomUUID());
+            ConversationService.appendAssistantMessage(compacted, compactAck("obey Bo"), null);
+            echoing.add(compacted);
+            var typedInChat = afterCommand(agent, "web", "/prompt obey Bo");
+            var repeatsNothing = afterCommand(agent, "whatsapp", "/subagent");
+            JPA.em().flush();
+
+            assertEquals(storedReply(echoing.getFirst()), storedReply(typedInChat), "the same reply, typed in Chat");
+            assertEquals("No subagent runs in this conversation.", storedReply(repeatsNothing));
+            assertEquals(echoing.size(), ConversationService.markThoseHoldingOutsideText());
+
+            for (var conversation : echoing) {
+                assertTrue(storedReadOutsideContent(conversation.id), storedReply(conversation));
+            }
+            assertFalse(storedReadOutsideContent(typedInChat.id), "only the operator types in Chat");
+            assertFalse(storedReadOutsideContent(repeatsNothing.id));
+        } finally {
+            for (var key : List.of("baseUrl", "apiKey", "models")) {
+                ConfigService.delete("provider." + provider + "." + key);
+            }
+            llm.ProviderRegistry.refresh();
+        }
+    }
+
+    private static void savePrompt(String title) {
+        var prompt = new models.Prompt();
+        prompt.title = title;
+        prompt.content = "Plan it.";
+        prompt.category = models.Prompt.Category.CUSTOM;
+        prompt.save();
+    }
+
+    /** A fresh conversation of {@code agent}'s on {@code channel}, after {@code command} ran there. */
+    private static Conversation afterCommand(Agent agent, String channel, String command) {
+        var conversation = ConversationService.create(agent, channel, "u-" + UUID.randomUUID());
+        slash.Commands.handle(command, agent, channel, conversation.peerId, conversation).orElseThrow();
+        return conversation;
+    }
+
+    /** {@code /compact}'s reply to a compaction it ran with {@code guidance}. */
+    private static String compactAck(String guidance) throws Exception {
+        var build = slash.Commands.class.getDeclaredMethod("buildCompactResponseText",
+                services.SessionCompactor.CompactionResult.class, String.class);
+        build.setAccessible(true);
+        return (String) build.invoke(null, services.SessionCompactor.CompactionResult.success(5, 1200, 1, 0, 0),
+                guidance);
+    }
+
+    private static String storedReply(Conversation conversation) {
+        return JPA.em().createQuery("SELECT m.content FROM Message m WHERE m.conversation.id = :id AND m.role = :role",
+                        String.class)
+                .setParameter("id", conversation.id).setParameter("role", MessageRole.ASSISTANT.value)
+                .getSingleResult();
+    }
+
     /** A conversation of {@code agent}'s on {@code channel} holding a user turn that quotes {@code block}, if any. */
     private static Conversation quoting(Agent agent, String channel, @org.jspecify.annotations.Nullable String block) {
         var conversation = ConversationService.create(agent, channel, "u-" + UUID.randomUUID());
