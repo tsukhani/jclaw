@@ -352,8 +352,12 @@ server, and leave that display's cookie readable; a tool whose `-auth` names a f
 every fenced command see that file empty, a fault that shows and leaks nothing (comment 18308). A process may choose
 only where it is in JClaw's user namespace, which no fenced command is; its real, effective, saved and filesystem uid
 are all JClaw's, and it started with no privileges its starter lacked
-(AT_SECURE in its `auxv`); and it is neither a bwrap nor the shell `withSignalFilter` starts bwrap through, matched by
-its exact script. Measured in the dev image: as uid 1000, `readlink` of a root process's `ns/user` gives nothing while its
+(AT_SECURE in its `auxv`, read as wide as its program's words, which its ELF class gives, since a 32-bit program's
+pairs are 32 bits wide on a 64-bit kernel); and it is neither a bwrap nor the shell `withSignalFilter` starts bwrap
+through, matched by its exact script. A process that names a file not yet taken has its files read again between two
+reads of its start time in `stat`, and names nothing unless the two agree: a pid freed while the scan reads it can pass
+to a fenced command's process, which runs as JClaw's uid with AT_SECURE clear (inferred, from the review of the
+branch). Measured in the dev image: as uid 1000, `readlink` of a root process's `ns/user` gives nothing while its
 `cmdline` reads, so a JClaw not run as root reads no other uid's process; as root, su, sudo-rs and sudo.ws at their
 password prompts, run by uid 1000, held real uid 1000 and the other three 0, with the caller's `XAUTHORITY` and argv and
 AT_SECURE set, so the uid filter keeps another user's names out of a root JClaw's fence. The bwrap JClaw starts for
@@ -374,19 +378,27 @@ into an xterm on that display (measured in the dev image as uid 1000; the xterm 
 A covered cookie stays covered only while it keeps its name: a fenced `exec` renamed `xvfb-run`'s folder, which the
 user owns in `/tmp`, and so took the cookie away from the name the server's `-auth` and its command's `XAUTHORITY`
 give the next fence, which then found no file there and covered nothing (measured in the dev image as uid 1000; the
-review that found it read the moved cookie from a bwrap with the fence's mounts). So `mainFenceLinuxArgv` binds every
-folder above each cookie over itself, outermost first, right after the root bind and before anything is mounted
-beneath it, with `--dev-bind-try` so that the folder keeps its devices and a folder its owner removed in the meantime
-starts nothing. A folder inside the workspace is bound again after the workspace's bind, which comes from the host and
-would undo it; one beneath a read-only bind needs nothing, since nothing there can be renamed. The kernel refuses to
-rename a mount point, and the same fenced rename then failed with EBUSY (measured). The cost: a fenced command cannot
-rename or remove a folder above a covered cookie, such as `xvfb-run`'s while that runs.
-A process naming nothing the scan has not already taken is not checked further, so in the dev image (arm64, Docker on a
-Mac) with 310 processes the scan took 3.1 ms at the median (4.3 ms p90), and 5.7 ms with 100 more each naming a file
-of its own; a fenced `sh -c true` through `ShellExecTool` took 8.3 ms at the median of 20, and 8.9 ms with a cookie
-four folders down, whose five folders the fence binds over themselves. xsm refused the fenced client on its path socket
-once the cookie was hidden, so `/tmp/.ICE-unix` stays as it is: emptying it would close nothing more there. GNOME keeps ICE's cookie in `/run/user/<uid>`, hidden with
-it (inferred). `SandboxSameUserServiceTest.onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyItsServerNames`,
+review that found it read the moved cookie from a bwrap with the fence's mounts). So `mainFenceLinuxArgv` binds over
+itself each folder above a cookie that a command of JClaw's uid could rename, one whose parent it may write to or
+owns and so could make writable (`renamableFolders`), outermost first, right after the root bind and before anything
+is mounted beneath it, with `--dev-bind-try` so that the folder keeps its devices and one its owner removed in the
+meantime is skipped. A folder inside the workspace is bound again after the workspace's bind, which comes from the host
+and would undo it; one beneath a read-only bind needs nothing, since nothing there can be renamed. The kernel refuses
+to rename a mount point, and the same fenced rename then failed with EBUSY (measured). No other folder is bound, since
+each bound folder is a mount of its own and the kernel moves and links no file from one mount to another, even on one
+filesystem: with every folder above a cookie bound, `/tmp` among them for a cookie in a folder of its own there, a
+fenced move from `/tmp` to `/var/tmp` failed with EXDEV (measured), as one from `/tmp` into the home folder would for
+`~/.Xauthority` (inferred). As root every folder can be written to, so every folder above a cookie is bound and that
+cost stays. The cost as a user: a fenced command cannot rename or remove a bound folder,
+such as `xvfb-run`'s while that runs, nor move a file into or out of it other than by copying.
+A process naming nothing the scan has not already taken is not checked further. In the dev image (arm64, Docker on a
+Mac, beside other test runs), two runs of the code before the start-time check and two after, back to back: with 307
+processes the scan took 2.4 to 2.5 ms at the median both before and after, and with 100 more each naming a file of its
+own 4.0 to 4.4 ms before and 5.8 to 5.9 ms after; a fenced `sh -c true` through `ShellExecTool` took 7.4 to 10.5 ms at
+the median of 20, with or without a cookie four folders down in `/tmp`, a spread the change did not move. xsm refused
+the fenced client on its path socket once the cookie was hidden, so `/tmp/.ICE-unix` stays as it is: emptying it
+would close nothing more there. GNOME keeps ICE's cookie in `/run/user/<uid>`, hidden with it (inferred).
+`SandboxSameUserServiceTest.onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyItsServerNames`,
 `onLinuxTheXDisplayRunsNothingForAFencedCommandWhoseCookieOnlyTheSessionNames` and
 `onLinuxASessionManagerStartedOutsideRunsNothingForAFencedCommand` (python3 calling libSM) drive the three routes, each
 with its unfenced control and the program naming the cookie started apart from the test's JVM, as a session's is; they
@@ -400,14 +412,19 @@ drives the `xvfb-run` route above with its unfenced control, and failed on the s
 `onLinuxAFencedCommandCannotMoveTheFolderOfACookieTheFenceHides` has a fenced `exec` rename that `xvfb-run`'s folder
 and the next one type into its xterm, each with its unfenced control; it failed first on the fence without the folder
 binds, where the rename worked, and
-`ShellExecSandboxTest.theMainAgentsLinuxArgvPinsEveryFolderAboveACookieBeforeAnythingIsMountedBeneathIt` pins where
-those binds go. `theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables`,
+`ShellExecSandboxTest.theMainAgentsLinuxArgvBindsEachRenamableFolderOverItselfBeforeAnythingIsMountedBeneathIt` pins
+where those binds go. `theFenceBindsOverItselfOnlyTheFoldersACommandCouldRename` pins which folders are bound, and
+`onLinuxAFencedCommandStillMovesAFileOutOfTmpBesideACookieTheFenceHides` drives the move from `/tmp` beside a hidden
+cookie with its unfenced control; it failed with every folder above the cookie bound.
+`theSessionNamesTheXServersAuthFileAndItsProcessesCookieVariables`,
 `aSandboxsBwrapAndItsShellNameNoCookieWhileAnXServerJclawStartedDoes`,
 `anXServerUnderAnyNameNamesItsCookieByItsAuthArgument`,
-`aProcessNamesACookieOnlyWhereItRunsAsJclawsUidAloneAndStartedWithoutPrivileges` and
+`aProcessNamesACookieOnlyWhereItRunsAsJclawsUidAloneAndStartedWithoutPrivileges`,
+`aProcessNamesACookieOnlyWhereItsStartTimeHoldsWhileItIsRead`, `theAuxvIsReadAsWideAsTheProgramsWords` and
 `aNamedFileCountsOnlyWhereJclawsUidOwnsIt` pin the scan on a `proc` of their own. Each of its filters, the `-auth`
-scan, the variables' scan, `ICEAUTHORITY`, the namespace, each of the four uids, AT_SECURE, bwrap, the fence's shell
-and the file's owner, failed a test when taken out.
+scan, the variables' scan, `ICEAUTHORITY`, the namespace, each of the four uids, AT_SECURE, the `auxv`'s width, the
+start time, bwrap, the fence's shell and the file's owner, failed a test when taken out, as did each clause of
+`renamableFolders` and its order.
 
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
 the same service, which read the hidden file in every case, as uid 1000 and as root:
@@ -471,7 +488,14 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   (both measured with bubblewrap 0.11.1). The window is the time between the scan and the start, and only the
   session that owns the file, or a command of JClaw's uid, the fence's own included, may delete or swap it; such a
   command can already break the user's other files. Checking again just before the start would narrow the window,
-  not close it.
+  not close it. A session's cookie in `/tmp` falls in it too: `xvfb-run` removes its folder when its command ends,
+  and a fence starting meanwhile leaves that folder behind with an empty file in it (inferred from the measurement
+  above). bwrap has no bind that skips a missing destination; `-try` skips only a missing source.
+- A fenced start held up by the scan: reading a process's `cmdline` or `environ` takes the lock on its memory map, as
+  `ps` does, so a process of JClaw's uid stuck while that lock is held, such as one faulting on a network mount that
+  stopped answering, would hold up every Main Agent command and stdio MCP server start until it is unstuck (inferred
+  from the kernel's source, not measured). A time limit on the scan would turn the wait into a refused start or a
+  start without that process's cookies, which is the operator's choice to make.
 - A TCP service that runs commands: an `sshd` on `127.0.0.1:2222` that takes `~/.ssh/id_ed25519` ran a fenced
   `ssh -F /dev/null … cat <file>`. `~/.ssh` stays readable so that `ssh` and `git` over SSH keep working; hidden, the
   `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie

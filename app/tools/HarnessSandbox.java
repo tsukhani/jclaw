@@ -39,7 +39,9 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -361,6 +363,14 @@ public final class HarnessSandbox {
 
     /** The auxv entry the kernel sets where a program started with privileges its starter lacked. */
     private static final long AT_SECURE = 23;
+
+    /** A procfs {@code stat}'s start time, as an index into the fields after the process's name. */
+    private static final int STAT_START_TIME = 19;
+
+    private static final byte[] ELF_MAGIC = {0x7f, 'E', 'L', 'F'};
+
+    /** The ELF header's byte that says whether the program's words are 32 (1) or 64 (2) bits. */
+    private static final int ELF_CLASS = 4;
 
     private static final String LINUX_PROC = "/proc";
 
@@ -825,7 +835,8 @@ public final class HarnessSandbox {
             var cookies = displayCookies(display.variables(), display.userHome(), session, services);
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
-                    RUNS_AS_ROOT, services, cookies), bwrap, filter), inside.environment());
+                    RUNS_AS_ROOT, services, cookies, renamableFolders(cookies, UID)), bwrap, filter),
+                    inside.environment());
         }
         var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices);
         // sandbox-exec is a platform binary: dyld loads no DYLD_ library into it and passes none on (measured, JF-707).
@@ -1124,8 +1135,8 @@ public final class HarnessSandbox {
 
     /**
      * The Main Agent's bwrap argv, public so a test can pin its order. bwrap applies mounts in argument order: the
-     * whole filesystem as it is, each folder above a cookie file bound over itself ({@link #cookieFolders}) before
-     * anything can be mounted beneath it, the same-user services' folders emptied over it, the program files
+     * whole filesystem as it is, each folder above a cookie file that the command could rename bound over itself
+     * before anything can be mounted beneath it, the same-user services' folders emptied over it, the program files
      * read-only, the workspaces writable inside them, a tmpfs over each secret folder, a readable path bound back
      * read-only over its tmpfs, and {@code /dev/null} over each cookie file and JClaw's attach socket last, where no
      * bind of a folder above one can bring it back. The run has a user namespace of its own whoever starts it, in
@@ -1137,13 +1148,14 @@ public final class HarnessSandbox {
      *                       shared {@code /tmp}
      * @param serviceMounts  {@link #mainFenceServiceMounts}, first, so a JClaw folder beneath one is bound back
      * @param displayCookies {@link #displayCookies}, files that exist, as for {@code attachSocket}
+     * @param cookieFolders  {@link #renamableFolders} of {@code displayCookies}, outermost first
      */
     public static List<String> mainFenceLinuxArgv(List<String> argv, MainFence fence, @Nullable Path attachSocket,
-                                                  boolean asRoot, List<String> serviceMounts, List<Path> displayCookies) {
+                                                  boolean asRoot, List<String> serviceMounts, List<Path> displayCookies,
+                                                  List<Path> cookieFolders) {
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
-        var cookieFolders = cookieFolders(displayCookies);
         for (var folder : cookieFolders) out.addAll(pinned(folder));
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
@@ -1164,20 +1176,25 @@ public final class HarnessSandbox {
     }
 
     /**
-     * The folders above each of {@code cookies} but {@code /}, outermost first, since a bind from the host over a
-     * folder would undo the pin on one below it. Inside the fence the kernel refuses to rename a mount point (EBUSY).
-     * Unpinned, a fenced command renamed {@code xvfb-run}'s folder in {@code /tmp}, which took the cookie away from the
-     * name the next fence finds, so that fence covered nothing (JF-782, both measured).
+     * The folders above each of {@code cookies} that a command running as {@code uid}, JClaw's, could rename, outermost
+     * first, since a bind from the host over a folder would undo the bind of one below it; public so a test can pin
+     * it. {@link #mainFenceLinuxArgv} binds each over itself, and inside the fence the kernel refuses to rename a mount
+     * point (EBUSY). Unbound, a fenced command renamed {@code xvfb-run}'s folder in {@code /tmp}, which took the cookie
+     * away from the name the next fence finds, so that fence covered nothing (JF-782, both measured). A folder can be
+     * renamed only where its parent may be written to, or is {@code uid}'s and so can be made writable. No other is
+     * bound: the kernel moves no file from one mount to another, even on one filesystem, and with {@code /tmp} bound
+     * for a cookie in a folder of its own there, a fenced move from {@code /tmp} to {@code /var/tmp} failed with EXDEV
+     * (measured).
      */
-    private static List<Path> cookieFolders(List<Path> cookies) {
+    public static List<Path> renamableFolders(List<Path> cookies, long uid) {
         var out = new LinkedHashSet<Path>();
         for (var cookie : cookies) {
-            var above = new ArrayList<Path>();
-            var folder = cookie.getParent();
-            for (; folder != null && folder.getParent() != null; folder = folder.getParent()) above.add(folder);
-            out.addAll(above.reversed());
+            for (var folder = cookie.getParent(); folder != null; folder = folder.getParent()) {
+                var parent = folder.getParent();
+                if (parent != null && (Files.isWritable(parent) || ownedBy(parent.toString(), uid))) out.add(folder);
+            }
         }
-        return List.copyOf(out);
+        return out.stream().sorted(Comparator.comparingInt(Path::getNameCount)).toList();
     }
 
     /**
@@ -1450,12 +1467,38 @@ public final class HarnessSandbox {
             if (!own.equals(userNamespace(dir))) continue;
             var argv = nulSeparated(dir.resolve("cmdline"));
             if (argv.isEmpty() || startsASandbox(argv)) continue;
-            var named = cookieNamesOf(argv, dir);
             // Most of a desktop session's processes inherit one XAUTHORITY: checking each again would double the scan.
-            if (out.containsAll(named) || !runsAsOnly(dir, uid) || startedPrivileged(dir)) continue;
-            out.addAll(named);
+            if (out.containsAll(cookieNamesOf(argv, dir))) continue;
+            out.addAll(namedByOneProcess(dir, own, uid));
         }
         return out.stream().filter(name -> ownedBy(name, uid)).toList();
+    }
+
+    /**
+     * What the process at {@code dir} names where it may choose ({@link #sessionCookieNames}), every file read between
+     * two reads of its start time, or nothing. A pid freed while the scan reads it can pass to a fenced command's
+     * process, whose names would then pass the uid and AT_SECURE checks; the same start time before and after shows
+     * that one process gave them all.
+     */
+    private static List<String> namedByOneProcess(Path dir, String own, long uid) {
+        var started = startTime(dir);
+        if (started == null || !own.equals(userNamespace(dir))) return List.of();
+        var argv = nulSeparated(dir.resolve("cmdline"));
+        if (argv.isEmpty() || startsASandbox(argv)) return List.of();
+        var named = cookieNamesOf(argv, dir);
+        if (!runsAsOnly(dir, uid) || startedPrivileged(dir) || !started.equals(startTime(dir))) return List.of();
+        return named;
+    }
+
+    /** The start time in the process's {@code stat}, its 22nd field, counted after its name, which may hold ')'. */
+    private static @Nullable String startTime(Path processDir) {
+        try {
+            var stat = new String(Files.readAllBytes(processDir.resolve("stat")), StandardCharsets.ISO_8859_1);
+            var fields = stat.substring(stat.lastIndexOf(')') + 1).strip().split(" ");
+            return stat.contains(")") && fields.length > STAT_START_TIME ? fields[STAT_START_TIME] : null;
+        } catch (IOException _) {
+            return null;
+        }
     }
 
     /**
@@ -1510,21 +1553,39 @@ public final class HarnessSandbox {
         }
     }
 
-    /** AT_SECURE in the process's auxv, a 64-bit kernel's native-endian pairs; true where it cannot be read. */
+    /**
+     * AT_SECURE in the process's auxv, native-endian pairs as wide as its program's words: a 32-bit program on a 64-bit
+     * kernel has 32-bit pairs, which read as 64-bit ones never show AT_SECURE. True where either cannot be read.
+     */
     private static boolean startedPrivileged(Path processDir) {
+        int width;
         ByteBuffer auxv;
         try {
+            width = wordBytes(processDir.resolve("exe"));
             auxv = ByteBuffer.wrap(Files.readAllBytes(processDir.resolve("auxv"))).order(ByteOrder.nativeOrder());
         } catch (IOException _) {
             return true;
         }
-        while (auxv.remaining() >= 2 * Long.BYTES) {
-            var type = auxv.getLong();
-            var value = auxv.getLong();
+        while (auxv.remaining() >= 2 * width) {
+            var type = width == Long.BYTES ? auxv.getLong() : Integer.toUnsignedLong(auxv.getInt());
+            var value = width == Long.BYTES ? auxv.getLong() : Integer.toUnsignedLong(auxv.getInt());
             if (type == AT_SECURE) return value != 0;
             if (type == AT_NULL) break;
         }
         return true;
+    }
+
+    /** 4 or 8, the word size the ELF class of the program at {@code exe} gives. */
+    private static int wordBytes(Path exe) throws IOException {
+        byte[] header;
+        try (var in = Files.newInputStream(exe)) {
+            header = in.readNBytes(ELF_CLASS + 1);
+        }
+        if (header.length > ELF_CLASS && Arrays.equals(header, 0, ELF_MAGIC.length, ELF_MAGIC, 0, ELF_MAGIC.length)) {
+            if (header[ELF_CLASS] == 1) return Integer.BYTES;
+            if (header[ELF_CLASS] == 2) return Long.BYTES;
+        }
+        throw new IOException("not an ELF program: " + exe);
     }
 
     private static boolean ownedBy(String name, long uid) {

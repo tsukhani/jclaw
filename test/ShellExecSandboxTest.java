@@ -1077,11 +1077,11 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS,
                         List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "/bin/sh", "-c", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("/bin/sh", "-c", "true"), sampleFence(),
-                        Path.of("/tmp/.java_pid4242"), false, List.of(), List.of()));
+                        Path.of("/tmp/.java_pid4242"), false, List.of(), List.of(), List.of()));
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL"), SAMPLE_FENCE_MOUNTS,
                         List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), true,
-                        List.of(), List.of()),
+                        List.of(), List.of(), List.of()),
                 "as root, one user namespace with no capabilities in it");
     }
 
@@ -1090,7 +1090,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     void theMainAgentsLinuxArgvEmptiesTheSameUserServicesFoldersFirst() {
         var services = List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000");
         var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"),
-                false, services, List.of());
+                false, services, List.of(), List.of());
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"), services,
                 SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size())), argv.subList(0, argv.size() - 4));
         assertEquals(List.of("--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true"), argv.subList(argv.size() - 4, argv.size()));
@@ -1103,43 +1103,42 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @Test
     void theMainAgentsLinuxArgvPutsDevNullOverTheXCookiesLast() {
         var cookies = List.of(Path.of("/home/op/.Xauthority"), Path.of("/home/op/.gradle/xauth"));
-        var pins = List.of("--dev-bind-try", "/home", "/home", "--dev-bind-try", "/home/op", "/home/op",
-                "--dev-bind-try", "/home/op/.gradle", "/home/op/.gradle");
-        assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"), pins,
-                        concat(SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size()),
-                                List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "--ro-bind", "/dev/null",
-                                        "/home/op/.gradle/xauth", "--ro-bind", "/dev/null", "/tmp/.java_pid4242"),
-                                List.of("true"))),
+        assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
+                                "--dev-bind-try", "/home/op/.gradle", "/home/op/.gradle"),
+                        SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size()),
+                        List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "--ro-bind", "/dev/null",
+                                "/home/op/.gradle/xauth", "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), false,
-                        List.of(), cookies));
-        assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"), pins.subList(0, 6),
-                        concat(SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size()),
-                                List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority"), List.of("true"))),
+                        List.of(), cookies, List.of(Path.of("/home/op/.gradle"))));
+        assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"),
+                        SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size()),
+                        List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "true")),
                 HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of(),
-                        cookies.subList(0, 1)), "with no attach socket, the one cookie still goes last");
+                        cookies.subList(0, 1), List.of()), "with no attach socket, the one cookie still goes last");
     }
 
     /**
-     * JF-782: every folder above a cookie file is bound over itself, outermost first, right after the root bind and
-     * before the services' folders are emptied, so the command cannot rename one and move the cookie away from the
-     * name the next fence covers. A folder in the writable workspace is bound again after it, which, coming from the
-     * host, would otherwise undo the pin; one beneath a read-only bind needs none, since nothing there can be renamed.
+     * JF-782: each folder a command could rename above a cookie file ({@link HarnessSandbox#renamableFolders}) is bound
+     * over itself, in the order given, right after the root bind and before the services' folders are emptied, so the
+     * command cannot rename one and move the cookie away from the name the next fence covers. A folder in the writable
+     * workspace is bound again after it, which, coming from the host, would otherwise undo the bind; one beneath a
+     * read-only bind needs none, since nothing there can be renamed.
      */
     @Test
-    void theMainAgentsLinuxArgvPinsEveryFolderAboveACookieBeforeAnythingIsMountedBeneathIt() {
+    void theMainAgentsLinuxArgvBindsEachRenamableFolderOverItselfBeforeAnythingIsMountedBeneathIt() {
         var services = List.of("--tmpfs", "/tmp/.X11-unix");
         var cookies = List.of(Path.of("/tmp/xvfb-run.Ab12Cd/Xauthority"), Path.of("/tmp/xauth_Qx9"),
                 Path.of("/srv/jclaw/workspace/main/x/cookie"), Path.of("/Xauthority"));
+        var folders = List.of(Path.of("/srv/jclaw/workspace"), Path.of("/tmp/xvfb-run.Ab12Cd"),
+                Path.of("/srv/jclaw/workspace/main"), Path.of("/srv/jclaw/workspace/main/x"));
 
-        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, services, cookies);
+        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, services, cookies,
+                folders);
 
         var writable = SAMPLE_FENCE_MOUNTS.indexOf("--bind");
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
-                        "--dev-bind-try", "/tmp", "/tmp",
-                        "--dev-bind-try", "/tmp/xvfb-run.Ab12Cd", "/tmp/xvfb-run.Ab12Cd",
-                        "--dev-bind-try", "/srv", "/srv",
-                        "--dev-bind-try", "/srv/jclaw", "/srv/jclaw",
                         "--dev-bind-try", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
+                        "--dev-bind-try", "/tmp/xvfb-run.Ab12Cd", "/tmp/xvfb-run.Ab12Cd",
                         "--dev-bind-try", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
                         "--dev-bind-try", "/srv/jclaw/workspace/main/x", "/srv/jclaw/workspace/main/x"),
                         services, concat(SAMPLE_FENCE_MOUNTS.subList(3, writable + 3),
@@ -1525,7 +1524,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     @Test
     void theMainAgentsLinuxArgvCoversNoSocketWhereJclawHasNone() {
         assertEquals(concat(List.of("bwrap", "--unshare-user"), SAMPLE_FENCE_MOUNTS, List.of("true")),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of(), List.of()));
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), null, false, List.of(), List.of(),
+                        List.of()));
     }
 
     /**

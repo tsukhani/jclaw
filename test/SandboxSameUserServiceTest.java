@@ -27,10 +27,12 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -42,6 +44,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -1337,6 +1340,94 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * JF-782: a name counts only where it is an absolute path to a file JClaw's uid owns, the only cookie a fenced
      * command of that uid reads, so a process cannot have the fence cover another user's file or a system one.
      */
+    /**
+     * A process's names count only where its start time is the same before and after they are read: a pid freed during
+     * the scan can pass to a fenced command's process, which runs as JClaw's uid with AT_SECURE clear. Each
+     * {@code stat} here changes while the scan reads the process, as procfs would: one's CPU time grows, as any
+     * process's does between two reads, and the other's start time is later, the pid's next process. Their names hold
+     * ") (", as a process's may.
+     */
+    @Test
+    void aProcessNamesACookieOnlyWhereItsStartTimeHoldsWhileItIsRead() throws Exception {
+        var proc = Files.createTempDirectory("jf782-proc");
+        var files = Files.createTempDirectory("jf782-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var kept = namedFile(files, "kept");
+            var running = fakeProcess(proc, 41, List.of("Xvfb", "-auth", kept), List.of());
+            Files.writeString(running.resolve("stat"), stat(41, "x) (y", 3, 5000));
+            var passedOn = fakeProcess(proc, 42, List.of("Xvfb", "-auth", namedFile(files, "passed")), List.of());
+            Files.writeString(passedOn.resolve("stat"), stat(42, "x) (y", 3, 5000));
+            try (var _ = statChangesWhenStatusIsRead(running, stat(41, "x) (y", 4, 5000));
+                 var _ = statChangesWhenStatusIsRead(passedOn, stat(42, "x) (y", 3, 5001))) {
+                assertEquals(List.of(kept), HarnessSandbox.sessionCookieNames(proc, UID));
+            }
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
+     * A 32-bit program's {@code auxv} has 32-bit pairs on a 64-bit kernel, read by the program's ELF class: its cookie
+     * counts where AT_SECURE is clear and not where it is set. A 64-bit program's {@code auxv} is read 64 bits wide,
+     * and a program that is no ELF file names nothing, as one whose {@code auxv} cannot be read.
+     */
+    @Test
+    void theAuxvIsReadAsWideAsTheProgramsWords() throws IOException {
+        var proc = Files.createTempDirectory("jf782-proc");
+        var files = Files.createTempDirectory("jf782-named").toRealPath();
+        try {
+            jclaw(proc, List.of());
+            var clear = namedFile(files, "clear");
+            var narrow = fakeProcess(proc, 41, List.of("Xvfb", "-auth", clear), List.of());
+            program(narrow, 1);
+            privileged32(narrow, false);
+            var secure = fakeProcess(proc, 42, List.of("Xvfb", "-auth", namedFile(files, "secure")), List.of());
+            program(secure, 1);
+            privileged32(secure, true);
+            var wide = fakeProcess(proc, 43, List.of("Xvfb", "-auth", namedFile(files, "wide")), List.of());
+            privileged32(wide, false);
+            var script = fakeProcess(proc, 44, List.of("Xvfb", "-auth", namedFile(files, "script")), List.of());
+            Files.writeString(script.resolve("exe"), "#!/bin/sh\n");
+
+            assertEquals(List.of(clear), HarnessSandbox.sessionCookieNames(proc, UID));
+        } finally {
+            deleteTree(proc);
+            deleteTree(files);
+        }
+    }
+
+    /**
+     * JF-782: the fence binds over itself only a folder above a cookie that a command of JClaw's uid could rename, one
+     * whose parent it may write to or owns, outermost first. Bound too, {@code /tmp} or {@code /usr} would be a mount of
+     * its own, and the kernel moves no file from one mount to another (EXDEV). As root, every folder can be written to.
+     */
+    @Test
+    void theFenceBindsOverItselfOnlyTheFoldersACommandCouldRename() throws IOException {
+        var tmp = Path.of("/tmp").toRealPath();
+        var root = Files.createTempDirectory(tmp, "jf782-folders");
+        var locked = Files.createDirectory(root.resolve("locked"));
+        try {
+            var xvfbRun = Files.createDirectory(root.resolve("xvfb-run.Ab12Cd"));
+            var sub = Files.createDirectory(locked.resolve("sub"));
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("r-xr-xr-x"));
+            var expected = new ArrayList<Path>();
+            if (UID == 0) expected.add(tmp);
+            expected.addAll(List.of(root, xvfbRun, locked, sub));
+
+            assertEquals(expected,
+                    HarnessSandbox.renamableFolders(List.of(xvfbRun.resolve("Xauthority"), sub.resolve("cookie")), UID));
+            var system = Path.of("/usr/bin/jf782-absent");
+            assertEquals(UID == 0 ? List.of(Path.of("/usr"), Path.of("/usr/bin"), system) : List.of(),
+                    HarnessSandbox.renamableFolders(List.of(system.resolve("cookie")), UID), "folders root owns");
+            assertEquals(List.of(), HarnessSandbox.renamableFolders(List.of(Path.of("/Xauthority")), UID));
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+            deleteTree(root);
+        }
+    }
+
     @Test
     void aNamedFileCountsOnlyWhereJclawsUidOwnsIt() throws IOException {
         var proc = Files.createTempDirectory("jf782-proc");
@@ -1381,18 +1472,34 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * A process under {@code proc} as procfs shows it: in JClaw's user namespace, its four uids the test's, started
-     * without privileges, with that argv and environment.
+     * A process under {@code proc} as procfs shows it: in JClaw's user namespace, its four uids the test's, a 64-bit
+     * program started without privileges, with that argv and environment.
      */
     private static Path fakeProcess(Path proc, long pid, List<String> argv, List<String> environment)
             throws IOException {
         var dir = Files.createDirectory(proc.resolve(Long.toString(pid)));
         namespace(dir, "user:[4026531837]");
         uids(dir, UID, UID, UID, UID);
+        program(dir, 2);
         privileged(dir, false);
+        Files.writeString(dir.resolve("stat"), stat(pid, "p", 3, 5000));
         Files.writeString(dir.resolve("cmdline"), nulTerminated(argv));
         Files.writeString(dir.resolve("environ"), nulTerminated(environment));
         return dir;
+    }
+
+    /**
+     * A procfs {@code stat} line: the pid, the name in parentheses, then the fields after it, CPU time spent as a user
+     * the 14th and the start time the 22nd.
+     */
+    private static String stat(long pid, String name, long userTime, long startTime) {
+        return "%d (%s) S 1 %d %d 0 -1 4194560 120 0 0 0 %d 2 0 0 20 0 1 0 %d 2846720 512 18446744073709551615%n"
+                .formatted(pid, name, pid, pid, userTime, startTime);
+    }
+
+    /** {@code dir}'s {@code exe} as an ELF program whose class is 1 (32-bit) or 2 (64-bit). */
+    private static void program(Path dir, int elfClass) throws IOException {
+        Files.write(dir.resolve("exe"), new byte[] {0x7f, 'E', 'L', 'F', (byte) elfClass, 1, 1, 0});
     }
 
     /** The real, effective, saved and filesystem uid in {@code dir}'s {@code status}, as procfs gives them. */
@@ -1402,13 +1509,60 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * {@code dir}'s {@code auxv} as a 64-bit kernel gives it, native-endian type and value pairs ending in AT_NULL,
-     * with AT_SECURE (23) set where its program started with privileges its starter lacked.
+     * {@code dir}'s {@code auxv} as a 64-bit kernel gives a 64-bit program's, native-endian type and value pairs ending
+     * in AT_NULL, with AT_SECURE (23) set where its program started with privileges its starter lacked.
      */
     private static void privileged(Path dir, boolean secure) throws IOException {
         var auxv = ByteBuffer.allocate(6 * Long.BYTES).order(ByteOrder.nativeOrder());
         auxv.putLong(6).putLong(4096).putLong(23).putLong(secure ? 1 : 0).putLong(0).putLong(0);
         Files.write(dir.resolve("auxv"), auxv.array());
+    }
+
+    /** As {@link #privileged}, for a 32-bit program, whose pairs a 64-bit kernel gives 32 bits wide. */
+    private static void privileged32(Path dir, boolean secure) throws IOException {
+        var auxv = ByteBuffer.allocate(6 * Integer.BYTES).order(ByteOrder.nativeOrder());
+        auxv.putInt(6).putInt(4096).putInt(23).putInt(secure ? 1 : 0).putInt(0).putInt(0);
+        Files.write(dir.resolve("auxv"), auxv.array());
+    }
+
+    /**
+     * {@code dir}'s {@code status} made a FIFO whose first reader finds {@code dir}'s {@code stat} already rewritten as
+     * {@code statThen}: the scan reads {@code status} once, between its two reads of the start time, so the process the
+     * pid shows changes between them. Every later reader gets the same {@code status}. Closing it stops the writer.
+     */
+    private static AutoCloseable statChangesWhenStatusIsRead(Path dir, String statThen) throws Exception {
+        var status = dir.resolve("status");
+        var content = Files.readAllBytes(status);
+        Files.delete(status);
+        assertEquals(0, new ProcessBuilder("mkfifo", status.toString()).inheritIO().start().waitFor());
+        var stop = new AtomicBoolean();
+        var writer = Thread.ofPlatform().daemon().start(() -> {
+            var changed = false;
+            while (!stop.get()) {
+                // Opened to write, a FIFO waits for a reader.
+                try (var out = Files.newOutputStream(status, StandardOpenOption.WRITE)) {
+                    if (stop.get()) return;
+                    if (!changed) Files.writeString(dir.resolve("stat"), statThen);
+                    changed = true;
+                    out.write(content);
+                } catch (IOException _) {
+                    // That reader left before the write; the next one gets it.
+                }
+                try {
+                    // An open while the last reader is still reading would join its read rather than wait for the next.
+                    Thread.sleep(100);
+                } catch (InterruptedException _) {
+                    return;
+                }
+            }
+        });
+        return () -> {
+            stop.set(true);
+            // Opened to read and write at once, a FIFO waits for no one, and lets a waiting writer go on and stop.
+            try (var _ = FileChannel.open(status, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                writer.join(TimeUnit.SECONDS.toMillis(5));
+            }
+        };
     }
 
     /** {@code parts} as procfs gives a {@code cmdline} or {@code environ}: each ends in a NUL byte. */
@@ -1586,6 +1740,53 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             Files.deleteIfExists(script);
             if (folder != null && Files.exists(folder)) deleteTree(folder);
             if (moved != null && Files.exists(moved)) deleteTree(moved);
+        }
+    }
+
+    /**
+     * JF-782: beside a cookie the fence hides in a folder of its own in {@code /tmp}, a fenced command still moves a
+     * file from {@code /tmp} to {@code /var/tmp}, while it cannot rename that folder. Had the fence bound {@code /tmp}
+     * over itself as well, the move would cross from one mount to another, which the kernel refuses (EXDEV). Unfenced,
+     * the move and the rename work, or the two folders are on different filesystems here and this proves nothing. As
+     * root, a command could rename {@code /tmp} itself, so the fence binds it too.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFencedCommandStillMovesAFileOutOfTmpBesideACookieTheFenceHides() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("python3");
+        assumeTrue(UID != 0, "as root the fence binds /tmp over itself too");
+        var tag = UUID.randomUUID().toString().substring(0, 8);
+        var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+        var script = Files.writeString(workspace.resolve("jf782-rename-" + tag + ".py"), RENAME);
+        var folder = Files.createDirectory(Path.of("/tmp/jf782-cookie-" + tag));
+        var renamed = Path.of(folder + "-moved");
+        var from = Files.writeString(Path.of("/tmp/jf782-move-" + tag), "moved");
+        var to = Path.of("/var/tmp/jf782-move-" + tag);
+        try {
+            var cookie = Map.of("XAUTHORITY", namedFile(folder, "cookie"));
+            ConfigService.set("shell.allowlist", "python3");
+
+            var move = HarnessSandbox.callWithDisplayEnvironmentForTest(cookie, "",
+                    () -> run("python3 %s %s %s".formatted(script, from, to), Map.of()));
+            var rename = HarnessSandbox.callWithDisplayEnvironmentForTest(cookie, "",
+                    () -> run("python3 %s %s %s".formatted(script, folder, renamed), Map.of()));
+            unfenced();
+            var moveBack = output(move).equals("renamed") ? "python3 %s %s %s".formatted(script, to, from)
+                    : "python3 %s %s %s".formatted(script, from, to);
+            var control = run(moveBack, Map.of());
+            assumeTrue(output(control).equals("renamed"), "/tmp and /var/tmp are on two filesystems: " + control);
+
+            assertEquals("renamed", output(move), move.toString());
+            assertEquals("EBUSY", output(rename), rename.toString());
+            assertEquals("renamed", output(run("python3 %s %s %s".formatted(script, folder, renamed), Map.of())),
+                    "unfenced the folder moves, or the refusal proves nothing");
+        } finally {
+            Files.deleteIfExists(script);
+            Files.deleteIfExists(from);
+            Files.deleteIfExists(to);
+            if (Files.exists(folder)) deleteTree(folder);
+            if (Files.exists(renamed)) deleteTree(renamed);
         }
     }
 
