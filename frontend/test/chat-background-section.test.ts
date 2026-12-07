@@ -191,7 +191,7 @@ describe('ChatBackgroundSection — the list', () => {
     expect(metaLine(w, 'SCRAPE#9')).toBe('Scrape · Waiting Stop')
     expect(row(w, 'SCRAPE#9').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
     expect(metaLine(w, 'SCRAPE#8')).toBe('Scrape · Paused 1:01 Stop')
-    expect(row(w, 'SCRAPE#8').text()).toContain('Paused by the operator')
+    expect(row(w, 'SCRAPE#8').find('[data-testid="chat-background-paused-reason"]').text()).toBe('Paused by the operator')
     expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Stopping… 0:02')
     expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').exists()).toBe(false)
   })

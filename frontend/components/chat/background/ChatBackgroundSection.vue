@@ -292,6 +292,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
         </div>
         <p
           v-if="row.status === 'PAUSED' && row.outcome"
+          data-testid="chat-background-paused-reason"
           class="pl-6 text-xs text-fg-muted line-clamp-2 break-words"
         >
           {{ row.outcome }}
