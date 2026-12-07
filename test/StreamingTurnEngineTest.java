@@ -1347,15 +1347,21 @@ class StreamingTurnEngineTest extends UnitTest {
         var convo = seedConversation("telegram");
         var stop = new CompletableFuture<ConversationQueue.OperatorStop>();
         var notices = new CopyOnWriteArrayList<String>();
+        var noticed = new CountDownLatch(1);
         script.add(exchange -> {
             stop.complete(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
             LlmReplyFixture.send(exchange, reply("Too late."));
         });
 
         var outcome = AgentRunner.runStreamingOnCallerThread(convo.agent, convo, "Hi", null, acquire(),
-                new Tab().callbacks(), false, notices::add);
+                new Tab().callbacks(), false, notice -> {
+                    notices.add(notice);
+                    noticed.countDown();
+                });
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));
+        // The stop sends its notice on a thread of its own, which can still be on its way once the stop returns.
+        assertTrue(noticed.await(30, TimeUnit.SECONDS), "the stop sent its notice");
         assertEquals(List.of(AgentRunner.STOP_NOTICE), notices);
         assertEquals(new TurnOutcome(TurnOutcome.Status.STOPPED, convo.id, "", false, List.of(), null, false), outcome);
     }
