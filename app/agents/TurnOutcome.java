@@ -36,11 +36,26 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
          */
         STOPPED,
         /** The turn failed. */
-        FAILED
+        FAILED,
+        /** The notice a wake's turn was to read had been withdrawn: its agent read it inline, so the turn ran nothing. */
+        WITHDRAWN
     }
 
     public TurnOutcome {
         yieldedRunIds = List.copyOf(yieldedRunIds);
+    }
+
+    /**
+     * What the turn's channel is sent: its saved reply, a failure's saved error reply included,
+     * {@link AgentRunner#STOP_NOTICE} for a stop that owes it, or nothing, as {@link AgentRunner.RunResult#channelText}.
+     */
+    public @Nullable String channelText() {
+        return switch (status) {
+            case REPLIED -> reply;
+            case FAILED -> reply.isEmpty() ? null : reply;
+            case STOPPED -> stopNotice ? AgentRunner.STOP_NOTICE : null;
+            case YIELDED, QUEUED, WITHDRAWN -> null;
+        };
     }
 
     static TurnOutcome replied(@Nullable Long conversationId, String reply, boolean truncated) {
@@ -61,5 +76,9 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
 
     static TurnOutcome failed(@Nullable Long conversationId, Exception failure, String savedReply) {
         return new TurnOutcome(Status.FAILED, conversationId, savedReply, false, List.of(), failure, false);
+    }
+
+    static TurnOutcome withdrawn(Long conversationId) {
+        return new TurnOutcome(Status.WITHDRAWN, conversationId, "", false, List.of(), null, false);
     }
 }

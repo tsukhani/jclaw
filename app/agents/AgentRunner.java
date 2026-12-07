@@ -34,6 +34,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -143,6 +144,34 @@ public class AgentRunner {
         static RunResult stoppedIn(@Nullable Conversation conversation, boolean stopNotice) {
             return new RunResult(ConversationService.STOP_MARKER_CONTENT, conversation, false, List.of(), true,
                     stopNotice);
+        }
+
+        /**
+         * How the streaming engine's turn on {@code conversation} ended, as the sync engine's result for it: a kill, and
+         * a failure that saved no reply, are thrown, as the sync engine lets them propagate.
+         */
+        static RunResult of(TurnOutcome outcome, Conversation conversation) {
+            return switch (outcome.status()) {
+                case QUEUED -> new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
+                case WITHDRAWN -> new RunResult("", conversation);
+                case REPLIED -> new RunResult(outcome.reply(), refetched(conversation), outcome.truncated());
+                case YIELDED -> new RunResult(YIELDED_RESPONSE, refetched(conversation), false,
+                        outcome.yieldedRunIds());
+                case STOPPED -> {
+                    if (outcome.failure() instanceof RunCancelledException kill) throw kill;
+                    yield stoppedIn(refetched(conversation), outcome.stopNotice());
+                }
+                case FAILED -> {
+                    if (!outcome.reply().isEmpty()) yield new RunResult(outcome.reply(), refetched(conversation));
+                    var failure = Objects.requireNonNull(outcome.failure(), "a failed turn carries its failure");
+                    if (failure instanceof RuntimeException unchecked) throw unchecked;
+                    throw new IllegalStateException(failure.getMessage(), failure);
+                }
+            };
+        }
+
+        private static @Nullable Conversation refetched(Conversation conversation) {
+            return Tx.run(() -> ConversationService.findById(conversation.id));
         }
     }
 
@@ -470,7 +499,7 @@ public class AgentRunner {
      * been persisted into the parent conversation as a USER-role row (with
      * {@code messageKind=subagent_announce}); this entrypoint acquires the
      * conversation queue (so it serializes against any concurrent inbound
-     * turn) and then runs the standard {@link #runAfterAcquire} pipeline
+     * turn) and then runs the streaming engine's turn on the caller's thread
      * with {@code skipUserAppend=true} so the announce isn't duplicated.
      * The LLM sees the announce verbatim via
      * {@link ConversationService#loadRecentMessages}.
@@ -495,23 +524,38 @@ public class AgentRunner {
     /**
      * {@link #runYieldResume(Agent, Conversation)} that first takes {@code notice}, when not null, and sends its
      * {@link RunResult#channelText} on when {@code delivers}.
+     *
+     * <p>The turn streams with no reader attached (JF-678): the conversation's watchers get its tokens as the model
+     * sends them, while a provider's failure is retried, failed over or answered as the sync engine's would be.
      */
     private static RunResult runYieldResume(Agent agent, Conversation conversation, @Nullable Long notice,
                                             boolean delivers) {
-        // Empty text + skipUserAppend=true: the child's reply is already the persisted announce row.
-        var queueMsg = notice != null
-                ? ConversationQueue.QueuedMessage.wake(conversation.channelType, conversation.peerId, agent, notice)
-                : new ConversationQueue.QueuedMessage("", conversation.channelType, conversation.peerId, agent, true);
         var turnCancel = new AtomicBoolean(false);
-        // Where a stop's notice goes: the Telegram, Slack or WhatsApp chat, and nowhere on any other channel.
-        long generation = ConversationQueue.tryAcquireOwnership(conversation.id, queueMsg, turnCancel,
-                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId));
-        if (generation == ConversationQueue.NOT_ACQUIRED) {
-            return new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
-        }
-        return runAfterAcquire(agent, conversation, "", null, true, notice, generation, true, true, List.of(),
-                turnCancel, delivers ? ConversationQueue.replyTarget(conversation.id, queueMsg, turnCancel) : null);
+        var reply = delivers ? ConversationQueue.replyTarget(conversation.id, new ConversationQueue.QueuedMessage("",
+                conversation.channelType, conversation.peerId, agent, true), turnCancel) : null;
+        var sendFailure = new AtomicReference<@Nullable RuntimeException>();
+        Consumer<TurnOutcome> send = reply == null ? null : outcome -> {
+            var text = outcome.channelText();
+            if (text == null) return;
+            // Kept off the engine, which must release the conversation whatever the send does; thrown once it has.
+            try { reply.accept(text); }
+            catch (RuntimeException e) { sendFailure.set(e); }
+        };
+        // Empty text + skipUserAppend: the child's reply is already the persisted announce row. A stop's notice goes to
+        // the Telegram, Slack or WhatsApp chat, and nowhere on any other channel.
+        var outcome = StreamingAgentRunner.runOnCallerThread(new StreamingAgentRunner.TurnRequest(agent,
+                conversation.id, conversation.channelType, conversation.peerId, "", null,
+                new TurnOwnership.Acquire(turnCancel, true, notice), NO_READER, null, null,
+                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId), null, false, null,
+                send));
+        var failed = sendFailure.get();
+        if (failed != null) throw failed;
+        return RunResult.of(outcome, conversation);
     }
+
+    /** The callbacks of a turn no reader watches: its {@link TurnOutcome} says how it ended. */
+    private static final StreamingCallbacks NO_READER = new StreamingCallbacks(_ -> { }, _ -> { }, _ -> { },
+            _ -> { }, _ -> { }, _ -> { }, _ -> { }, () -> { });
 
     /**
      * {@link #runYieldResume}, sending the reply out on the conversation's channel (JCLAW-1272), or, on a voice

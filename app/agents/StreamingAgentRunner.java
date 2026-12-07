@@ -114,7 +114,7 @@ final class StreamingAgentRunner {
                              ConversationQueue.@Nullable Waiter waiter) {
         var turn = new TurnRequest(agent, conversationId, channelType, peerId, userMessage, attachments,
                 new TurnOwnership.Acquire(isCancelled, false), cb, acceptedAtNs, admission, stopNotice, tab, true,
-                waiter);
+                waiter, null);
         // The request thread's span (JCLAW-34) does not follow a new virtual thread by
         // itself; the wrap is what makes the turn a child of the HTTP server span.
         Runnable toEnd = () -> runToEnd(turn, false);
@@ -122,8 +122,13 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * A streamed turn's inputs: whose it is, its message, how it holds its conversation, whether a reader watches, and
-     * who waits on the message's reply should it queue (JF-702).
+     * A streamed turn's inputs: whose it is, its message, how it holds its conversation, whether a reader watches, who
+     * waits on the message's reply should it queue (JF-702), and {@code onOutcome}, which is given how the turn ended,
+     * once.
+     *
+     * <p>{@code onOutcome} runs before the turn releases its conversation, so a reply it sends on reaches the channel
+     * ahead of the reply of a message waiting behind the turn (JF-263); a stopped turn's runs after, its stop having
+     * handed the conversation on already. It must not throw.
      */
     @SuppressWarnings("java:S107") // every input either entry hands a streamed turn
     record TurnRequest(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
@@ -131,16 +136,16 @@ final class StreamingAgentRunner {
                        TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
                        @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                        @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
-                       ConversationQueue.@Nullable Waiter waiter) {
+                       ConversationQueue.@Nullable Waiter waiter, @Nullable Consumer<TurnOutcome> onOutcome) {
 
-        @SuppressWarnings("java:S107") // the canonical inputs bar the waiter
+        @SuppressWarnings("java:S107") // the canonical inputs bar the waiter and the outcome's consumer
         TurnRequest(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
                     String userMessage, @Nullable List<AttachmentService.Input> attachments,
                     TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
                     @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                     @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader) {
             this(agent, conversationId, channelType, peerId, userMessage, attachments, ownership, cb, acceptedAtNs,
-                    admission, stopNotice, tab, reader, null);
+                    admission, stopNotice, tab, reader, null, null);
         }
     }
 
@@ -189,7 +194,7 @@ final class StreamingAgentRunner {
                 ? TurnBroadcast.joining(turn.conversationId())
                 : TurnBroadcast.forStreamedTurn(isCancelled, turn.tab());
         var tracedCb = wrapCallbacksWithTrace(turn.cb(), trace, conversationIdRef, generationRef, queueReleased,
-                isCancelled, agent, broadcast, !inline, channelType, sinkRef, terminal);
+                isCancelled, agent, broadcast, !inline, channelType, sinkRef, terminal, turn.onOutcome());
         StreamedCall.run(turn.reader(), !inline, isCancelled, () -> {
             // JCLAW-882: bind the turn to its thread so every provider
             // dispatch on it — round 1, each tool-loop continuation, the empty-
@@ -433,9 +438,11 @@ final class StreamingAgentRunner {
      * the channel must get neither that reply nor an error, only what the stop owes it.
      *
      * <p>Each terminal records the turn's {@link TurnOutcome} on {@code terminal} before the caller's handler runs. A turn
-     * no reader is attached to saves the sync engine's reply for a failure it would answer, and completes on it.
+     * no reader is attached to saves the sync engine's reply for a failure it would answer, and completes on it. The
+     * first terminal gives the outcome to {@code onOutcome}, and a turn that has one releases only after it, whatever
+     * its channel, since what it sends there must not land behind the next message's reply (JF-263).
      */
-    @SuppressWarnings("java:S107") // the trace, the queue slots, the cancel flag, the broadcast and what it gets, the turn's channel, sink and terminal
+    @SuppressWarnings("java:S107") // the trace, the queue slots, the cancel flag, the broadcast and what it gets, the turn's channel, sink, terminal and outcome's consumer
     private static AgentRunner.StreamingCallbacks wrapCallbacksWithTrace(AgentRunner.StreamingCallbacks cb, LatencyTrace trace,
                                                               Long[] conversationIdRef,
                                                               long[] generationRef,
@@ -444,9 +451,15 @@ final class StreamingAgentRunner {
                                                               Agent agent, TurnBroadcast broadcast,
                                                               boolean broadcastsDeltas,
                                                               String channelType, ConversationSink[] sinkRef,
-                                                              TurnTerminal terminal) {
+                                                              TurnTerminal terminal,
+                                                              @Nullable Consumer<TurnOutcome> onOutcome) {
         var firstTokenSeen = new AtomicBoolean(false);
         boolean channelTurn = ConversationQueue.EXTERNAL_CHANNELS.contains(channelType);
+        boolean releasesAfterHandler = channelTurn || onOutcome != null;
+        var outcomeTold = new AtomicBoolean(false);
+        Runnable tellOutcome = () -> {
+            if (onOutcome != null && outcomeTold.compareAndSet(false, true)) onOutcome.accept(terminal.outcome());
+        };
         Runnable release = () -> {
             terminal.disarmYieldKill();
             QueueDrainOrchestrator.releaseQueueOnce(conversationIdRef, generationRef, queueReleased);
@@ -458,13 +471,21 @@ final class StreamingAgentRunner {
             if (!terminal.killed()) writeStopMarker(conversationIdRef, generationRef, queueReleased, broadcast);
             broadcast.stopped();
             release.run();
-            try { cb.onCancel().run(); }
-            finally { trace.mark(LatencyTrace.TERMINAL_SENT); trace.end(); }
+            try {
+                tellOutcome.run();
+                cb.onCancel().run();
+            } finally {
+                trace.mark(LatencyTrace.TERMINAL_SENT);
+                trace.end();
+            }
         };
         Consumer<String> completed = content -> {
             terminal.completed(content);
             broadcast.complete(content);
-            runTerminal(() -> cb.onComplete().accept(content), channelTurn, release, trace);
+            runTerminal(() -> {
+                tellOutcome.run();
+                cb.onComplete().accept(content);
+            }, releasesAfterHandler, release, trace);
         };
         return new AgentRunner.StreamingCallbacks(
                 conversation -> {
@@ -524,17 +545,21 @@ final class StreamingAgentRunner {
                     recordStopIfRefused(sinkRef, isCancelled, terminal);
                     terminal.record(TurnOutcome.failed(terminal.conversationId(), error, ""));
                     broadcast.error(error);
-                    runTerminal(() -> cb.onError().accept(error), channelTurn, release, trace);
+                    runTerminal(() -> {
+                        tellOutcome.run();
+                        cb.onError().accept(error);
+                    }, releasesAfterHandler, release, trace);
                 },
                 stopped
         );
     }
 
-    private static void runTerminal(Runnable handler, boolean channelTurn, Runnable release, LatencyTrace trace) {
-        if (!channelTurn) release.run();
+    private static void runTerminal(Runnable handler, boolean releasesAfterHandler, Runnable release,
+                                    LatencyTrace trace) {
+        if (!releasesAfterHandler) release.run();
         try { handler.run(); }
         finally {
-            if (channelTurn) release.run();
+            if (releasesAfterHandler) release.run();
             trace.mark(LatencyTrace.TERMINAL_SENT);
             trace.end();
         }
@@ -609,7 +634,8 @@ final class StreamingAgentRunner {
      * Phase 1 of streaming: resolve or create the conversation, take its queue as the turn's {@link TurnOwnership}
      * says, and persist the user message unless the ownership skips it. Returns the conversation or {@link
      * Optional#empty()} if the request was queued, not found, or errored (in which case callbacks have already been
-     * invoked). A turn that holds the queue, by acquiring it or by a drain's hand-over, writes the conversation id and
+     * invoked), or if the notice its wake was to read was withdrawn (in which case none are, and only {@code terminal}
+     * records it). A turn that holds the queue, by acquiring it or by a drain's hand-over, writes the conversation id and
      * generation to {@code conversationIdRef[0]} and {@code generationRef[0]} before anything else can throw, so its
      * end releases it, and begins on {@code broadcast}; an inline child does neither. Its sink goes to {@code
      * sinkRef[0]}. The request's {@code admission}, when given, learns the outcome: not found, queued, or started once
@@ -648,7 +674,7 @@ final class StreamingAgentRunner {
 
         long generation = switch (turn.ownership()) {
             case TurnOwnership.Acquire acquire -> ConversationQueue.tryAcquireOwnership(conversation.id,
-                    queuedMessage(turn, acquire.skipUserAppend()), isCancelled, turn.stopNotice());
+                    queuedMessage(turn, acquire), isCancelled, turn.stopNotice());
             case TurnOwnership.Owned owned -> owned.generation();
             case TurnOwnership.Inline _ -> ConversationQueue.currentGeneration(conversation.id);
         };
@@ -667,6 +693,13 @@ final class StreamingAgentRunner {
             // JCLAW-1386: recorded before the user-message save, so a save that throws is still released.
             generationRef[0] = generation;
             conversationIdRef[0] = conversation.id;
+            // Once per turn and ahead of any stop check, so a turn stopped at once leaves no notice held. A withdrawn
+            // notice was read inline by a subagent_yield: the wake has nothing to answer, and its watchers see no turn.
+            var notice = turn.ownership() instanceof TurnOwnership.Acquire acquire ? acquire.notice() : null;
+            if (notice != null && !BackgroundCompletion.take(conversation.id, notice)) {
+                terminal.record(TurnOutcome.withdrawn(conversation.id));
+                return Optional.empty();
+            }
             broadcast.acquired(conversation.id, generation);
         }
 
@@ -681,10 +714,14 @@ final class StreamingAgentRunner {
         return Optional.of(conversation);
     }
 
-    private static ConversationQueue.QueuedMessage queuedMessage(TurnRequest turn, boolean skipUserAppend) {
+    private static ConversationQueue.QueuedMessage queuedMessage(TurnRequest turn, TurnOwnership.Acquire acquire) {
+        var notice = acquire.notice();
+        if (notice != null) {
+            return ConversationQueue.QueuedMessage.wake(turn.channelType(), turn.peerId(), turn.agent(), notice);
+        }
         var attachments = turn.attachments();
         return new ConversationQueue.QueuedMessage(turn.userMessage(), turn.channelType(), turn.peerId(), turn.agent(),
-                skipUserAppend, attachments == null ? List.of() : attachments, turn.waiter());
+                acquire.skipUserAppend(), attachments == null ? List.of() : attachments, turn.waiter());
     }
 
     private static boolean skipsUserAppend(TurnOwnership ownership) {
