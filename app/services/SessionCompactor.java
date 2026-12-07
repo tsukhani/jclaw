@@ -2026,17 +2026,30 @@ public final class SessionCompactor {
 
     /**
      * {@code rows}' roles as a cut reads them (JF-732): null for a notice no turn has read yet ({@code held}), which is
-     * no request a turn answers, and for a notice saved after a tool call or result, as a completion is saved whenever
-     * it ends, where a cut would summarize the call and keep its result. A subagent's announce card, a SYSTEM row, is
-     * saved from another thread too, so the notice is read against the row before any card. No cut lands on a null
-     * role, and a tool round opens past one.
+     * no request a turn answers, and for a notice inside a tool round, where a cut would summarize a call and keep its
+     * result. A completion is saved whenever it ends, while a round's own rows are written in one transaction, so a
+     * notice is inside a round when the next of the round's rows after it is a tool result, announce cards and other
+     * notices, which other threads save too, passed over. The row after decides, not the row before: the newest rows a
+     * chat past its history limit loads can open on a notice whose call is not loaded, and a notice a woken turn took
+     * after a stopped turn's last tool result is that turn's prompt. Only a notice with no such row loaded after it is
+     * read against the row before it. No cut lands on a null role, and a tool round opens past one.
      */
     private static List<@Nullable String> cutRoles(List<Message> rows, Set<Long> held) {
-        var roles = new ArrayList<@Nullable String>(rows.size());
+        int n = rows.size();
+        var nextOfRound = new int[n];
+        int next = -1;
+        for (int i = n - 1; i >= 0; i--) {
+            nextOfRound[i] = next;
+            var m = rows.get(i);
+            if (!MessageRole.SYSTEM.value.equals(m.role) && !BackgroundCompletion.isNotice(m)) next = i;
+        }
+        var roles = new ArrayList<@Nullable String>(n);
         @Nullable Message before = null;
-        for (var m : rows) {
-            boolean unseen = isHeld(m, held)
-                    || (BackgroundCompletion.isNotice(m) && before != null && callsOrAnswersATool(before));
+        for (int i = 0; i < n; i++) {
+            var m = rows.get(i);
+            boolean inRound = nextOfRound[i] >= 0 ? MessageRole.TOOL.value.equals(rows.get(nextOfRound[i]).role)
+                    : before != null && callsOrAnswersATool(before);
+            boolean unseen = isHeld(m, held) || (BackgroundCompletion.isNotice(m) && inRound);
             roles.add(unseen ? null : m.role);
             if (!unseen && !MessageRole.SYSTEM.value.equals(m.role)) before = m;
         }
