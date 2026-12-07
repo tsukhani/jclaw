@@ -1438,19 +1438,17 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
-     * A translation named for a credential's word, as i18next names a sign-in page's labels locales/en/auth.json, is a
-     * page's labels as any other file in a locale's folder is: it stays, with a check when it labels a credential in
-     * another word ("Mot de passe"), and goes to the vault only when it holds a key's shape. A .env there is still a
-     * file of values.
+     * A translation named auth, as i18next names a sign-in page's labels locales/en/auth.json, is a page's labels as
+     * any other file in a locale's folder is: it stays, with a check when it labels a credential in another word
+     * ("Mot de passe"). A password.json or a .env there is still a file of values.
      */
     @Test
     void aTranslationNamedForACredentialStaysAPagesLabels() throws Exception {
         var en = "{\"title\": \"Sign in\", \"password\": \"Password\", \"submit\": \"Sign in\"}";
         var fr = "{\"title\": \"Connexion\", \"password\": \"Mot de passe\", \"submit\": \"Envoyer\"}";
-        var token = "{\"label\": \"Access token\", \"hint\": \"Paste the token from your profile\"}";
         var dir = skill("SKILL.md", HEAD, "tools/locales/de/password.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}",
                 "tools/locales/en/.env", "SMTP_PASSWORD=correct horse battery\n", "tools/locales/en/auth.json", en,
-                "tools/locales/en/token.json", token, "tools/locales/fr/auth.json", fr);
+                "tools/locales/fr/auth.json", fr);
 
         var converted = SkillVaultConverter.convert(dir);
 
@@ -1465,7 +1463,240 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
                 + "PASSWORD_API_KEY=   # From tools/locales/de/password.json (api_key)\n"
                 + "SMTP_PASSWORD=   # From tools/locales/en/.env (SMTP_PASSWORD)\n```\n",
-                "tools/locales/en/auth.json", en, "tools/locales/en/token.json", token, "tools/locales/fr/auth.json", fr),
+                "tools/locales/en/auth.json", en, "tools/locales/fr/auth.json", fr), written(converted));
+    }
+
+    /**
+     * A file named as values files are, secrets, credentials, config or settings, is read into the vault in a
+     * locale's folder as it is outside one (JF-780): a password of plain words looks like a page's label, so its name
+     * is all that tells it from one.
+     */
+    @Test
+    void aValuesFileInALocalesFolderGoesToTheVaultAsItDoesOutsideOne() throws Exception {
+        var values = "{\"db_password\": \"correct horse battery\"}";
+        var names = Map.of("secrets.json", "DB_PASSWORD", "credentials.json", "DB_PASSWORD", "config.json", "DB_PASSWORD",
+                "settings.json", "SETTINGS_DB_PASSWORD");
+        for (var entry : names.entrySet()) {
+            for (var folder : List.of("tools/locales/en/", "tools/")) {
+                SkillPromotionService.deleteRecursive(root.resolve("probe"));
+                var path = folder + entry.getKey();
+                var name = entry.getValue();
+                var dir = skill("SKILL.md", HEAD, path, values);
+
+                var converted = SkillVaultConverter.convert(dir);
+
+                var c = converted.conversion();
+                assertEquals(List.of(new Declared(name, SECRET, path + " (db_password)")), c.declared(), path);
+                assertEquals(List.of(new ValueFile(path, "removed", List.of(name), null)), c.valueFiles(), path);
+                assertEquals(List.of(), c.checks(), path);
+                assertEquals(Map.of("SKILL.md", HEAD + SECTION + name + "=   # From " + path + " (db_password)\n```\n"),
+                        written(converted), path);
+            }
+        }
+    }
+
+    /**
+     * The same holds in every layout a translation comes in, a locale's code after the name (Java's
+     * credentials_fr.properties, Symfony's config.fr.yaml) as well as a locale's folder, and in YAML and properties
+     * as in JSON.
+     */
+    @Test
+    void aValuesFileInEveryTranslationLayoutGoesToTheVault() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/locales/pt-BR/secrets.yaml", "smtp_password: correct horse battery\n",
+                "tools/i18n/credentials_fr.properties", "db_password=staple battery horse\n",
+                "tools/translations/config.fr.yaml", "ftp_password: battery staple correct\n",
+                "tools/locales/es/common.json", "{\"title\": \"Entrar\"}");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "tools/i18n/credentials_fr.properties (db_password)"),
+                new Declared("SMTP_PASSWORD", SECRET, "tools/locales/pt-BR/secrets.yaml (smtp_password)"),
+                new Declared("CONFIG_FR_FTP_PASSWORD", SECRET, "tools/translations/config.fr.yaml (ftp_password)")),
+                c.declared());
+        assertEquals(List.of(
+                new ValueFile("tools/i18n/credentials_fr.properties", "removed", List.of("DB_PASSWORD"), null),
+                new ValueFile("tools/locales/pt-BR/secrets.yaml", "removed", List.of("SMTP_PASSWORD"), null),
+                new ValueFile("tools/translations/config.fr.yaml", "removed", List.of("CONFIG_FR_FTP_PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "DB_PASSWORD=   # From tools/i18n/credentials_fr.properties (db_password)\n"
+                + "SMTP_PASSWORD=   # From tools/locales/pt-BR/secrets.yaml (smtp_password)\n"
+                + "CONFIG_FR_FTP_PASSWORD=   # From tools/translations/config.fr.yaml (ftp_password)\n```\n",
+                "tools/locales/es/common.json", "{\"title\": \"Entrar\"}"), written(converted));
+    }
+
+    /**
+     * Only auth stays a page's labels among the names of a credential: a password of plain words looks like a label,
+     * and a token the redactor knows no shape of does too, so password.json, token.json and a longer name such as
+     * access_token.json go to the vault even when they hold labels.
+     */
+    @Test
+    void onlyAuthStaysAPagesLabelsAmongACredentialsNames() throws Exception {
+        var password = "{\"title\": \"Reset password\"}";
+        var accessToken = "{\"label\": \"Access token\"}";
+        var token = "{\"label\": \"Access token\", \"hint\": \"Paste the token from your profile\"}";
+        var auth = "{\"title\": \"Sign in\"}";
+        var dir = skill("SKILL.md", HEAD, "tools/locales/en/password.json", password,
+                "tools/locales/en/access_token.json", accessToken, "tools/locales/en/token.json", token,
+                "tools/locales/en/auth.json", auth);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ACCESS_TOKEN_LABEL", SECRET, "tools/locales/en/access_token.json (label)"),
+                new Declared("PASSWORD_TITLE", SECRET, "tools/locales/en/password.json (title)"),
+                new Declared("TOKEN_LABEL", SECRET, "tools/locales/en/token.json (label)"),
+                new Declared("TOKEN_HINT", SECRET, "tools/locales/en/token.json (hint)")), c.declared());
+        assertEquals(List.of(
+                new ValueFile("tools/locales/en/access_token.json", "removed", List.of("ACCESS_TOKEN_LABEL"), null),
+                new ValueFile("tools/locales/en/password.json", "removed", List.of("PASSWORD_TITLE"), null),
+                new ValueFile("tools/locales/en/token.json", "removed", List.of("TOKEN_LABEL", "TOKEN_HINT"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "ACCESS_TOKEN_LABEL=   # From tools/locales/en/access_token.json (label)\n"
+                + "PASSWORD_TITLE=   # From tools/locales/en/password.json (title)\n"
+                + "TOKEN_LABEL=   # From tools/locales/en/token.json (label)\n"
+                + "TOKEN_HINT=   # From tools/locales/en/token.json (hint)\n```\n",
+                "tools/locales/en/auth.json", auth), written(converted));
+    }
+
+    /**
+     * A token the redactor knows no shape of (GitLab's glpat-), or a password of plain words beside a token's name,
+     * goes to the vault from a locale's token.json as it does from tools/token.json: nothing but the name tells
+     * either from a page's label.
+     */
+    @Test
+    void aTokenTranslationGoesToTheVaultAsTheSameFileOutsideALocaleDoes() throws Exception {
+        var values = Map.of("{\"gitlab\": \"glpat-Ab12Cd34Ef56Gh78Ij90\"}", "TOKEN_GITLAB",
+                "{\"api_token\": \"correct horse battery\"}", "TOKEN_API_TOKEN");
+        for (var entry : values.entrySet()) {
+            for (var folder : List.of("tools/locales/en/", "tools/")) {
+                SkillPromotionService.deleteRecursive(root.resolve("probe"));
+                var path = folder + "token.json";
+                var name = entry.getValue();
+                var key = name.equals("TOKEN_API_TOKEN") ? "api_token" : "gitlab";
+                var dir = skill("SKILL.md", HEAD, path, entry.getKey());
+
+                var converted = SkillVaultConverter.convert(dir);
+
+                var c = converted.conversion();
+                assertEquals(List.of(new Declared(name, SECRET, path + " (" + key + ")")), c.declared(), path);
+                assertEquals(List.of(new ValueFile(path, "removed", List.of(name), null)), c.valueFiles(), path);
+                assertEquals(List.of(), c.checks(), path);
+                assertEquals(Map.of("SKILL.md", HEAD + SECTION + name + "=   # From " + path + " (" + key + ")\n```\n"),
+                        written(converted), path);
+            }
+        }
+    }
+
+    /**
+     * What keeping auth's labels costs, recorded: a token in a shape the redactor does not know (GitLab's glpat-),
+     * under a key that is no credential's word, stays in an auth translation without a check, as it does in any
+     * other translation.
+     */
+    @Test
+    void anAuthTranslationKeepsATokenTheRedactorKnowsNoShapeOfAsAnyTranslationDoes() throws Exception {
+        var gitlab = "{\"gitlab\": \"glpat-Ab12Cd34Ef56Gh78Ij90\"}";
+        var dir = skill("SKILL.md", HEAD, "tools/locales/en/auth.json", gitlab, "tools/locales/en/common.json", gitlab);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/locales/en/auth.json", gitlab, "tools/locales/en/common.json",
+                gitlab), written(converted));
+    }
+
+    /**
+     * A translation named auth stays only as flat labels in a translation's format with no key's shape: one holding
+     * a key's shape, one nested as i18next also writes a namespace, and an auth.ini go to the vault as any file named
+     * for a credential does.
+     */
+    @Test
+    void anAuthTranslationThatIsNotFlatLabelsGoesToTheVault() throws Exception {
+        var nested = "{\"login\": {\"title\": \"Sign in\", \"password\": \"Password\"}}";
+        var dir = skill("SKILL.md", HEAD, "tools/locales/de/auth.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}",
+                "tools/locales/en/auth.json", nested, "tools/locales/fr/auth.ini", "password = Mot de passe\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("AUTH_API_KEY", SECRET, "tools/locales/de/auth.json (api_key)"),
+                new Declared("AUTH", SECRET, "tools/locales/en/auth.json (the whole file)"),
+                new Declared("PASSWORD", SECRET, "tools/locales/fr/auth.ini (password)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/locales/de/auth.json", "removed", List.of("AUTH_API_KEY"), null),
+                new ValueFile("tools/locales/en/auth.json", "removed", List.of("AUTH"), null),
+                new ValueFile("tools/locales/fr/auth.ini", "removed", List.of("PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "AUTH_API_KEY=   # From tools/locales/de/auth.json (api_key)\n"
+                + "AUTH=   # From tools/locales/en/auth.json (the whole file)\n"
+                + "PASSWORD=   # From tools/locales/fr/auth.ini (password)\n```\n"), written(converted));
+    }
+
+    /**
+     * A values file going to the vault leaves its folder's place to the files that stay: a root locales/ folder
+     * holding only it and a README moves to references/, as Markdown alone does.
+     */
+    @Test
+    void aValuesFileInALocalesFolderDoesNotSendTheFolderToTools() throws Exception {
+        var readme = "One file of labels per language.\n";
+        var dir = skill("SKILL.md", HEAD, "locales/en/secrets.json", "{\"db_password\": \"correct horse battery\"}",
+                "locales/README.md", readme);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "locales/en/secrets.json (db_password)")), c.declared());
+        assertEquals(List.of(new Moved("locales/", "references/locales/", 1, false, null)), c.moved());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "DB_PASSWORD=   # From locales/en/secrets.json (db_password)\n```\n",
+                "references/locales/README.md", readme), written(converted));
+    }
+
+    /**
+     * An auth translation decides where its folder goes by what becomes of it: one nested as i18next also writes a
+     * namespace, one holding a key's shape and an auth.ini go to the vault, so their root locales/ folder and README
+     * go to references/; flat labels stay, and take theirs to tools/ as any data file does.
+     */
+    @Test
+    void anAuthTranslationSendsItsFolderToToolsOnlyWhenItStays() throws Exception {
+        var readme = "One file of labels per language.\n";
+        var vaulted = List.of(
+                List.of("locales/en/auth.json", "{\"login\": {\"title\": \"Sign in\", \"password\": \"Password\"}}",
+                        "AUTH", "the whole file"),
+                List.of("locales/de/auth.json", "{\"api_key\": \"" + STRIPE_KEY + "\"}", "AUTH_API_KEY", "api_key"),
+                List.of("locales/fr/auth.ini", "password = Mot de passe\n", "PASSWORD", "password"));
+        for (var probe : vaulted) {
+            SkillPromotionService.deleteRecursive(root.resolve("probe"));
+            var path = probe.get(0);
+            var name = probe.get(2);
+            var origin = path + " (" + probe.get(3) + ")";
+            var dir = skill("SKILL.md", HEAD, path, probe.get(1), "locales/README.md", readme);
+
+            var converted = SkillVaultConverter.convert(dir);
+
+            var c = converted.conversion();
+            assertEquals(List.of(new Declared(name, SECRET, origin)), c.declared(), path);
+            assertEquals(List.of(new Moved("locales/", "references/locales/", 1, false, null)), c.moved(), path);
+            assertEquals(Map.of("SKILL.md", HEAD + SECTION + name + "=   # From " + origin + "\n```\n",
+                    "references/locales/README.md", readme), written(converted), path);
+        }
+
+        SkillPromotionService.deleteRecursive(root.resolve("probe"));
+        var flat = "{\"title\": \"Sign in\", \"submit\": \"Sign in\"}";
+        var dir = skill("SKILL.md", HEAD, "locales/en/auth.json", flat, "locales/README.md", readme);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(new Moved("locales/", "tools/locales/", 2, false, null)), c.moved());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/locales/README.md", readme, "tools/locales/en/auth.json", flat),
                 written(converted));
     }
 

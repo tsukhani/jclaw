@@ -270,6 +270,16 @@ public final class SkillVaultConverter {
     private static final Set<String> TEMPLATE_FOLDERS = Set.of("templates", "template");
     private static final Set<String> TRANSLATION_FOLDERS = Set.of("i18n", "l10n", "locales", "locale", "lang", "langs",
             "languages", "translations", "messages");
+    /**
+     * The only name of a credential a translation keeps as a page's labels: {@code auth}, the namespace i18next gives
+     * a sign-in page ({@code locales/en/auth.json}). A password of plain words in one looks like its labels, so one
+     * that labels a credential gets a check line, and a token in a shape the redactor does not know, under a key that
+     * is no credential's word, stays unflagged as in any translation. Any other, secrets, credentials, config,
+     * settings, password and token among them, goes to the vault in a locale's folder as outside one: a password of
+     * plain words, or a token such as GitLab's {@code glpat-}, looks like a label, so only the name tells them apart.
+     * A page's name that is no credential's, such as login, signin or account, is labels like any translation.
+     */
+    private static final Set<String> LABEL_NAMES = Set.of("AUTH");
     private static final Set<String> LANGUAGES = Set.of(Locale.getISOLanguages());
     /** A language subtag, then up to two of a script, a region or a UN M.49 area: fr, en-US, zh-Hant-TW, es-419. */
     private static final Pattern LOCALE = Pattern.compile("([A-Za-z]{2})(?:[-_](?:[A-Za-z]{4}|[A-Za-z]{2}|\\d{3})){0,2}");
@@ -588,8 +598,7 @@ public final class SkillVaultConverter {
             }
             for (var path : kept) {
                 var folder = movingFolder(path);
-                // A translation named for a credential's word may stay, so it decides its folder like any file.
-                boolean values = credentialsValues.contains(path) || (isNamedValuesFile(path) && !isTranslation(path));
+                boolean values = credentialsValues.contains(path) || (isNamedValuesFile(path) && !staysAsLabels(path));
                 if (folder == null || values) continue;
                 var kind = kind(path);
                 if (kind == Kind.CODE || kind == Kind.AS_IS) toToolsFolders.add(folder);
@@ -775,8 +784,8 @@ public final class SkillVaultConverter {
          * never is. Other JSON or YAML is data unless it holds a real value, or is flat and holds a value beside a
          * credential's name, since a spec, a file of endpoints and a page's labels all name keys; another file of
          * {@code NAME=value} lines is one when the redactor masks a value in it; and any other file is one when it
-         * holds keys and nothing else, as a PEM file does. In a translation only a real value counts, whatever its
-         * name.
+         * holds keys and nothing else, as a PEM file does. In a translation only a real value counts, but one named
+         * as values files are is one under any name but auth.
          */
         private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found) {
             if (SkillValueFiles.isDocument(path)) return false;
@@ -821,13 +830,27 @@ public final class SkillVaultConverter {
         }
 
         /**
-         * Whether {@code path} is a translation of flat labels holding no key's shape, as i18next's
-         * {@code locales/en/auth.json} is: a page's labels, though its name is a credential's word. Only the formats
-         * translations come in count, so a {@code .env} or a one-word {@code password.txt} there is still values.
+         * Whether {@code path} is a translation of flat labels holding no key's shape under a name
+         * {@code LABEL_NAMES} keeps, as i18next's {@code locales/en/auth.json} is: a page's labels, though its name is
+         * a credential's word. Only the formats translations come in count, so a {@code .env} or a one-word
+         * {@code token.txt} there is still values.
          */
         private static boolean isLabels(String path, String text, List<SkillKeyFinder.Found> found) {
-            if (!found.isEmpty() || !isTranslation(path) || !SkillValueFiles.onlyValues(path, text)) return false;
+            if (!found.isEmpty() || !isLabelsName(path) || !SkillValueFiles.onlyValues(path, text)) return false;
             return SkillValueFiles.isStructured(path, text) || path.toLowerCase(Locale.ROOT).endsWith(".properties");
+        }
+
+        private static boolean isLabelsName(String path) {
+            return isTranslation(path) && LABEL_NAMES.contains(SkillValueFiles.name(SkillValueFiles.stem(path)));
+        }
+
+        /**
+         * Whether a named values file is labels {@link #scan} will keep, read before any file is so its folder's
+         * destination agrees: a nested {@code auth.json} goes to the vault, and must not send its folder to tools/.
+         */
+        private boolean staysAsLabels(String path) throws IOException {
+            var text = isLabelsName(path) ? text(path) : null;
+            return text != null && isLabels(path, text, SkillKeyFinder.find(text, null));
         }
 
         /**
