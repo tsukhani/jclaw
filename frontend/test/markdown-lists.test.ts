@@ -1,11 +1,10 @@
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import GuideRenderer from '~/components/guide/GuideRenderer.vue'
 import { renderMarkdown } from '~/utils/chat-markdown'
+import { frontendSource, globalStylesheets, markers, PREFLIGHT } from './list-markers'
 
 /**
  * List markers on every surface that renders Markdown lists (JF-240, JF-243), read from the computed style of
@@ -47,20 +46,11 @@ const MARKDOWN = [
   ...Array.from({ length: 10 }, (_, i) => `${i + 1}. item ${i + 1}`),
 ].join('\n')
 
-// Read from disk: vitest hands a stylesheet to the test as an empty string, `?raw` included.
-const source = (path: string) => readFileSync(join(import.meta.dirname, '..', path), 'utf8')
-
 function stylesheets(): string[] {
-  const global = readdirSync(join(import.meta.dirname, '..', 'assets', 'css'))
-    .filter(name => name.endsWith('.css') && name !== 'tailwind.css')
-    .map(name => source(`assets/css/${name}`))
   const surfaces = ['pages/agents/[[name]].vue', 'pages/skills/[[name]].vue', 'components/guide/GuideRenderer.vue']
-    .flatMap(path => [...source(path).matchAll(/<style>([\s\S]*?)<\/style>/g)].map(match => match[1]!))
-  return [...global, ...surfaces]
+    .flatMap(path => [...frontendSource(path).matchAll(/<style>([\s\S]*?)<\/style>/g)].map(match => match[1]!))
+  return [...globalStylesheets(), ...surfaces]
 }
-
-// Tailwind's preflight rule that takes every list's marker away, which each surface has to give back.
-const PREFLIGHT = 'ol, ul, menu { list-style: none; }'
 
 const added: Element[] = []
 
@@ -98,21 +88,6 @@ const surfaces: Array<{ name: string, render: () => Promise<Element> }> = [
     },
   },
 ]
-
-/** An item's own text: its text and paragraphs, without the lists nested in it. */
-function ownText(li: Element): string {
-  return [...li.childNodes]
-    .filter(node => node.nodeType === Node.TEXT_NODE || node.nodeName === 'P')
-    .map(node => node.textContent).join('').trim()
-}
-
-function markers(root: Element, texts: string[]): Record<string, string> {
-  const items = [...root.querySelectorAll('li')]
-  return Object.fromEntries(texts.map((text) => {
-    const li = items.find(item => ownText(item) === text)
-    return [text, li ? getComputedStyle(li).listStyleType : 'missing']
-  }))
-}
 
 describe('Markdown list markers', () => {
   afterEach(() => {

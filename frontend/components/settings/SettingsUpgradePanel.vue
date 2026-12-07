@@ -375,8 +375,11 @@ const summaryLine = computed(() => {
 .release-notes :deep(h3) { margin: 1em 0 0.4em; font-weight: 600; color: var(--color-fg-strong); }
 .release-notes :deep(h3:first-child) { margin-top: 0; }
 .release-notes :deep(p) { margin: 0.5em 0; }
-.release-notes :deep(ul) { padding-left: 1.5em; margin: 0.4em 0; list-style-type: disc; }
+
+/* Markers and gutters: assets/css/markdown-lists.css. */
+.release-notes :deep(ul), .release-notes :deep(ol) { margin: 0.4em 0; }
 .release-notes :deep(li) { margin: 0.3em 0; }
+
 .release-notes :deep(strong) { font-weight: 600; color: var(--color-fg-strong); }
 .release-notes :deep(code) { background: var(--color-muted); padding: 0.1em 0.3em; border-radius: 0.25rem; }
 </style>

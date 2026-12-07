@@ -1,10 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
+import { compileStyle, parse } from '@vue/compiler-sfc'
 import { defineComponent, h } from 'vue'
 import { clearNuxtData } from '#app'
 import SettingsUpgradePanel from '~/components/settings/SettingsUpgradePanel.vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
+import { frontendSource, globalStylesheets, markers, PREFLIGHT } from './list-markers'
 
 /**
  * Settings → Upgrade panel. What's covered is the gate: the button only exists
@@ -377,5 +379,103 @@ describe('SettingsUpgradePanel — release notes', () => {
     expect(html).toContain('<li>ok</li>')
     expect(html).not.toContain('onerror')
     expect(html).not.toContain('<script')
+  })
+})
+
+describe('SettingsUpgradePanel — release note list markers', () => {
+  const LISTS = [
+    '### Numbered',
+    '',
+    ...Array.from({ length: 10 }, (_, i) => `${i + 1}. step ${i + 1}`),
+    '',
+    '### Nested',
+    '',
+    '- disc level',
+    '  - circle level',
+    '    - square level',
+    '',
+    '1. numbered level',
+    '   - circle under number',
+    '     - square under number',
+    '',
+    '### Tight tasks',
+    '',
+    '- [ ] tight open',
+    '- [x] tight done',
+    '- plain beside a task',
+    '',
+    '### Loose tasks',
+    '',
+    '- [ ] loose open',
+    '',
+    '- [x] loose done',
+  ].join('\n')
+
+  const added: Element[] = []
+
+  afterEach(() => {
+    for (const element of added.splice(0)) element.remove()
+  })
+
+  /** The panel's scoped <style>, compiled as the build compiles it, for the scope id `scoped` carries. */
+  function panelStylesheets(scoped: Element): string[] {
+    const id = [...scoped.attributes].map(attribute => attribute.name).find(name => name.startsWith('data-v-'))!
+    const { descriptor } = parse(frontendSource('components/settings/SettingsUpgradePanel.vue'))
+    return descriptor.styles.map(style => compileStyle({
+      id, source: style.content, filename: 'SettingsUpgradePanel.vue', scoped: style.scoped,
+    }).code)
+  }
+
+  /** The rendered notes, in the document under the app's stylesheets and the panel's own. */
+  async function renderedNotes(): Promise<Element> {
+    preflight = available({ releaseNotes: LISTS })
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+    const notes = c.find('.release-notes').element
+    for (const css of [PREFLIGHT, ...globalStylesheets(), ...panelStylesheets(notes)]) {
+      const style = document.createElement('style')
+      style.textContent = css
+      document.head.append(style)
+      added.push(style)
+    }
+    // jsdom computes a style only for an element in the document.
+    document.body.append(notes)
+    added.push(notes)
+    return notes
+  }
+
+  it('numbers a numbered list, a two-digit step included', async () => {
+    const notes = await renderedNotes()
+
+    expect(markers(notes, ['step 1', 'step 9', 'step 10'])).toEqual({
+      'step 1': 'decimal', 'step 9': 'decimal', 'step 10': 'decimal',
+    })
+  })
+
+  it('steps nested bullets through disc, circle and square, a numbered list counting as a level', async () => {
+    const notes = await renderedNotes()
+
+    expect(markers(notes, [
+      'disc level', 'circle level', 'square level', 'numbered level', 'circle under number', 'square under number',
+    ])).toEqual({
+      'disc level': 'disc',
+      'circle level': 'circle',
+      'square level': 'square',
+      'numbered level': 'decimal',
+      'circle under number': 'circle',
+      'square under number': 'square',
+    })
+  })
+
+  it('shows no bullet beside a task item, tight or loose, and keeps it on a plain item beside one', async () => {
+    const notes = await renderedNotes()
+
+    expect(markers(notes, ['tight open', 'tight done', 'plain beside a task', 'loose open', 'loose done'])).toEqual({
+      'tight open': 'none',
+      'tight done': 'none',
+      'plain beside a task': 'disc',
+      'loose open': 'none',
+      'loose done': 'none',
+    })
   })
 })
