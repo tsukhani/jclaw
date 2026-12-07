@@ -183,16 +183,22 @@ describe('ChatBackgroundSection — the list', () => {
     serve([
       // Only a scrape job not yet started waits (BackgroundWork.statusOf).
       bgItem({ kind: 'SCRAPE', id: 9, name: 'https://queued.test/', status: 'WAITING', recordedStatus: 'PENDING', elapsedMs: 0 }),
-      bgItem({ kind: 'SCRAPE', id: 8, name: 'https://paused.test/', status: 'PAUSED', recordedStatus: 'PAUSED', outcome: 'Paused by the operator', elapsedMs: 61_000 }),
+      // A pause carries no outcome; one restarts interrupted says why, as BackgroundWork words it.
+      bgItem({ kind: 'SCRAPE', id: 8, name: 'https://paused.test/', status: 'PAUSED', recordedStatus: 'PAUSED', elapsedMs: 61_000 }),
+      bgItem({ kind: 'SCRAPE', id: 10, name: 'https://interrupted.test/', status: 'PAUSED', recordedStatus: 'INTERRUPTED', elapsedMs: 5_000,
+        outcome: 'Stopped by 3 restarts while it ran; resume it on the Scrapes page' }),
       { ...crawl, stopping: true },
     ])
     const w = await mountSection()
 
-    expect(count(w)).toBe('1 running · 1 waiting · 1 paused')
+    expect(count(w)).toBe('1 running · 1 waiting · 2 paused')
     expect(metaLine(w, 'SCRAPE#9')).toBe('Scrape · Waiting Stop')
     expect(row(w, 'SCRAPE#9').find('[data-testid="chat-background-elapsed"]').exists()).toBe(false)
     expect(metaLine(w, 'SCRAPE#8')).toBe('Scrape · Paused 1:01 Stop')
-    expect(row(w, 'SCRAPE#8').find('[data-testid="chat-background-paused-reason"]').text()).toBe('Paused by the operator')
+    expect(row(w, 'SCRAPE#8').find('[data-testid="chat-background-paused-reason"]').exists()).toBe(false)
+    expect(metaLine(w, 'SCRAPE#10')).toBe('Scrape · Paused 0:05 Stop')
+    expect(row(w, 'SCRAPE#10').find('[data-testid="chat-background-paused-reason"]').text())
+      .toBe('Stopped by 3 restarts while it ran; resume it on the Scrapes page')
     expect(metaLine(w, 'SCRAPE#7')).toBe('Scrape · Stopping… 0:02')
     expect(row(w, 'SCRAPE#7').find('[data-testid="chat-background-stop"]').exists()).toBe(false)
   })

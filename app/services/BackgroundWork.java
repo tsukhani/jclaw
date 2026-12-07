@@ -87,8 +87,9 @@ public final class BackgroundWork {
      * @param elapsedMs           time spent on it as of {@link Listing#asOf}; it grows only while {@code status} is
      *                            {@link Status#RUNNING}, and a scrape job's leaves out the time it waited or was paused
      * @param outcome             one line on how it ended: the first line of a completed item's result (a run's
-     *                            reply, a scrape's summary, a task run's output), else why it did not complete; while
-     *                            it is paused, why; null while it runs or when its kind recorded nothing
+     *                            reply, a scrape's summary, a task run's output), else why it did not complete; for a
+     *                            scrape restarts interrupted, why it waits and where to resume it; null while it runs
+     *                            or is paused, or when its kind recorded nothing
      * @param stopping            a stop was asked for and the work is winding down: a scrape job finishes the
      *                            fetches in flight
      * @param childConversationId the run's transcript, for a subagent or coding run
@@ -332,8 +333,12 @@ public final class BackgroundWork {
         var outcome = switch (job.state) {
             case SUCCEEDED -> oneLine(job.summary);
             case FAILED -> oneLine(job.errorMessage);
-            case CANCELLED, PAUSED, INTERRUPTED -> oneLine(job.stopReason);
-            case PENDING, RUNNING -> null;
+            case CANCELLED -> oneLine(job.stopReason);
+            // Not the job's stopReason, which says "resume it to continue" where no Resume is offered.
+            case INTERRUPTED -> "Stopped by %d restarts while it ran; resume it on the Scrapes page"
+                    .formatted(job.interruptions);
+            // A pause records only "paused", which the row's status already says.
+            case PAUSED, PENDING, RUNNING -> null;
         };
         var item = new Item(Kind.SCRAPE, job.id, job.url, job.agent.name, status, job.state.name(),
                 job.createdAt.toString(), iso(ended), elapsed, outcome, ScrapeJobService.stopping(job.id), null, null, null);

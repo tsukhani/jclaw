@@ -172,7 +172,7 @@ class BackgroundWorkTest extends UnitTest {
         assertEquals(NOW.toString(), listing.asOf());
         assertEquals(List.of(
                 new Item(Kind.SCRAPE, paused, "https://paused.test/", agent.name, Status.PAUSED, "PAUSED",
-                        NOW.minusSeconds(300).toString(), null, 12_000, "paused", false, null, null, null),
+                        NOW.minusSeconds(300).toString(), null, 12_000, null, false, null, null, null),
                 new Item(Kind.SUBAGENT, subagent, "research", helper.name, Status.RUNNING, "RUNNING",
                         NOW.minusSeconds(120).toString(), null, 120_000, null, false, helperChat, helper.id, null),
                 new Item(Kind.SCRAPE, crawling, "https://crawling.test/", agent.name, Status.RUNNING, "RUNNING",
@@ -299,6 +299,32 @@ class BackgroundWorkTest extends UnitTest {
         } finally {
             heard.stop();
         }
+    }
+
+    @Test
+    void aPausedScrapeGivesNoReasonAndOneRestartsInterruptedSaysWhereToResumeIt() {
+        var agent = agent("bw-scrape-paused");
+        var chat = chat(agent, "web", null);
+        // RUNNING with no crawl in this process, so pause() pauses it at once, writing what an operator's pause writes.
+        var paused = scrapeJob(agent, chat, "https://paused.test/", j -> {
+            j.state = ScrapeJob.State.RUNNING;
+            j.startedAt = NOW.minusSeconds(5);
+        });
+        assertEquals(ScrapeJobService.PauseResult.PAUSED, ScrapeJobService.pause(paused));
+        // As ScrapeJobService.reconcile leaves a job it found running MAX_INTERRUPTIONS times.
+        var interrupted = scrapeJob(agent, chat, "https://interrupted.test/", j -> {
+            j.state = ScrapeJob.State.INTERRUPTED;
+            j.interruptions = ScrapeJobService.MAX_INTERRUPTIONS;
+            j.stopReason = "interrupted 3 times while running; resume it to continue";
+        });
+
+        var outcomes = new LinkedHashMap<Long, String>();
+        listing(chat, EVERYONE).running().forEach(item -> outcomes.put(item.id(), item.outcome()));
+
+        var expected = new LinkedHashMap<Long, String>();
+        expected.put(paused, null);
+        expected.put(interrupted, "Stopped by 3 restarts while it ran; resume it on the Scrapes page");
+        assertEquals(expected, outcomes);
     }
 
     @Test
