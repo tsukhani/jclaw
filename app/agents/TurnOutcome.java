@@ -45,19 +45,6 @@ public record TurnOutcome(Status status, @Nullable Long conversationId, String r
         yieldedRunIds = List.copyOf(yieldedRunIds);
     }
 
-    /**
-     * What the turn's channel is sent: its saved reply, a failure's saved error reply included,
-     * {@link AgentRunner#STOP_NOTICE} for a stop that owes it, or nothing, as {@link AgentRunner.RunResult#channelText}.
-     */
-    public @Nullable String channelText() {
-        return switch (status) {
-            case REPLIED -> reply;
-            case FAILED -> reply.isEmpty() ? null : reply;
-            case STOPPED -> stopNotice ? AgentRunner.STOP_NOTICE : null;
-            case YIELDED, QUEUED, WITHDRAWN -> null;
-        };
-    }
-
     static TurnOutcome replied(@Nullable Long conversationId, String reply, boolean truncated) {
         return new TurnOutcome(Status.REPLIED, conversationId, reply, truncated, List.of(), null, false);
     }

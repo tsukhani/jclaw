@@ -151,22 +151,51 @@ public class AgentRunner {
          * a failure that saved no reply, are thrown, as the sync engine lets them propagate.
          */
         static RunResult of(TurnOutcome outcome, Conversation conversation) {
+            var thrown = thrownBy(outcome);
+            if (thrown != null) throw thrown;
+            return switch (outcome.status()) {
+                case QUEUED, WITHDRAWN -> answering(outcome, conversation);
+                case REPLIED, YIELDED, STOPPED, FAILED -> answering(outcome, refetched(conversation));
+            };
+        }
+
+        /**
+         * What the turn {@code outcome} ended sends its channel, as {@link #runAfterAcquire} hands its reply on: the
+         * {@link #channelText} of the result {@link #of} gives, and nothing for a turn the sync engine throws. A wake
+         * that queued, or whose notice was withdrawn, ran no turn, so it sends nothing, where an inbound message's
+         * caller sends the queued result's notice.
+         */
+        static @Nullable String sentOnEnd(TurnOutcome outcome) {
+            return switch (outcome.status()) {
+                case QUEUED, WITHDRAWN -> null;
+                case REPLIED, YIELDED, STOPPED, FAILED ->
+                        thrownBy(outcome) != null ? null : answering(outcome, null).channelText();
+            };
+        }
+
+        /** What the sync engine lets propagate from the turn {@code outcome} ended: a kill, or a failure that saved no reply. */
+        private static @Nullable RuntimeException thrownBy(TurnOutcome outcome) {
+            return switch (outcome.status()) {
+                case STOPPED -> outcome.failure() instanceof RunCancelledException kill ? kill : null;
+                case FAILED -> {
+                    if (!outcome.reply().isEmpty()) yield null;
+                    var failure = Objects.requireNonNull(outcome.failure(), "a failed turn carries its failure");
+                    yield failure instanceof RuntimeException unchecked ? unchecked
+                            : new IllegalStateException(failure.getMessage(), failure);
+                }
+                case QUEUED, WITHDRAWN, REPLIED, YIELDED -> null;
+            };
+        }
+
+        /** {@code outcome} as the sync engine's result on {@code conversation}, for a turn whose end it does not throw. */
+        private static RunResult answering(TurnOutcome outcome, @Nullable Conversation conversation) {
             return switch (outcome.status()) {
                 case QUEUED -> new RunResult(QUEUED_MESSAGE_RESPONSE, conversation);
                 case WITHDRAWN -> new RunResult("", conversation);
-                case REPLIED -> new RunResult(outcome.reply(), refetched(conversation), outcome.truncated());
-                case YIELDED -> new RunResult(YIELDED_RESPONSE, refetched(conversation), false,
-                        outcome.yieldedRunIds());
-                case STOPPED -> {
-                    if (outcome.failure() instanceof RunCancelledException kill) throw kill;
-                    yield stoppedIn(refetched(conversation), outcome.stopNotice());
-                }
-                case FAILED -> {
-                    if (!outcome.reply().isEmpty()) yield new RunResult(outcome.reply(), refetched(conversation));
-                    var failure = Objects.requireNonNull(outcome.failure(), "a failed turn carries its failure");
-                    if (failure instanceof RuntimeException unchecked) throw unchecked;
-                    throw new IllegalStateException(failure.getMessage(), failure);
-                }
+                case REPLIED -> new RunResult(outcome.reply(), conversation, outcome.truncated());
+                case YIELDED -> new RunResult(YIELDED_RESPONSE, conversation, false, outcome.yieldedRunIds());
+                case STOPPED -> stoppedIn(conversation, outcome.stopNotice());
+                case FAILED -> new RunResult(outcome.reply(), conversation);
             };
         }
 
@@ -176,13 +205,11 @@ public class AgentRunner {
     }
 
     /**
-     * JCLAW-273: sentinel content the tool loop returns when the parent
-     * agent has yielded into an async subagent. {@link #runAfterAcquire}
-     * and {@link #runYieldResume} check {@code response.equals(YIELDED_RESPONSE)}
-     * to skip the final-assistant-message persist (no reply to emit;
-     * the resume re-invocation comes from
-     * {@link tools.SubagentSpawnTool#runAsyncAndAnnounce} once the child
-     * terminates).
+     * JCLAW-273: sentinel content the tool loop returns when the parent agent has yielded into an async subagent.
+     * {@link #runAfterAcquire} checks {@code response.equals(YIELDED_RESPONSE)} to skip the final-assistant-message
+     * persist, and {@link RunResult#of} gives it as the response of a streamed turn that ended {@link
+     * TurnOutcome.Status#YIELDED}: there is no reply to emit, and the resume comes from {@link
+     * tools.SubagentSpawnTool#runAsyncAndAnnounce} once the child terminates.
      */
     public static final String YIELDED_RESPONSE = "__JCLAW_273_YIELDED__";
 
@@ -522,11 +549,13 @@ public class AgentRunner {
     }
 
     /**
-     * {@link #runYieldResume(Agent, Conversation)} that first takes {@code notice}, when not null, and sends its
-     * {@link RunResult#channelText} on when {@code delivers}.
+     * {@link #runYieldResume(Agent, Conversation)} that first takes {@code notice}, when not null, and sends what it
+     * ends on ({@link RunResult#sentOnEnd}) when {@code delivers}.
      *
-     * <p>The turn streams with no reader attached (JF-678): the conversation's watchers get its tokens as the model
-     * sends them, while a provider's failure is retried, failed over or answered as the sync engine's would be.
+     * <p>The turn streams with no reader attached (JF-678): the conversation's views get its tokens as the model sends
+     * them, while a provider's failure is retried, failed over or answered as the sync engine's would be, until a view
+     * may have seen a delta of the failing call. From then on the failure ends the call, and its error reply is saved and
+     * sent, as a read turn's would be (JF-203).
      */
     private static RunResult runYieldResume(Agent agent, Conversation conversation, @Nullable Long notice,
                                             boolean delivers) {
@@ -535,7 +564,7 @@ public class AgentRunner {
                 conversation.channelType, conversation.peerId, agent, true), turnCancel) : null;
         var sendFailure = new AtomicReference<@Nullable RuntimeException>();
         Consumer<TurnOutcome> send = reply == null ? null : outcome -> {
-            var text = outcome.channelText();
+            var text = RunResult.sentOnEnd(outcome);
             if (text == null) return;
             // Kept off the engine, which must release the conversation whatever the send does; thrown once it has.
             try { reply.accept(text); }
@@ -1172,7 +1201,7 @@ public class AgentRunner {
      * The streaming engine's turn on the calling thread, returning how it ended once {@code cb}'s terminal callback has
      * run (JF-203). The thread's bindings reach the turn, as {@link #runStreaming}'s forked thread drops them: an inline
      * subagent's run marker, the current subagent run, the event-log capture. With no {@code reader}, its calls keep the
-     * sync engine's retries and failover until a delta has gone out to the turn's watchers, and a failure the sync
+     * sync engine's retries and failover until a view of the conversation may have seen a delta, and a failure the sync
      * engine answers ends in that reply, saved. An {@link Error} the turn hits is rethrown once the turn has ended
      * through {@code cb}'s error callback.
      *

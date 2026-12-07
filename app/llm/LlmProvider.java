@@ -1164,29 +1164,30 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
     /**
      * {@link #chatStreamedWithFailover}'s retries, failover and timeout rule for a streamed turn no reader is attached to
-     * (JF-203), each attempt's deltas reaching {@code onToken} and {@code onReasoning} as they arrive. When
-     * {@code watched}, the turn's watchers see those deltas, so once one has gone out a failure ends the call, as a read
-     * stream's does ({@link #chatStreamAccumulateWithFailover}): a retry or the fallback would answer again from the
-     * top, after the text already shown. Unwatched, as an inline child's call is, it keeps the sync engine's rule
-     * throughout. {@code stop} ends the call from another thread. Blocks until the call settles, and returns the attempt
-     * that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure, each saying whether
-     * a delta went out to the watchers ({@link StreamAccumulator#deltaSent}). The failure, like a read stream's, is its
-     * caller's to note ({@link SubscriptionUsage#noteFailure}).
+     * (JF-203), each attempt's deltas reaching {@code onToken} and {@code onReasoning} as they arrive. A failure after a
+     * delta went out asks {@code watchers} to take the call's deltas back: when they cannot, someone may have seen them,
+     * so the failure ends the call, as a read stream's does ({@link #chatStreamAccumulateWithFailover}), since a retry or
+     * the fallback would answer again from the top, after the text already shown; when they can, the call keeps the
+     * sync engine's rule (JF-678). With no {@code watchers}, as an inline child's call publishes no delta, it keeps that
+     * rule throughout. {@code stop} ends the call from another thread. Blocks until the call settles, and returns the
+     * attempt that answered or that {@code stop} ended, or a settled accumulator carrying the call's failure, each saying
+     * whether a delta it did not take back went out ({@link StreamAccumulator#deltaSent}). The failure, like a read
+     * stream's, is its caller's to note ({@link SubscriptionUsage#noteFailure}).
      */
     @SuppressWarnings("java:S107") // chatStreamAccumulateWithFailover's call surface plus who watches and the stop
     public static StreamAccumulator chatStreamAccumulateUnread(
             LlmProvider primary, @Nullable Fallback fallback,
             String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
             Consumer<String> onToken, Consumer<String> onReasoning,
-            @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel, boolean watched,
-            CallStop stop) {
-        var attempts = Attempts.unread(onToken, onReasoning, watched, stop);
+            @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel,
+            @Nullable Watchers watchers, CallStop stop) {
+        var attempts = Attempts.unread(onToken, onReasoning, watchers, stop);
         boolean canFailOver = fallback != null && fallback.coversFor(primary);
         try {
             return primary.chatStreamedAccumulate(model, messages, tools, maxTokens, thinkingMode, channel, canFailOver,
                     attempts);
         } catch (LlmException e) {
-            if (fallback == null || !fallback.coversFor(primary) || attempts.seen().delta || stop.stopped()) {
+            if (fallback == null || !fallback.coversFor(primary) || stop.stopped() || attempts.shown()) {
                 return failedCall(e, attempts);
             }
             SubscriptionUsage.noteFailure(e);
@@ -1211,8 +1212,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             LlmProvider primary, String model, List<ChatMessage> messages, @Nullable List<ToolDef> tools,
             Consumer<String> onToken, Consumer<String> onReasoning,
             @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel,
-            boolean timeoutEndsCall, boolean watched, CallStop stop) {
-        var attempts = Attempts.unread(onToken, onReasoning, watched, stop);
+            boolean timeoutEndsCall, @Nullable Watchers watchers, CallStop stop) {
+        var attempts = Attempts.unread(onToken, onReasoning, watchers, stop);
         try {
             return primary.chatStreamedAccumulate(model, messages, tools, maxTokens, thinkingMode, channel,
                     timeoutEndsCall, attempts);
@@ -1248,6 +1249,16 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
     }
 
+    /**
+     * Who may see one streamed call's deltas (JF-678). {@link #takeBack} drops those it published so far when no one can
+     * have seen them, so a failure after them may still be retried or failed over.
+     */
+    @FunctionalInterface
+    public interface Watchers {
+        /** Take back the deltas the call published so far, unless someone may have seen them; returns whether it did. */
+        boolean takeBack();
+    }
+
     /** What the watchers of one {@link #streamWithRetry} call have seen of it; left false when nobody watches. */
     private static final class Seen {
         volatile boolean delta;
@@ -1259,16 +1270,19 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * seen, after which a failure ends the call, and the stop that may end it.
      */
     private record Attempts(Consumer<String> onToken, Consumer<String> onReasoning, Seen seen,
-                            @Nullable CallStop stop) {
+                            @Nullable Watchers watchers, @Nullable CallStop stop) {
         /** The sync loop's: nothing reads its deltas, so a failure after one is still retried. */
-        static final Attempts UNSEEN = new Attempts(_ -> { }, _ -> { }, new Seen(), null);
+        static final Attempts UNSEEN = new Attempts(_ -> { }, _ -> { }, new Seen(), null, null);
 
-        /** A no-reader call's: its deltas count as seen only when {@code watched}. */
-        static Attempts unread(Consumer<String> onToken, Consumer<String> onReasoning, boolean watched, CallStop stop) {
-            return watched ? watched(onToken, onReasoning, stop) : new Attempts(onToken, onReasoning, new Seen(), stop);
+        /** A no-reader call's: its deltas count as seen only when it has {@code watchers}. */
+        static Attempts unread(Consumer<String> onToken, Consumer<String> onReasoning, @Nullable Watchers watchers,
+                               CallStop stop) {
+            return watchers != null ? watched(onToken, onReasoning, watchers, stop)
+                    : new Attempts(onToken, onReasoning, new Seen(), null, stop);
         }
 
-        static Attempts watched(Consumer<String> onToken, Consumer<String> onReasoning, CallStop stop) {
+        static Attempts watched(Consumer<String> onToken, Consumer<String> onReasoning, Watchers watchers,
+                                CallStop stop) {
             var seen = new Seen();
             return new Attempts(delta -> {
                 if (!delta.isEmpty()) {
@@ -1279,7 +1293,20 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             }, delta -> {
                 if (!delta.isEmpty()) seen.delta = true;
                 onReasoning.accept(delta);
-            }, seen, stop);
+            }, seen, watchers, stop);
+        }
+
+        /**
+         * Whether someone may have seen a delta of the call, after which a failure ends it. Asked once the attempt has
+         * settled, it first has the watchers take back what no one saw, which then counts as never sent.
+         */
+        boolean shown() {
+            if (!seen.delta) return false;
+            var known = watchers;
+            if (known == null || !known.takeBack()) return true;
+            seen.delta = false;
+            seen.text = false;
+            return false;
         }
 
         /**
@@ -1308,8 +1335,13 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         }
     }
 
-    /** The settled call {@code failure} ended, still saying what {@code attempts}' watchers had seen before it. */
+    /**
+     * The settled call {@code failure} ended, saying what {@code attempts}' watchers may have seen before it: a call not
+     * stopped first takes back what no one saw, so the turn's own fallbacks may still answer in its place, while a
+     * stopped one keeps what it showed, which its stop marker saves.
+     */
     private static StreamAccumulator failedCall(LlmException failure, Attempts attempts) {
+        if (!attempts.stopped()) attempts.shown();
         var failed = attempts.settled(new StreamAccumulator());
         failed.error = failure;
         failed.markComplete();
@@ -1374,7 +1406,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     ? new LlmException.Transport("Transport failure calling %s: %s".formatted(config.name(),
                             io.getMessage()), io, site.failure(Remedy.UNCLASSIFIED, null))
                     : error;
-            if (!retriedOnStream(last) || attempts.seen().delta) throw callFailure(last, site);
+            if (!retriedOnStream(last) || attempts.shown()) throw callFailure(last, site);
             if (timeoutEndsCall && timedOut(last)) {
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), last, site);
             }

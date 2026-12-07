@@ -429,7 +429,7 @@ class LlmProviderFailoverTest extends UnitTest {
             @Override
             String ask(LlmProvider primary, LlmProvider.@Nullable Fallback fallback) {
                 var call = LlmProvider.chatStreamAccumulateUnread(primary, fallback, "test-model", List.of(),
-                        List.of(), _ -> { }, _ -> { }, null, null, "web", true, new LlmProvider.CallStop());
+                        List.of(), _ -> { }, _ -> { }, null, null, "web", () -> false, new LlmProvider.CallStop());
                 var error = call.error();
                 return error == null ? call.content() : failure(error);
             }

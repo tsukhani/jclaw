@@ -95,6 +95,28 @@ public final class ConversationTurnStream {
     @SuppressWarnings("java:S6218") // never compared or printed: identity-held in a queue
     private record Frame(long id, byte[] json) {}
 
+    /** What {@link Turn#markCall} saw as a model call began; opaque to its holder. */
+    public static final class CallMark {
+        private final long lastId;
+        private final long subscriptions;
+        private final boolean unwatched;
+        private final long otherFrames;
+        private final int reply;
+        private final int reasoning;
+        private final boolean firstTokenClaimed;
+
+        private CallMark(long lastId, long subscriptions, boolean unwatched, long otherFrames, int reply,
+                         int reasoning, boolean firstTokenClaimed) {
+            this.lastId = lastId;
+            this.subscriptions = subscriptions;
+            this.unwatched = unwatched;
+            this.otherFrames = otherFrames;
+            this.reply = reply;
+            this.reasoning = reasoning;
+            this.firstTokenClaimed = firstTokenClaimed;
+        }
+    }
+
     private static final Frame POISON = new Frame(-1, new byte[0]);
 
     /**
@@ -270,6 +292,7 @@ public final class ConversationTurnStream {
         try {
             catchUp = channel.catchUp(lastEventId);
             channel.subscribers.add(subscriber);
+            channel.subscriptions++;
         } finally {
             channel.lock.unlock();
         }
@@ -375,6 +398,8 @@ public final class ConversationTurnStream {
         private final StringBuilder reasoning = new StringBuilder();
         /** Under the channel's lock: a stop has read {@link #unsavedLocked}, so no frame but the terminal follows. */
         private boolean stopping;
+        /** Under the channel's lock: frames published that were not the turn's own reply or reasoning. */
+        private long otherFrames;
 
         private Turn(Channel channel, long startedAfter, long generation) {
             this.channel = channel;
@@ -435,6 +460,46 @@ public final class ConversationTurnStream {
             return new Unsaved(reply.toString(), reasoning.toString());
         }
 
+        /**
+         * Where one model call of this turn begins, for {@link #takeBack}. The call's first delta starts a kept frame of
+         * its own, so what it publishes can be dropped whole.
+         */
+        public CallMark markCall() {
+            channel.lock.lock();
+            try {
+                channel.newest = null;
+                return new CallMark(channel.lastIssued, channel.subscriptions, channel.subscribers.isEmpty(),
+                        otherFrames, reply.length(), reasoning.length(), firstTokenClaimed.get());
+            } finally {
+                channel.lock.unlock();
+            }
+        }
+
+        /**
+         * Take back every frame this turn published since {@code mark}, and the reply and reasoning text they showed,
+         * when no client can have them and all were the call's own: no view was subscribed when the call began, none
+         * has subscribed since, nothing but the turn's own reply and reasoning went out since (a coding run's relay
+         * may publish into the turn meanwhile), and the turn is still open and not stopping. A client that subscribes
+         * later never gets them, and the turn's next token is its first again. Returns whether it took them back; when
+         * not, they stand, and so must the call.
+         */
+        public boolean takeBack(CallMark mark) {
+            channel.lock.lock();
+            try {
+                if (!open || stopping || !mark.unwatched || channel.subscriptions != mark.subscriptions
+                        || otherFrames != mark.otherFrames) {
+                    return false;
+                }
+                channel.dropKeptAfter(mark.lastId);
+                reply.setLength(Math.min(reply.length(), mark.reply));
+                reasoning.setLength(Math.min(reasoning.length(), mark.reasoning));
+                if (!mark.firstTokenClaimed) firstTokenClaimed.set(false);
+                return true;
+            } finally {
+                channel.lock.unlock();
+            }
+        }
+
         /** {@code own}, when given, runs under the lock once the frame is published, so it records only what went out. */
         private void append(byte[] json, boolean pinned, TurnFrames.@Nullable Chunk delta, @Nullable String content,
                             @Nullable Runnable own) {
@@ -454,6 +519,7 @@ public final class ConversationTurnStream {
                 }
                 dropped = channel.append(json, pinned, delta, content, room);
                 if (own != null) own.run();
+                else otherFrames++;
             } finally {
                 channel.lock.unlock();
             }
@@ -520,6 +586,8 @@ public final class ConversationTurnStream {
         long coveredFrom;
         long lastIssued;
         final List<Subscriber> subscribers = new ArrayList<>();
+        /** How many subscribers this channel has taken, so a {@link CallMark} can tell one came and went since. */
+        long subscriptions;
 
         Channel(Long conversationId) {
             this.conversationId = conversationId;
@@ -610,6 +678,20 @@ public final class ConversationTurnStream {
         private void headChanged() {
             var head = replay.peekFirst();
             oldestKept = head == null ? Long.MAX_VALUE : head.firstId;
+        }
+
+        /**
+         * Under the lock: drop the kept frames first numbered after {@code lastId}, which sit at the replay's end, and
+         * merge no later delta into a frame kept before them.
+         */
+        void dropKeptAfter(long lastId) {
+            for (var last = replay.peekLast(); last != null && last.firstId > lastId; last = replay.peekLast()) {
+                replay.removeLast();
+                replayBytes -= last.bytes;
+                REPLAY_HELD.addAndGet(-last.bytes);
+            }
+            newest = null;
+            headChanged();
         }
 
         void clearReplay() {

@@ -13,25 +13,29 @@ import java.util.function.Consumer;
  * A streamed turn's model calls, by whether a reader watches the turn live (JF-203). Output a reader may have seen
  * cannot be taken back, so a read turn's call fails over only before it starts and its loop retries only where nothing
  * streamed ({@link LlmProvider#chatStreamAccumulateWithFailover}). A turn no reader is attached to keeps the sync
- * engine's retries and failover until its first delta goes out to the turn's watchers
- * ({@link LlmProvider#chatStreamAccumulateUnread}), which never happens for a turn that publishes none, as an inline
- * child's; its failures end in the reply the sync engine saves.
+ * engine's retries and failover until a view of its conversation may have seen one of its deltas
+ * ({@link LlmProvider#chatStreamAccumulateUnread}): one that went out with no view subscribed is taken back from the
+ * conversation's stream instead (JF-678), and a turn that publishes none, as an inline child's, never has one seen. Its
+ * failures end in the reply the sync engine saves.
  */
 final class StreamedCall {
 
-    /** A turn's calls: whether no reader is attached, whether watchers see their deltas, and the flag that stops them. */
-    private record Mode(boolean unread, boolean watched, AtomicBoolean cancel) {}
+    /**
+     * A turn's calls: whether no reader is attached, the broadcast their deltas go out on, if any, and the flag that
+     * stops them.
+     */
+    private record Mode(boolean unread, @Nullable TurnBroadcast publishes, AtomicBoolean cancel) {}
 
     private static final ScopedValue<Mode> MODE = ScopedValue.newInstance();
 
     private StreamedCall() {}
 
     /**
-     * Runs {@code turn}, stopped by {@code cancel}, with its calls unread when {@code reader} is false and watched when
-     * it {@code publishesDeltas} to the conversation's watchers; a nested turn binds its own.
+     * Runs {@code turn}, stopped by {@code cancel}, with its calls unread when {@code reader} is false and their deltas
+     * published on {@code publishes}, when given; a nested turn binds its own.
      */
-    static void run(boolean reader, boolean publishesDeltas, AtomicBoolean cancel, Runnable turn) {
-        ScopedValue.where(MODE, new Mode(!reader, publishesDeltas, cancel)).run(turn);
+    static void run(boolean reader, @Nullable TurnBroadcast publishes, AtomicBoolean cancel, Runnable turn) {
+        ScopedValue.where(MODE, new Mode(!reader, publishes, cancel)).run(turn);
     }
 
     /** Whether the turn on this thread has no reader attached; false outside a turn. */
@@ -53,8 +57,8 @@ final class StreamedCall {
             return LlmProvider.chatStreamAccumulateWithFailover(primary, fallback, model, messages, tools, onToken,
                     onReasoning, maxTokens, thinkingMode, channel);
         }
-        return stoppable((watched, stop) -> LlmProvider.chatStreamAccumulateUnread(primary, fallback, model, messages,
-                tools, onToken, onReasoning, maxTokens, thinkingMode, channel, watched, stop));
+        return stoppable((watchers, stop) -> LlmProvider.chatStreamAccumulateUnread(primary, fallback, model, messages,
+                tools, onToken, onReasoning, maxTokens, thinkingMode, channel, watchers, stop));
     }
 
     /**
@@ -72,20 +76,25 @@ final class StreamedCall {
             return LlmProvider.chatStreamAccumulateWithFailover(primary, null, model, messages, tools, onToken,
                     onReasoning, maxTokens, thinkingMode, channel);
         }
-        return stoppable((watched, stop) -> LlmProvider.chatStreamAccumulateUnreadAlone(primary, model, messages,
-                tools, onToken, onReasoning, maxTokens, thinkingMode, channel, timeoutEndsCall, watched, stop));
+        return stoppable((watchers, stop) -> LlmProvider.chatStreamAccumulateUnreadAlone(primary, model, messages,
+                tools, onToken, onReasoning, maxTokens, thinkingMode, channel, timeoutEndsCall, watchers, stop));
     }
 
-    /** An unread call, given whether watchers see its deltas and the stop the turn's flag ends it through. */
+    /**
+     * An unread call, given who may see its deltas, none for a turn that publishes them nowhere, and the stop the turn's
+     * flag ends it through.
+     */
     private interface UnreadCall {
-        LlmProvider.StreamAccumulator start(boolean watched, LlmProvider.CallStop stop);
+        LlmProvider.StreamAccumulator start(LlmProvider.@Nullable Watchers watchers, LlmProvider.CallStop stop);
     }
 
     private static LlmProvider.StreamAccumulator stoppable(UnreadCall call) {
         var mode = MODE.get();
+        var publishes = mode.publishes();
+        var watchers = publishes == null ? null : publishes.watchCall();
         var stop = new LlmProvider.CallStop();
         try (var _ = TurnCancellation.register(mode.cancel(), stop::stop)) {
-            return call.start(mode.watched(), stop);
+            return call.start(watchers, stop);
         }
     }
 }

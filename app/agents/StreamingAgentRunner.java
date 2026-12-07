@@ -126,9 +126,10 @@ final class StreamingAgentRunner {
      * waits on the message's reply should it queue (JF-702), and {@code onOutcome}, which is given how the turn ended,
      * once.
      *
-     * <p>{@code onOutcome} runs before the turn releases its conversation, so a reply it sends on reaches the channel
-     * ahead of the reply of a message waiting behind the turn (JF-263); a stopped turn's runs after, its stop having
-     * handed the conversation on already. It must not throw.
+     * <p>{@code onOutcome} runs once the turn's latency trace has ended, as the sync engine's send did, and before the
+     * turn releases its conversation, so a reply it sends on reaches the channel ahead of the reply of a message waiting
+     * behind the turn (JF-263); a stopped turn's runs after, its stop having handed the conversation on already. It must
+     * not throw.
      */
     @SuppressWarnings("java:S107") // every input either entry hands a streamed turn
     record TurnRequest(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
@@ -195,7 +196,7 @@ final class StreamingAgentRunner {
                 : TurnBroadcast.forStreamedTurn(isCancelled, turn.tab());
         var tracedCb = wrapCallbacksWithTrace(turn.cb(), trace, conversationIdRef, generationRef, queueReleased,
                 isCancelled, agent, broadcast, !inline, channelType, sinkRef, terminal, turn.onOutcome());
-        StreamedCall.run(turn.reader(), !inline, isCancelled, () -> {
+        StreamedCall.run(turn.reader(), inline ? null : broadcast, isCancelled, () -> {
             // JCLAW-882: bind the turn to its thread so every provider
             // dispatch on it — round 1, each tool-loop continuation, the empty-
             // continuation retry, any prologue compaction call — counts against
@@ -241,6 +242,8 @@ final class StreamingAgentRunner {
                 }
                 EventLogger.flush();
                 broadcast.endIfOpen();
+                // Its terminal callback ended it already, unless the turn reached none: a wake whose notice was withdrawn.
+                trace.end();
                 // Defense-in-depth: if a terminal callback already drained
                 // the queue (the normal happy / error / cancel paths via
                 // the wrapper's releaseQueueOnce), the CAS inside
@@ -439,8 +442,9 @@ final class StreamingAgentRunner {
      *
      * <p>Each terminal records the turn's {@link TurnOutcome} on {@code terminal} before the caller's handler runs. A turn
      * no reader is attached to saves the sync engine's reply for a failure it would answer, and completes on it. The
-     * first terminal gives the outcome to {@code onOutcome}, and a turn that has one releases only after it, whatever
-     * its channel, since what it sends there must not land behind the next message's reply (JF-263).
+     * first terminal ends the trace and then gives the outcome to {@code onOutcome}, and a turn that has one releases
+     * only after it, whatever its channel, since what it sends there must not land behind the next message's reply
+     * (JF-263).
      */
     @SuppressWarnings("java:S107") // the trace, the queue slots, the cancel flag, the broadcast and what it gets, the turn's channel, sink, terminal and outcome's consumer
     private static AgentRunner.StreamingCallbacks wrapCallbacksWithTrace(AgentRunner.StreamingCallbacks cb, LatencyTrace trace,
@@ -458,7 +462,11 @@ final class StreamingAgentRunner {
         boolean releasesAfterHandler = channelTurn || onOutcome != null;
         var outcomeTold = new AtomicBoolean(false);
         Runnable tellOutcome = () -> {
-            if (onOutcome != null && outcomeTold.compareAndSet(false, true)) onOutcome.accept(terminal.outcome());
+            if (onOutcome == null || !outcomeTold.compareAndSet(false, true)) return;
+            // The sync engine ended its trace before it sent the reply on, so the send is no part of the turn's total.
+            trace.mark(LatencyTrace.TERMINAL_SENT);
+            trace.end();
+            onOutcome.accept(terminal.outcome());
         };
         Runnable release = () -> {
             terminal.disarmYieldKill();

@@ -727,10 +727,10 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(List.of("user: Hi", "assistant: Hello there."), rows(convo.id));
     }
 
-    // --- an unread call once a watcher has seen its output ---
+    // --- an unread call once a view may have seen its output, and when none can have ---
 
     @Test
-    void anUnreadCallWhoseStreamBreaksAfterADeltaIsNotAskedAgainFromTheTop() {
+    void anUnreadCallWhoseStreamBreaksAfterADeltaAViewSawIsNotAskedAgainFromTheTop() {
         script.addAll(List.of(brokenAfter("The answer is 4"), json(reply("The answer is 42."))));
         var convo = seedConversation("web");
 
@@ -744,16 +744,46 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void anUnreadCallWhoseStreamBreaksAfterADeltaDoesNotFailOver() {
+    void anUnreadCallWhoseStreamBreaksAfterADeltaAViewSawDoesNotFailOver() {
         script.addAll(List.of(brokenAfter("The answer is 4"), json(reply("From the fallback."))));
         var convo = seedConversation("web");
         withFallback(convo.agent);
 
-        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
+        var watched = framesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), new Tab(), false));
 
-        assertFailed(outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.Transport.class,
+        assertFailed(watched.outcome, convo.id, PROVIDER_ERROR_REPLY, LlmProvider.LlmException.Transport.class,
                 "Transport failure calling " + provider + ": unexpected end of stream");
         assertEquals(List.of(MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList());
+    }
+
+    @Test
+    void anUnreadCallWhoseStreamBreaksAfterADeltaNoViewSawIsAskedAgainAndReplies() {
+        script.addAll(List.of(brokenAfter("The answer is 4"), json(reply("The answer is 42."))));
+        var convo = seedConversation("web");
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "The answer is 42.", false, List.of(), null,
+                false), outcome);
+        assertEquals(2, bodies.size(), "the broken attempt's token was taken back, as no view had seen it");
+        assertEquals(List.of("user: Hi", "assistant: The answer is 42."), rows(convo.id));
+    }
+
+    @Test
+    void anUnreadRoutedTurnWhoseEveryAttemptBreaksAfterATokenNoViewSawIsHandedToTheRoutersNextModel() {
+        routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
+        script.addAll(List.of(brokenAfter("The answer is 4"), brokenAfter("The answer is 4"),
+                brokenAfter("The answer is 4"), brokenAfter("The answer is 4"), json(reply("From the next model."))));
+        var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+
+        var outcome = runOnCallerThread(convo, "Hi", acquire(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the next model.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "a call whose failure no view saw any of is the sync engine's to hand on");
+        assertEquals(List.of("user: Hi", "assistant: From the next model."), rows(convo.id));
     }
 
     // --- the no-reader mode after a tool round ---
@@ -835,7 +865,7 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void anUnreadSynthesisRetryThatBreaksAfterATokenAsksNoFallback() {
+    void anUnreadSynthesisRetryThatBreaksAfterATokenAViewSawAsksNoFallback() {
         script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
                 json(reply("From the fallback."))));
         var convo = seedConversation("web");
@@ -859,6 +889,31 @@ class StreamingTurnEngineTest extends UnitTest {
                         + "fallback would answer again from the top",
                 "No synthesis retry answered — emitting diagnostic fallback"), synthesisRetryLog(events));
         assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: " + NO_SYNTHESIS),
+                rows(convo.id));
+    }
+
+    @Test
+    void anUnreadSynthesisRetryThatBreaksAfterATokenNoViewSawIsRetriedAndThenAsksTheFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
+                brokenAfter("Partly synthes"), brokenAfter("Partly synthes"), brokenAfter("Partly synthes"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+
+        var outcome = new AtomicReference<TurnOutcome>();
+        var events = EventLogger.captureForTest(
+                () -> outcome.set(runOnCallerThread(convo, ASK, acquire(), new Tab(), false)));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome.get());
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "each broken attempt's token was taken back, so the primary was asked again and then the fallback");
+        assertEquals(List.of(
+                "Synthesis retry on %s failed: All retries exhausted for %s".formatted(provider, provider),
+                "Retrying the synthesis on fallback %s / %s".formatted(fallbackProvider, FALLBACK_MODEL)),
+                synthesisRetryLog(events));
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
                 rows(convo.id));
     }
 
@@ -1027,7 +1082,7 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void anUnreadRoutedTurnWhoseFirstRoundBreaksAfterATokenIsNotHandedToTheRoutersNextModel() {
+    void anUnreadRoutedTurnWhoseFirstRoundBreaksAfterATokenAViewSawIsNotHandedToTheRoutersNextModel() {
         routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
         script.addAll(List.of(brokenAfter("The answer is 4"), json(reply("From the next model."))));
         var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
@@ -1044,7 +1099,7 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void anUnreadRoutedTurnWhoseFirstRoundBreaksAfterAThinkingDeltaIsNotHandedToTheRoutersNextModel() {
+    void anUnreadRoutedTurnWhoseFirstRoundBreaksAfterAThinkingDeltaAViewSawIsNotHandedToTheRoutersNextModel() {
         routeEveryClassTo(provider, MODEL, fallbackProvider, FALLBACK_MODEL);
         script.addAll(List.of(brokenAfterThinking("Weighing the sums"), json(reply("From the next model."))));
         var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
@@ -1480,6 +1535,10 @@ class StreamingTurnEngineTest extends UnitTest {
         }
     }
 
+    /**
+     * {@code turn}'s outcome and the frames published while it ran, a view open on the conversation throughout, so an
+     * unread call's deltas cannot be taken back (JF-678).
+     */
     private static Watched framesWhile(Long conversationId, Supplier<TurnOutcome> turn) {
         var frames = new CopyOnWriteArrayList<String>();
         BiConsumer<Long, byte[]> observer = (id, frame) -> {
@@ -1487,9 +1546,11 @@ class StreamingTurnEngineTest extends UnitTest {
         };
         var midTurn = ConversationTurnStream.observeFramesForTest(observer);
         var terminal = ConversationTurnStream.observeTerminalFramesForTest(observer);
+        var view = ConversationTurnStream.subscribe(conversationId, null, new ConversationTurnStreamTest.RecordingSink());
         try {
             return new Watched(turn.get(), List.copyOf(frames));
         } finally {
+            view.run();
             midTurn.run();
             terminal.run();
         }

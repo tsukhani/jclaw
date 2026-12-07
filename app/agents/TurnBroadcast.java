@@ -1,5 +1,6 @@
 package agents;
 
+import llm.LlmProvider;
 import models.Agent;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
@@ -201,6 +202,19 @@ public final class TurnBroadcast {
 
     public void toolCall(AgentRunner.ToolCallEvent event) {
         frame(() -> TurnFrames.json(TurnFrames.toolCall(event)), ConversationTurnStream.Turn::publish, tab != null);
+    }
+
+    /**
+     * Who may see the deltas of one model call this turn is about to make (JF-678), for a turn no reader is attached to:
+     * they can be taken back while no view has been subscribed to the conversation since the call began. A tab reads
+     * them as they come, so its turn's never can be; a turn not open publishes none, so there is nothing to take back.
+     */
+    LlmProvider.Watchers watchCall() {
+        if (tab != null) return () -> false;
+        var open = owns ? openTurn() : null;
+        if (open == null) return () -> true;
+        var mark = open.markCall();
+        return () -> open.takeBack(mark);
     }
 
     /** What this turn's own frames showed that no row holds, which its stop marker keeps; nothing for a joining one. */

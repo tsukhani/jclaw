@@ -1047,6 +1047,160 @@ class ConversationTurnStreamTest extends UnitTest {
         assertEquals(before, ConversationTurnStream.replayBytes());
     }
 
+    // --- a model call's deltas taken back while no view can have them (JF-678) ---
+
+    @Test
+    void aCallsDeltasNoViewSawAreTakenBackSoAViewOpenedLaterGetsOnlyWhatCameBeforeTheCall() {
+        long before = ConversationTurnStream.replayBytes();
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Before. ");
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Lost ");
+        ownDelta(turn, TurnFrames.Chunk.REASONING, "Lost why");
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "text");
+
+        assertTrue(turn.takeBack(mark));
+
+        assertEquals(List.of(INIT, delta(TurnFrames.Chunk.TOKEN, "Before. ")), data(caughtUp(conversation)));
+        assertEquals(new ConversationTurnStream.Unsaved("Before. ", ""), turn.unsaved());
+        assertEquals(before + INIT.length() + delta(TurnFrames.Chunk.TOKEN, "Before. ").length(),
+                ConversationTurnStream.replayBytes(), "the taken-back frames gave back their room");
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "After.");
+        assertEquals(List.of(INIT, delta(TurnFrames.Chunk.TOKEN, "Before. "), delta(TurnFrames.Chunk.TOKEN, "After.")),
+                data(caughtUp(conversation)), "the next delta does not merge into a frame kept before the call");
+        assertEquals(new ConversationTurnStream.Unsaved("Before. After.", ""), turn.unsaved());
+        turn.end(json(COMPLETE));
+        assertEquals(before, ConversationTurnStream.replayBytes());
+    }
+
+    @Test
+    void aCallsDeltasAreTakenBackAgainAfterEachRetryFromTheSameMark() {
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "First try");
+        assertTrue(turn.takeBack(mark));
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Second try");
+
+        assertTrue(turn.takeBack(mark));
+
+        assertEquals(List.of(INIT), data(caughtUp(conversation)));
+        assertEquals(ConversationTurnStream.Unsaved.NONE, turn.unsaved());
+        turn.end(json(COMPLETE));
+    }
+
+    @Test
+    void aCallsDeltasStandWhenAViewWasOpenAsTheCallBegan() {
+        long conversation = conversation();
+        var sink = new RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Seen");
+        sink.awaitData(delta(TurnFrames.Chunk.TOKEN, "Seen"));
+        unsubscribe.run();
+
+        assertFalse(turn.takeBack(mark));
+
+        assertEquals(List.of(INIT, delta(TurnFrames.Chunk.TOKEN, "Seen")), data(caughtUp(conversation)));
+        assertEquals(new ConversationTurnStream.Unsaved("Seen", ""), turn.unsaved());
+        turn.end(json(COMPLETE));
+    }
+
+    @Test
+    void aCallsDeltasStandWhenAViewOpenedAndClosedWhileTheCallRan() {
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Caught up on");
+        caughtUp(conversation);
+
+        assertFalse(turn.takeBack(mark), "the view that came and went was sent the delta in its catch-up");
+
+        assertEquals(List.of(INIT, delta(TurnFrames.Chunk.TOKEN, "Caught up on")), data(caughtUp(conversation)));
+        turn.end(json(COMPLETE));
+    }
+
+    @Test
+    void aCallsDeltasStandWhenAFrameNotTheTurnsOwnReplyWentOutWhileTheCallRan() {
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Own");
+        turn.publish(json(STATUS));
+        turn.publishDelta(TurnFrames.Chunk.TOKEN, " relayed", TurnFrames.chunk(TurnFrames.Chunk.TOKEN, " relayed"), false);
+
+        assertFalse(turn.takeBack(mark), "a coding run's relay published into the turn during the call");
+
+        assertEquals(List.of(INIT, delta(TurnFrames.Chunk.TOKEN, "Own"), STATUS,
+                delta(TurnFrames.Chunk.TOKEN, " relayed")), data(caughtUp(conversation)));
+        assertEquals(new ConversationTurnStream.Unsaved("Own", ""), turn.unsaved());
+        turn.end(json(COMPLETE));
+    }
+
+    @Test
+    void aCallsDeltasAreTakenBackWhenTheOnlyOtherFramesCameBeforeTheCall() {
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        turn.publish(json(STATUS));
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Lost");
+
+        assertTrue(turn.takeBack(mark));
+
+        assertEquals(List.of(INIT, STATUS), data(caughtUp(conversation)));
+        assertEquals(ConversationTurnStream.Unsaved.NONE, turn.unsaved());
+        turn.end(json(COMPLETE));
+    }
+
+    @Test
+    void aStoppingTurnsDeltasStandForItsStopMarker() {
+        long conversation = conversation();
+        long generation = generation();
+        var turn = ConversationTurnStream.begin(conversation, generation);
+        turn.publishInit(json(INIT));
+        var mark = turn.markCall();
+        ownDelta(turn, TurnFrames.Chunk.TOKEN, "Half");
+
+        assertEquals(new ConversationTurnStream.Unsaved("Half", ""),
+                ConversationTurnStream.holdForStop(conversation, generation));
+        assertFalse(turn.takeBack(mark));
+
+        ConversationTurnStream.stop(conversation, generation);
+        assertFalse(turn.takeBack(mark), "an ended turn has nothing to take back");
+        assertEquals(new ConversationTurnStream.Unsaved("Half", ""), turn.unsaved());
+    }
+
+    @Test
+    void aTakenBackFirstTokenLeavesTheTurnsNextTokenItsFirst() {
+        long conversation = conversation();
+        var turn = ConversationTurnStream.begin(conversation, generation());
+        turn.publishInit(json(INIT));
+        var mark = turn.markCall();
+        assertTrue(turn.claimFirstToken());
+        turn.publishFirstToken(json(token("Gone")), "Gone");
+
+        assertTrue(turn.takeBack(mark));
+
+        assertTrue(turn.claimFirstToken(), "the token that was first is gone, so the next one is");
+        var later = turn.markCall();
+        turn.publishFirstToken(json(token("Kept")), "Kept");
+        assertTrue(turn.takeBack(later));
+        assertFalse(turn.claimFirstToken(), "a token claimed first before the call stays first");
+        turn.end(json(COMPLETE));
+    }
+
+    private static void ownDelta(ConversationTurnStream.Turn turn, TurnFrames.Chunk kind, String content) {
+        turn.publishDelta(kind, content, TurnFrames.chunk(kind, content), true);
+    }
+
     @Test
     void aFrameAHeldStopDropsGivesBackTheReplayRoomItReserved() {
         long before = ConversationTurnStream.replayBytes();

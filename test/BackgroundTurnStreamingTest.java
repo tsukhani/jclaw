@@ -29,21 +29,33 @@ import services.SubagentRegistry;
 import services.TaskRunReports;
 import services.Tx;
 import services.scrape.ScrapeJobService;
+import services.telemetry.OtelRuntime;
 import services.voice.VoiceOverlays;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
+import tools.WebScrapeTool;
+import tools.scrape.ScrapeJobRequest;
+import utils.AppClock;
 import utils.CircuitBreakers;
 import utils.LatencyStats;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -52,14 +64,16 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
 /**
  * JF-678: a subagent's yield resume, a task run's report and a scrape job's follow-up run on the streaming engine with
- * no reader attached. The conversation's watchers get the turn's tokens as the model sends them; the turn saves the rows
- * and usage a sync turn saves, plus its reasoning, and its latency trace gains the first token and the tool rounds; a
+ * no reader attached. The conversation's views get the turn's tokens as the model sends them; the turn saves the rows
+ * and usage a sync turn saves, plus its reasoning, and its latency trace gains the first token and the tool rounds. A
  * provider failure is retried, failed over or saved as the reply, which goes to the conversation's channel, as the sync
- * engine's was.
+ * engine's was, unless a view may have seen a delta of the failing call: then the failure ends the call, and its error
+ * reply is saved and sent.
  */
 class BackgroundTurnStreamingTest extends UnitTest {
 
@@ -142,8 +156,8 @@ class BackgroundTurnStreamingTest extends UnitTest {
                 MISSING_CHILD, run.childConversationId(), convo.id, convo.agent.name, "session", "fresh", "probe", 30,
                 "read the logs"));
 
-        assertEquals(2, rows.size(), "the announce and the reply: " + rows);
-        assertTrue(rows.getFirst().startsWith("user: "), "the announce is the turn's request: " + rows);
+        assertEquals(List.of("user: Subagent failed (probe): Subagent rows vanished before AgentRunner.run",
+                "assistant: Hello."), rows);
     }
 
     @Test
@@ -162,11 +176,19 @@ class BackgroundTurnStreamingTest extends UnitTest {
     @Test
     void aScrapeFollowUpsTokensReachTheConversationsWatchersWhileTheModelIsStillSendingItsReply() throws Exception {
         var convo = seedConversation("web");
+        var job = new AtomicReference<Long>();
+        try {
+            var rows = tokensReachWatchersMidStream(convo, () -> job.set(ScrapeJobService.submitForTest(convo.agent,
+                    convo.id, ScrapeJobRequest.forOperator(JsonParser.parseString(
+                            "{\"url\":\"https://jobs.test/\",\"maxPages\":10,\"maxDepth\":1}").getAsJsonObject()),
+                    true, (_, _, _) -> new WebScrapeTool.JobCrawl("Read nothing.\n", null, null),
+                    BackgroundCompletion::wake).id));
 
-        var rows = tokensReachWatchersMidStream(convo, () -> BackgroundCompletion.wake(convo.agent, convo,
-                postNotice(convo, ScrapeJobService.MESSAGE_KIND_COMPLETE, JOB_DONE), true));
-
-        assertEquals(List.of("user: " + JOB_DONE, "assistant: Hello."), rows);
+            assertEquals(List.of("user: Background scrape job " + job.get() + " for https://jobs.test/ failed: No page "
+                    + "was read.\n\nRead nothing.", "assistant: Hello."), rows);
+        } finally {
+            deleteTree(AgentService.workspacePath(convo.agent.name));
+        }
     }
 
     // --- what the turn saves and times ---
@@ -176,13 +198,17 @@ class BackgroundTurnStreamingTest extends UnitTest {
         script.addAll(List.of(json(toolCall()), json(thoughtReply("Done.", THOUGHT)), json(toolCall()),
                 json(thoughtReply("Done.", THOUGHT))));
         var sync = seedConversation("web");
-        AgentRunner.run(sync.agent, sync, ASK);
         var resumed = seedConversation(sync.agent, "web");
         seedRequest(resumed, ASK);
 
-        AgentRunner.resumeAndDeliver(resumed.agent, resumed);
+        AppClock.runWith(atTheStartOfAMinute(), () -> {
+            AgentRunner.run(sync.agent, sync, ASK);
+            AgentRunner.resumeAndDeliver(resumed.agent, resumed);
+        });
 
         var expected = List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: Done.");
+        assertEquals(clockLine(bodies.getFirst()), clockLine(bodies.get(2)),
+                "test precondition: both prompts carry the same clock line, so their local estimates can match");
         assertEquals(expected, rows(sync.id));
         assertEquals(expected, rows(resumed.id));
         assertEquals(Arrays.asList(null, null, null, null), reasoning(sync.id), "the sync engine saves no reasoning");
@@ -196,24 +222,39 @@ class BackgroundTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void aYieldResumesTraceTimesItsFirstTokenAndToolRoundWhereASyncTurnsTimedNeither() {
+    void aWakesTraceTimesWhatTheSyncEnginesWakeTimedPlusItsFirstTokenAndToolRound() throws Exception {
         script.addAll(List.of(json(toolCall()), json(reply("Done.")), json(toolCall()), json(reply("Done."))));
         var suffix = Long.toString(System.nanoTime() % 10_000_000_000L);
         var syncChannel = "jf678-sync-" + suffix;
         var resumeChannel = "jf678-resume-" + suffix;
+        // A wake that finds its conversation busy is drained by the sync engine, on the same input as a free one's.
         var sync = seedConversation(syncChannel);
-        AgentRunner.run(sync.agent, sync, ASK);
+        long held = ConversationQueue.tryAcquireOwnership(sync.id,
+                new ConversationQueue.QueuedMessage("held", syncChannel, sync.peerId, sync.agent), null);
+        BackgroundCompletion.wake(sync.agent, sync, postNotice(sync, ScrapeJobService.MESSAGE_KIND_COMPLETE, JOB_DONE),
+                true);
+        QueueDrainOrchestrator.runOwned(sync.id, held, ConversationQueue.drain(sync.id, held));
+        await(() -> !ConversationQueue.isBusy(sync.id) && rows(sync.id).size() == 4, "the drained wake replied");
         var resumed = seedConversation(resumeChannel);
-        seedRequest(resumed, ASK);
 
-        AgentRunner.resumeAndDeliver(resumed.agent, resumed);
+        BackgroundCompletion.wake(resumed.agent, resumed,
+                postNotice(resumed, ScrapeJobService.MESSAGE_KIND_COMPLETE, JOB_DONE), true);
 
-        assertEquals(List.of("assistant: Done."), rows(resumed.id).subList(3, 4));
-        assertEquals(1, segment(syncChannel, "total", "count"));
-        assertEquals(-1, segment(syncChannel, "ttft", "count"));
-        assertEquals(-1, segment(syncChannel, "tool_round_count", "count"));
-        assertEquals(1, segment(resumeChannel, "total", "count"));
-        assertEquals(1, segment(resumeChannel, "ttft", "count"));
+        var expected = List.of("user: " + JOB_DONE, "assistant: ", "tool: ok", "assistant: Done.");
+        assertEquals(expected, rows(sync.id));
+        assertEquals(expected, rows(resumed.id));
+        var syncSegments = segmentCounts(syncChannel);
+        var resumeSegments = segmentCounts(resumeChannel);
+        assertEquals(1L, syncSegments.get("total"));
+        var shared = new TreeMap<>(resumeSegments);
+        shared.keySet().retainAll(syncSegments.keySet());
+        assertEquals(syncSegments, shared, "every segment the sync engine timed, timed as often");
+        var added = new TreeMap<>(resumeSegments);
+        added.keySet().removeAll(syncSegments.keySet());
+        // The persist mark is timed only when the write takes 1 ms or more.
+        added.remove("persist");
+        assertEquals(Map.of("ttft", 1L, "ttft_first_signal", 1L, "stream_body", 1L, "tool_round_count", 1L,
+                "tool_exec", 1L, "tool_gap", 1L), added, "the first-token and tool-round marks the spike expects");
         assertEquals(1, segment(resumeChannel, "tool_round_count", "sum_ms"), "one tool round");
     }
 
@@ -230,6 +271,90 @@ class BackgroundTurnStreamingTest extends UnitTest {
         assertEquals(List.of(new Spoken("Recovered.", true)), spoken);
         assertEquals(2, bodies.size(), "the 500 was retried");
         assertEquals(List.of("user: " + ANNOUNCE, "assistant: Recovered."), rows(convo.id));
+    }
+
+    @Test
+    void aResumeWhoseStreamBreaksAfterATokenNoViewSawIsAskedAgainAndSpeaksTheReply() {
+        script.addAll(List.of(brokenAfter("Recov"), json(reply("Recovered."))));
+        var convo = seedConversation("voice");
+        seedRequest(convo, ANNOUNCE);
+
+        var spoken = speakWhile(convo, () -> AgentRunner.resumeAndDeliver(convo.agent, convo));
+
+        assertEquals(List.of(new Spoken("Recovered.", true)), spoken);
+        assertEquals(2, bodies.size(), "no view saw the broken attempt's token, so it was asked again");
+        assertEquals(List.of("user: " + ANNOUNCE, "assistant: Recovered."), rows(convo.id));
+    }
+
+    @Test
+    void aResumeWhoseStreamBreaksAfterATokenNoViewSawFailsOverToItsAgentsFallback() {
+        script.addAll(List.of(brokenAfter("Recov"), brokenAfter("Recov"), brokenAfter("Recov"), brokenAfter("Recov"),
+                json(reply("From the fallback."))));
+        var convo = seedConversation("voice");
+        withFallback(convo.agent);
+        seedRequest(convo, ANNOUNCE);
+
+        var spoken = speakWhile(convo, () -> AgentRunner.resumeAndDeliver(convo.agent, convo));
+
+        assertEquals(List.of(new Spoken("From the fallback.", true)), spoken);
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(BackgroundTurnStreamingTest::model).toList());
+        assertEquals(List.of("user: " + ANNOUNCE, "assistant: From the fallback."), rows(convo.id));
+    }
+
+    @Test
+    void aResumeWhoseStreamBreaksAfterAViewHeardATokenSavesAndSpeaksTheErrorReply() {
+        script.addAll(List.of(brokenAfter("Recov"), json(reply("Recovered."))));
+        var convo = seedConversation("voice");
+        seedRequest(convo, ANNOUNCE);
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        try {
+            var spoken = speakWhile(convo, () -> AgentRunner.resumeAndDeliver(convo.agent, convo));
+
+            assertEquals(List.of(new Spoken(PROVIDER_ERROR_REPLY, true)), spoken);
+            assertEquals(1, bodies.size(), "a retry would show its answer after the text the view already has");
+            assertEquals(List.of("user: " + ANNOUNCE, "assistant: " + PROVIDER_ERROR_REPLY), rows(convo.id));
+            var events = sink.awaitUntil(all -> types(all).contains("complete"), "heard the turn end");
+            assertEquals(List.of("init", "token: Recov", "complete: " + PROVIDER_ERROR_REPLY), frames(events));
+        } finally {
+            unsubscribe.run();
+        }
+    }
+
+    @Test
+    void aViewOpenedAfterARetryNoViewSawGetsOnlyTheRetrysTokens() throws Exception {
+        var heard = new CountDownLatch(1);
+        script.addAll(List.of(brokenAfter("Recov"), streamedInTwo("Recovered", ".", heard)));
+        var convo = seedConversation("web");
+        seedRequest(convo, ANNOUNCE);
+        var error = new AtomicReference<Throwable>();
+        var turn = Thread.ofVirtual().start(() -> {
+            try {
+                AgentRunner.resumeAndDeliver(convo.agent, convo);
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        Runnable unsubscribe = () -> { };
+        try {
+            await(() -> bodies.size() == 2, "asked the model again");
+            unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+            sink.awaitUntil(events -> tokens(events).equals(List.of("Recovered")), "heard the retry's first token");
+            heard.countDown();
+            turn.join(30_000);
+            assertFalse(turn.isAlive(), "the turn ends within 30 s");
+            if (error.get() != null) throw new AssertionError(error.get());
+
+            var events = sink.awaitUntil(all -> types(all).contains("complete"), "heard the turn end");
+            assertEquals(List.of("init", "token: Recovered", "token: .", "status: {\"contextTokens\":120}",
+                    "status: usage 120 + 4", "complete: Recovered."), frames(events));
+            assertEquals(List.of("user: " + ANNOUNCE, "assistant: Recovered."), rows(convo.id));
+        } finally {
+            heard.countDown();
+            unsubscribe.run();
+        }
     }
 
     @Test
@@ -287,6 +412,39 @@ class BackgroundTurnStreamingTest extends UnitTest {
         assertEquals(List.of(new Spoken("Spoken first.", true)), spoken,
                 "spoken before a message waiting behind the turn can run");
         assertFalse(ConversationQueue.isBusy(convo.id), "released once spoken");
+    }
+
+    @Test
+    void aResumesTraceEndsBeforeItsReplyIsSpokenAsTheSyncEnginesDid() {
+        script.add(json(reply("Timed apart.")));
+        var convo = seedConversation("voice");
+        seedRequest(convo, ANNOUNCE);
+        long before = Math.max(0, segment("voice", "total", "count"));
+        var timedWhenSpoken = new CopyOnWriteArrayList<Long>();
+        VoiceOverlays.Speaker speaker = (_, _) -> timedWhenSpoken.add(segment("voice", "total", "count"));
+        VoiceOverlays.open(convo.id, speaker);
+        try {
+            AgentRunner.resumeAndDeliver(convo.agent, convo);
+        } finally {
+            VoiceOverlays.close(convo.id, speaker);
+        }
+
+        assertEquals(List.of(before + 1), timedWhenSpoken, "the turn's total was timed before the overlay spoke");
+    }
+
+    @Test
+    void aResumeThatQueuesBehindABusyConversationSpeaksNoQueuedNotice() {
+        var convo = seedConversation("voice");
+        seedRequest(convo, ANNOUNCE);
+        long held = ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("held", "voice", convo.peerId, convo.agent), null);
+        assertNotEquals(ConversationQueue.NOT_ACQUIRED, held, "test precondition: the conversation was free");
+
+        var spoken = speakWhile(convo, () -> AgentRunner.resumeAndDeliver(convo.agent, convo));
+
+        assertEquals(List.of(), spoken, "the drained turn speaks its reply; a queued notice is for an inbound sender");
+        assertEquals(0, bodies.size());
+        assertEquals(1, ConversationQueue.getQueueSize(convo.id));
     }
 
     @Test
@@ -374,18 +532,63 @@ class BackgroundTurnStreamingTest extends UnitTest {
                 Long.class);
         resume.setAccessible(true);
 
-        var spoken = speakWhile(convo, () -> {
-            try {
-                resume.invoke(null, convo.agent, convo, notice);
-            } catch (IllegalAccessException | InvocationTargetException e) {
-                throw new AssertionError(e);
-            }
-        });
+        var published = new CopyOnWriteArrayList<String>();
+        BiConsumer<Long, byte[]> observer = (id, frame) -> {
+            if (convo.id.equals(id)) published.add(new String(frame, StandardCharsets.UTF_8));
+        };
+        var midTurn = ConversationTurnStream.observeFramesForTest(observer);
+        var terminal = ConversationTurnStream.observeTerminalFramesForTest(observer);
+        var view = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, view);
+        List<Spoken> spoken;
+        try {
+            spoken = speakWhile(convo, () -> {
+                try {
+                    resume.invoke(null, convo.agent, convo, notice);
+                } catch (IllegalAccessException | InvocationTargetException e) {
+                    throw new AssertionError(e);
+                }
+            });
+        } finally {
+            unsubscribe.run();
+            midTurn.run();
+            terminal.run();
+        }
 
         assertEquals(List.of(), spoken);
+        assertEquals(List.of(), published, "the conversation's views were shown no turn");
+        assertEquals(List.of(), view.raw());
+        assertNull(ConversationTurnStream.current(convo.id));
         assertEquals(0, bodies.size());
         assertEquals(List.of("user: " + ANNOUNCE), rows(convo.id));
         assertFalse(ConversationQueue.isBusy(convo.id));
+    }
+
+    @Test
+    void aWakeWhoseNoticeWasWithdrawnEndsTheTurnSpanItBegan() throws Exception {
+        TelemetryDefaults.reset();
+        OtelRuntime.init();
+        try {
+            var convo = seedConversation("voice");
+            var notice = postNotice(convo, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, ANNOUNCE);
+            assertTrue(BackgroundCompletion.withdraw(convo.id, notice), "test precondition: no turn took it");
+            var resume = AgentRunner.class.getDeclaredMethod("resumeAndDeliver", Agent.class, Conversation.class,
+                    Long.class);
+            resume.setAccessible(true);
+
+            var spans = OtelRuntime.captureForTest(() -> {
+                try {
+                    resume.invoke(null, convo.agent, convo, notice);
+                } catch (IllegalAccessException | InvocationTargetException e) {
+                    throw new AssertionError(e);
+                }
+            });
+
+            assertEquals(1L, spans.stream().filter(span -> "turn".equals(span.getName())).count(),
+                    "the turn span it began is ended, so it is exported");
+        } finally {
+            TelemetryDefaults.reset();
+        }
     }
 
     // --- a turn that cannot run ---
@@ -504,6 +707,17 @@ class BackgroundTurnStreamingTest extends UnitTest {
         return value == null || value.isJsonNull() ? "" : value.getAsString();
     }
 
+    /** How often each segment was timed on {@code channel}. */
+    private static Map<String, Long> segmentCounts(String channel) {
+        var counts = new TreeMap<String, Long>();
+        var byChannel = LatencyStats.snapshot().getAsJsonObject(channel);
+        if (byChannel == null) return counts;
+        for (var segment : byChannel.entrySet()) {
+            counts.put(segment.getKey(), segment.getValue().getAsJsonObject().get("count").getAsLong());
+        }
+        return counts;
+    }
+
     /** {@code channel}'s {@code segment} histogram's {@code stat}, or -1 when the segment was never timed there. */
     private static long segment(String channel, String segment, String stat) {
         var byChannel = LatencyStats.snapshot().getAsJsonObject(channel);
@@ -512,10 +726,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
         return histogram == null ? -1L : histogram.get(stat).getAsLong();
     }
 
-    /**
-     * Each row's usage, less what times the turn, which each engine times its own way, and the local token estimates,
-     * which count the prompt's text, its clock line included.
-     */
+    /** Each row's usage, less what times the turn, which each engine times its own way. */
     private static List<JsonObject> usageWithoutTimings(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
@@ -526,17 +737,36 @@ class BackgroundTurnStreamingTest extends UnitTest {
                     continue;
                 }
                 var json = JsonParser.parseString(m.usageJson).getAsJsonObject();
-                for (var field : List.copyOf(json.keySet())) {
-                    if (field.startsWith("jtokkit")) json.remove(field);
-                }
-                for (var field : List.of("durationMs", "reasoningDurationMs", "streamBodyMs", "lastWriteMs",
-                        "lastPromptEstimate")) {
+                for (var field : List.of("durationMs", "reasoningDurationMs", "streamBodyMs", "lastWriteMs")) {
                     json.remove(field);
                 }
                 usage.add(json);
             }
             return usage;
         });
+    }
+
+    /**
+     * A running clock that reads the start of the next minute now: the prompt's clock line names the minute, and the
+     * local token estimates two turns are compared on count its text.
+     */
+    private static Clock atTheStartOfAMinute() {
+        var now = AppClock.now();
+        return Clock.offset(Clock.systemUTC(),
+                Duration.between(now, now.truncatedTo(ChronoUnit.MINUTES).plus(1, ChronoUnit.MINUTES)));
+    }
+
+    /** The clock line {@link CurrentTimeInjector} puts in a request's prompt. */
+    private static String clockLine(String body) {
+        var messages = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
+        for (var message : messages) {
+            var content = message.getAsJsonObject().get("content");
+            if (content == null || !content.isJsonPrimitive()) continue;
+            for (var line : content.getAsString().split("\n")) {
+                if (line.startsWith("- Now: ")) return line;
+            }
+        }
+        return "";
     }
 
     private static List<String> reasoning(Long conversationId) {
@@ -568,6 +798,13 @@ class BackgroundTurnStreamingTest extends UnitTest {
             if (!content.contains(CurrentTimeInjector.HEADING)) return content;
         }
         return "";
+    }
+
+    private static void deleteTree(Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        try (var walk = Files.walk(dir)) {
+            for (var path : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+        }
     }
 
     private static String model(String body) {
@@ -728,6 +965,19 @@ class BackgroundTurnStreamingTest extends UnitTest {
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(code, bytes.length);
             exchange.getResponseBody().write(bytes);
+            exchange.close();
+        };
+    }
+
+    /** A streamed reply that sends {@code delta} and then breaks off short of the length it announced. */
+    private static Responder brokenAfter(String delta) {
+        return exchange -> {
+            var chunk = contentChunk(delta);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, chunk.length + 1024L);
+            var out = exchange.getResponseBody();
+            out.write(chunk);
+            out.flush();
             exchange.close();
         };
     }
