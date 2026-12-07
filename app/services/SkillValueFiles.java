@@ -55,16 +55,22 @@ final class SkillValueFiles {
     private static final Set<String> SECTIONED_EXTENSIONS = Set.of(".ini", ".cfg", ".conf", ".cnf", ".toml");
     /** An INI or TOML section header, {@code [db]}, {@code [backup.api]} or a TOML array's {@code [[servers]]}. */
     private static final Pattern SECTION = Pattern.compile("\\[\\[?+([^\\[\\]]{1,128}+)]]?+");
-    /** An option a section names with no value, as mysqldump's {@code quick} in MySQL's option files: a flag. */
+    /**
+     * An option a section names with no value, as mysqldump's {@code quick} in MySQL's option files, or a host in an
+     * Ansible inventory's group: a flag.
+     */
     private static final Pattern BARE_OPTION = Pattern.compile("[A-Za-z_][\\w.-]{0,127}+");
     /**
      * The stems of the files of named values comment 17431 names (config.json, settings.yaml), alone or before a
      * qualifier such as {@code config.local}: such a file is read into the vault whatever its values look like.
      */
     private static final Pattern VALUES_STEM = Pattern.compile("(?i)(?:config|settings|secrets?+|credentials?+)(?:[._-].*+)?");
-    /** The formats such a file comes in, Maven's settings.xml and MySQL's .cnf among them. */
+    /**
+     * The formats such a file comes in, MySQL's .cnf among them. Not XML: a Jenkins job's, Cordova's or Android's
+     * config.xml or settings.xml holds no value, so one counts only when it holds a credential, as Maven's does.
+     */
     private static final Set<String> VALUES_EXTENSIONS = Set.of(".json", ".yaml", ".yml", ".properties", ".ini", ".toml",
-            ".cfg", ".conf", ".cnf", ".xml");
+            ".cfg", ".conf", ".cnf");
     /**
      * What a backup adds to the name of the file it copies, as {@code password.txt.bak} or {@code config.json.old}:
      * such a file is read as its original, since it holds what the original held.
@@ -126,7 +132,8 @@ final class SkillValueFiles {
     /**
      * The values {@code text}, the file at {@code path}, holds: a JSON object's or a YAML mapping's top-level keys,
      * each plain or nested, or the whole file when no key holds a plain value; the {@code NAME=value} lines of a file
-     * made of nothing else; otherwise the whole file, trimmed. Empty when the file holds nothing.
+     * made of nothing else; otherwise, a file holding flags among them included, the whole file, trimmed, so removing
+     * it loses nothing. Empty when the file holds nothing.
      */
     static List<Value> read(String path, String text) {
         var stem = stem(path);
@@ -148,9 +155,10 @@ final class SkillValueFiles {
             if (mapping != null) return objectValues(path, stem, mapping, stripped);
         }
         // A credentials file of sections, as AWS writes one, splits as an INI file does.
-        var assignments = assignments(text, Colons.ANY, true, isSectioned(path));
-        if (assignments != null && assignments.stream().noneMatch(v -> keyHoldsAValue(Objects.requireNonNull(v.key())))) {
-            return assignments;
+        var parsed = assignments(text, Colons.ANY, true, path);
+        if (parsed != null && !parsed.flags()
+                && parsed.values().stream().noneMatch(v -> keyHoldsAValue(Objects.requireNonNull(v.key())))) {
+            return parsed.values();
         }
         return List.of(new Value(wholeFileName(path), null, stripped));
     }
@@ -174,16 +182,31 @@ final class SkillValueFiles {
             var mapping = yamlMapping(text);
             return mapping != null && flat(mapping);
         }
+        var parsed = lines(path, text);
+        return parsed != null && !parsed.flags() || stripped.lines().count() == 1 && !stripped.contains(" ");
+    }
+
+    /**
+     * Whether {@code text} is a file of {@code [section]}s holding values and flags and nothing else, as a my.cnf with
+     * mysqldump's {@code quick} or an Ansible inventory's hosts is: removing it would lose the flags, so it goes to
+     * the vault only whole.
+     */
+    static boolean onlyValuesAndFlags(String path, String text) {
+        if (text.isBlank() || isDocument(path)) return false;
+        var parsed = lines(path, text);
+        return parsed != null && parsed.flags();
+    }
+
+    /** {@code text}'s {@code NAME=value} lines as {@link #onlyValues} reads them, or null when it holds another line. */
+    private static @Nullable Parsed lines(String path, String text) {
         var lower = lowerOriginal(path);
         boolean colons = COLON_EXTENSIONS.stream().anyMatch(lower::endsWith);
-        boolean sectioned = isSectioned(path);
-        return assignments(text, colons ? Colons.VALUED : Colons.NONE, sectioned, sectioned) != null
-                || stripped.lines().count() == 1 && !stripped.contains(" ");
+        return assignments(text, colons ? Colons.VALUED : Colons.NONE, isSectioned(path), path);
     }
 
     /**
      * Whether {@code path} names a file of named values: a {@code .env} ({@code .env.local}, {@code prod.env}); a
-     * config, settings, secrets or credentials file of JSON, YAML, XML, properties, INI or TOML, but for its schema; a
+     * config, settings, secrets or credentials file of JSON, YAML, properties, INI or TOML, but for its schema; a
      * text file or a table whose name is, or ends in, a credential's word ({@code password.txt},
      * {@code github-token.json}, {@code api_key}, {@code password.csv}), a bare key counting only after its kind, and
      * in a table not alone; a file whose extension is such a word ({@code db.password}); or a file a tool keeps its
@@ -207,6 +230,17 @@ final class SkillValueFiles {
         if (TABLE_EXTENSIONS.contains(extension)) return !BARE_KEYS.contains(name(stem)) && namesACredential(stem);
         if (credentialExtension(name)) return true;
         return CREDENTIAL_EXTENSIONS.contains(extension) && namesACredential(stem);
+    }
+
+    /**
+     * Whether {@code path} is named as a file of values is, but in XML, as Maven's {@code settings.xml} or a
+     * {@code config.xml} is: such a file holds values only when an element in it names a credential.
+     */
+    static boolean isNamedXmlValuesFile(String path) {
+        var name = lowerOriginal(path);
+        if (!name.endsWith(".xml")) return false;
+        var stem = name.substring(0, name.length() - ".xml".length());
+        return !stem.contains("schema") && VALUES_STEM.matcher(stem).matches();
     }
 
     /**
@@ -359,14 +393,21 @@ final class SkillValueFiles {
 
     private record Assignment(@Nullable String section, String key, String value) {}
 
+    /** A file's {@code NAME=value} lines, and whether it holds a flag beside them. */
+    private record Parsed(List<Value> values, boolean flags) {}
+
     /**
      * Each {@code NAME=value} line by its name, or null when a line that is not blank, a comment or, where
-     * {@code sections}, a section header, is no such line. In an {@code ini} file, a {@code ;} starts a comment too
-     * and an option a section names alone holds no value. A key two sections share is named with its section in
-     * front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
+     * {@code sections}, a section header, is no such line. In an INI-family file at {@code path}, a {@code ;} starts
+     * a comment too and an option a section names alone is a flag. A key two sections share is named with its
+     * section in front, {@code [api] key} giving API_KEY; its origin is the section and the key, {@code api.key}.
      */
-    private static @Nullable List<Value> assignments(String text, Colons colons, boolean sections, boolean ini) {
+    private static @Nullable Parsed assignments(String text, Colons colons, boolean sections, String path) {
+        boolean ini = isSectioned(path);
+        // MySQL strips the space before an option; configparser reads an indented line as the value above it.
+        boolean indentedFlags = lowerOriginal(path).endsWith(".cnf");
         var found = new ArrayList<Assignment>();
+        boolean flags = false;
         String section = null;
         for (var line : text.split("\\R")) {
             var trimmed = line.strip();
@@ -379,8 +420,10 @@ final class SkillValueFiles {
                 section = header.group(1).strip();
                 continue;
             }
-            // An indented word continues the value above it, as configparser reads one, and is no flag.
-            if (ini && section != null && BARE_OPTION.matcher(line.stripTrailing()).matches()) continue;
+            if (ini && section != null && BARE_OPTION.matcher(indentedFlags ? trimmed : line.stripTrailing()).matches()) {
+                flags = true;
+                continue;
+            }
             var m = ASSIGNMENT.matcher(line);
             if (!m.matches()) return null;
             boolean colon = m.group(2).equals(":");
@@ -398,7 +441,7 @@ final class SkillValueFiles {
             out.add(new Value(valid(shared && a.section() != null ? name(a.section() + "_" + a.key()) : name(a.key()), ""),
                     key, a.value()));
         }
-        return out;
+        return new Parsed(out, flags);
     }
 
     private static String unquote(String value) {

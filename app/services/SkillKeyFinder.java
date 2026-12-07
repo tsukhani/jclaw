@@ -6,6 +6,7 @@ import org.jspecify.annotations.Nullable;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -73,17 +74,28 @@ final class SkillKeyFinder {
     /** A script's code between the literals holding its tags, as {@code '+token+'} and PHP's {@code ".$pass."} are. */
     private static final Pattern CONCATENATION = Pattern.compile("(?s)[\"'`]\\s*+[+.&].*[+.&]\\s*+[\"'`]");
     /**
-     * A path built from a variable, as an OpenSSL config's {@code $dir/private/ca.key.pem} or {@code $ENV::HOME/.rnd}
-     * is: it names where a key lives, not the key.
+     * A file path, from the root, the current folder, a drive or a variable, as an OpenSSL config's
+     * {@code $dir/private/ca.key.pem}, {@code ${dir}/…}, {@code $ENV::HOME/…}, {@code %CA_HOME%\…} or
+     * {@code /root/ca/private/ca.key.pem} is.
      */
-    private static final Pattern PATH_FROM_REFERENCE = Pattern.compile(
-            "(?:\\$\\{?[A-Za-z_]\\w*+}?|\\$ENV::[A-Za-z_]\\w*+|%[A-Za-z_]\\w*+%)[/\\\\]\\S*+");
+    private static final Pattern PATH = Pattern.compile(
+            "(?:\\$\\{?[A-Za-z_]\\w*+}?|\\$ENV::[A-Za-z_]\\w*+|%[A-Za-z_]\\w*+%|[A-Za-z]:)?(?:[\\w.~-]*+[/\\\\])++[\\w.-]++");
+    /**
+     * A key's or a certificate's file: a path naming one names where a key lives, not the key. Only the extension
+     * tells such a path from a password holding a slash, as {@code $Xk9/aB3q7Zp} is.
+     */
+    private static final Pattern KEY_FILE = Pattern.compile("(?i)\\.(?:pem|key|crt|cer|der|p12|pfx|jks|keystore|p8|pk8|ppk)$");
     private static final String COMMENT_START = "<!--";
     private static final String COMMENT_END = "-->";
     private static final String INSTRUCTION_START = "<?";
     private static final String INSTRUCTION_END = "?>";
     private static final String CDATA_START = "<![CDATA[";
     private static final String CDATA_END = "]]>";
+    /** A corpus's element for a word of its text, and a key's in an API's response: only a key's shape tells them apart. */
+    private static final String BARE_TOKEN = "token";
+    /** Words before TOKEN in the name of a page's cursor: nextToken, NextContinuationToken, syncToken. */
+    private static final Set<String> CURSOR_WORDS = Set.of("NEXT", "PREV", "PREVIOUS", "PAGE", "CONTINUATION", "CURSOR",
+            "SYNC", "RESUMPTION");
     /** A host name, as a declaration's example hosts give it: {@code public-api.gamma.app}, {@code nas.lan:5001}. */
     private static final Pattern HOST = Pattern.compile("(?:[a-z0-9-]{1,63}+\\.)++[a-z]{2,24}+(?::\\d{1,5}+)?");
     private static final Pattern BESIDE = Pattern.compile("([A-Za-z_][\\w.-]{0,127}+)$");
@@ -116,10 +128,11 @@ final class SkillKeyFinder {
         var out = new ArrayList<Found>();
         for (var span : spans) {
             if (span.phrase() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
-            var value = text.substring(span.start(), span.end());
+            var value = valueOf(text, span);
             var beside = beside(text, span);
             if (span.exact() && !isAValue(value, beside, span.bounded())) continue;
-            out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), value),
+            var raw = text.substring(span.start(), span.end());
+            out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), raw),
                     lineOf(text, span.start())));
         }
         return out;
@@ -155,17 +168,24 @@ final class SkillKeyFinder {
      * whose masks could not be placed: all of it is then taken as the key. {@code bounded} when it is an XML element's
      * whole text, which the element's tags end where the value ends, {@code element} then being the name the element
      * gives it as a name reaching SKILL.md, or null when it gives none. {@code phrase} when that text is several words
-     * in a data file not known as XML: no value JClaw replaces, but one a check names.
+     * in a data file not known as XML: no value JClaw replaces, but one a check names. {@code value}: the value an
+     * element's text holds when comments, instructions or CDATA sections in it are not part of it, else null.
      */
-    record Span(int start, int end, boolean exact, boolean bounded, boolean phrase, @Nullable String element) {
+    record Span(int start, int end, boolean exact, boolean bounded, boolean phrase, @Nullable String element,
+                @Nullable String value) {
 
         Span(int start, int end) {
-            this(start, end, true, false, false, null);
+            this(start, end, true, false, false, null, null);
         }
 
         Span(int start, int end, boolean exact) {
-            this(start, end, exact, false, false, null);
+            this(start, end, exact, false, false, null, null);
         }
+    }
+
+    /** The value a span holds: the text it covers, or for an element's text holding markup, the text around it. */
+    private static String valueOf(String text, Span span) {
+        return span.value() != null ? span.value() : text.substring(span.start(), span.end());
     }
 
     /**
@@ -202,16 +222,26 @@ final class SkillKeyFinder {
             if (!credential.computeIfAbsent(local, SkillKeyFinder::namesACredential)) continue;
             var run = elementText(text, m.end(), m.group(1), ends);
             if (run == null || masked.stream().anyMatch(s -> s.start() < run.end() && s.end() > run.start())) continue;
-            var reading = reading(text.substring(run.start(), run.end()), source);
-            if (reading == Reading.NONE) continue;
+            var value = valueOf(text, run);
+            var reading = reading(value, source);
+            if (reading == Reading.NONE || local.equalsIgnoreCase(BARE_TOKEN) && !readsAsAKey(value)) continue;
             if (out == null) out = new ArrayList<>(masked);
             var name = SkillValueFiles.name(local);
             var element = name.isEmpty() || NO_NAME.contains(name) ? null : name;
-            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, element));
+            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE, element, run.value()));
         }
         if (out == null) return masked;
         out.sort(Comparator.comparingInt(Span::start));
         return out;
+    }
+
+    /**
+     * Whether a bare {@code <token>}'s text reads as a key: one word holding a digit or a key's shape, since a
+     * corpus's {@code <token>} holds a word of its text, as {@code New York}, {@code don't} or {@code said}.
+     */
+    private static boolean readsAsAKey(String v) {
+        return v.chars().noneMatch(Character::isWhitespace)
+                && (v.chars().anyMatch(Character::isDigit) || !SecretRedactor.redactShapes(v).equals(v));
     }
 
     /** What an element's text is: a value, several words a check names, or nothing JClaw reads. */
@@ -235,39 +265,79 @@ final class SkillKeyFinder {
 
     /**
      * The text of the element {@code qname} whose start tag ends at {@code at}, less the space, comments and
-     * processing instructions around it and unwrapped from a CDATA section; null when it is empty, holds another
-     * element or is not closed. Plain text runs to the next {@code <} that opens no comment or instruction, since a
-     * {@code >} in it is a character of the value; a comment inside it is kept in the run, which the value surrounds.
+     * processing instructions around it and unwrapped when it is one CDATA section; null when it is empty, holds
+     * another element or is not closed. Plain text runs to the next {@code <} that opens no comment, instruction or
+     * CDATA section, since a {@code >} in it is a character of the value; markup inside it is kept in the run, which
+     * the value surrounds, and the span's value is the text without it.
      */
     private static @Nullable Span elementText(String text, int at, String qname, Ends ends) {
         int start = skipSpaceAndMarkup(text, at, ends);
         if (start < 0) return null;
-        int end;
-        int close;
-        if (text.startsWith(CDATA_START, start)) {
-            start += CDATA_START.length();
-            end = ends.of(CDATA_END, start);
-            if (end < 0) return null;
-            close = skipSpaceAndMarkup(text, end + CDATA_END.length(), ends);
-        } else {
-            end = start;
-            close = start;
-            while (true) {
-                int lt = text.indexOf('<', close);
-                if (lt < 0) return null;
-                int past = pastMarkup(text, lt, ends);
-                if (past < 0) return null;
-                if (!text.substring(close, lt).isBlank()) end = lt;
-                close = past;
-                if (past == lt) break;
+        int end = start;
+        int close = start;
+        int sections = 0;
+        boolean plain = false;
+        while (true) {
+            int lt = text.indexOf('<', close);
+            if (lt < 0) return null;
+            if (!text.substring(close, lt).isBlank()) {
+                end = lt;
+                plain = true;
             }
+            if (text.startsWith(CDATA_START, lt)) {
+                int cdataEnd = ends.of(CDATA_END, lt + CDATA_START.length());
+                if (cdataEnd < 0) return null;
+                close = cdataEnd + CDATA_END.length();
+                end = close;
+                sections++;
+                continue;
+            }
+            int past = pastMarkup(text, lt, ends);
+            if (past < 0) return null;
+            if (past == lt) {
+                close = lt;
+                break;
+            }
+            close = past;
         }
-        if (close < 0 || !text.startsWith("</" + qname, close)) return null;
+        if (!text.startsWith("</" + qname, close)) return null;
         int gt = skipSpace(text, close + 2 + qname.length());
         if (gt >= text.length() || text.charAt(gt) != '>') return null;
+        boolean unwrapped = sections == 1 && !plain;
+        if (unwrapped) {
+            start += CDATA_START.length();
+            end -= CDATA_END.length();
+        }
         while (end > start && Character.isWhitespace(text.charAt(end - 1))) end--;
         while (start < end && Character.isWhitespace(text.charAt(start))) start++;
-        return start == end ? null : new Span(start, end);
+        if (start == end) return null;
+        // Unwrapped, the text is a CDATA section's, whose < is a character; otherwise each < in it opens markup.
+        var run = text.substring(start, end);
+        var value = unwrapped || run.indexOf('<') < 0 ? null : withoutMarkup(run);
+        return new Span(start, end, true, false, false, null, value);
+    }
+
+    /** {@code run} without its comments and instructions, each CDATA section's text unwrapped; each one closes in it. */
+    private static String withoutMarkup(String run) {
+        var out = new StringBuilder(run.length());
+        int i = 0;
+        while (i < run.length()) {
+            if (run.startsWith(CDATA_START, i)) {
+                int e = run.indexOf(CDATA_END, i + CDATA_START.length());
+                if (e < 0) break;
+                out.append(run, i + CDATA_START.length(), e);
+                i = e + CDATA_END.length();
+            } else if (run.startsWith(COMMENT_START, i) || run.startsWith(INSTRUCTION_START, i)) {
+                boolean comment = run.startsWith(COMMENT_START, i);
+                var marker = comment ? COMMENT_END : INSTRUCTION_END;
+                int e = run.indexOf(marker, i + (comment ? COMMENT_START : INSTRUCTION_START).length());
+                if (e < 0) break;
+                i = e + marker.length();
+            } else {
+                out.append(run.charAt(i++));
+            }
+        }
+        return out.toString();
     }
 
     /** Past the space, comments and processing instructions from {@code at}; -1 when one of them never closes. */
@@ -330,12 +400,17 @@ final class SkillKeyFinder {
     /**
      * Whether an element's name says its text is a credential: the redactor masks a value written beside the name and
      * leaves the name, as for password and api_key but not key or maxTokens, the name is not itself a value, and its
-     * last word is a credential's, since passwordMaxAge and tokenUri only say something about one. The redactor's own
-     * count and cursor exemptions cover token names alone.
+     * last word is a credential's, since passwordMaxAge and tokenUri only say something about one. A page's cursor,
+     * as S3's NextContinuationToken or nextToken is, names where a listing goes on: the redactor drops only a page
+     * token, by the word before it.
      */
     private static boolean namesACredential(String name) {
         var words = SkillValueFiles.name(name).split("_");
-        return SkillSecrets.looksLikeCredential(words[words.length - 1]) && !SkillValueFiles.keyHoldsAValue(name)
+        var last = words[words.length - 1];
+        if (last.equals("TOKEN") && Arrays.stream(words, 0, words.length - 1).anyMatch(CURSOR_WORDS::contains)) {
+            return false;
+        }
+        return SkillSecrets.looksLikeCredential(last) && !SkillValueFiles.keyHoldsAValue(name)
                 && SecretRedactor.redact(name + "=x1").equals(name + "=" + MASK);
     }
 
@@ -398,7 +473,7 @@ final class SkillKeyFinder {
     static boolean flagsAValue(String text, Source source) {
         for (var span : maskedSpans(text, source)) {
             if (span.phrase()) continue;
-            if (!holdsNothing(stripEdges(text.substring(span.start(), span.end())), span.bounded())) return true;
+            if (!holdsNothing(stripEdges(valueOf(text, span)), span.bounded())) return true;
         }
         return false;
     }
@@ -480,11 +555,13 @@ final class SkillKeyFinder {
      * Whether a flat file of values holds a value the redactor masks beside a name ending in a credential's word, as
      * {@code password} or {@code db_token} do, whatever its shape: a password of plain words or holding a space
      * counts. A name such as {@code password_hint} or {@code token_uri} says something about a key, and a placeholder,
-     * a reference or a label repeating its own name ({@code "password": "Password"}) holds none.
+     * a reference or a label repeating its own name ({@code "password": "Password"}) holds none. A value one of
+     * {@code found} covers is not read, since JClaw replaces it.
      */
-    static boolean flagsACredential(String text, Source source) {
+    static boolean flagsACredential(String text, Source source, List<Found> found) {
         for (var span : maskedSpans(text, source)) {
-            var v = stripEdges(text.substring(span.start(), span.end()));
+            if (found.stream().anyMatch(f -> f.start() < span.end() && f.end() > span.start())) continue;
+            var v = stripEdges(valueOf(text, span));
             var beside = beside(text, span);
             if (span.phrase() || holdsNothing(v, span.bounded()) || beside == null
                     || SkillValueFiles.name(v).equals(beside)) {
@@ -517,7 +594,7 @@ final class SkillKeyFinder {
     static boolean leavesAWord(String text, @Nullable Span ignore, Source source) {
         for (var span : maskedSpans(text, source)) {
             if (!span.exact() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
-            var raw = text.substring(span.start(), span.end());
+            var raw = valueOf(text, span);
             var v = stripEdges(raw);
             if (span.phrase()) {
                 if (!holdsNothing(v, true) && !CODE.matcher(v).find()) return true;
@@ -546,12 +623,12 @@ final class SkillKeyFinder {
     }
 
     /**
-     * A reference to a value, a path built from one, a placeholder for one, or a run such as {@code xxxx} that no
+     * A reference to a value, a path to a key's file, a placeholder for one, or a run such as {@code xxxx} that no
      * value is.
      */
     private static boolean holdsNothing(String v, boolean bounded) {
         var placeholder = bounded ? PLACEHOLDER_IN_ELEMENT : PLACEHOLDER;
-        return v.isEmpty() || REFERENCE.matcher(v).matches() || PATH_FROM_REFERENCE.matcher(v).matches()
+        return v.isEmpty() || REFERENCE.matcher(v).matches() || KEY_FILE.matcher(v).find() && PATH.matcher(v).matches()
                 || placeholder.matcher(v).find() || v.chars().distinct().count() <= 2;
     }
 

@@ -1690,41 +1690,77 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
-     * A MySQL option file's bare option, as mysqldump's {@code quick} is, is a flag with no value, and an
-     * {@code !includedir} line a directive: neither stops my.cnf reading as values, so its password of several words
-     * goes to the vault with the file, and the flags are declared as nothing. An indented word continues the value
-     * above it, as in an INI file read by Python's configparser, so such a file keeps its text and has its key replaced.
+     * A MySQL option file's bare option, as mysqldump's {@code quick} is, is a flag, flush or indented, since MySQL
+     * strips the space before an option, and an {@code !includedir} line a directive. A flag is part of the file, so
+     * a password JClaw cannot replace in place, as one of several words is, takes the file to the vault whole, flags
+     * and all; one it can replace is replaced and the file kept. In an INI file an indented word continues the value
+     * above it, as Python's configparser reads one, so such a file keeps its text and has its key replaced.
      */
     @Test
-    void anOptionFilesBareOptionIsAFlagWithNoValue() throws Exception {
+    void anOptionFilesFlagsGoToTheVaultWholeWithAPasswordJclawCannotReplace() throws Exception {
         var hosts = "[db]\ndb_password = %s\nhosts =\n    alpha\n    beta\n";
-        var dir = skill("SKILL.md", HEAD, "tools/hosts.ini", hosts.formatted("Tr0ub4dor3ini"),
-                "tools/my.cnf", "[client]\nuser = ops\npassword = correct horse battery\n\n"
-                + "[mysqldump]\nquick\nquote-names\nmax_allowed_packet = 16M\n\n!includedir /etc/mysql/conf.d/\n");
+        var my = "[client]\nuser = ops\npassword = correct horse battery\n\n"
+                + "[mysqldump]\nquick\nquote-names\nmax_allowed_packet = 16M\n\n!includedir /etc/mysql/conf.d/\n";
+        var dump = "[client]\nuser = ops\npassword = correct horse staple\n\n[mysqldump]\n  quick\n";
+        var indented = "  [client]\n  password = correct horse indented\n  [mysqldump]\n  quick\n";
+        var backup = "[client]\npassword = %s\n\n[mysqldump]\nquick\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/backup.cnf", backup.formatted("Tr0ub4dor3bk"),
+                "tools/dump.cnf", dump,
+                "tools/hosts.ini", hosts.formatted("Tr0ub4dor3ini"),
+                "tools/indented.cnf", indented,
+                "tools/my.cnf", my);
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
-        assertEquals(List.of(new Declared("SKILL_USER", SETTING, "tools/my.cnf (client.user)"),
-                new Declared("PASSWORD", SECRET, "tools/my.cnf (client.password)"),
-                new Declared("MAX_ALLOWED_PACKET", SECRET, "tools/my.cnf (mysqldump.max_allowed_packet)"),
+        assertEquals(List.of(new Declared("DUMP", SECRET, "tools/dump.cnf (the whole file)"),
+                new Declared("INDENTED", SECRET, "tools/indented.cnf (the whole file)"),
+                new Declared("MY", SECRET, "tools/my.cnf (the whole file)"),
+                new Declared("PASSWORD", SECRET, "tools/backup.cnf (line 2)"),
                 new Declared("DB_PASSWORD", SECRET, "tools/hosts.ini (line 2)")), c.declared());
-        assertEquals(List.of(new ValueFile("tools/my.cnf", "removed",
-                List.of("SKILL_USER", "PASSWORD", "MAX_ALLOWED_PACKET"), null),
+        assertEquals(List.of(new ValueFile("tools/dump.cnf", "removed", List.of("DUMP"), null),
+                new ValueFile("tools/indented.cnf", "removed", List.of("INDENTED"), null),
+                new ValueFile("tools/my.cnf", "removed", List.of("MY"), null),
+                new ValueFile("tools/backup.cnf", "keys-replaced", List.of("PASSWORD"), null),
                 new ValueFile("tools/hosts.ini", "keys-replaced", List.of("DB_PASSWORD"), null)), c.valueFiles());
         assertEquals(List.of(), c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
-                + "PASSWORD=   # From tools/my.cnf (client.password)\n"
-                + "MAX_ALLOWED_PACKET=   # From tools/my.cnf (mysqldump.max_allowed_packet)\n"
-                + "DB_PASSWORD=   # From tools/hosts.ini (line 2)\n"
-                + "setting SKILL_USER=   # From tools/my.cnf (client.user)\n```\n",
+                + "DUMP=   # From tools/dump.cnf (the whole file)\n"
+                + "INDENTED=   # From tools/indented.cnf (the whole file)\n"
+                + "MY=   # From tools/my.cnf (the whole file)\n"
+                + "PASSWORD=   # From tools/backup.cnf (line 2)\n"
+                + "DB_PASSWORD=   # From tools/hosts.ini (line 2)\n```\n",
+                "tools/backup.cnf", backup.formatted("$PASSWORD"),
                 "tools/hosts.ini", hosts.formatted("$DB_PASSWORD")), written(converted));
     }
 
     /**
-     * A path built from a variable, as an OpenSSL config's {@code private_key = $dir/private/ca.key.pem} is, names
-     * where a key lives and is no value, so a CA's openssl.cnf holding no other stays as it is; one holding a password
-     * still goes to the vault.
+     * An Ansible inventory's bare words are its hosts, which removing the file would lose: it keeps its groups and
+     * has its password replaced in place, as any file holding more than values does.
+     */
+    @Test
+    void anInventorysHostsStayAndItsPasswordIsReplacedInPlace() throws Exception {
+        var inventory = "[all:vars]\nansible_user=deploy\nansible_password=%s\n\n[web]\nweb1.example.com\n"
+                + "web2.example.com\n\n[db]\ndb1.example.com\n";
+        var dir = skill("SKILL.md", HEAD, "tools/inventory.ini", inventory.formatted("Tr0ub4dor3ans"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("ANSIBLE_PASSWORD", SECRET, "tools/inventory.ini (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/inventory.ini", "keys-replaced", List.of("ANSIBLE_PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "ANSIBLE_PASSWORD=   # From tools/inventory.ini (line 3)\n```\n",
+                "tools/inventory.ini", inventory.formatted("$ANSIBLE_PASSWORD")), written(converted));
+    }
+
+    /**
+     * A path to a key or a certificate file names where a key lives and is no value, however it is written: from a
+     * variable as {@code $dir/private/ca.key.pem}, {@code ${dir}/…}, {@code $ENV::HOME/…} and {@code %CA_HOME%\…}
+     * write one, from the root, a drive or the current folder. A CA's openssl.cnf holding no other value stays as it
+     * is; one holding a password still goes to the vault.
      */
     @Test
     void anOpenSslConfigNamingItsKeyByAPathStays() throws Exception {
@@ -1733,8 +1769,13 @@ class SkillVaultConverterTest extends UnitTest {
                 + "default_bits = 2048\ndistinguished_name = req_distinguished_name\n\n[ v3_ca ]\n"
                 + "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always,issuer\n"
                 + "basicConstraints = critical, CA:true\n";
-        var dir = skill("SKILL.md", HEAD, "tools/openssl.cnf", ca,
-                "tools/req.cnf", "[ req ]\noutput_password = Tr0ub4dor3ssl\n");
+        var absolute = "[ CA_default ]\ndir = /root/ca\nprivate_key = /root/ca/private/ca.key.pem\n"
+                + "certificate = /root/ca/certs/ca.cert.pem\n";
+        var forms = "[ braces ]\nprivate_key = ${dir}/private/ca.key.pem\n[ env ]\nprivate_key = $ENV::HOME/ca/ca.key\n"
+                + "[ windows ]\nprivate_key = %CA_HOME%\\private\\ca.key.pem\n[ drive ]\nprivate_key = C:\\ca\\ca.pfx\n"
+                + "[ relative ]\nprivate_key = ./private/ca.p8\n";
+        var dir = skill("SKILL.md", HEAD, "tools/absolute.cnf", absolute, "tools/forms.cnf", forms,
+                "tools/openssl.cnf", ca, "tools/req.cnf", "[ req ]\noutput_password = Tr0ub4dor3ssl\n");
 
         var converted = SkillVaultConverter.convert(dir);
 
@@ -1746,7 +1787,39 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(), c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
                 + "OUTPUT_PASSWORD=   # From tools/req.cnf (req.output_password)\n```\n",
-                "tools/openssl.cnf", ca), written(converted));
+                "tools/absolute.cnf", absolute, "tools/forms.cnf", forms, "tools/openssl.cnf", ca), written(converted));
+    }
+
+    /**
+     * A password holding a slash after a {@code $}, as {@code $Xk9/aB3q7Zp} does, names no key file, so it is a value
+     * wherever it is written: an INI file holding it goes to the vault, and a document's or a script's is replaced in
+     * place. Nor is a password ending in a key file's extension a path when no folder comes before it.
+     */
+    @Test
+    void aPasswordOfADollarAndASlashIsAValue() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "references/notes.md", "SMTP_PASSWORD=$Xk9/aB3q7Zd\nAPI_SECRET=Tr0ub4dor3.pem\n",
+                "tools/app.ini", "[db]\npassword = $Xk9/aB3q7Zp\n",
+                "tools/run.sh", "DB_PASSWORD='$Xk9/aB3q7Zs'\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/app.ini (db.password)"),
+                new Declared("SMTP_PASSWORD", SECRET, "references/notes.md (line 1)"),
+                new Declared("API_SECRET", SECRET, "references/notes.md (line 2)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/run.sh (line 1)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.ini", "removed", List.of("PASSWORD"), null),
+                new ValueFile("references/notes.md", "keys-replaced", List.of("SMTP_PASSWORD", "API_SECRET"), null),
+                new ValueFile("tools/run.sh", "keys-replaced", List.of("DB_PASSWORD"), null)), c.valueFiles());
+        assertEquals(List.of(Check.keysReplaced("tools/run.sh", List.of("DB_PASSWORD"))), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/app.ini (db.password)\n"
+                + "SMTP_PASSWORD=   # From references/notes.md (line 1)\n"
+                + "API_SECRET=   # From references/notes.md (line 2)\n"
+                + "DB_PASSWORD=   # From tools/run.sh (line 1)\n```\n",
+                "references/notes.md", "SMTP_PASSWORD=$SMTP_PASSWORD\nAPI_SECRET=$API_SECRET\n",
+                "tools/run.sh", "DB_PASSWORD='$DB_PASSWORD'\n"), written(converted));
     }
 
     /**
@@ -1827,6 +1900,104 @@ class SkillVaultConverterTest extends UnitTest {
                 c.checks());
         assertEquals(Map.of("SKILL.md", HEAD, "tools/request.soap", element, "tools/settings.xml.j2", element),
                 written(converted));
+    }
+
+    /**
+     * A data file not known as XML that builds an element by concatenation, as a template's
+     * {@code '<apiToken>'+token+'</apiToken>'} does, holds code between the tags: it stays with no check line.
+     */
+    @Test
+    void aDataFilesConcatenatedElementIsCode() throws Exception {
+        var body = "{% set body = '<apiToken>'+token+'</apiToken>' %}\n";
+        var dir = skill("SKILL.md", HEAD, "tools/body.j2", body, "tools/request.soap", "'<password>' + pw + '</password>'\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/body.j2", body,
+                "tools/request.soap", "'<password>' + pw + '</password>'\n"), written(converted));
+    }
+
+    /**
+     * A CDATA section beside an element's text, after it or before it, is part of the value, and a comment holding a
+     * parenthesis inside the text is no code: each value is replaced whole.
+     */
+    @Test
+    void aCdataSectionOrACommentBesideAnElementsTextIsPartOfItsValue() throws Exception {
+        var app = "<app>\n  <password>%s</password>\n  <passphrase>%s</passphrase>\n  <secret>%s</secret>\n</app>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/app.xml",
+                app.formatted("Tr0ub<![CDATA[4dor3cd]]>", "<![CDATA[Tr0ub]]>4dor3cf", "Tr0ub<!-- (prod) -->4dor3pp"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/app.xml (line 2)"),
+                new Declared("PASSPHRASE", SECRET, "tools/app.xml (line 3)"),
+                new Declared("SECRET", SECRET, "tools/app.xml (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app.xml", "keys-replaced", List.of("PASSWORD", "PASSPHRASE", "SECRET"),
+                null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/app.xml (line 2)\n"
+                + "PASSPHRASE=   # From tools/app.xml (line 3)\n"
+                + "SECRET=   # From tools/app.xml (line 4)\n```\n",
+                "tools/app.xml", app.formatted("$PASSWORD", "$PASSPHRASE", "$SECRET")), written(converted));
+    }
+
+    /**
+     * A corpus's {@code <token>} holds a word, and a page's cursor, as S3's {@code <NextContinuationToken>} is, names
+     * where a listing goes on: neither is a key, so both files stay with nothing declared, while a bare
+     * {@code <token>} holding a key's letters and digits is replaced.
+     */
+    @Test
+    void aCorpusWordOrAPagingCursorIsNoValue() throws Exception {
+        var corpus = "<s>\n  <token>New York</token>\n  <token>don't</token>\n  <token>said</token>\n</s>\n";
+        var list = "<ListBucketResult>\n"
+                + "  <NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>\n"
+                + "  <nextToken>AAMA-EFRSURBSGlqZ0Nz</nextToken>\n  <pageToken>CgwI4Kq7BhC4</pageToken>\n"
+                + "</ListBucketResult>\n";
+        var session = "<session>\n  <token>%s</token>\n</session>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/corpus.xml", corpus, "tools/fixtures/list.xml", list,
+                "tools/session.xml", session.formatted("Tr0ub4dor3ss"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("TOKEN", SECRET, "tools/session.xml (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/session.xml", "keys-replaced", List.of("TOKEN"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "TOKEN=   # From tools/session.xml (line 2)\n```\n",
+                "tools/corpus.xml", corpus, "tools/fixtures/list.xml", list,
+                "tools/session.xml", session.formatted("$TOKEN")), written(converted));
+    }
+
+    /**
+     * An XML file named config or settings holds values only when an element in it names a credential, as Maven's
+     * settings.xml does: a Jenkins job's config.xml or an Android settings.xml holding none stays as it is, while a
+     * config.xml holding a password goes to the vault whole.
+     */
+    @Test
+    void anXmlConfigGoesToTheVaultOnlyWhenItHoldsACredential() throws Exception {
+        var job = "<project>\n  <description>Nightly build</description>\n  <builders>\n    <hudson.tasks.Shell>\n"
+                + "      <command>make test</command>\n    </hudson.tasks.Shell>\n  </builders>\n</project>\n";
+        var prefs = "<PreferenceScreen xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+                + "  <SwitchPreference android:key=\"sync\" android:title=\"Sync\"/>\n</PreferenceScreen>\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/app/config.xml", "<config>\n  <password>correct horse battery</password>\n</config>\n",
+                "tools/job/config.xml", job,
+                "tools/res/xml/settings.xml", prefs);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("CONFIG", SECRET, "tools/app/config.xml (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/app/config.xml", "removed", List.of("CONFIG"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "CONFIG=   # From tools/app/config.xml (the whole file)\n```\n",
+                "tools/job/config.xml", job, "tools/res/xml/settings.xml", prefs), written(converted));
     }
 
     /**

@@ -627,7 +627,8 @@ public final class SkillVaultConverter {
         private void chooseToolsFolders(List<String> kept) throws IOException {
             for (var path : kept) {
                 var folder = movingFolder(path);
-                boolean values = credentialsValues.contains(path) || (isNamedValuesFile(path) && !staysAsLabels(path));
+                boolean values = credentialsValues.contains(path) || (isNamedValuesFile(path) && !staysAsLabels(path))
+                        || isXmlValuesFile(path);
                 if (folder == null || values) continue;
                 var kind = kind(path);
                 if (kind == Kind.CODE || kind == Kind.AS_IS) toToolsFolders.add(folder);
@@ -843,13 +844,13 @@ public final class SkillVaultConverter {
          * credential's name, since a spec, a file of endpoints and a page's labels all name keys; another file of
          * {@code NAME=value} lines is one when the redactor masks a value in it; and any other file is one when it
          * holds keys and nothing else, as a PEM file does. In a translation only a real value counts, but one named
-         * as values files are is one under any name but auth.
+         * as values files are is one under any name but auth. An XML file so named is one when it holds a credential.
          */
         private static boolean isValuesFile(String path, String text, List<SkillKeyFinder.Found> found, Source source) {
             if (SkillValueFiles.isDocument(path)) return false;
             boolean template = isTemplate(path);
             if (!template && ((isNamedValuesFile(path) && !isLabels(path, text, found))
-                    || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) {
+                    || isXmlValuesFile(path, text) || text.strip().startsWith(SkillValueFiles.PUTTY_KEY))) {
                 return true;
             }
             // A page's labels name a password field in their own words ("Mot de passe"), so in a translations
@@ -857,12 +858,30 @@ public final class SkillVaultConverter {
             boolean labels = template || isTranslation(path);
             if (SkillValueFiles.isStructured(path, text)) {
                 return !template && (!found.isEmpty() || !labels && SkillValueFiles.onlyValues(path, text)
-                        && SkillKeyFinder.flagsACredential(text, source));
+                        && SkillKeyFinder.flagsACredential(text, source, List.of()));
             }
             if (SkillValueFiles.onlyValues(path, text)) {
                 return !found.isEmpty() || !labels && SkillKeyFinder.flagsAValue(text, source);
             }
+            // Removing an option file would lose its flags, so a key replaced in place keeps it; one JClaw cannot
+            // replace, as a password of several words is, takes the whole file.
+            if (SkillValueFiles.onlyValuesAndFlags(path, text)) {
+                return !labels && SkillKeyFinder.flagsACredential(text, source, found);
+            }
             return !found.isEmpty() && coversAll(text, found);
+        }
+
+        /** Whether {@code path} is an XML file named as values files are, holding a credential. */
+        private static boolean isXmlValuesFile(String path, String text) {
+            return !isTemplate(path) && SkillValueFiles.isNamedXmlValuesFile(path)
+                    && SkillKeyFinder.flagsACredential(text, Source.XML, List.of());
+        }
+
+        /** {@link #isXmlValuesFile} for a file not yet read, so its folder's destination agrees with its scan. */
+        private boolean isXmlValuesFile(String path) throws IOException {
+            if (!SkillValueFiles.isNamedXmlValuesFile(path)) return false;
+            var text = text(path);
+            return text != null && isXmlValuesFile(path, text);
         }
 
         /**
@@ -908,7 +927,7 @@ public final class SkillVaultConverter {
          */
         private boolean staysAsLabels(String path) throws IOException {
             var text = isLabelsName(path) ? text(path) : null;
-            return text != null && isLabels(path, text, SkillKeyFinder.find(text, null));
+            return text != null && isLabels(path, text, SkillKeyFinder.find(text, null, source(path, text)));
         }
 
         /**
@@ -917,7 +936,7 @@ public final class SkillVaultConverter {
          */
         private static boolean labelsACredential(String path, String text, Source source) {
             if (!isTranslation(path) || !SkillValueFiles.onlyValues(path, text)) return false;
-            return SkillValueFiles.isStructured(path, text) ? SkillKeyFinder.flagsACredential(text, source)
+            return SkillValueFiles.isStructured(path, text) ? SkillKeyFinder.flagsACredential(text, source, List.of())
                     : SkillKeyFinder.flagsAValue(text, source);
         }
 
