@@ -14,12 +14,15 @@ import services.Tx;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The hourly rollup {@code CompressionMetrics} keeps beside the raw compression rows (JF-659): which group an
@@ -202,6 +205,103 @@ class CompressionRollupTest extends UnitTest {
         assertEquals(4L, CompressionMetrics.reconcileRollup());
         assertEquals(List.of(EPOCH_HOUR + "|11:COMPRESSION|9:jf659-old|3:web|4:JSON|15:json-smartcrush|~|~|~ 4 400 40"),
                 rollup());
+    }
+
+    /** Adds {@code group} through the upsert {@code reconcileRollup} re-adds each group with. */
+    private static void addAsTheRebuildDoes(CompressionRollup group) {
+        try {
+            var add = CompressionMetrics.class.getDeclaredMethod("add", CompressionRollup.class);
+            add.setAccessible(true);
+            add.invoke(null, group);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static CompressionRollup group(CompressionMetric m, long events) {
+        var g = new CompressionRollup();
+        g.hourStart = m.createdAt.truncatedTo(ChronoUnit.HOURS);
+        g.kind = m.kind;
+        g.agentId = m.agentId;
+        g.channel = m.channel;
+        g.contentType = m.contentType;
+        g.algorithm = m.algorithm;
+        g.toolName = m.toolName;
+        g.resultHash = m.resultHash;
+        g.ccrHit = m.ccrHit;
+        g.events = events;
+        g.tokensBefore = events * m.tokensBefore;
+        g.tokensAfter = events * m.tokensAfter;
+        return g;
+    }
+
+    private static boolean waitingInsideH2(Thread t) {
+        var state = t.getState();
+        return (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING)
+                && Arrays.stream(t.getStackTrace()).anyMatch(f -> f.getClassName().startsWith("org.h2."));
+    }
+
+    /**
+     * A writer meets a rebuild's open transaction, which has deleted the rollup and re-added the writer's group
+     * (from the raw rows it could see, which exclude the writer's own) either before the writer reaches it or while
+     * the writer waits; the rebuild commits only once the writer waits on it.
+     */
+    private void aWriterWaitsOnARebuildReplacingItsGroup(boolean readdBeforeTheWriter) throws Exception {
+        CompressionMetrics.record(compression("jf745", "web", "exec", "h0", 10, 1, HOUR));
+        var before = rollup();
+        assertEquals(1, before.size());
+        var key = before.getFirst().split(" ")[0];
+
+        var deleted = new CountDownLatch(1);
+        var commit = new CountDownLatch(1);
+        var writerThread = new AtomicReference<Thread>();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            var rebuild = pool.submit(() -> Tx.run(() -> {
+                CompressionRollup.deleteAll();
+                if (readdBeforeTheWriter) addAsTheRebuildDoes(group(compression("jf745", "web", "exec", "h0", 10, 1, HOUR), 1));
+                deleted.countDown();
+                try {
+                    if (!commit.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("never told to commit");
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                if (!readdBeforeTheWriter) addAsTheRebuildDoes(group(compression("jf745", "web", "exec", "h0", 10, 1, HOUR), 1));
+            }));
+            assertTrue(deleted.await(30, TimeUnit.SECONDS), "the rebuild deleted the rollup");
+            var writer = pool.submit(() -> {
+                writerThread.set(Thread.currentThread());
+                CompressionMetrics.record(compression("jf745", "web", "exec", "h0", 10, 1, HOUR));
+                return null;
+            });
+            try {
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (writerThread.get() == null || !waitingInsideH2(writerThread.get())) {
+                    assertFalse(writer.isDone(), "the writer finished without waiting on the rebuild, so this measured nothing");
+                    assertTrue(System.nanoTime() < until, "the writer never waited on the rebuild");
+                    Thread.sleep(2);
+                }
+            } finally {
+                commit.countDown();
+            }
+            rebuild.get(30, TimeUnit.SECONDS);
+            writer.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdown();
+        }
+
+        assertEquals(2L, rawCount());
+        assertEquals(List.of(key + " 2 20 2"), rollup());
+    }
+
+    @Test
+    void aWriterThatWaitedOnARebuildThatHadReaddedItsGroupStillCountsItsEvent() throws Exception {
+        aWriterWaitsOnARebuildReplacingItsGroup(true);
+    }
+
+    @Test
+    void aWriterThatWaitedOnARebuildThatReaddsItsGroupAfterwardsStillCountsItsEvent() throws Exception {
+        aWriterWaitsOnARebuildReplacingItsGroup(false);
     }
 
     @Test

@@ -178,7 +178,11 @@ public final class CompressionMetrics {
                 .setParameter("tokensAfter", group.tokensAfter);
         // A native write naming no table makes Hibernate evict every second-level cache region, Agent's included.
         upsert.unwrap(NativeQuery.class).addSynchronizedEntityClass(CompressionRollup.class);
-        upsert.executeUpdate();
+        // H2 runs the update half against the snapshot the statement began with, so a writer that waited on a rebuild
+        // updates the row the rebuild deleted and reports 0 rows (JF-745). A new statement sees the row it put back.
+        for (int attempt = 1; upsert.executeUpdate() == 0; attempt++) {
+            if (attempt == 3) throw new IllegalStateException("The compression rollup upsert matched no row 3 times");
+        }
     }
 
     // COUNT and SUM come back as the dialect's integer type from native SQL, and the hour as a decimal.
